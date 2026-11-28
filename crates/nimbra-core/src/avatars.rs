@@ -377,7 +377,9 @@ impl Asked {
         }
         match source {
             Source::Gravatar => Some(self.address.clone()),
-            Source::Business => (!is_personal(&self.domain)).then(|| self.domain.clone()),
+            // `bimi::logo` looks up the organisation's alone: one record for all its domains.
+            Source::Business => crate::mail::organisation(&self.domain)
+                .filter(|organisation| !is_personal(organisation) && under_icann(organisation)),
             Source::Website => crate::mail::organisation(&self.domain)
                 .filter(|organisation| !is_personal(organisation) && under_icann(organisation)),
         }
@@ -387,7 +389,7 @@ impl Asked {
 /// Whether `domain` is registered under a public suffix of ICANN's, rather than one a company
 /// runs (`github.io`, `netlify.app`), where anyone can make a domain for every recipient and
 /// learn from its icon being fetched who looked at their mail.
-fn under_icann(domain: &str) -> bool {
+pub(crate) fn under_icann(domain: &str) -> bool {
     psl::suffix(domain.as_bytes()).is_some_and(|suffix| suffix.typ() == Some(psl::Type::Icann))
 }
 

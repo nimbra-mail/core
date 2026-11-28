@@ -4,8 +4,9 @@
 //! The logo is the SVG named by the domain's BIMI record (`default._bimi.<domain>`). There
 //! is no check of a Verified Mark Certificate: any domain with an enforced policy shows its
 //! own logo, so the sender's address stays beside it. What is looked up and fetched is per
-//! domain, never per message, and kept in the store: the brand's server learns that it was
-//! asked, not when or how often its mail was read.
+//! organisational domain, never per message or subdomain, and kept in the store: the
+//! brand's servers learn that it was asked, not when or how often its mail was read, and a
+//! sender cannot tell recipients apart by writing from a subdomain made for each.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,13 +28,22 @@ struct Kept {
     svg: Option<Vec<u8>>,
 }
 
-/// The domain's logo (an SVG), from the store or else looked up and kept: `None` when it
-/// has none to show (kept for a day). Errors (offline, a resolver that doesn't answer, a
+/// The logo (an SVG) of `domain`'s organisational domain (`mail::organisation`), from the
+/// store or else looked up and kept: `None` when it has none to show (kept for a day), or
+/// `domain` is under no ICANN public suffix (`github.io` and the like let anyone make a
+/// domain per recipient). A subdomain's own records are never looked
+/// up, as each lookup reaches the sender's DNS server. Errors (offline, a resolver that doesn't answer, a
 /// server error or rate limit) are not kept, so the next look tries again. Blocking (DNS and
 /// network on a miss).
 pub fn logo(store: &crate::store::Store, domain: &str) -> Result<Option<Vec<u8>>> {
     let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    let name = record_name(&domain)?;
+    record_name(&domain)?;
+    let Some(organisation) = crate::mail::organisation(&domain)
+        .filter(|organisation| crate::avatars::under_icann(organisation))
+    else {
+        return Ok(None);
+    };
+    let name = record_name(&organisation)?;
     let now = now_ms();
     if let Some(kept) = store.load::<Kept>(&name) {
         let keep = if kept.svg.is_some() {
@@ -45,7 +55,7 @@ pub fn logo(store: &crate::store::Store, domain: &str) -> Result<Option<Vec<u8>>
             return Ok(kept.svg);
         }
     }
-    let svg = match logo_url(&domain)? {
+    let svg = match logo_url(&organisation, organisation != domain)? {
         Some(url) => fetch(&url)?,
         None => None,
     };
@@ -78,52 +88,21 @@ fn record_name(domain: &str) -> Result<String> {
     Ok(format!("bimi-{hex}"))
 }
 
-/// The logo's address when `domain` has an enforced DMARC policy and a BIMI record with
-/// one. Blocking (DNS).
-fn logo_url(domain: &str) -> Result<Option<String>> {
-    if !first_found(domain, "_dmarc", enforced)?.unwrap_or(false) {
+/// The logo's address when the organisational domain `organisation` has an enforced DMARC
+/// policy (for its subdomains, when the sender is on one: `subdomain`) and a BIMI record
+/// with one. Blocking (DNS).
+fn logo_url(organisation: &str, subdomain: bool) -> Result<Option<String>> {
+    let enforced = |record: &str| enforced(record, subdomain);
+    if !first_found(organisation, "_dmarc", enforced)?.unwrap_or(false) {
         return Ok(None);
     }
-    Ok(first_found(domain, "default._bimi", bimi_url)?.flatten())
+    Ok(first_found(organisation, "default._bimi", bimi_url)?.flatten())
 }
 
-/// The first of `domain` and its parent domains (down to its organisational domain) with a
-/// record under `prefix` that `read` makes sense of: as DMARC and BIMI fall back to the
-/// organisation's domain when a subdomain has none of its own.
-fn first_found<T>(
-    domain: &str,
-    prefix: &str,
-    read: impl Fn(&str) -> Option<T>,
-) -> Result<Option<T>> {
-    for name in lookups(domain) {
-        let records = crate::dns::txt(&format!("{prefix}.{name}"))?;
-        if let Some(found) = records.iter().find_map(|record| read(record)) {
-            return Ok(Some(found));
-        }
-    }
-    Ok(None)
-}
-
-/// `domain`, then each parent down to its organisational domain (the Public Suffix List's
-/// registrable domain): never a public suffix such as `co.uk` or `github.io`, whose records
-/// belong to someone else than the sender. Nothing for a domain under no known suffix.
-fn lookups(domain: &str) -> Vec<String> {
-    let Some(organisation) = crate::mail::organisation(domain) else {
-        return Vec::new();
-    };
-    let mut names = Vec::new();
-    let mut name = domain;
-    while name.len() > organisation.len() {
-        names.push(name.to_string());
-        let Some((_, parent)) = name.split_once('.') else {
-            return names;
-        };
-        name = parent;
-    }
-    if name == organisation {
-        names.push(organisation);
-    }
-    names
+/// The first record of `name` under `prefix` that `read` makes sense of.
+fn first_found<T>(name: &str, prefix: &str, read: impl Fn(&str) -> Option<T>) -> Result<Option<T>> {
+    let records = crate::dns::txt(&format!("{prefix}.{name}"))?;
+    Ok(records.iter().find_map(|record| read(record)))
 }
 
 /// The tags of a `v=…; a=…` record, by name in lowercase.
@@ -136,8 +115,9 @@ fn tags(record: &str) -> Vec<(String, String)> {
 }
 
 /// For a DMARC record: whether its policy is enforced (quarantine or reject, on all of the
-/// mail). `None` for anything that isn't a DMARC record.
-fn enforced(record: &str) -> Option<bool> {
+/// mail), for its subdomains (`sp`, else `p`) when `subdomain`. `None` for anything that
+/// isn't a DMARC record.
+fn enforced(record: &str, subdomain: bool) -> Option<bool> {
     let tags = tags(record);
     let value = |name: &str| {
         tags.iter()
@@ -147,7 +127,12 @@ fn enforced(record: &str) -> Option<bool> {
     if !value("v")?.eq_ignore_ascii_case("DMARC1") {
         return None;
     }
-    let policy = value("p").unwrap_or("").to_ascii_lowercase();
+    let policy = subdomain
+        .then(|| value("sp"))
+        .flatten()
+        .or_else(|| value("p"))
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let all = value("pct").is_none_or(|pct| pct == "100");
     Some(matches!(policy.as_str(), "quarantine" | "reject") && all)
 }
@@ -211,35 +196,52 @@ mod tests {
     #[test]
     fn only_an_enforced_dmarc_policy_counts() {
         assert_eq!(
-            enforced("v=DMARC1; p=reject; rua=mailto:x@y.com"),
+            enforced("v=DMARC1; p=reject; rua=mailto:x@y.com", false),
             Some(true)
         );
-        assert_eq!(enforced("v=DMARC1; p=quarantine; pct=100"), Some(true));
-        assert_eq!(enforced("v=DMARC1; p=quarantine; pct=50"), Some(false));
-        assert_eq!(enforced("v=DMARC1; p=none"), Some(false));
-        assert_eq!(enforced("v=DMARC1"), Some(false));
-        assert_eq!(enforced("v=spf1 -all"), None);
+        assert_eq!(
+            enforced("v=DMARC1; p=quarantine; pct=100", false),
+            Some(true)
+        );
+        assert_eq!(
+            enforced("v=DMARC1; p=quarantine; pct=50", false),
+            Some(false)
+        );
+        assert_eq!(enforced("v=DMARC1; p=none", false), Some(false));
+        assert_eq!(enforced("v=DMARC1", false), Some(false));
+        assert_eq!(enforced("v=spf1 -all", false), None);
+        // A subdomain takes `sp` where there is one.
+        assert_eq!(enforced("v=DMARC1; p=reject; sp=none", true), Some(false));
+        assert_eq!(enforced("v=DMARC1; p=none; sp=reject", true), Some(true));
+        assert_eq!(enforced("v=DMARC1; p=reject", true), Some(true));
     }
 
     #[test]
-    fn subdomains_fall_back_to_their_organisational_domain_never_a_public_suffix() {
-        assert_eq!(
-            lookups("mail.notifications.github.com"),
-            [
-                "mail.notifications.github.com",
-                "notifications.github.com",
-                "github.com"
-            ]
+    fn a_subdomain_made_for_each_recipient_is_never_looked_up_on_its_own() {
+        use crate::fetching::serve::{Reply, Server};
+        let store = crate::store::Store::temp();
+        let server = Server::start(&["brand.com"]);
+        brand();
+        crate::dns::answers::set_txt("_dmarc.ana.brand.com", Some(&["v=DMARC1; p=reject"]));
+        crate::dns::answers::set_txt(
+            "default._bimi.ana.brand.com",
+            Some(&["v=BIMI1; l=https://brand.com/ana.svg"]),
         );
-        assert_eq!(lookups("github.com"), ["github.com"]);
-        assert_eq!(
-            lookups("news.shop.co.uk"),
-            ["news.shop.co.uk", "shop.co.uk"]
-        );
-        assert_eq!(lookups("someone.github.io"), ["someone.github.io"]);
-        assert!(lookups("co.uk").is_empty());
-        assert!(lookups("com").is_empty());
-        assert!(lookups("printer.local").is_empty());
+        server.reply("/logo.svg", Reply::ok(LOGO));
+        server.reply("/ana.svg", Reply::ok(LOGO));
+        for domain in ["ana.brand.com", "bo.brand.com", "brand.com"] {
+            assert_eq!(
+                logo(&store, domain).unwrap().as_deref(),
+                Some(LOGO),
+                "{domain}"
+            );
+        }
+        assert_eq!(server.asked(), ["brand.com/logo.svg"]);
+        // Nothing for a public suffix or a name under none.
+        assert_eq!(logo(&store, "someone.co.uk.invalid").unwrap(), None);
+        assert_eq!(logo(&store, "co.uk").unwrap(), None);
+        assert_eq!(logo(&store, "ana.github.io").unwrap(), None);
+        assert_eq!(server.asked().len(), 1);
     }
 
     #[test]

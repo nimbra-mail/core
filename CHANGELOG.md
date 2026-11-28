@@ -16,7 +16,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Changed
 - `Engine.brandLogo(domain:)` is deprecated: `senderPicture` gives the same logo as a bitmap, with the user's other sources.
-- Brand logos fall back from a subdomain to its organisational domain under the Public Suffix List, never to a public suffix such as `co.uk` or `github.io`.
+- Brand logos are looked up at the sender's organisational domain under the Public Suffix List alone (its `sp=` policy for mail from a subdomain), never at the subdomain itself nor under a suffix that is not ICANN's such as `github.io`, so a sender cannot learn who read their mail by writing from a subdomain made for each recipient.
 
 ### Fixed
 - Brand logos and sender pictures believe only the `Authentication-Results` the user's own provider added: Google's (`mx.google.com`) on Gmail, and on IMAP one under the IMAP host's organisational domain or its provider's (iCloud, Fastmail, Microsoft's results without an authserv-id, and others). One the sender wrote to look like a provider's, on mail the provider added none to, no longer passes, and the From domain is compared in its ASCII form. A message opened from a file (`parse_message`) is `unknown`. Rows kept before keep what they had. Thanks, [slukedev](https://github.com/slukedev).
