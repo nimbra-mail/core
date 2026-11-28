@@ -1149,6 +1149,13 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func apply(accountId: String, threadId: String, action: ThreadAction) throws  -> ActionOutcome
     
     /**
+     * Where sender pictures come from, in the order they are asked, each on or off: every
+     * source once (one this version has not been told about yet at its default place).
+     * Memory only.
+     */
+    func avatarSources()  -> [AvatarSource]
+    
+    /**
      * The app icon's number: unread threads in every account's inbox, as last counted
      * (each account once), or 0 when the badge is off in Preferences. Disk.
      */
@@ -1183,6 +1190,9 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func blockedSenders(accountId: String) throws  -> [String]
     
     /**
+     * Deprecated: `sender_picture` gives the same logo as a bitmap (`AvatarSourceId.business`),
+     * with the user's other sources and their order.
+     *
      * The brand logo of a domain (a row's `brand_domain`): an SVG of at most 32 KB, or
      * `None` when the domain has none to show (no enforced DMARC policy, no BIMI record,
      * or a logo that is not one). Kept once for every account, a found logo for a week
@@ -1193,6 +1203,15 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * lookups go to `DnsResolver::txt` when the app set one), else disk.
      */
     func brandLogo(domain: String) throws  -> Data?
+    
+    /**
+     * The pictures `sender_picture` would give from what is kept alone, one for each
+     * request in order (at most 1000; `None` past them): to draw the faces already known in
+     * the first frame, then ask `sender_picture` for the `None`s. `None` also while a
+     * source before the one with a picture has not been asked yet. No network: disk (and
+     * the Keychain the first time).
+     */
+    func cachedSenderPictures(requests: [SenderPictureRequest])  -> [SenderPicture?]
     
     /**
      * Forgets a sign-in that was started and will not be finished (the user closed the
@@ -1207,6 +1226,13 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * what blocked senders left in the inbox meanwhile is put away. Network.
      */
     func checkForChanges(accountId: String, cursor: String?) throws  -> SyncResult
+    
+    /**
+     * Forgets every sender picture and brand logo kept, and that a source had none, so
+     * each is asked for again (Settings › Privacy, with `clear_kept_mail`). Disk (and the
+     * Keychain the first time).
+     */
+    func clearAvatarCache() throws 
     
     /**
      * Clears the mail kept on this device for every account, as the Mac's Settings ›
@@ -1367,6 +1393,24 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Searches the account's mail (Gmail's search words, or text for IMAP). Network.
      */
     func search(accountId: String, query: String, page: String?, limit: UInt32) throws  -> ThreadPage
+    
+    /**
+     * The picture of whoever sent mail from `address`, from the first source that has one
+     * in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
+     * for every account, a picture for a week and that a source has none for a day.
+     * `None` when no source has one, `authenticity` is `fail`, or `address` is not one. An
+     * error only when nothing was found and a source could not be asked now (offline, a
+     * server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's
+     * web servers) on a miss, else disk.
+     */
+    func senderPicture(address: String, authenticity: Authenticity, pixels: UInt32) throws  -> SenderPicture?
+    
+    /**
+     * Sets the order of the sources of sender pictures and which are on, and saves it. A
+     * source repeated counts once, at its first place; one left out keeps its default
+     * place, on. Pictures kept stay kept, as they are kept per source. Disk.
+     */
+    func setAvatarSources(sources: [AvatarSource]) throws 
     
     /**
      * The account new messages are from unless another is picked. Disk.
@@ -1772,6 +1816,20 @@ open func apply(accountId: String, threadId: String, action: ThreadAction)throws
 }
     
     /**
+     * Where sender pictures come from, in the order they are asked, each on or off: every
+     * source once (one this version has not been told about yet at its default place).
+     * Memory only.
+     */
+open func avatarSources() -> [AvatarSource]  {
+    return try!  FfiConverterSequenceTypeAvatarSource.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_avatar_sources(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The app icon's number: unread threads in every account's inbox, as last counted
      * (each account once), or 0 when the badge is off in Preferences. Disk.
      */
@@ -1851,6 +1909,9 @@ open func blockedSenders(accountId: String)throws  -> [String]  {
 }
     
     /**
+     * Deprecated: `sender_picture` gives the same logo as a bitmap (`AvatarSourceId.business`),
+     * with the user's other sources and their order.
+     *
      * The brand logo of a domain (a row's `brand_domain`): an SVG of at most 32 KB, or
      * `None` when the domain has none to show (no enforced DMARC policy, no BIMI record,
      * or a logo that is not one). Kept once for every account, a found logo for a week
@@ -1866,6 +1927,23 @@ open func brandLogo(domain: String)throws  -> Data?  {
     uniffi_nimbra_ffi_fn_method_engine_brand_logo(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(domain),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The pictures `sender_picture` would give from what is kept alone, one for each
+     * request in order (at most 1000; `None` past them): to draw the faces already known in
+     * the first frame, then ask `sender_picture` for the `None`s. `None` also while a
+     * source before the one with a picture has not been asked yet. No network: disk (and
+     * the Keychain the first time).
+     */
+open func cachedSenderPictures(requests: [SenderPictureRequest]) -> [SenderPicture?]  {
+    return try!  FfiConverterSequenceOptionTypeSenderPicture.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_cached_sender_pictures(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeSenderPictureRequest.lower(requests),uniffiCallStatus
     )
 })
 }
@@ -1898,6 +1976,19 @@ open func checkForChanges(accountId: String, cursor: String?)throws  -> SyncResu
         FfiConverterOptionString.lower(cursor),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Forgets every sender picture and brand logo kept, and that a source had none, so
+     * each is asked for again (Settings › Privacy, with `clear_kept_mail`). Disk (and the
+     * Keychain the first time).
+     */
+open func clearAvatarCache()throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_clear_avatar_cache(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -2278,6 +2369,41 @@ open func search(accountId: String, query: String, page: String?, limit: UInt32)
         FfiConverterUInt32.lower(limit),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * The picture of whoever sent mail from `address`, from the first source that has one
+     * in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
+     * for every account, a picture for a week and that a source has none for a day.
+     * `None` when no source has one, `authenticity` is `fail`, or `address` is not one. An
+     * error only when nothing was found and a source could not be asked now (offline, a
+     * server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's
+     * web servers) on a miss, else disk.
+     */
+open func senderPicture(address: String, authenticity: Authenticity, pixels: UInt32)throws  -> SenderPicture?  {
+    return try  FfiConverterOptionTypeSenderPicture.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_sender_picture(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(address),
+        FfiConverterTypeAuthenticity_lower(authenticity),
+        FfiConverterUInt32.lower(pixels),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Sets the order of the sources of sender pictures and which are on, and saves it. A
+     * source repeated counts once, at its first place; one left out keeps its default
+     * place, on. Pictures kept stay kept, as they are kept per source. Disk.
+     */
+open func setAvatarSources(sources: [AvatarSource])throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_avatar_sources(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeAvatarSource.lower(sources),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -3668,6 +3794,63 @@ public func FfiConverterTypeAttachmentInfo_lift(_ buf: RustBuffer) throws -> Att
 
 
 /**
+ * One source of sender pictures and whether it is asked (`Engine::avatar_sources`).
+ */
+public struct AvatarSource: Equatable, Hashable {
+    public var id: AvatarSourceId
+    public var enabled: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: AvatarSourceId, enabled: Bool) {
+        self.id = id
+        self.enabled = enabled
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AvatarSource: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAvatarSource: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AvatarSource {
+        return
+            try AvatarSource(
+                id: FfiConverterTypeAvatarSourceId.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AvatarSource, into buf: inout [UInt8]) {
+        FfiConverterTypeAvatarSourceId.write(value.id, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAvatarSource_lift(_ buf: RustBuffer) throws -> AvatarSource {
+    return try FfiConverterTypeAvatarSource.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAvatarSource_lower(_ value: AvatarSource) -> RustBuffer {
+    return FfiConverterTypeAvatarSource.lower(value)
+}
+
+
+/**
  * What a catch-up got done (`Engine::catch_up`).
  */
 public struct CatchUpResult: Equatable, Hashable {
@@ -4215,6 +4398,11 @@ public struct MailMessage: Equatable, Hashable {
      * Where to unsubscribe (`https:` or `mailto:`), from List-Unsubscribe.
      */
     public var unsubscribe: String?
+    /**
+     * Whether the receiving server vouches for the sender, for `Engine::sender_picture`.
+     * `unknown` for a message kept before it was read, until its thread is read again.
+     */
+    public var authenticity: Authenticity
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4240,7 +4428,11 @@ public struct MailMessage: Equatable, Hashable {
          */html: String?, attachments: [AttachmentInfo], 
         /**
          * Where to unsubscribe (`https:` or `mailto:`), from List-Unsubscribe.
-         */unsubscribe: String?) {
+         */unsubscribe: String?, 
+        /**
+         * Whether the receiving server vouches for the sender, for `Engine::sender_picture`.
+         * `unknown` for a message kept before it was read, until its thread is read again.
+         */authenticity: Authenticity) {
         self.from = from
         self.to = to
         self.cc = cc
@@ -4257,6 +4449,7 @@ public struct MailMessage: Equatable, Hashable {
         self.html = html
         self.attachments = attachments
         self.unsubscribe = unsubscribe
+        self.authenticity = authenticity
     }
 
     
@@ -4290,7 +4483,8 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
                 text: FfiConverterString.read(from: &buf), 
                 html: FfiConverterOptionString.read(from: &buf), 
                 attachments: FfiConverterSequenceTypeAttachmentInfo.read(from: &buf), 
-                unsubscribe: FfiConverterOptionString.read(from: &buf)
+                unsubscribe: FfiConverterOptionString.read(from: &buf), 
+                authenticity: FfiConverterTypeAuthenticity.read(from: &buf)
         )
     }
 
@@ -4311,6 +4505,7 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.html, into: &buf)
         FfiConverterSequenceTypeAttachmentInfo.write(value.attachments, into: &buf)
         FfiConverterOptionString.write(value.unsubscribe, into: &buf)
+        FfiConverterTypeAuthenticity.write(value.authenticity, into: &buf)
     }
 }
 
@@ -5393,6 +5588,141 @@ public func FfiConverterTypeSendLaterTime_lift(_ buf: RustBuffer) throws -> Send
 
 
 /**
+ * A sender's picture, as it is shown: a bitmap of at most 2048 pixels a side (an SVG
+ * logo or icon is drawn into a PNG of the size asked).
+ */
+public struct SenderPicture: Equatable, Hashable {
+    public var bytes: Data
+    public var kind: ImageKind
+    public var source: AvatarSourceId
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(bytes: Data, kind: ImageKind, source: AvatarSourceId) {
+        self.bytes = bytes
+        self.kind = kind
+        self.source = source
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SenderPicture: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSenderPicture: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SenderPicture {
+        return
+            try SenderPicture(
+                bytes: FfiConverterData.read(from: &buf), 
+                kind: FfiConverterTypeImageKind.read(from: &buf), 
+                source: FfiConverterTypeAvatarSourceId.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SenderPicture, into buf: inout [UInt8]) {
+        FfiConverterData.write(value.bytes, into: &buf)
+        FfiConverterTypeImageKind.write(value.kind, into: &buf)
+        FfiConverterTypeAvatarSourceId.write(value.source, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSenderPicture_lift(_ buf: RustBuffer) throws -> SenderPicture {
+    return try FfiConverterTypeSenderPicture.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSenderPicture_lower(_ value: SenderPicture) -> RustBuffer {
+    return FfiConverterTypeSenderPicture.lower(value)
+}
+
+
+/**
+ * Whose picture `Engine::cached_sender_pictures` looks for, and at what size.
+ */
+public struct SenderPictureRequest: Equatable, Hashable {
+    /**
+     * The sender's address (a row's `senderAddress`, a message's `address`).
+     */
+    public var address: String
+    public var authenticity: Authenticity
+    /**
+     * The size it is drawn at, in pixels (points times the screen's scale).
+     */
+    public var pixels: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The sender's address (a row's `senderAddress`, a message's `address`).
+         */address: String, authenticity: Authenticity, 
+        /**
+         * The size it is drawn at, in pixels (points times the screen's scale).
+         */pixels: UInt32) {
+        self.address = address
+        self.authenticity = authenticity
+        self.pixels = pixels
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SenderPictureRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSenderPictureRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SenderPictureRequest {
+        return
+            try SenderPictureRequest(
+                address: FfiConverterString.read(from: &buf), 
+                authenticity: FfiConverterTypeAuthenticity.read(from: &buf), 
+                pixels: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SenderPictureRequest, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.address, into: &buf)
+        FfiConverterTypeAuthenticity.write(value.authenticity, into: &buf)
+        FfiConverterUInt32.write(value.pixels, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSenderPictureRequest_lift(_ buf: RustBuffer) throws -> SenderPictureRequest {
+    return try FfiConverterTypeSenderPictureRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSenderPictureRequest_lower(_ value: SenderPictureRequest) -> RustBuffer {
+    return FfiConverterTypeSenderPictureRequest.lower(value)
+}
+
+
+/**
  * A sign-in started in the browser: open `url` in `ASWebAuthenticationSession`, then
  * hand the address it came back to to the matching `finish_*_sign_in` with `id`.
  */
@@ -6051,6 +6381,11 @@ public struct ThreadRow: Equatable, Hashable {
      * 0.1.3 until its thread changes.
      */
     public var brandDomain: String?
+    /**
+     * Whether the receiving server vouches for the sender, for `Engine::sender_picture`.
+     * `unknown` for a recipient's row (Sent, Drafts).
+     */
+    public var authenticity: Authenticity
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6080,7 +6415,11 @@ public struct ThreadRow: Equatable, Hashable {
          * The domain whose brand logo may stand for the sender (`Engine::brand_logo`): the
          * latest message passed DMARC for it. `None` when unknown, and for a row kept before
          * 0.1.3 until its thread changes.
-         */brandDomain: String?) {
+         */brandDomain: String?, 
+        /**
+         * Whether the receiving server vouches for the sender, for `Engine::sender_picture`.
+         * `unknown` for a recipient's row (Sent, Drafts).
+         */authenticity: Authenticity) {
         self.id = id
         self.accountId = accountId
         self.sender = sender
@@ -6095,6 +6434,7 @@ public struct ThreadRow: Equatable, Hashable {
         self.participants = participants
         self.loaded = loaded
         self.brandDomain = brandDomain
+        self.authenticity = authenticity
     }
 
     
@@ -6126,7 +6466,8 @@ public struct FfiConverterTypeThreadRow: FfiConverterRustBuffer {
                 labels: FfiConverterSequenceString.read(from: &buf), 
                 participants: FfiConverterString.read(from: &buf), 
                 loaded: FfiConverterBool.read(from: &buf), 
-                brandDomain: FfiConverterOptionString.read(from: &buf)
+                brandDomain: FfiConverterOptionString.read(from: &buf), 
+                authenticity: FfiConverterTypeAuthenticity.read(from: &buf)
         )
     }
 
@@ -6145,6 +6486,7 @@ public struct FfiConverterTypeThreadRow: FfiConverterRustBuffer {
         FfiConverterString.write(value.participants, into: &buf)
         FfiConverterBool.write(value.loaded, into: &buf)
         FfiConverterOptionString.write(value.brandDomain, into: &buf)
+        FfiConverterTypeAuthenticity.write(value.authenticity, into: &buf)
     }
 }
 
@@ -6608,6 +6950,170 @@ public func FfiConverterTypeAnswerKind_lift(_ buf: RustBuffer) throws -> AnswerK
 
 
 
+/**
+ * Whether the server the mail came in through vouches for its From address: DMARC passed
+ * for its domain, failed, or neither is known. Decides which pictures may stand for the
+ * sender: none on `fail`, so a forged message never shows the real sender's face.
+ */
+
+public enum Authenticity: Equatable, Hashable {
+    
+    case pass
+    case fail
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Authenticity: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAuthenticity: FfiConverterRustBuffer {
+    typealias SwiftType = Authenticity
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Authenticity {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .pass
+        
+        case 2: return .fail
+        
+        case 3: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Authenticity, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .pass:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .fail:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAuthenticity_lift(_ buf: RustBuffer) throws -> Authenticity {
+    return try FfiConverterTypeAuthenticity.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAuthenticity_lower(_ value: Authenticity) -> RustBuffer {
+    return FfiConverterTypeAuthenticity.lower(value)
+}
+
+
+
+/**
+ * Where a sender's picture can come from. Settings keep their ids as strings, so a
+ * source a later version adds keeps its place for users who reordered the others.
+ */
+
+public enum AvatarSourceId: Equatable, Hashable {
+    
+    /**
+     * The BIMI logo of the sender's domain, for mail that passed DMARC.
+     */
+    case business
+    /**
+     * The picture the person keeps at Gravatar.
+     */
+    case gravatar
+    /**
+     * The icon of the sender's organisation's website (not a personal mail provider's).
+     */
+    case website
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AvatarSourceId: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAvatarSourceId: FfiConverterRustBuffer {
+    typealias SwiftType = AvatarSourceId
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AvatarSourceId {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .business
+        
+        case 2: return .gravatar
+        
+        case 3: return .website
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AvatarSourceId, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .business:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .gravatar:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .website:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAvatarSourceId_lift(_ buf: RustBuffer) throws -> AvatarSourceId {
+    return try FfiConverterTypeAvatarSourceId.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAvatarSourceId_lower(_ value: AvatarSourceId) -> RustBuffer {
+    return FfiConverterTypeAvatarSourceId.lower(value)
+}
+
+
+
 
 public enum BlockKind: Equatable, Hashable {
     
@@ -6895,6 +7401,89 @@ public func FfiConverterTypeDnsError_lift(_ buf: RustBuffer) throws -> DnsError 
 @Sendable public func FfiConverterTypeDnsError_lower(_ value: DnsError) -> RustBuffer {
     return FfiConverterTypeDnsError.lower(value)
 }
+
+
+/**
+ * An image's format, read from its bytes.
+ */
+
+public enum ImageKind: Equatable, Hashable {
+    
+    case png
+    case jpeg
+    case gif
+    case webp
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ImageKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeImageKind: FfiConverterRustBuffer {
+    typealias SwiftType = ImageKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ImageKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .png
+        
+        case 2: return .jpeg
+        
+        case 3: return .gif
+        
+        case 4: return .webp
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ImageKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .png:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .jpeg:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .gif:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .webp:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeImageKind_lift(_ buf: RustBuffer) throws -> ImageKind {
+    return try FfiConverterTypeImageKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeImageKind_lower(_ value: ImageKind) -> RustBuffer {
+    return FfiConverterTypeImageKind.lower(value)
+}
+
 
 
 /**
@@ -8761,6 +9350,30 @@ fileprivate struct FfiConverterOptionTypeReplyRef: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeSenderPicture: FfiConverterRustBuffer {
+    typealias SwiftType = SenderPicture?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSenderPicture.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSenderPicture.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSignatureInfo: FfiConverterRustBuffer {
     typealias SwiftType = SignatureInfo?
 
@@ -8973,6 +9586,31 @@ fileprivate struct FfiConverterSequenceTypeAttachmentInfo: FfiConverterRustBuffe
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeAttachmentInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAvatarSource: FfiConverterRustBuffer {
+    typealias SwiftType = [AvatarSource]
+
+    public static func write(_ value: [AvatarSource], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAvatarSource.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AvatarSource] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AvatarSource]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAvatarSource.read(from: &buf))
         }
         return seq
     }
@@ -9231,6 +9869,31 @@ fileprivate struct FfiConverterSequenceTypeSendLaterTime: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSenderPictureRequest: FfiConverterRustBuffer {
+    typealias SwiftType = [SenderPictureRequest]
+
+    public static func write(_ value: [SenderPictureRequest], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSenderPictureRequest.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SenderPictureRequest] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SenderPictureRequest]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSenderPictureRequest.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSignatureInfo: FfiConverterRustBuffer {
     typealias SwiftType = [SignatureInfo]
 
@@ -9373,6 +10036,31 @@ fileprivate struct FfiConverterSequenceTypeThreadRow: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeThreadRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceOptionTypeSenderPicture: FfiConverterRustBuffer {
+    typealias SwiftType = [SenderPicture?]
+
+    public static func write(_ value: [SenderPicture?], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterOptionTypeSenderPicture.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SenderPicture?] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SenderPicture?]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterOptionTypeSenderPicture.read(from: &buf))
         }
         return seq
     }
@@ -9673,6 +10361,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_apply() != 56858) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_avatar_sources() != 27559) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_badge_count() != 44853) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -9688,13 +10379,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_blocked_senders() != 59366) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_brand_logo() != 47499) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_brand_logo() != 52537) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_cached_sender_pictures() != 14032) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_cancel_sign_in() != 46164) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() != 59707) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_clear_avatar_cache() != 2087) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_clear_kept_mail() != 23543) {
@@ -9773,6 +10470,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_search() != 49027) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_sender_picture() != 44496) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_avatar_sources() != 55257) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_set_default_account() != 47931) {

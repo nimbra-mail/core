@@ -4,6 +4,22 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- Swift: `ThreadRow` and `MailMessage` have a new field `authenticity` (a new `Authenticity` enum: `pass`, `fail`, `unknown`): code that builds them with their initializer (a sample engine, tests) passes it too (`.unknown`). Thanks, [slukedev](https://github.com/slukedev).
+- In the crate: `mail::Summary`, `mail::Message`, `listing::Header` and `listing::Row` have a new field `authenticity`, and `Settings` a new field `avatar_sources`: code that builds them field by field sets them too (`Default::default()`, or `..Settings::default()`). `listing::ROWS` is 5, so each mailbox is listed afresh once and its rows gain `authenticity`.
+
+### Added
+- Sender pictures from more places, in an order the user chooses. Swift: `Engine.senderPicture(address:authenticity:pixels:)` (network on a miss) gives a `SenderPicture` (`bytes`, `kind`: a new `ImageKind` enum, `source`) from the first of the user's sources that has one: `business` (the BIMI logo, for mail that passed DMARC), `gravatar` (by the address's SHA-256, `d=404`) and `website` (the icon of the sender's organisation's site: its Apple touch icon, the best icon its home page links to, or its favicon; never a personal mail provider's such as gmail.com or yahoo.co.jp). Nothing is asked for mail whose authentication failed, so a forged message never wears the real sender's face. SVGs are drawn into PNGs in the engine, with nothing loaded from outside them. Pictures are kept once for every account in an app-wide encrypted store, for a week, and that a source has none for a day; failures such as being offline are not kept. Thanks, [slukedev](https://github.com/slukedev).
+- Swift: `Engine.cachedSenderPictures(requests:)` gives the same from what is kept alone, for a whole list at once and without the network; `Engine.avatarSources()` and `Engine.setAvatarSources(sources:)` (`AvatarSource`: an `AvatarSourceId` and `enabled`) read and set the order and switches, kept in the settings both apps share; `Engine.clearAvatarCache()` forgets every picture and brand logo kept. Thanks, [slukedev](https://github.com/slukedev).
+- In the crate: `avatars` (`picture`, `cached`, `clear`, `Source`, `normalize`, `enabled`, `is_personal`), `Settings::avatar_sources` with `set_avatar_sources` and `avatar_order` (a source a later version adds appears at its default place, the user's order kept), `mail::Authenticity` with `mail::authenticity`, `mail::organisation` (a domain's organisational domain under the Public Suffix List) and `mail::ascii_domain`, `svg` (`is_plain`, `to_png`) and `fetching::get`, the hardened download every picture goes through (https on public hosts only, at every redirect, with timeouts and size caps), telling a missing picture from a failure worth trying again.
+
+### Changed
+- `Engine.brandLogo(domain:)` is deprecated: `senderPicture` gives the same logo as a bitmap, with the user's other sources.
+- Brand logos fall back from a subdomain to its organisational domain under the Public Suffix List, never to a public suffix such as `co.uk` or `github.io`.
+
+### Fixed
+- Brand logos: a server error, rate limit or timeout fetching a logo no longer counts as no logo for a day, and a logo is fetched only from public addresses, at every redirect. A logo that starts with a comment or a `<!DOCTYPE svg ...>` (as drawing apps save them) is shown; one with entities, scripts, embedded HTML, event handlers or links outside itself still is not. Thanks, [slukedev](https://github.com/slukedev).
+
 ## [0.1.11] - 2026-11-29
 
 ### Added

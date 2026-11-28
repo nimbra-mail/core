@@ -44,10 +44,26 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 | Setup | `Engine(config:dataDir:cacheDir:secrets:)`, `flush`, `useDnsResolver` (MX and TXT lookups through the system on iOS), `coreVersion` |
 | Accounts | `accounts`, `setDefaultAccount`, `moveAccount`, `accountPhoto`, `keptAccountPhoto`, `begin`/`finishGoogleSignIn`, `begin`/`finishMicrosoftSignIn`, `cancelSignIn`, `knownServers`, `discoverServers`, `addImapAccount`, `updateImapPassword`, `removeAccount`, `isEmailAddress` |
 | Mailboxes | `mailboxes`, `cachedThreads`, `refreshMailbox`, `loadMore`, `cachedAllInboxes`, `allInboxes`, `cachedEveryMailbox`, `everyMailbox`, `search`, `labels`, `counts`, `cachedCounts` |
-| Reading | `readThread`, `cachedThread`, `brandLogo`, `downloadAttachment`, `fetchRemoteImage`, `parseMailto`, `unsubscribeAction` |
+| Reading | `readThread`, `cachedThread`, `downloadAttachment`, `fetchRemoteImage`, `parseMailto`, `unsubscribeAction`, `brandLogo` (deprecated: `senderPicture`) |
+| Sender pictures | `cachedSenderPictures`, `senderPicture`, `avatarSources`, `setAvatarSources`, `clearAvatarCache` |
 | Actions | `apply` (queued when offline), `undoAction`, `moveToInbox`, `moveToLabel`, `relabel`, label CRUD, `deleteThread`, `blockSender`, `unblockSender`, `blockedSenders` |
 | Snooze | `snooze`, `snoozed`, `unsnooze`, `wakeDue`, `snoozeTimes`, `parseTime`, `dayTime` |
 | Writing | `startAnswer`, `messageHtml`, `splitDraftHtml`, `textToHtml`, `saveDraft`, `saveToDrafts`, `draftForThread`, `deleteDraft`, `queueSend` then `OutgoingSend.deliver`/`undo`, `unsent`, `catchUp`, `scheduleSend`, `scheduledSends`, `cancelScheduled`, `sendDue`, `sendLaterTimes`, `suggestContacts`, `learnContacts` |
 | Signatures | `signatures`, `addSignature`, `updateSignature`, `deleteSignature`, `setDefaultSignature` |
 | Preferences | `preferences`, `setPreferences` (the shared `Settings`), `clearKeptMail` |
 | Staying current | `checkForChanges` (what to notify about), `watch` (`ChangeWatch`), `checkIntervalSeconds`, `pendingWork` (the next deadline for a timer or background task), `badgeCount`, `markReadAfterMs` |
+
+## Sender pictures
+
+A sender's picture comes from the first source in the user's order that has one: `business` (the BIMI logo
+of a domain that passed DMARC), `gravatar` and `website` (the icon of a company's site, never a personal mail
+provider's). Pass the row's or message's `authenticity`: on `fail` no source is asked. Pictures arrive as
+bitmaps (`SenderPicture.kind`, an SVG already drawn into a PNG of the size asked) and are kept on the device for
+every account, so ask by the size drawn in pixels.
+
+To fill a list without waiting: show initials, call `cachedSenderPictures` for the visible rows (no network),
+then `senderPicture` for the misses, a few at a time (at most 4 at once) and once per address. A `nil` from
+`senderPicture` means there is none for now (asked again after a day); an error means ask again later.
+`avatarSources` and `setAvatarSources` are the Settings list (a `Toggle` per source, reordered with
+`.onMove`); after a change, ask again for what is shown. Clearing kept mail in Settings › Privacy also calls
+`clearAvatarCache`.

@@ -2,7 +2,7 @@
 //! Ids (accounts, threads, messages, drafts, labels) are the engine's or the provider's,
 //! and only ever handed back to the engine they came from.
 
-use nimbra_core::{discover, listing, mail, rich, scheduled, servers, settings, snooze};
+use nimbra_core::{avatars, discover, listing, mail, rich, scheduled, servers, settings, snooze};
 
 // ------------------------------------------------------------------ setup
 
@@ -161,6 +161,9 @@ pub struct ThreadRow {
     /// latest message passed DMARC for it. `None` when unknown, and for a row kept before
     /// 0.1.3 until its thread changes.
     pub brand_domain: Option<String>,
+    /// Whether the receiving server vouches for the sender, for `Engine::sender_picture`.
+    /// `unknown` for a recipient's row (Sent, Drafts).
+    pub authenticity: Authenticity,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -308,6 +311,9 @@ pub struct MailMessage {
     pub attachments: Vec<AttachmentInfo>,
     /// Where to unsubscribe (`https:` or `mailto:`), from List-Unsubscribe.
     pub unsubscribe: Option<String>,
+    /// Whether the receiving server vouches for the sender, for `Engine::sender_picture`.
+    /// `unknown` for a message kept before it was read, until its thread is read again.
+    pub authenticity: Authenticity,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -611,6 +617,152 @@ pub enum TextSize {
     ExtraLarge,
 }
 
+// ------------------------------------------------------------------ sender pictures
+
+/// Whether the server the mail came in through vouches for its From address: DMARC passed
+/// for its domain, failed, or neither is known. Decides which pictures may stand for the
+/// sender: none on `fail`, so a forged message never shows the real sender's face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum Authenticity {
+    Pass,
+    Fail,
+    Unknown,
+}
+
+/// Where a sender's picture can come from. Settings keep their ids as strings, so a
+/// source a later version adds keeps its place for users who reordered the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum AvatarSourceId {
+    /// The BIMI logo of the sender's domain, for mail that passed DMARC.
+    Business,
+    /// The picture the person keeps at Gravatar.
+    Gravatar,
+    /// The icon of the sender's organisation's website (not a personal mail provider's).
+    Website,
+}
+
+/// One source of sender pictures and whether it is asked (`Engine::avatar_sources`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AvatarSource {
+    pub id: AvatarSourceId,
+    pub enabled: bool,
+}
+
+/// An image's format, read from its bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ImageKind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+/// A sender's picture, as it is shown: a bitmap of at most 2048 pixels a side (an SVG
+/// logo or icon is drawn into a PNG of the size asked).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SenderPicture {
+    pub bytes: Vec<u8>,
+    pub kind: ImageKind,
+    pub source: AvatarSourceId,
+}
+
+/// Whose picture `Engine::cached_sender_pictures` looks for, and at what size.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SenderPictureRequest {
+    /// The sender's address (a row's `senderAddress`, a message's `address`).
+    pub address: String,
+    pub authenticity: Authenticity,
+    /// The size it is drawn at, in pixels (points times the screen's scale).
+    pub pixels: u32,
+}
+
+impl From<mail::Authenticity> for Authenticity {
+    fn from(authenticity: mail::Authenticity) -> Self {
+        match authenticity {
+            mail::Authenticity::Pass => Authenticity::Pass,
+            mail::Authenticity::Fail => Authenticity::Fail,
+            mail::Authenticity::Unknown => Authenticity::Unknown,
+        }
+    }
+}
+
+impl From<Authenticity> for mail::Authenticity {
+    fn from(authenticity: Authenticity) -> Self {
+        match authenticity {
+            Authenticity::Pass => mail::Authenticity::Pass,
+            Authenticity::Fail => mail::Authenticity::Fail,
+            Authenticity::Unknown => mail::Authenticity::Unknown,
+        }
+    }
+}
+
+impl From<avatars::Source> for AvatarSourceId {
+    fn from(source: avatars::Source) -> Self {
+        match source {
+            avatars::Source::Business => AvatarSourceId::Business,
+            avatars::Source::Gravatar => AvatarSourceId::Gravatar,
+            avatars::Source::Website => AvatarSourceId::Website,
+        }
+    }
+}
+
+impl From<AvatarSourceId> for avatars::Source {
+    fn from(id: AvatarSourceId) -> Self {
+        match id {
+            AvatarSourceId::Business => avatars::Source::Business,
+            AvatarSourceId::Gravatar => avatars::Source::Gravatar,
+            AvatarSourceId::Website => avatars::Source::Website,
+        }
+    }
+}
+
+impl AvatarSource {
+    /// The sources as settings keep them (always whole: `avatars::normalize`).
+    pub(crate) fn all_from(settings: &settings::Settings) -> Vec<AvatarSource> {
+        avatars::normalize(&settings.avatar_sources)
+            .iter()
+            .filter_map(|setting| {
+                Some(AvatarSource {
+                    id: avatars::Source::from_id(&setting.id)?.into(),
+                    enabled: setting.enabled,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn setting(&self) -> settings::AvatarSourceSetting {
+        settings::AvatarSourceSetting {
+            id: avatars::Source::from(self.id).id().to_string(),
+            enabled: self.enabled,
+        }
+    }
+}
+
+impl From<avatars::Picture> for SenderPicture {
+    fn from(picture: avatars::Picture) -> Self {
+        SenderPicture {
+            bytes: picture.bytes,
+            kind: match picture.kind {
+                rich::ImageKind::Png => ImageKind::Png,
+                rich::ImageKind::Jpeg => ImageKind::Jpeg,
+                rich::ImageKind::Gif => ImageKind::Gif,
+                rich::ImageKind::Webp => ImageKind::Webp,
+            },
+            source: picture.source.into(),
+        }
+    }
+}
+
+impl From<&SenderPictureRequest> for avatars::AvatarRequest {
+    fn from(request: &SenderPictureRequest) -> Self {
+        avatars::AvatarRequest {
+            address: request.address.clone(),
+            authenticity: request.authenticity.into(),
+            pixels: request.pixels,
+        }
+    }
+}
+
 /// What the provider answered about an account's profile photo (`Engine::account_photo`).
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum AccountPhoto {
@@ -780,6 +932,7 @@ impl From<&listing::Row> for ThreadRow {
             participants: row.participants.clone(),
             loaded: row.loaded,
             brand_domain: row.brand_domain.clone(),
+            authenticity: row.authenticity.into(),
         }
     }
 }
@@ -807,6 +960,7 @@ impl MailMessage {
                 .map(AttachmentInfo::from)
                 .collect(),
             unsubscribe: header.unsubscribe.clone(),
+            authenticity: header.authenticity.into(),
         }
     }
 }
@@ -949,6 +1103,7 @@ impl From<&mail::Message> for MailMessage {
                 .map(AttachmentInfo::from)
                 .collect(),
             unsubscribe: message.unsubscribe.clone(),
+            authenticity: message.authenticity.into(),
         }
     }
 }

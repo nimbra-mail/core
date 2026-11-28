@@ -16,8 +16,8 @@ use nimbra_core::imap_mail::Credential;
 use nimbra_core::settings::{AccountRef, Settings};
 use nimbra_core::store::Store;
 use nimbra_core::{
-    accounts, blocking, contacts, discover, gmail, imap_mail, listing, mail, microsoft, paths,
-    sending, servers, settings, signature, snooze, store,
+    accounts, avatars, blocking, contacts, discover, gmail, imap_mail, listing, mail, microsoft,
+    paths, sending, servers, settings, signature, snooze, store,
 };
 
 use crate::error::{NimbraError, Result};
@@ -69,6 +69,8 @@ pub struct Engine {
     pub(crate) waiting: Mutex<HashMap<String, Vec<Arc<sending::Job>>>>,
     /// Brand logos, kept once for every account (`Store::open_shared`), opened on first use.
     brands: Mutex<Option<Arc<Store>>>,
+    /// Sender pictures, the same way (`avatars`).
+    avatars: Mutex<Option<Arc<Store>>>,
 }
 
 #[uniffi::export]
@@ -122,6 +124,7 @@ impl Engine {
             sends: Mutex::new(0),
             waiting: Mutex::new(HashMap::new()),
             brands: Mutex::new(None),
+            avatars: Mutex::new(None),
         }))
     }
 
@@ -1004,6 +1007,9 @@ impl Engine {
 
     // -------------------------------------------------------------- brand logos
 
+    /// Deprecated: `sender_picture` gives the same logo as a bitmap (`AvatarSourceId.business`),
+    /// with the user's other sources and their order.
+    ///
     /// The brand logo of a domain (a row's `brand_domain`): an SVG of at most 32 KB, or
     /// `None` when the domain has none to show (no enforced DMARC policy, no BIMI record,
     /// or a logo that is not one). Kept once for every account, a found logo for a week
@@ -1015,6 +1021,84 @@ impl Engine {
     pub fn brand_logo(&self, domain: String) -> Result<Option<Vec<u8>>> {
         let store = self.brands()?;
         Ok(nimbra_core::bimi::logo(&store, &domain)?)
+    }
+
+    // -------------------------------------------------------------- sender pictures
+
+    /// Where sender pictures come from, in the order they are asked, each on or off: every
+    /// source once (one this version has not been told about yet at its default place).
+    /// Memory only.
+    pub fn avatar_sources(&self) -> Vec<AvatarSource> {
+        AvatarSource::all_from(&locked(&self.settings))
+    }
+
+    /// Sets the order of the sources of sender pictures and which are on, and saves it. A
+    /// source repeated counts once, at its first place; one left out keeps its default
+    /// place, on. Pictures kept stay kept, as they are kept per source. Disk.
+    pub fn set_avatar_sources(&self, sources: Vec<AvatarSource>) -> Result<()> {
+        let settings: Vec<_> = sources.iter().map(AvatarSource::setting).collect();
+        self.change_settings(|kept| {
+            kept.set_avatar_sources(&settings);
+            Ok(())
+        })
+    }
+
+    /// The picture of whoever sent mail from `address`, from the first source that has one
+    /// in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
+    /// for every account, a picture for a week and that a source has none for a day.
+    /// `None` when no source has one, `authenticity` is `fail`, or `address` is not one. An
+    /// error only when nothing was found and a source could not be asked now (offline, a
+    /// server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's
+    /// web servers) on a miss, else disk.
+    pub fn sender_picture(
+        &self,
+        address: String,
+        authenticity: Authenticity,
+        pixels: u32,
+    ) -> Result<Option<SenderPicture>> {
+        let request = avatars::AvatarRequest {
+            address,
+            authenticity: authenticity.into(),
+            pixels,
+        };
+        let sources = locked(&self.settings).avatar_order();
+        let store = self.avatars()?;
+        Ok(avatars::picture(&store, &sources, &request)?.map(SenderPicture::from))
+    }
+
+    /// The pictures `sender_picture` would give from what is kept alone, one for each
+    /// request in order (at most 1000; `None` past them): to draw the faces already known in
+    /// the first frame, then ask `sender_picture` for the `None`s. `None` also while a
+    /// source before the one with a picture has not been asked yet. No network: disk (and
+    /// the Keychain the first time).
+    pub fn cached_sender_pictures(
+        &self,
+        requests: Vec<SenderPictureRequest>,
+    ) -> Vec<Option<SenderPicture>> {
+        const MOST: usize = 1000;
+        let sources = locked(&self.settings).avatar_order();
+        let Ok(store) = self.avatars() else {
+            return vec![None; requests.len()];
+        };
+        requests
+            .iter()
+            .enumerate()
+            .map(|(index, request)| {
+                (index < MOST)
+                    .then(|| avatars::cached(&store, &sources, &request.into()))
+                    .flatten()
+                    .map(SenderPicture::from)
+            })
+            .collect()
+    }
+
+    /// Forgets every sender picture and brand logo kept, and that a source had none, so
+    /// each is asked for again (Settings › Privacy, with `clear_kept_mail`). Disk (and the
+    /// Keychain the first time).
+    pub fn clear_avatar_cache(&self) -> Result<()> {
+        avatars::clear(&*self.avatars()?);
+        avatars::clear(&*self.brands()?);
+        Ok(())
     }
 
     // -------------------------------------------------------------- privacy
@@ -1071,11 +1155,20 @@ impl Engine {
 
     /// The store brand logos are kept in, opened on first use. Disk and Keychain.
     fn brands(&self) -> Result<Arc<Store>> {
-        let mut kept = locked(&self.brands);
+        Self::shared(&self.brands, "brands")
+    }
+
+    /// The store sender pictures are kept in, opened on first use. Disk and Keychain.
+    fn avatars(&self) -> Result<Arc<Store>> {
+        Self::shared(&self.avatars, "avatars")
+    }
+
+    fn shared(slot: &Mutex<Option<Arc<Store>>>, name: &str) -> Result<Arc<Store>> {
+        let mut kept = locked(slot);
         if let Some(store) = kept.as_ref() {
             return Ok(store.clone());
         }
-        let store = Arc::new(Store::open_shared("brands")?);
+        let store = Arc::new(Store::open_shared(name)?);
         *kept = Some(store.clone());
         Ok(store)
     }
@@ -2005,9 +2098,11 @@ mod tests {
 
         let mut branded = Fake::thread("brand", &["INBOX"], 1);
         branded.brand_domain = Some("example.com".into());
+        branded.authenticity = mail::Authenticity::Pass;
         fake.add(branded);
         let page = engine.refresh_mailbox(id.clone(), Mailbox::Inbox).unwrap();
         assert_eq!(page.threads[0].brand_domain.as_deref(), Some("example.com"));
+        assert_eq!(page.threads[0].authenticity, Authenticity::Pass);
         assert!(
             !engine
                 .cached_threads(id.clone(), Mailbox::Inbox)
@@ -2042,6 +2137,82 @@ mod tests {
         let engine = engine();
         for bad in ["", "localhost", "a b.com", "example.com/logo"] {
             assert!(engine.brand_logo(bad.into()).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn avatar_sources_keep_their_order_and_switches_every_source_once() {
+        let engine = engine();
+        let source = |id, enabled| AvatarSource { id, enabled };
+        assert_eq!(
+            engine.avatar_sources(),
+            [
+                source(AvatarSourceId::Business, true),
+                source(AvatarSourceId::Gravatar, true),
+                source(AvatarSourceId::Website, true),
+            ]
+        );
+        engine
+            .set_avatar_sources(vec![
+                source(AvatarSourceId::Website, false),
+                source(AvatarSourceId::Gravatar, true),
+                source(AvatarSourceId::Website, true),
+            ])
+            .unwrap();
+        // Business, left out, keeps its default place: first.
+        assert_eq!(
+            engine.avatar_sources(),
+            [
+                source(AvatarSourceId::Business, true),
+                source(AvatarSourceId::Website, false),
+                source(AvatarSourceId::Gravatar, true),
+            ]
+        );
+        assert_eq!(
+            locked(&engine.settings).avatar_sources[1],
+            settings::AvatarSourceSetting {
+                id: "website".into(),
+                enabled: false
+            }
+        );
+        engine.set_avatar_sources(Vec::new()).unwrap();
+        assert_eq!(engine.avatar_sources().len(), 3);
+    }
+
+    #[test]
+    fn sender_pictures_from_the_cache_alone_answer_every_request_without_the_network() {
+        let engine = engine();
+        engine.clear_avatar_cache().unwrap();
+        let request = |address: &str| SenderPictureRequest {
+            address: address.into(),
+            authenticity: Authenticity::Unknown,
+            pixels: 64,
+        };
+        let asked: Vec<_> = (0..1005)
+            .map(|n| request(&format!("person{n}@example.com")))
+            .chain([request("not an address")])
+            .collect();
+        let found = engine.cached_sender_pictures(asked);
+        assert_eq!(found.len(), 1006);
+        assert!(found.iter().all(Option::is_none));
+        assert!(engine.cached_sender_pictures(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_sender_that_failed_authentication_or_is_no_address_has_no_picture() {
+        let engine = engine();
+        for (address, authenticity) in [
+            ("ana@example.com", Authenticity::Fail),
+            ("not an address", Authenticity::Pass),
+            ("", Authenticity::Unknown),
+        ] {
+            assert_eq!(
+                engine
+                    .sender_picture(address.into(), authenticity, 64)
+                    .unwrap(),
+                None,
+                "{address}"
+            );
         }
     }
 
