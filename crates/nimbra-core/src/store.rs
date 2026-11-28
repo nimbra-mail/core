@@ -206,6 +206,42 @@ pub struct Store {
     dir: PathBuf,
     cipher: ChaCha20Poly1305,
     writer: Arc<Writer>,
+    /// The key of the account's mail database (`mailstore`), made from this store's key.
+    db_key: DbKey,
+}
+
+/// A key kept in memory only, wiped when it goes.
+#[derive(Clone)]
+pub(crate) struct DbKey([u8; 32]);
+
+impl DbKey {
+    /// The mail database's key, made from the store's: a different key for a different
+    /// cipher, with no second keychain entry to ask for.
+    fn from_store_key(key: &[u8; 32]) -> Self {
+        use sha2::Digest as _;
+        let mut hash = sha2::Sha256::new();
+        hash.update(b"nimbra mail database v1");
+        hash.update(key);
+        DbKey(hash.finalize().into())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
+        DbKey(bytes)
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl Drop for DbKey {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            // Volatile, so the wipe is not optimized away.
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+    }
 }
 
 impl Store {
@@ -265,7 +301,17 @@ impl Store {
             dir,
             cipher: ChaCha20Poly1305::new(Key::from_slice(key)),
             writer,
+            db_key: DbKey::from_store_key(key),
         })
+    }
+
+    /// The store's folder (the mail database lives in a folder inside it).
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) fn db_key(&self) -> &DbKey {
+        &self.db_key
     }
 
     /// A store in a fresh temporary folder, for tests elsewhere.
@@ -664,6 +710,7 @@ fn empty_list_at(dir: &Path, name: &str) -> bool {
 /// Signing out: removes the stored mail and the key that protects it.
 pub fn wipe(account: &str) {
     if let Ok(dir) = default_dir(account) {
+        crate::mailstore::close_in(&dir);
         let _ = std::fs::remove_dir_all(dir);
     }
     if let Ok(user) = key_user(account)

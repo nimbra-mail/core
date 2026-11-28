@@ -89,6 +89,10 @@ pub struct Settings {
     /// `zoom`, which keeps it to a step.
     #[serde(default = "full_size")]
     pub interface_zoom: u16,
+    /// "Keep mail on this Mac for": how long each account's mail database keeps mail and
+    /// how far back the background fill goes (`MailStore::set_window` with it). One year
+    /// unless chosen (settings kept before it too).
+    pub keep_mail: crate::mailstore::Window,
 }
 
 /// The interface sizes on offer, in percent.
@@ -211,6 +215,7 @@ impl Default for Settings {
             auto_update: true,
             last_version: String::new(),
             interface_zoom: full_size(),
+            keep_mail: crate::mailstore::Window::default(),
         }
     }
 }
@@ -553,6 +558,19 @@ mod tests {
 
     fn order(settings: &Settings) -> Vec<&str> {
         settings.accounts.iter().map(|a| a.id.as_str()).collect()
+    }
+
+    #[test]
+    fn mail_is_kept_a_year_unless_chosen() {
+        let kept_before: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(kept_before.keep_mail, crate::mailstore::Window::OneYear);
+        let chosen = Settings {
+            keep_mail: crate::mailstore::Window::FiveYears,
+            ..Settings::default()
+        };
+        let back: Settings =
+            serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(back.keep_mail, crate::mailstore::Window::FiveYears);
     }
 
     #[test]

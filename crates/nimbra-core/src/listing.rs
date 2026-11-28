@@ -518,16 +518,10 @@ pub fn sync(
         return Err(mail::HistoryExpired.into());
     }
     let recipient = matches!(view, View::Sent | View::Drafts);
-    let mut updates = Vec::new();
-    for id in &changes.threads {
-        match client.summary(id, recipient) {
-            Ok(summary) => updates.push((id.clone(), Some(summary))),
-            Err(error) if error.to_string().starts_with("Gmail error 404") => {
-                updates.push((id.clone(), None))
-            }
-            Err(error) => return Err(error),
-        }
-    }
+    // Every changed thread's row in one go (Gmail: one batch request); `None` when gone.
+    let rows = client.summaries(&changes.threads, recipient)?;
+    let updates: Vec<(String, Option<Summary>)> =
+        changes.threads.iter().cloned().zip(rows).collect();
     let counts = (counts_wanted && !updates.is_empty()).then(|| client.counts(count_ids));
     let page = if !find_page {
         None

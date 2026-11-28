@@ -86,7 +86,7 @@ impl View {
     }
 
     /// The mailbox with this `number` (not every account's: that is never nested).
-    fn from_number(number: usize) -> View {
+    pub(crate) fn from_number(number: usize) -> View {
         match number {
             1 => View::Primary,
             2 => View::Updates,
@@ -231,6 +231,19 @@ impl std::fmt::Display for MayHaveArrived {
         f.write_str("Gmail’s answer did not arrive. Check your connection.")
     }
 }
+
+/// The server said to slow down (Gmail's rate limit), still after the retries it was
+/// given. Worth trying again a little later; nothing was changed.
+#[derive(Debug)]
+pub struct RateLimited;
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Gmail is busy right now (too many requests). Try again in a minute.")
+    }
+}
+
+impl std::error::Error for RateLimited {}
 
 /// An error Gmail answered with.
 #[derive(Debug)]
@@ -1269,6 +1282,19 @@ pub trait Provider: Send + Sync {
     ) -> Result<Option<String>>;
     /// One thread's row. `recipient`: name the recipient rather than the sender (Sent).
     fn summary(&self, id: &str, recipient: bool) -> Result<Summary>;
+    /// Several threads' rows, fresh, in the order given: each its row, or `None` when the
+    /// thread is gone. Fails on the first other error, as `summary` would. Gmail asks for
+    /// them in batch requests (one request per 50 threads, `gmail::Client::summaries`);
+    /// other providers, one by one. Blocking (network).
+    fn summaries(&self, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
+        ids.iter()
+            .map(|id| match self.summary(id, recipient) {
+                Ok(row) => Ok(Some(row)),
+                Err(error) if is_gone(&error) => Ok(None),
+                Err(error) => Err(error),
+            })
+            .collect()
+    }
     /// A thread's messages, oldest first.
     fn thread(&self, id: &str) -> Result<Vec<Message>>;
     /// An attachment's content.

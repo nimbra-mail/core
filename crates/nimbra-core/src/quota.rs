@@ -1,0 +1,562 @@
+//! Gmail's per-user rate limit, kept on this side: every Gmail request takes its cost in
+//! quota units from the account's bucket first, and waits when the bucket is short, so
+//! the list, the background fill and sync together never ask more of Gmail than it
+//! allows (250 units a second per user; a thread's row is 10, a page of the list 10, the
+//! change feed 2).
+//!
+//! Two priorities. Foreground (what someone is waiting for: a page of the list, a thread
+//! opened, sync, sending and changes) takes units as soon as there are enough. Background
+//! (the fill, `background`) takes them only while no foreground request is waiting, never
+//! leaves fewer than `BACKGROUND_FLOOR` in the bucket, and stops for a while after Gmail
+//! said to slow down. So a foreground request never waits behind the fill for more than
+//! the time its own cost takes to come back.
+//!
+//! The priority is the calling thread's (`background` sets it for a closure); worker
+//! threads a request spreads over take the priority of the thread that started them
+//! (`current`, `with`).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Units a second the bucket fills with: under Gmail's 250, for headroom.
+pub(crate) const RATE: f64 = 200.0;
+/// The most units the bucket holds: the largest burst.
+pub(crate) const CAPACITY: f64 = 200.0;
+/// Units the background leaves in the bucket for the foreground.
+pub(crate) const BACKGROUND_FLOOR: f64 = 100.0;
+/// How long the background stays out after Gmail said to slow down.
+pub(crate) const COOL_DOWN: Duration = Duration::from_secs(10);
+/// How often a background request waiting behind the foreground looks again.
+const RECHECK: Duration = Duration::from_millis(100);
+
+/// Who is waiting for a request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Priority {
+    /// Someone is: the list, a thread, sync, sending.
+    #[default]
+    Foreground,
+    /// No one is: the background fill.
+    Background,
+}
+
+/// What the calling thread's requests are: their priority, and for the background, the
+/// flag that holds them (a paused or stopped fill).
+#[derive(Clone, Default)]
+pub struct Context {
+    priority: Priority,
+    hold: Option<Arc<AtomicBool>>,
+}
+
+thread_local! {
+    static CONTEXT: RefCell<Context> = RefCell::new(Context::default());
+}
+
+/// The calling thread's priority.
+pub fn current() -> Priority {
+    CONTEXT.with_borrow(|c| c.priority)
+}
+
+/// The calling thread's context, for worker threads to take up (`enter`).
+pub(crate) fn context() -> Context {
+    CONTEXT.with_borrow(Context::clone)
+}
+
+/// Sets the calling thread's context until the guard goes: for a worker thread, the one
+/// of the thread that started it.
+pub(crate) fn enter(context: &Context) -> impl Drop + use<> {
+    struct Restore(Option<Context>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(context) = self.0.take() {
+                CONTEXT.set(context);
+            }
+        }
+    }
+    Restore(Some(CONTEXT.replace(context.clone())))
+}
+
+/// Runs `work` with requests at `priority`, then puts the thread's own back.
+pub fn with<R>(priority: Priority, work: impl FnOnce() -> R) -> R {
+    let _restore = enter(&Context {
+        priority,
+        hold: None,
+    });
+    work()
+}
+
+/// Runs `work` with its requests in the background: they give way to everything else.
+pub fn background<R>(work: impl FnOnce() -> R) -> R {
+    with(Priority::Background, work)
+}
+
+/// `background`, and while `hold` is set its requests do not wait for units: one waiting
+/// gives up its place at once and fails with `Held` (a fill paused or stopped).
+pub fn background_unless<R>(hold: &Arc<AtomicBool>, work: impl FnOnce() -> R) -> R {
+    let _restore = enter(&Context {
+        priority: Priority::Background,
+        hold: Some(hold.clone()),
+    });
+    work()
+}
+
+/// A background request gave up its place: what started it was paused or stopped.
+#[derive(Debug)]
+pub struct Held;
+
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a background request gave way")
+    }
+}
+
+impl std::error::Error for Held {}
+
+/// The most units one request at `priority` takes: a larger one is split
+/// (`batch_size`) or, when it cannot be, charged this much.
+fn most(priority: Priority) -> f64 {
+    match priority {
+        Priority::Foreground => CAPACITY,
+        Priority::Background => CAPACITY - BACKGROUND_FLOOR,
+    }
+}
+
+/// How many calls of `unit` units each go in one batch at `priority`, so that its cost
+/// fits the bucket: 20 threads' rows in the foreground, 10 in the background.
+pub(crate) fn batch_size(priority: Priority, unit: u32) -> usize {
+    ((most(priority) / f64::from(unit.max(1))).floor() as usize).max(1)
+}
+
+/// The bucket itself, on a clock it is handed (milliseconds), so it can be tested on a
+/// fake one.
+#[derive(Debug)]
+pub(crate) struct Bucket {
+    tokens: f64,
+    at_ms: u64,
+    /// The background stays out until then (Gmail said to slow down).
+    quiet_until_ms: u64,
+}
+
+impl Bucket {
+    pub(crate) fn new(now_ms: u64) -> Self {
+        Bucket {
+            tokens: CAPACITY,
+            at_ms: now_ms,
+            quiet_until_ms: 0,
+        }
+    }
+
+    fn refill(&mut self, now_ms: u64) {
+        let elapsed = now_ms.saturating_sub(self.at_ms) as f64;
+        self.tokens = (self.tokens + elapsed * RATE / 1000.0).min(CAPACITY);
+        self.at_ms = self.at_ms.max(now_ms);
+    }
+
+    /// Takes `cost` units for a request at `priority` when it may go now (`None`), or says
+    /// how long to wait before asking again. `foreground_waiting`: a foreground request is
+    /// waiting, so the background may not take any.
+    pub(crate) fn try_take(
+        &mut self,
+        now_ms: u64,
+        cost: u32,
+        priority: Priority,
+        foreground_waiting: bool,
+    ) -> Option<Duration> {
+        self.refill(now_ms);
+        let cost = f64::from(cost).min(most(priority));
+        let needed = match priority {
+            Priority::Foreground => cost,
+            Priority::Background => {
+                if foreground_waiting {
+                    return Some(RECHECK);
+                }
+                if now_ms < self.quiet_until_ms {
+                    return Some(Duration::from_millis(self.quiet_until_ms - now_ms));
+                }
+                cost + BACKGROUND_FLOOR
+            }
+        };
+        if self.tokens >= needed {
+            self.tokens -= cost;
+            return None;
+        }
+        let ms = ((needed - self.tokens) * 1000.0 / RATE).ceil() as u64;
+        Some(Duration::from_millis(ms.max(1)))
+    }
+
+    /// Gmail said to slow down: the bucket is emptied, and the background stays out for
+    /// `COOL_DOWN`.
+    pub(crate) fn slow_down(&mut self, now_ms: u64) {
+        self.refill(now_ms);
+        self.tokens = 0.0;
+        self.quiet_until_ms = now_ms + COOL_DOWN.as_millis() as u64;
+    }
+
+    #[cfg(test)]
+    fn tokens(&self) -> f64 {
+        self.tokens
+    }
+}
+
+struct State {
+    bucket: Bucket,
+    /// Foreground requests waiting for units.
+    foreground_waiting: usize,
+}
+
+/// One account's bucket, shared by every connection to it.
+pub(crate) struct Quota {
+    state: Mutex<State>,
+    wake: Condvar,
+    started: Instant,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Quota {
+    fn new() -> Self {
+        Quota {
+            state: Mutex::new(State {
+                bucket: Bucket::new(0),
+                foreground_waiting: 0,
+            }),
+            wake: Condvar::new(),
+            started: Instant::now(),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    /// Waits until a request of `cost` units may go, at the calling thread's priority,
+    /// and takes them. Blocking.
+    pub(crate) fn take(&self, cost: u32) -> Result<(), Held> {
+        if cost == 0 {
+            return Ok(());
+        }
+        let Context { priority, hold } = context();
+        let held = || hold.as_ref().is_some_and(|h| h.load(Ordering::SeqCst));
+        if held() {
+            return Err(Held);
+        }
+        let mut state = locked(&self.state);
+        if priority == Priority::Foreground {
+            state.foreground_waiting += 1;
+        }
+        let taken = loop {
+            let waiting = state.foreground_waiting > 0;
+            let now = self.now_ms();
+            match state.bucket.try_take(now, cost, priority, waiting) {
+                None => break Ok(()),
+                Some(_) if held() => break Err(Held),
+                Some(wait) => {
+                    // One that can be held looks at its flag often.
+                    let wait = if hold.is_some() {
+                        wait.min(RECHECK)
+                    } else {
+                        wait
+                    };
+                    state = self
+                        .wake
+                        .wait_timeout(state, wait)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                }
+            }
+        };
+        if priority == Priority::Foreground {
+            state.foreground_waiting -= 1;
+        }
+        drop(state);
+        // A background request waiting behind this one may go now.
+        self.wake.notify_all();
+        taken
+    }
+
+    /// Gmail answered that it is too busy (429, or a rate limit reason).
+    pub(crate) fn slow_down(&self) {
+        let now = self.now_ms();
+        locked(&self.state).bucket.slow_down(now);
+    }
+}
+
+static QUOTAS: LazyLock<Mutex<HashMap<String, Arc<Quota>>>> = LazyLock::new(Default::default);
+
+/// The bucket of the account with this id (every connection to it shares one).
+pub(crate) fn of(account: &str) -> Arc<Quota> {
+    locked(&QUOTAS)
+        .entry(account.to_string())
+        .or_insert_with(|| Arc::new(Quota::new()))
+        .clone()
+}
+
+/// What a Gmail API request costs, in Gmail's quota units, by its method and path.
+/// Calls outside the Gmail API (sign-in, the profile photo) cost nothing here.
+pub(crate) fn cost_of(method: &str, url: &str) -> u32 {
+    const API: &str = "/gmail/v1/users/me/";
+    let Some(at) = url.find(API) else {
+        return 0;
+    };
+    let path = url[at + API.len()..].split('?').next().unwrap_or("");
+    let parts: Vec<&str> = path.split('/').collect();
+    let read = method == "GET";
+    match parts.as_slice() {
+        ["profile"] => 1,
+        ["history"] => 2,
+        ["labels", ..] => {
+            if read {
+                1
+            } else {
+                5
+            }
+        }
+        ["messages", "send"] | ["drafts", "send"] => 100,
+        ["messages", "batchModify"] => 50,
+        ["messages", "import" | "insert"] => 25,
+        ["messages", ..] => 5,
+        ["threads", _, "modify" | "trash" | "untrash"] => 10,
+        ["threads", _] if method == "DELETE" => 20,
+        ["threads", ..] => 10,
+        ["drafts", ..] => 10,
+        _ => 10,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROW: u32 = 10;
+
+    #[test]
+    fn a_full_bucket_lets_a_burst_go_then_makes_it_wait() {
+        let mut bucket = Bucket::new(0);
+        assert_eq!(bucket.try_take(0, 200, Priority::Foreground, false), None);
+        // Empty: 100 units take half a second to come back.
+        assert_eq!(
+            bucket.try_take(0, 100, Priority::Foreground, false),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(bucket.try_take(500, 100, Priority::Foreground, false), None);
+        // It never fills past its capacity.
+        bucket.try_take(60_000, 0, Priority::Foreground, false);
+        assert_eq!(bucket.tokens(), CAPACITY);
+    }
+
+    #[test]
+    fn the_background_gives_way_and_leaves_headroom() {
+        let mut bucket = Bucket::new(0);
+        // A foreground request is waiting: the background takes nothing.
+        assert!(
+            bucket
+                .try_take(0, ROW, Priority::Background, true)
+                .is_some()
+        );
+        // Never below the floor: 200 in the bucket, 100 kept, so 100 may go.
+        assert_eq!(bucket.try_take(0, 100, Priority::Background, false), None);
+        assert!(
+            bucket
+                .try_take(0, ROW, Priority::Background, false)
+                .is_some()
+        );
+        // What it left is the foreground's at once.
+        assert_eq!(bucket.try_take(0, 100, Priority::Foreground, false), None);
+    }
+
+    #[test]
+    fn after_a_slow_down_the_background_stays_out_and_the_foreground_waits_its_turn() {
+        let mut bucket = Bucket::new(0);
+        bucket.slow_down(1_000);
+        assert_eq!(
+            bucket.try_take(1_000, ROW, Priority::Background, false),
+            Some(COOL_DOWN)
+        );
+        // The foreground goes as soon as its units are back (a twentieth of a second).
+        assert_eq!(
+            bucket.try_take(1_000, ROW, Priority::Foreground, false),
+            Some(Duration::from_millis(50))
+        );
+        assert_eq!(
+            bucket.try_take(1_050, ROW, Priority::Foreground, false),
+            None
+        );
+        assert!(
+            bucket
+                .try_take(5_000, ROW, Priority::Background, false)
+                .is_some()
+        );
+        assert_eq!(
+            bucket.try_take(11_000, ROW, Priority::Background, false),
+            None
+        );
+    }
+
+    #[test]
+    fn batches_are_split_to_fit_the_bucket() {
+        assert_eq!(batch_size(Priority::Foreground, ROW), 20);
+        assert_eq!(batch_size(Priority::Background, ROW), 10);
+        assert_eq!(batch_size(Priority::Foreground, 1_000), 1);
+        // A request larger than the bucket is charged what the bucket holds, so it can go.
+        let mut bucket = Bucket::new(0);
+        assert_eq!(bucket.try_take(0, 1_000, Priority::Foreground, false), None);
+    }
+
+    /// Two callers on a fake clock, for a minute: the list asks for a page (310 units, as
+    /// a 30-thread page split in two batches and its list) every 2 s, the fill a 10-row
+    /// batch whenever it can. Gmail's limit is never passed, the list never waits more
+    /// than its own cost takes to come back, and the fill still gets what is left.
+    #[test]
+    fn the_foreground_is_never_starved_and_gmails_limit_is_kept() {
+        let mut bucket = Bucket::new(0);
+        let mut spent: Vec<(u64, u32)> = Vec::new();
+        let mut longest_foreground_wait = 0;
+        let mut background_rows = 0;
+        let mut next_page = 0;
+        let mut page_parts: Vec<u32> = Vec::new();
+        let mut page_asked_at = 0;
+        for now in 0..60_000u64 {
+            if now == next_page {
+                page_parts = vec![10, 200, 100];
+                page_asked_at = now;
+                next_page += 2_000;
+            }
+            let waiting = !page_parts.is_empty();
+            if let Some(&cost) = page_parts.first()
+                && bucket
+                    .try_take(now, cost, Priority::Foreground, false)
+                    .is_none()
+            {
+                spent.push((now, cost));
+                page_parts.remove(0);
+                if page_parts.is_empty() {
+                    longest_foreground_wait = longest_foreground_wait.max(now - page_asked_at);
+                }
+            }
+            if bucket
+                .try_take(now, 100, Priority::Background, waiting)
+                .is_none()
+            {
+                spent.push((now, 100));
+                background_rows += 10;
+            }
+        }
+        // Over any second, no more than the bucket's burst and its rate (Gmail's limit is
+        // a moving average that allows short bursts), and on average under 250.
+        for &(start, _) in &spent {
+            let in_second: u32 = spent
+                .iter()
+                .filter(|(at, _)| *at >= start && *at < start + 1_000)
+                .map(|(_, cost)| cost)
+                .sum();
+            assert!(
+                in_second <= (CAPACITY + RATE) as u32,
+                "{in_second} at {start}"
+            );
+        }
+        let average: u32 = spent.iter().map(|(_, c)| c).sum::<u32>() / 60;
+        assert!(average <= RATE as u32 + 4, "{average} a second");
+        // A page's 310 units at 200 a second, from an empty bucket at worst.
+        assert!(
+            longest_foreground_wait <= 1_600,
+            "{longest_foreground_wait} ms"
+        );
+        // The fill gets what the list leaves: 200 a second less 310 every 2 s is 45 a
+        // second, so about 27 batches of 10 rows a minute.
+        assert!(background_rows >= 250, "{background_rows} rows filled");
+    }
+
+    #[test]
+    fn a_waiting_foreground_request_goes_before_a_background_one() {
+        let quota = Arc::new(Quota::new());
+        // Empty it.
+        quota.take(200).unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        // Alone, the fill's 10 units (with the floor, 110) would be there before the
+        // list's 150: it waits for the list all the same.
+        let fill = {
+            let (quota, order) = (quota.clone(), order.clone());
+            std::thread::spawn(move || {
+                background(|| quota.take(10)).unwrap();
+                order.lock().unwrap().push("fill");
+            })
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        quota.take(150).unwrap();
+        order.lock().unwrap().push("list");
+        fill.join().unwrap();
+        assert_eq!(*order.lock().unwrap(), ["list", "fill"]);
+    }
+
+    #[test]
+    fn the_priority_is_the_threads_and_comes_back() {
+        assert_eq!(current(), Priority::Foreground);
+        background(|| {
+            assert_eq!(current(), Priority::Background);
+            let inner = &context();
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(move || {
+                        let _inner = enter(inner);
+                        assert_eq!(current(), Priority::Background);
+                    })
+                    .join()
+                    .unwrap();
+            });
+        });
+        assert_eq!(current(), Priority::Foreground);
+    }
+
+    #[test]
+    fn a_held_background_request_gives_up_its_place_at_once() {
+        let quota = Arc::new(Quota::new());
+        quota.take(200).unwrap();
+        let hold = Arc::new(AtomicBool::new(false));
+        let waiting = {
+            let (quota, hold) = (quota.clone(), hold.clone());
+            std::thread::spawn(move || {
+                let asked = Instant::now();
+                let taken = background_unless(&hold, || quota.take(10));
+                (taken.is_err(), asked.elapsed())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        hold.store(true, Ordering::SeqCst);
+        let (held, waited) = waiting.join().unwrap();
+        assert!(held);
+        // Not the half second its units would take: about one look at the flag.
+        assert!(waited < Duration::from_millis(400), "{waited:?}");
+        // Held from the start: no wait at all.
+        assert!(background_unless(&hold, || quota.take(10)).is_err());
+        // The foreground is never held.
+        assert!(quota.take(10).is_ok());
+    }
+
+    #[test]
+    fn requests_cost_what_gmail_charges() {
+        let api = "https://gmail.googleapis.com/gmail/v1/users/me";
+        assert_eq!(cost_of("GET", &format!("{api}/threads?maxResults=30")), 10);
+        assert_eq!(
+            cost_of("GET", &format!("{api}/threads/abc?format=metadata")),
+            10
+        );
+        assert_eq!(
+            cost_of("GET", &format!("{api}/history?startHistoryId=1")),
+            2
+        );
+        assert_eq!(
+            cost_of("GET", &format!("{api}/messages/m1/attachments/a")),
+            5
+        );
+        assert_eq!(cost_of("POST", &format!("{api}/messages/send")), 100);
+        assert_eq!(cost_of("POST", &format!("{api}/threads/abc/modify")), 10);
+        assert_eq!(cost_of("DELETE", &format!("{api}/threads/abc")), 20);
+        assert_eq!(cost_of("GET", &format!("{api}/labels")), 1);
+        assert_eq!(cost_of("GET", &format!("{api}/profile")), 1);
+        assert_eq!(cost_of("POST", "https://oauth2.googleapis.com/token"), 0);
+    }
+}

@@ -4,14 +4,17 @@
 //! - `mail`: the model every provider gives (threads, messages, labels, changes, errors,
 //!   building a message to send) and the `Provider` interface.
 //! - `gmail`, `microsoft`, `imap_mail`, `smtp`, `tls`: the providers and their protocols;
-//!   `oauth`: a sign-in that comes back to an app's own redirect (iOS).
+//!   `oauth`: a sign-in that comes back to an app's own redirect (iOS); `http`, `gmail_batch`:
+//!   the HTTP connection the Gmail calls share, and Gmail's batch requests.
 //! - `accounts`: each account's kind, its sign-in from the Keychain, its connection, and
 //!   what removing it deletes.
 //! - `servers`, `discover`, `dns`: an account's servers, found from its address (`dns` can
 //!   be answered by the app: iOS).
 //! - `mime`, `rich`: raw mail into the model, and HTML or text as styled blocks.
 //! - `store`: the encrypted on-disk store. `listing`: mailboxes as kept in it (rows, sync
-//!   from the change feed, All inboxes, the Split Inbox, labels).
+//!   from the change feed, All inboxes, the Split Inbox, labels). `mailstore`: every
+//!   thread kept in an encrypted database, paged from the store first, synced from the
+//!   change feed in every mailbox at once, searched offline and filled in the background.
 //! - `composing`: the HTML sent, a draft's signature, what a reply or forward starts with.
 //! - `notifying`, `watching`: which new mail notifies, the badge, mark-read timing; live
 //!   updates (IMAP IDLE, the check interval).
@@ -32,10 +35,13 @@ pub mod contacts;
 pub mod discover;
 pub mod dns;
 pub mod gmail;
+mod gmail_batch;
+mod http;
 pub mod imap_mail;
 pub mod leaving;
 pub mod listing;
 pub mod mail;
+pub mod mailstore;
 pub mod mailto;
 pub mod microsoft;
 pub mod mime;
@@ -43,6 +49,7 @@ pub mod notifying;
 pub mod oauth;
 pub mod outbox;
 pub mod paths;
+pub mod quota;
 pub mod rich;
 pub mod scheduled;
 pub mod sending;

@@ -568,6 +568,19 @@ impl<P: Provider> Provider for Learning<P> {
         }
         Ok(row)
     }
+    fn summaries(&self, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
+        let rows = self.inner.summaries(ids, recipient)?;
+        let learnt: Vec<Summary> = rows
+            .iter()
+            .flatten()
+            .filter(|row| !row.labels.iter().any(|l| l == "SPAM"))
+            .cloned()
+            .collect();
+        if !learnt.is_empty() {
+            self.rows(&learnt);
+        }
+        Ok(rows)
+    }
     fn thread(&self, id: &str) -> Result<Vec<Message>> {
         let messages = self.inner.thread(id)?;
         self.contacts.learn(&thread_mets(&messages));

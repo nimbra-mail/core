@@ -1,0 +1,342 @@
+//! The background fill: older mail kept page by page, newest to oldest, through the
+//! account's All Mail, so search and scrolling find it on the device. Resumable (where it
+//! is, is All Mail's edge in the store), bounded (a page, then a pause; longer pauses when
+//! the server says to slow down) and stopped at the window the user chose. The app
+//! decides when it runs (`Backfill::start`, or `backfill_step` page by page).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use super::network::{Extended, FETCH, extend};
+use super::{MailStore, cutoff_of, locked, mailbox};
+use crate::listing;
+use crate::mail::{self, View};
+
+/// How long mail is kept on the device: the setting "Keep mail on this Mac for". It
+/// bounds what the store keeps (a thread whose latest message is older goes, drafts
+/// aside) and how far back the background fill goes. Kept in the store
+/// (`MailStore::window`, `set_window`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Window {
+    ThreeMonths,
+    SixMonths,
+    #[default]
+    OneYear,
+    TwoYears,
+    FiveYears,
+    Everything,
+}
+
+impl Window {
+    /// Every choice, shortest first, for the Settings row.
+    pub const ALL: [Window; 6] = [
+        Window::ThreeMonths,
+        Window::SixMonths,
+        Window::OneYear,
+        Window::TwoYears,
+        Window::FiveYears,
+        Window::Everything,
+    ];
+
+    /// How many days it keeps, `None` for everything.
+    pub fn days(self) -> Option<i64> {
+        Some(match self {
+            Window::ThreeMonths => 91,
+            Window::SixMonths => 182,
+            Window::OneYear => 365,
+            Window::TwoYears => 730,
+            Window::FiveYears => 1826,
+            Window::Everything => return None,
+        })
+    }
+
+    /// The oldest time it keeps, `None` for everything.
+    pub fn cutoff_ms(self, now_ms: i64) -> Option<i64> {
+        const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+        self.days().map(|days| now_ms - days * DAY_MS)
+    }
+}
+
+/// How fast the fill goes.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// Between two pages, at least. Gmail's own pace is its rate limit's (`quota.rs`):
+    /// the fill's requests go in the background, so they wait for units and give way to
+    /// everything else. This only spaces out providers without one (IMAP).
+    pub pause: Duration,
+    /// The longest wait after the server said to slow down, or a failure.
+    pub longest_wait: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Pace {
+            pause: Duration::from_secs(1),
+            longest_wait: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
+/// What one step of the fill did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A page was kept; there is more within the window.
+    More,
+    /// It has reached the window (or the account's oldest mail).
+    Done,
+}
+
+/// How far the fill is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Progress {
+    /// Threads kept of All Mail.
+    pub threads: u64,
+    /// The oldest date All Mail is kept back to, without a gap.
+    pub oldest_ms: Option<i64>,
+    /// It reached the window or the account's oldest mail.
+    pub done: bool,
+    /// A job is running (`Backfill`), and paused.
+    pub running: bool,
+    pub paused: bool,
+    /// Why the last step failed, when it did (it tries again later).
+    pub error: Option<String>,
+}
+
+fn all_mail() -> String {
+    listing::record(View::AllMail, None)
+}
+
+/// One page of the fill: the page of All Mail past what the store has, kept, back to the
+/// store's window. Blocking (network).
+/// Its requests go in the background (`quota::background`): they wait for what Gmail's
+/// rate limit leaves, and never before a request someone is waiting for.
+pub fn backfill_step(client: &mail::Client, db: &MailStore) -> Result<Step> {
+    step(client, db, None)
+}
+
+/// `backfill_step`; while `hold` is set, its requests give up waiting for units at once
+/// (`quota::Held`).
+fn step(client: &mail::Client, db: &MailStore, hold: Option<&Arc<AtomicBool>>) -> Result<Step> {
+    if progress(db)?.done {
+        return Ok(Step::Done);
+    }
+    let fill = || extend(client, db, &all_mail(), View::AllMail, None, FETCH);
+    let extended = match hold {
+        Some(hold) => crate::quota::background_unless(hold, fill),
+        None => crate::quota::background(fill),
+    }?;
+    Ok(match extended {
+        Extended::More => Step::More,
+        Extended::End | Extended::AtWindow(_) => Step::Done,
+    })
+}
+
+/// How far the fill is, from the store (also when no job runs). Blocking (disk).
+pub fn progress(db: &MailStore) -> Result<Progress> {
+    db.read(move |db| {
+        let name = all_mail();
+        let Some(kept) = mailbox(db, &name)? else {
+            return Ok(Progress::default());
+        };
+        let threads: i64 = db.query_row(
+            "SELECT count(*) FROM members WHERE mailbox = ?1",
+            params![name],
+            |r| r.get(0),
+        )?;
+        let oldest_ms = kept.edge.map(|e| e.timestamp_ms);
+        // At the window, and the window no longer than when it got there.
+        let at_window = kept.at_window
+            && cutoff_of(db)?.is_some_and(|cutoff| oldest_ms.is_none_or(|edge| cutoff >= edge));
+        Ok(Progress {
+            threads: threads.max(0) as u64,
+            oldest_ms,
+            done: !kept.stale && (kept.complete || at_window),
+            ..Default::default()
+        })
+    })
+}
+
+struct Control {
+    stop: bool,
+    paused: bool,
+    progress: Progress,
+}
+
+struct Shared {
+    control: Mutex<Control>,
+    wake: Condvar,
+    /// Set while paused or stopped: the step under way gives up its place in the rate
+    /// limit's queue at once.
+    hold: Arc<AtomicBool>,
+}
+
+/// A fill running on a thread of its own. It stops when told (`stop`) or dropped; where it
+/// was is in the store, so a new one goes on from there.
+pub struct Backfill {
+    shared: Arc<Shared>,
+}
+
+impl Backfill {
+    /// Starts filling the account's older mail, page by page at `pace`, back to the
+    /// store's window.
+    pub fn start(client: Arc<mail::Client>, db: Arc<MailStore>, pace: Pace) -> Backfill {
+        let shared = Arc::new(Shared {
+            control: Mutex::new(Control {
+                stop: false,
+                paused: false,
+                progress: Progress {
+                    running: true,
+                    ..progress(&db).unwrap_or_default()
+                },
+            }),
+            wake: Condvar::new(),
+            hold: Arc::new(AtomicBool::new(false)),
+        });
+        let running = shared.clone();
+        let started = std::thread::Builder::new()
+            .name("nimbra-backfill".into())
+            .spawn(move || run(&*client, &db, pace, &running));
+        if started.is_err() {
+            locked(&shared.control).progress.running = false;
+        }
+        Backfill { shared }
+    }
+
+    pub fn progress(&self) -> Progress {
+        locked(&self.shared.control).progress.clone()
+    }
+
+    /// Pauses until `resume`. The page under way gives up what it still waits for of
+    /// Gmail's rate limit at once (a request already sent finishes), and is asked again
+    /// after `resume`.
+    pub fn pause(&self) {
+        let mut control = locked(&self.shared.control);
+        control.paused = true;
+        control.progress.paused = true;
+        self.shared.hold.store(true, Ordering::SeqCst);
+        self.shared.wake.notify_all();
+    }
+
+    pub fn resume(&self) {
+        let mut control = locked(&self.shared.control);
+        control.paused = false;
+        control.progress.paused = false;
+        self.shared.hold.store(false, Ordering::SeqCst);
+        self.shared.wake.notify_all();
+    }
+
+    /// Stops, as `pause` does, for good. Returns at once.
+    pub fn stop(&self) {
+        locked(&self.shared.control).stop = true;
+        self.shared.hold.store(true, Ordering::SeqCst);
+        self.shared.wake.notify_all();
+    }
+}
+
+impl Drop for Backfill {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared) {
+    let mut wait = pace.pause;
+    loop {
+        {
+            let control = locked(&shared.control);
+            let control = shared
+                .wake
+                .wait_while(control, |c| c.paused && !c.stop)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if control.stop {
+                break;
+            }
+        }
+        let step = step(client, db, Some(&shared.hold));
+        let mut control = locked(&shared.control);
+        if let Ok(now) = progress(db) {
+            control.progress.threads = now.threads;
+            control.progress.oldest_ms = now.oldest_ms;
+            control.progress.done = now.done;
+        }
+        match step {
+            Ok(Step::Done) => {
+                control.progress.done = true;
+                control.progress.error = None;
+                break;
+            }
+            Ok(Step::More) => {
+                control.progress.error = None;
+                wait = pace.pause;
+            }
+            // Paused or stopped while it waited: asked again on resume, no error.
+            Err(error) if error.is::<crate::quota::Held>() => {}
+            Err(error) => {
+                let signed_out = error.is::<mail::SignedOut>();
+                // Gmail saying to slow down is no error to show: it waits, and goes on.
+                control.progress.error = describe(&error);
+                if signed_out {
+                    break;
+                }
+                // Slower after each failure, up to the longest wait.
+                wait = (wait.max(pace.pause) * 2).min(pace.longest_wait);
+            }
+        }
+        let (control, _) = shared
+            .wake
+            // A pause ends the wait too: the loop then waits for `resume`.
+            .wait_timeout_while(control, wait, |c| !c.stop && !c.paused)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if control.stop {
+            break;
+        }
+    }
+    locked(&shared.control).progress.running = false;
+}
+
+/// Why a step failed, in a few words (never what the server said about the mail), or
+/// `None` when it is only the server's rate limit.
+fn describe(error: &anyhow::Error) -> Option<String> {
+    Some(if error.is::<mail::Offline>() {
+        "offline".into()
+    } else if error.is::<mail::SignedOut>() {
+        "signed out".into()
+    } else if rate_limited(error) {
+        return None;
+    } else {
+        "the server did not answer".into()
+    })
+}
+
+/// Gmail said to slow down (`mail::RateLimited`), or another server answered 429.
+fn rate_limited(error: &anyhow::Error) -> bool {
+    error.is::<mail::RateLimited>()
+        || error
+            .downcast_ref::<mail::Answered>()
+            .is_some_and(|answer| answer.code == 429)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rate_limit_is_no_error_to_show() {
+        assert_eq!(describe(&mail::RateLimited.into()), None);
+        let answered = mail::Answered {
+            code: 429,
+            text: String::new(),
+        };
+        assert_eq!(describe(&answered.into()), None);
+        assert_eq!(describe(&mail::Offline.into()).as_deref(), Some("offline"));
+        assert_eq!(
+            describe(&anyhow::anyhow!("Gmail error 500")).as_deref(),
+            Some("the server did not answer")
+        );
+    }
+}

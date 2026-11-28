@@ -191,7 +191,13 @@ impl Provider for Fake {
             .iter()
             .find(|t| t.id == id)
             .cloned()
-            .ok_or_else(|| anyhow!("Gmail error 404: no such thread"))
+            .ok_or_else(|| {
+                crate::mail::Answered {
+                    code: 404,
+                    text: "no such thread".into(),
+                }
+                .into()
+            })
     }
     fn thread(&self, id: &str) -> Result<Vec<Message>> {
         let summary = self.summary(id, false)?;

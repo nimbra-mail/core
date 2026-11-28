@@ -1,0 +1,662 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use super::*;
+use crate::listing::Meta;
+use crate::mail::{Change, Changes, Provider};
+use crate::testing::{EXPIRED, Fake};
+
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+/// Threads at these times, in milliseconds after a day ago (inside any window).
+fn fake_with(threads: &[(&str, &[&str], i64)]) -> Arc<Fake> {
+    let fake = Fake::new("me@example.com");
+    let base = now_ms() - DAY;
+    for (id, labels, at) in threads {
+        fake.add(Fake::thread(id, labels, base + at));
+    }
+    fake
+}
+
+/// `count` inbox threads, `t0` the newest, a minute apart.
+fn inbox(count: usize) -> Arc<Fake> {
+    let fake = Fake::new("me@example.com");
+    let now = now_ms();
+    for n in 0..count {
+        fake.add(Fake::thread(
+            &format!("t{n}"),
+            &["INBOX"],
+            now - n as i64 * 60_000,
+        ));
+    }
+    fake
+}
+
+fn ids(rows: &[Row]) -> Vec<String> {
+    rows.iter().filter_map(|r| r.id.clone()).collect()
+}
+
+fn changed(fake: &Fake, threads: &[&str]) {
+    *fake.changes.lock().unwrap() = Changes {
+        latest: "2".into(),
+        threads: threads.iter().map(|t| t.to_string()).collect(),
+        new_unread_inbox: Vec::new(),
+    };
+}
+
+fn remove_db(db: &MailStore) {
+    db.close();
+    if let Some(dir) = db.path().parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn the_database_is_encrypted_with_common_crypto() {
+    let db = MailStore::temp();
+    let provider: String = db
+        .read(|c| Ok(c.query_row("PRAGMA cipher_provider", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(provider, "commoncrypto");
+    let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
+    fake.threads.lock().unwrap()[0].subject = "Quarterly secret words".into();
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert!(db.flush(Instant::now() + Duration::from_secs(10)));
+    for file in files_of(db.path()) {
+        if let Ok(raw) = std::fs::read(&file) {
+            assert!(
+                !String::from_utf8_lossy(&raw).contains("secret words"),
+                "{file:?}"
+            );
+            assert!(!raw.starts_with(b"SQLite format 3"), "{file:?}");
+        }
+    }
+    remove_db(&db);
+}
+
+#[test]
+fn a_database_with_another_key_starts_afresh() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let path = db.path().to_path_buf();
+    db.close();
+    drop(db);
+    let other = MailStore::open_at(&path, DbKey::from_bytes([4; 32])).unwrap();
+    assert_eq!(other.counts().unwrap(), (0, 0));
+    remove_db(&other);
+}
+
+#[test]
+fn a_first_page_is_listed_once_then_read_from_the_store() {
+    let db = MailStore::temp();
+    let fake = inbox(5);
+    let first = page(&*fake, &db, View::Inbox, None, None, 3).unwrap();
+    assert!(first.fetched);
+    assert_eq!(ids(&first.rows), ["t0", "t1", "t2"]);
+    assert_eq!(db.history().unwrap().as_deref(), Some("1"));
+    // Offline: the store has it.
+    fake.offline.store(true, Ordering::SeqCst);
+    let again = page(&*fake, &db, View::Inbox, None, None, 3).unwrap();
+    assert!(!again.fetched);
+    assert_eq!(ids(&again.rows), ["t0", "t1", "t2"]);
+    remove_db(&db);
+}
+
+#[test]
+fn paging_past_the_store_asks_the_server_and_pages_on_after_a_relaunch() {
+    let db = MailStore::temp();
+    let fake = inbox(130);
+    let first = page(&*fake, &db, View::Inbox, None, None, 30).unwrap();
+    // The first listing keeps at least a whole page of the server's.
+    let second = page(&*fake, &db, View::Inbox, None, first.cursor.as_deref(), 30).unwrap();
+    assert_eq!(ids(&second.rows)[0], "t30");
+    let mut rows = first.rows.clone();
+    rows.extend(second.rows.clone());
+    let mut cursor = second.cursor.clone();
+    // A relaunch: the database opened again, a page past what is kept.
+    let path = db.path().to_path_buf();
+    db.close();
+    drop(db);
+    let db = Arc::new(MailStore::open_at(&path, DbKey::from_bytes([3; 32])).unwrap());
+    while let Some(at) = cursor {
+        let next = page(&*fake, &db, View::Inbox, None, Some(&at), 30).unwrap();
+        rows.extend(next.rows);
+        cursor = next.cursor.filter(|_| next.more);
+    }
+    let listed = ids(&rows);
+    assert_eq!(listed.len(), 130);
+    let unique: HashSet<&String> = listed.iter().collect();
+    assert_eq!(unique.len(), 130, "no thread twice");
+    // All of it is kept now: offline, it pages from the store to its end.
+    fake.offline.store(true, Ordering::SeqCst);
+    let kept = db.page(View::Inbox, None, None, 500).unwrap();
+    assert_eq!(kept.rows.len(), 130);
+    assert!(kept.end);
+    remove_db(&db);
+}
+
+#[test]
+fn a_change_reaches_every_kept_mailbox() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("a", &["INBOX", "UNREAD"], 3_000),
+        ("b", &["INBOX"], 2_000),
+        ("c", &["Label_1"], 1_000),
+    ]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    page(&*fake, &db, View::Label(0), Some("Label_1"), None, 10).unwrap();
+    page(&*fake, &db, View::Done, None, None, 10).unwrap();
+    page(&*fake, &db, View::Starred, None, None, 10).unwrap();
+    // Elsewhere: a is read and moved to the label, b starred, c deleted for good.
+    fake.relabel("a", &["Label_1"], &["INBOX", "UNREAD"])
+        .unwrap();
+    fake.change("b", Change::Star).unwrap();
+    fake.threads.lock().unwrap().retain(|t| t.id != "c");
+    changed(&fake, &["a", "b", "c"]);
+    let synced = sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(synced.gone, ["c"]);
+    let list = |view, label| ids(&db.page(view, label, None, 10).unwrap().rows);
+    assert_eq!(list(View::Inbox, None), ["b"]);
+    assert_eq!(list(View::Label(0), Some("Label_1")), ["a"]);
+    assert_eq!(list(View::Done, None), ["a"]);
+    assert_eq!(list(View::Starred, None), ["b"]);
+    let a = db.thread("a").unwrap().unwrap();
+    assert!(!a.unread);
+    assert!(db.thread("c").unwrap().is_none());
+    assert_eq!(db.history().unwrap().as_deref(), Some("2"));
+    remove_db(&db);
+}
+
+#[test]
+fn many_changes_are_all_applied_without_listing_again() {
+    let db = MailStore::temp();
+    let fake = inbox(120);
+    page(&*fake, &db, View::Inbox, None, None, 120).unwrap();
+    let all: Vec<String> = (0..100).map(|n| format!("t{n}")).collect();
+    for id in &all {
+        fake.change(id, Change::Archive).unwrap();
+    }
+    changed(&fake, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    let synced = sync(&*fake, &db, &[]).unwrap();
+    assert!(!synced.relisted);
+    assert_eq!(synced.changed.len(), 100);
+    let left = db.page(View::Inbox, None, None, 500).unwrap();
+    assert_eq!(left.rows.len(), 20);
+    assert_eq!(ids(&left.rows)[0], "t100");
+    remove_db(&db);
+}
+
+#[test]
+fn an_expired_feed_lists_again_without_dropping_what_is_kept() {
+    let db = MailStore::temp();
+    let fake = inbox(80);
+    let mut cursor = None;
+    for _ in 0..2 {
+        cursor = page(&*fake, &db, View::Inbox, None, cursor.as_deref(), 40)
+            .unwrap()
+            .cursor;
+    }
+    // Archived elsewhere, long ago: the feed no longer says.
+    fake.change("t1", Change::Archive).unwrap();
+    fake.change("t70", Change::Archive).unwrap();
+    db.write(|tx| set_value(tx, HISTORY, &EXPIRED)).unwrap();
+    let synced = sync(&*fake, &db, &[]).unwrap();
+    assert!(synced.relisted);
+    assert_eq!(db.history().unwrap().as_deref(), Some("1"));
+    let first = db.page(View::Inbox, None, None, 40).unwrap();
+    assert!(!ids(&first.rows).contains(&"t1".to_string()));
+    // Kept, and checked again as it is paged.
+    assert_eq!(db.counts().unwrap().0, 80);
+    let mut rows = Vec::new();
+    let mut cursor = None;
+    loop {
+        let next = page(&*fake, &db, View::Inbox, None, cursor.as_deref(), 40).unwrap();
+        rows.extend(next.rows);
+        if !next.more {
+            break;
+        }
+        cursor = next.cursor;
+    }
+    let listed = ids(&rows);
+    assert_eq!(listed.len(), 78);
+    assert!(!listed.contains(&"t70".to_string()));
+    remove_db(&db);
+}
+
+#[test]
+fn sent_names_the_recipient_and_the_inbox_the_sender() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX", "SENT"], 1_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    // As Gmail names it in Sent.
+    fake.threads.lock().unwrap()[0].sender = "Recipient".into();
+    page(&*fake, &db, View::Sent, None, None, 10).unwrap();
+    let sent = db.page(View::Sent, None, None, 10).unwrap();
+    assert_eq!(sent.rows[0].sender, "Recipient");
+    let inbox = db.page(View::Inbox, None, None, 10).unwrap();
+    assert_eq!(inbox.rows[0].sender, "Sender a");
+    remove_db(&db);
+}
+
+#[test]
+fn a_thread_kept_with_its_messages_opens_from_the_store_until_it_changes() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert!(!db.thread("a").unwrap().unwrap().loaded);
+    assert!(db.keep_thread("a", fake.thread("a").unwrap()).unwrap());
+    assert!(!db.keep_thread("nothing", Vec::new()).unwrap());
+    let kept = db.thread("a").unwrap().unwrap();
+    assert!(kept.loaded);
+    assert_eq!(kept.body[0].text, "Body of a");
+    assert!(db.page(View::Inbox, None, None, 10).unwrap().rows[0].loaded);
+    // A reply: the snippet changes, the messages are fetched again.
+    fake.threads.lock().unwrap()[0].snippet = "A reply".into();
+    changed(&fake, &["a"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert!(!db.thread("a").unwrap().unwrap().loaded);
+    remove_db(&db);
+}
+
+#[test]
+fn search_finds_words_in_the_subject_people_and_text() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 2_000), ("b", &["INBOX"], 1_000)]);
+    fake.threads.lock().unwrap()[0].subject = "Invoice for März".into();
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    db.keep_thread("b", fake.thread("b").unwrap()).unwrap();
+    assert_eq!(ids(&db.search("invoice marz", 10).unwrap()), ["a"]);
+    assert_eq!(ids(&db.search("Inv", 10).unwrap()), ["a"]);
+    assert_eq!(ids(&db.search("body", 10).unwrap()), ["b"]);
+    assert_eq!(ids(&db.search("b@example.com", 10).unwrap()), ["b"]);
+    assert_eq!(db.search("Sender", 10).unwrap().len(), 2);
+    // Words are words, never the index's syntax.
+    for odd in [
+        "\"",
+        "a OR b",
+        "subject:x",
+        "*",
+        "NEAR(",
+        "'); DROP TABLE threads; --",
+    ] {
+        db.search(odd, 10).unwrap();
+    }
+    assert!(db.search("   ", 10).unwrap().is_empty());
+    // A deleted thread is not found.
+    fake.threads.lock().unwrap().retain(|t| t.id != "a");
+    changed(&fake, &["a"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert!(db.search("invoice", 10).unwrap().is_empty());
+    remove_db(&db);
+}
+
+#[test]
+fn a_change_made_here_shows_in_every_kept_mailbox_at_once() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    page(&*fake, &db, View::Starred, None, None, 10).unwrap();
+    db.relabel("a", &["STARRED"], &["INBOX"]).unwrap();
+    assert!(
+        db.page(View::Inbox, None, None, 10)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    let starred = db.page(View::Starred, None, None, 10).unwrap();
+    assert!(starred.rows[0].starred);
+    remove_db(&db);
+}
+
+#[test]
+fn a_mailbox_listed_later_has_the_threads_already_kept() {
+    let db = MailStore::temp();
+    let now = now_ms();
+    let fake = Fake::new("me@example.com");
+    for n in 0..120 {
+        let labels: &[&str] = if n % 2 == 0 {
+            &["INBOX", "Label_1"]
+        } else {
+            &["INBOX"]
+        };
+        fake.add(Fake::thread(&format!("t{n}"), labels, now - n * 60_000));
+    }
+    // All Mail filled all the way.
+    while backfill_step(&*fake, &db).unwrap() == Step::More {}
+    // The label: its first page from the server, the rest from the store.
+    page(&*fake, &db, View::Label(0), Some("Label_1"), None, 20).unwrap();
+    fake.offline.store(true, Ordering::SeqCst);
+    let kept = db.page(View::Label(0), Some("Label_1"), None, 500).unwrap();
+    assert_eq!(kept.rows.len(), 60);
+    assert!(kept.end);
+    remove_db(&db);
+}
+
+#[test]
+fn the_fill_stops_at_its_window_and_goes_on_when_it_grows() {
+    let db = MailStore::temp();
+    let now = now_ms();
+    let fake = Fake::new("me@example.com");
+    // One thread a week, two years back.
+    for n in 0..104 {
+        fake.add(Fake::thread(
+            &format!("w{n}"),
+            &["INBOX"],
+            now - n * 7 * DAY,
+        ));
+    }
+    db.set_window(Window::ThreeMonths).unwrap();
+    let mut steps = 0;
+    while backfill_step(&*fake, &db).unwrap() == Step::More {
+        steps += 1;
+        assert!(steps < 10);
+    }
+    let three_months = backfill_progress(&db).unwrap();
+    assert!(three_months.done);
+    // Thirteen weeks: nothing older is kept.
+    assert_eq!(three_months.threads, 13);
+    assert_eq!(db.counts().unwrap().0, 13);
+    // A longer window: the fill goes on from where it stopped.
+    db.set_window(Window::OneYear).unwrap();
+    assert!(!backfill_progress(&db).unwrap().done);
+    while backfill_step(&*fake, &db).unwrap() == Step::More {}
+    assert_eq!(backfill_progress(&db).unwrap().threads, 53);
+    db.set_window(Window::Everything).unwrap();
+    while backfill_step(&*fake, &db).unwrap() == Step::More {}
+    let everything = backfill_progress(&db).unwrap();
+    assert_eq!(everything.threads, 104);
+    assert!(everything.done);
+    // A shorter one again: what is older goes at once.
+    db.set_window(Window::SixMonths).unwrap();
+    assert_eq!(db.counts().unwrap().0, 26);
+    assert!(backfill_progress(&db).unwrap().done);
+    remove_db(&db);
+}
+
+#[test]
+fn a_fill_job_runs_on_its_own_and_stops_when_told() {
+    let db = MailStore::temp();
+    let fake = inbox(200);
+    let client: Arc<mail::Client> = fake.clone();
+    let pace = Pace {
+        pause: Duration::from_millis(1),
+        longest_wait: Duration::from_millis(5),
+    };
+    db.set_window(Window::Everything).unwrap();
+    let job = Backfill::start(client, db.clone(), pace);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while job.progress().running && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let done = job.progress();
+    assert!(done.done && !done.running, "{done:?}");
+    assert_eq!(done.threads, 200);
+    // Offline, it says so and keeps trying until stopped.
+    let db = MailStore::temp();
+    fake.offline.store(true, Ordering::SeqCst);
+    let job = Backfill::start(fake.clone(), db.clone(), pace);
+    while job.progress().error.is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(job.progress().error.as_deref(), Some("offline"));
+    job.stop();
+    while job.progress().running && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!job.progress().running);
+    remove_db(&db);
+}
+
+#[test]
+fn nothing_older_than_the_window_is_kept_and_scrolling_past_it_still_works() {
+    let db = MailStore::temp();
+    assert_eq!(db.window().unwrap(), Window::OneYear);
+    let now = now_ms();
+    let fake = Fake::new("me@example.com");
+    for n in 0..6 {
+        // Two inside the year, four older.
+        let at = now - (n * 200) * DAY;
+        fake.add(Fake::thread(&format!("m{n}"), &["INBOX"], at));
+    }
+    let first = page(&*fake, &db, View::Inbox, None, None, 3).unwrap();
+    assert_eq!(ids(&first.rows), ["m0", "m1", "m2"]);
+    assert_eq!(
+        db.counts().unwrap().0,
+        2,
+        "m2 is past the year: shown, not kept"
+    );
+    let rest = page(&*fake, &db, View::Inbox, None, first.cursor.as_deref(), 3).unwrap();
+    assert_eq!(ids(&rest.rows), ["m3", "m4", "m5"]);
+    assert!(!rest.more);
+    assert_eq!(db.counts().unwrap().0, 2);
+    // The store alone: down to the window.
+    let kept = db.page(View::Inbox, None, None, 10).unwrap();
+    assert_eq!(ids(&kept.rows), ["m0", "m1"]);
+    // A change to an old thread does not bring it in.
+    fake.change("m4", Change::Star).unwrap();
+    changed(&fake, &["m4"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert!(db.thread("m4").unwrap().is_none());
+    remove_db(&db);
+}
+
+#[test]
+fn a_shorter_window_prunes_rows_messages_and_search_but_never_drafts() {
+    let db = MailStore::temp();
+    db.set_window(Window::Everything).unwrap();
+    let now = now_ms();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("new", &["INBOX"], now));
+    fake.add(Fake::thread("old", &["INBOX"], now - 400 * DAY));
+    fake.add(Fake::thread("draft", &["DRAFT"], now - 800 * DAY));
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    page(&*fake, &db, View::Drafts, None, None, 10).unwrap();
+    db.keep_thread("old", fake.thread("old").unwrap()).unwrap();
+    assert_eq!(db.counts().unwrap(), (3, 1));
+    db.set_window(Window::OneYear).unwrap();
+    assert_eq!(db.counts().unwrap(), (2, 0));
+    assert!(db.thread("old").unwrap().is_none());
+    assert!(db.search("old", 10).unwrap().is_empty());
+    assert_eq!(
+        ids(&db.page(View::Drafts, None, None, 10).unwrap().rows),
+        ["draft"]
+    );
+    // Inside the window, the budget takes messages (least recently opened first), never
+    // rows.
+    db.keep_thread("new", fake.thread("new").unwrap()).unwrap();
+    db.prune_to(0).unwrap();
+    assert_eq!(db.counts().unwrap(), (2, 0));
+    assert!(!db.thread("new").unwrap().unwrap().loaded);
+    // Paging the inbox past what is kept: from the server, not kept.
+    let listed = page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert_eq!(ids(&listed.rows), ["new", "old"]);
+    assert!(!listed.more);
+    assert_eq!(db.counts().unwrap().0, 2);
+    remove_db(&db);
+}
+
+#[test]
+fn drafts_are_never_pruned_by_the_window_or_the_budget() {
+    let db = MailStore::temp();
+    db.set_window(Window::Everything).unwrap();
+    let now = now_ms();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("draft", &["DRAFT"], now - 3000 * DAY));
+    fake.add(Fake::thread("mail", &["INBOX"], now - 3000 * DAY));
+    page(&*fake, &db, View::Drafts, None, None, 10).unwrap();
+    page(&*fake, &db, View::AllMail, None, None, 10).unwrap();
+    db.keep_thread("draft", fake.thread("draft").unwrap())
+        .unwrap();
+    db.keep_thread("mail", fake.thread("mail").unwrap())
+        .unwrap();
+    db.set_window(Window::ThreeMonths).unwrap();
+    db.prune_to(0).unwrap();
+    // Its row, its place in Drafts and All Mail, its messages and its search entry stay.
+    let drafts = db.page(View::Drafts, None, None, 10).unwrap();
+    assert_eq!(ids(&drafts.rows), ["draft"]);
+    assert!(drafts.rows[0].loaded);
+    assert_eq!(ids(&db.search("Body", 10).unwrap()), ["draft"]);
+    assert!(db.thread("mail").unwrap().is_none());
+    // A sync naming an old draft keeps it too.
+    fake.change("draft", Change::Star).unwrap();
+    changed(&fake, &["draft"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert!(db.thread("draft").unwrap().unwrap().starred);
+    remove_db(&db);
+}
+
+#[test]
+fn changes_handed_over_without_waiting_land_in_order() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    page(&*fake, &db, View::Starred, None, None, 10).unwrap();
+    let star = || (vec!["STARRED".to_string()], Vec::new());
+    for n in 0..20 {
+        let (add, remove) = if n % 2 == 0 {
+            star()
+        } else {
+            (Vec::new(), star().0)
+        };
+        db.relabel_soon("a", add, remove);
+    }
+    db.relabel_soon("a", vec![], vec!["INBOX".into()]);
+    db.relabel_soon("a", vec!["INBOX".into()], vec![]);
+    assert!(
+        db.page(View::Starred, None, None, 10)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    assert_eq!(
+        ids(&db.page(View::Inbox, None, None, 10).unwrap().rows),
+        ["a"]
+    );
+    let mut row = db.thread("a").unwrap().unwrap();
+    row.fill(fake.thread("a").unwrap());
+    db.keep_content_soon(row);
+    assert!(db.thread("a").unwrap().unwrap().loaded);
+    remove_db(&db);
+}
+
+#[test]
+fn the_window_is_a_setting_of_its_own() {
+    let db = MailStore::temp();
+    for window in Window::ALL {
+        db.set_window(window).unwrap();
+        assert_eq!(db.window().unwrap(), window);
+    }
+    assert_eq!(Window::default(), Window::OneYear);
+    assert_eq!(Window::Everything.cutoff_ms(now_ms()), None);
+    remove_db(&db);
+}
+
+#[test]
+fn clearing_forgets_every_thread() {
+    let db = MailStore::temp();
+    let fake = inbox(3);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    db.clear_soon();
+    assert_eq!(db.counts().unwrap(), (0, 0));
+    assert!(db.history().unwrap().is_none());
+    // Listed afresh.
+    assert!(
+        page(&*fake, &db, View::Inbox, None, None, 10)
+            .unwrap()
+            .fetched
+    );
+    remove_db(&db);
+}
+
+#[test]
+fn mailboxes_that_are_searches_come_from_the_server_alone() {
+    let db = MailStore::temp();
+    let fake = inbox(3);
+    let found = page(&*fake, &db, View::Search, Some("Subject t1"), None, 10).unwrap();
+    assert_eq!(ids(&found.rows), ["t1"]);
+    assert_eq!(db.counts().unwrap().0, 0);
+    remove_db(&db);
+}
+
+#[test]
+fn the_old_mailbox_records_come_in_once() {
+    let store = Store::temp();
+    let base = now_ms() - DAY;
+    let mut rows: Vec<Row> = (0..5)
+        .map(|n| Row::from_summary(Fake::thread(&format!("k{n}"), &["INBOX"], base - n)))
+        .collect();
+    let fake = Fake::new("me@example.com");
+    for n in 0..8 {
+        fake.add(Fake::thread(&format!("k{n}"), &["INBOX"], base - n));
+    }
+    rows[0].fill(fake.thread("k0").unwrap());
+    store.save("view-0", &rows).unwrap();
+    store
+        .save(
+            "label-Label_1",
+            &vec![Row::from_summary(Fake::thread(
+                "k9",
+                &["Label_1"],
+                base - 100,
+            ))],
+        )
+        .unwrap();
+    store.save("outbox", &vec![1u32]).unwrap();
+    let mut meta = Meta {
+        rows: listing::ROWS,
+        ..Default::default()
+    };
+    meta.synced_to.insert("view-0".into(), "120".into());
+    meta.synced_to.insert("label-Label_1".into(), "99".into());
+    store.save(listing::META, &meta).unwrap();
+    let db = MailStore::for_store(&store).unwrap();
+    assert!(
+        Arc::ptr_eq(&db, &MailStore::for_store(&store).unwrap()),
+        "one per account"
+    );
+    assert_eq!(db.history().unwrap().as_deref(), Some("99"));
+    let inbox = db.page(View::Inbox, None, None, 10).unwrap();
+    assert_eq!(ids(&inbox.rows), ["k0", "k1", "k2", "k3", "k4"]);
+    assert!(inbox.rows[0].loaded);
+    assert_eq!(
+        ids(&db
+            .page(View::Label(0), Some("Label_1"), None, 10)
+            .unwrap()
+            .rows),
+        ["k9"]
+    );
+    // Left as they were.
+    assert_eq!(store.load::<Vec<u32>>("outbox").unwrap(), [1]);
+    assert!(store.load::<Vec<Row>>("view-0").is_some());
+    // Paging past them asks where the server's page after them starts.
+    let more = page(&*fake, &db, View::Inbox, None, inbox.cursor.as_deref(), 10).unwrap();
+    assert_eq!(ids(&more.rows), ["k5", "k6", "k7"]);
+    // Only once: what the records hold later does not come in again.
+    store.save("view-0", &Vec::<Row>::new()).unwrap();
+    db.close();
+    drop(db);
+    let db = MailStore::for_store(&store).unwrap();
+    assert_eq!(db.page(View::Inbox, None, None, 10).unwrap().rows.len(), 8);
+    db.close();
+    // Settings › clear kept mail, while the database is closed: its files go.
+    let store = Arc::new(store);
+    crate::accounts::clear_kept_mail(&store, &*fake);
+    let db = MailStore::for_store(&store).unwrap();
+    assert_eq!(db.counts().unwrap().0, 0);
+    db.close();
+    let _ = std::fs::remove_dir_all(store.dir());
+}
+
+#[test]
+fn cursors_are_parsed_strictly() {
+    let db = MailStore::temp();
+    for bad in ["", "x", "1:", ":1", "1:2:3", "a:b"] {
+        assert!(
+            db.page(View::Inbox, None, Some(bad), 10).is_err(),
+            "{bad:?}"
+        );
+    }
+    remove_db(&db);
+}

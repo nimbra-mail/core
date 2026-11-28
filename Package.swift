@@ -37,7 +37,8 @@ let package = Package(
             name: "NimbraCore",
             dependencies: ["NimbraFFI"],
             linkerSettings: [
-                // The Keychain (keyring, through security-framework).
+                // The Keychain (keyring, through security-framework), and SQLCipher's
+                // CommonCrypto (the mail database).
                 .linkedFramework("Security"),
                 .linkedFramework("CoreFoundation"),
             ]

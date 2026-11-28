@@ -114,6 +114,7 @@ pub fn kept_photo(store: &store::Store) -> Option<Vec<u8>> {
 /// connection, the blocked senders, the addresses learnt for suggestions and the photo.
 pub fn clear_kept_mail(store: &Arc<store::Store>, client: &mail::Client) {
     store.clear_soon();
+    crate::mailstore::clear(store);
     client.forget_rows();
 }
 

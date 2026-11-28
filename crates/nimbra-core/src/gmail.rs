@@ -24,12 +24,16 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::gmail_batch;
+use crate::http::agent as http;
 use crate::mail::*;
 use crate::store::Store;
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const API: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
+/// `API`'s path, for the calls in a batch request.
+const API_PATH: &str = "/gmail/v1/users/me";
 /// Media upload endpoint, for messages with attachments.
 const UPLOAD: &str = "https://gmail.googleapis.com/upload/gmail/v1/users/me";
 /// Sidebar unread counts stop here (20 pages of thread ids).
@@ -230,7 +234,7 @@ struct TokenResponse {
 }
 
 fn token_request(form: &[(&str, &str)]) -> Result<TokenResponse> {
-    match ureq::post(TOKEN_URL).timeout(HTTP_TIMEOUT).send_form(form) {
+    match http().post(TOKEN_URL).timeout(HTTP_TIMEOUT).send_form(form) {
         Ok(response) => response.into_json().context("reading Google's token reply"),
         Err(ureq::Error::Status(code, response)) => {
             #[derive(Deserialize, Default)]
@@ -485,11 +489,16 @@ pub struct Client {
     rows: Mutex<HashMap<(String, bool), (String, Summary)>>,
     /// Where the newest of them are kept over a relaunch: the account's encrypted store.
     rows_kept_in: Mutex<Option<Arc<Store>>>,
+    /// The account's share of Gmail's rate limit, which every request takes its cost from
+    /// first (`quota.rs`).
+    quota: Arc<crate::quota::Quota>,
 }
 
 impl Client {
     pub fn new(config: Config, refresh_token: String, account: String) -> Self {
+        let quota = crate::quota::of(&account);
         Self {
+            quota,
             config,
             refresh_token,
             access: Mutex::new(None),
@@ -509,7 +518,8 @@ impl Client {
     /// The account's Google profile photo, downloaded (about 128 px). It is only ever
     /// fetched from Google's own image host, over HTTPS.
     pub fn profile_photo(&self) -> Result<Photo> {
-        let people = ureq::get(PEOPLE_ME)
+        let people = http()
+            .get(PEOPLE_ME)
             .query("personFields", "photos")
             .query("sources", "READ_SOURCE_TYPE_PROFILE")
             .timeout(HTTP_TIMEOUT);
@@ -526,7 +536,7 @@ impl Client {
             Err(error) => return Err(error.into()),
         }
         let response =
-            self.authorized(&ureq::get(USERINFO).timeout(HTTP_TIMEOUT), Payload::None)?;
+            self.authorized(&http().get(USERINFO).timeout(HTTP_TIMEOUT), Payload::None)?;
         let info: serde_json::Value = match response {
             Ok(response) => response.into_json()?,
             Err(ureq::Error::Status(401 | 403, _)) => return Ok(Photo::NotAllowed),
@@ -576,8 +586,23 @@ impl Client {
         request: &ureq::Request,
         payload: Payload<'_>,
     ) -> Result<Result<ureq::Response, ureq::Error>> {
+        let cost = crate::quota::cost_of(request.method(), request.url());
+        self.authorized_as(request, payload, request.method() != "GET", cost)
+    }
+
+    /// `authorized`, saying whether the request changes anything (`write`): a batch of
+    /// reads is a POST, and changes nothing. Each try first takes `cost` quota units
+    /// (waiting for them when Gmail's rate limit would be passed).
+    fn authorized_as(
+        &self,
+        request: &ureq::Request,
+        payload: Payload<'_>,
+        write: bool,
+        cost: u32,
+    ) -> Result<Result<ureq::Response, ureq::Error>> {
         let mut renewed = false;
         loop {
+            self.quota.take(cost)?;
             let token = self.access_token()?;
             let call = request
                 .clone()
@@ -589,7 +614,7 @@ impl Client {
             };
             if renewed || !matches!(result, Err(ureq::Error::Status(401, _))) {
                 // Whatever the answer: a write with a lost one may have been carried out.
-                if request.method() != "GET" {
+                if write {
                     self.writes.fetch_add(1, Ordering::Relaxed);
                 }
                 return Ok(result);
@@ -623,6 +648,9 @@ impl Client {
             )?;
             if let Err(ureq::Error::Status(code @ (403 | 429), response)) = result {
                 let text = response.into_string().unwrap_or_default();
+                if is_rate_limited(code, &text) {
+                    self.quota.slow_down();
+                }
                 if attempt < 3 && is_rate_limited(code, &text) {
                     std::thread::sleep(wait);
                     wait *= 2;
@@ -740,36 +768,42 @@ impl Client {
         }
     }
 
-    /// A list row, fetched only if the thread has changed since it last was. `version` is
-    /// its history id as listed; without one it is always fetched.
-    fn row(&self, id: &str, version: &str, recipient: bool) -> Result<(Summary, bool)> {
-        const MOST_ROWS: usize = 5000;
-        let key = (id.to_string(), recipient);
-        // Tagged with the rows' format: a row kept in an older one (before it knew its
-        // brand, say) is read again once, though its thread hasn't changed.
-        let version = if version.is_empty() {
+    /// The key a list row is kept under: its history id as listed, tagged with the rows'
+    /// format (a row kept in an older one, before it knew its brand say, is read again
+    /// once, though its thread hasn't changed). Empty without a history id.
+    fn row_version(version: &str) -> String {
+        if version.is_empty() {
             String::new()
         } else {
             format!("r{}:{version}", crate::listing::ROWS)
-        };
-        let version = version.as_str();
-        if !version.is_empty()
-            && let Some((kept, row)) = self.rows.lock().unwrap().get(&key)
-            && kept == version
-            // Kept before rows knew their senders (blocked senders need them).
-            && row.senders.len() == row.message_count
-        {
-            return Ok((row.clone(), false));
         }
-        let row = self.summary(id, recipient)?;
-        if !version.is_empty() {
-            let mut rows = self.rows.lock().unwrap();
-            if rows.len() >= MOST_ROWS {
-                rows.clear();
-            }
-            rows.insert(key, (version.to_string(), row.clone()));
+    }
+
+    /// The row kept for a thread, if its thread has not changed since (`version`: its
+    /// history id as listed; without one there is none).
+    fn kept_row(&self, id: &str, version: &str, recipient: bool) -> Option<Summary> {
+        let version = Self::row_version(version);
+        if version.is_empty() {
+            return None;
         }
-        Ok((row, true))
+        let rows = self.rows.lock().unwrap();
+        let (kept, row) = rows.get(&(id.to_string(), recipient))?;
+        // Kept before rows knew their senders (blocked senders need them).
+        (*kept == version && row.senders.len() == row.message_count).then(|| row.clone())
+    }
+
+    /// Keeps a row fetched for a thread at `version` (its history id as listed).
+    fn keep_row(&self, id: &str, version: &str, recipient: bool, row: &Summary) {
+        const MOST_ROWS: usize = 5000;
+        let version = Self::row_version(version);
+        if version.is_empty() {
+            return;
+        }
+        let mut rows = self.rows.lock().unwrap();
+        if rows.len() >= MOST_ROWS {
+            rows.clear();
+        }
+        rows.insert((id.to_string(), recipient), (version, row.clone()));
     }
 
     /// The account's address and its current history id (the point to sync from).
@@ -780,7 +814,7 @@ impl Client {
             email_address: String,
             history_id: String,
         }
-        let profile: Profile = self.send(ureq::get(&format!("{API}/profile")), None)?;
+        let profile: Profile = self.send(http().get(&format!("{API}/profile")), None)?;
         Ok((profile.email_address, profile.history_id))
     }
 
@@ -828,7 +862,8 @@ impl Client {
         let mut changes = Changes::default();
         let mut token: Option<String> = None;
         for _ in 0..HISTORY_PAGES {
-            let mut request = ureq::get(&format!("{API}/history"))
+            let mut request = http()
+                .get(&format!("{API}/history"))
                 .query("startHistoryId", start)
                 .query("maxResults", "500");
             if let Some(token) = &token {
@@ -904,28 +939,170 @@ impl Client {
         let recipient = matches!(view, View::Sent | View::Drafts);
         let threads = listing.threads;
 
-        // Fetch thread metadata a few at a time; one request per changed thread is the only way
-        // to get subject and sender without the batch endpoint.
-        self.access_token()?;
-        let mut summaries: Vec<Option<Result<(Summary, bool)>>> = Vec::new();
-        summaries.resize_with(threads.len(), || None);
-        let workers = 6.min(threads.len().max(1));
-        std::thread::scope(|scope| {
-            let chunk = threads.len().div_ceil(workers).max(1);
-            for (threads, out) in threads.chunks(chunk).zip(summaries.chunks_mut(chunk)) {
-                scope.spawn(move || {
-                    for (thread, slot) in threads.iter().zip(out) {
-                        *slot = Some(self.row(&thread.id, &thread.history_id, recipient));
-                    }
-                });
+        // Rows of threads that have not moved are kept; the others are fetched, all of
+        // them in one batch request.
+        let mut rows: Vec<Option<Summary>> = threads
+            .iter()
+            .map(|t| self.kept_row(&t.id, &t.history_id, recipient))
+            .collect();
+        let changed: Vec<String> = threads
+            .iter()
+            .zip(&rows)
+            .filter(|(_, row)| row.is_none())
+            .map(|(t, _)| t.id.clone())
+            .collect();
+        if !changed.is_empty() {
+            let mut fetched = self.summaries(&changed, recipient)?.into_iter();
+            for (thread, row) in threads.iter().zip(rows.iter_mut()) {
+                if row.is_some() {
+                    continue;
+                }
+                // A thread gone since it was listed is left out of the page.
+                if let Some(Some(summary)) = fetched.next() {
+                    self.keep_row(&thread.id, &thread.history_id, recipient, &summary);
+                    *row = Some(summary);
+                }
             }
-        });
-        let summaries: Result<Vec<(Summary, bool)>> = summaries.into_iter().flatten().collect();
-        let summaries = summaries?;
-        if summaries.iter().any(|(_, fetched)| *fetched) {
             self.save_rows();
         }
-        Ok((summaries.into_iter().map(|(row, _)| row).collect(), next))
+        Ok((rows.into_iter().flatten().collect(), next))
+    }
+
+    /// Fresh rows of several threads, in the order given: each its row, or `None` when the
+    /// thread is gone. Gmail's batch requests carry them, one HTTP request per
+    /// `MOST_CALLS` (50) threads instead of one per thread; a thread Gmail is too busy for
+    /// is asked for again (three times, waiting longer each time) on its own. When Gmail
+    /// does not answer a batch usably, its threads are fetched one by one as `summary`
+    /// does. Fails as `summary` would: offline, signed out, or an error Gmail gave for a
+    /// thread. Kept rows are not used, nor updated. Blocking (network).
+    pub fn summaries(&self, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
+        if ids.iter().any(|id| !is_id(id)) {
+            bail!("unexpected thread id");
+        }
+        let mut rows = Vec::with_capacity(ids.len());
+        // As many as the rate limit's bucket holds at once: 20 in the foreground, 10 in
+        // the background.
+        let size = crate::quota::batch_size(crate::quota::current(), THREAD_UNITS)
+            .min(gmail_batch::MOST_CALLS);
+        for chunk in ids.chunks(size) {
+            rows.extend(self.summaries_batch(chunk, recipient)?);
+        }
+        Ok(rows)
+    }
+
+    /// `summaries` for one batch's worth of threads.
+    fn summaries_batch(&self, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
+        let settled = batched_rows(
+            ids,
+            recipient,
+            |paths| self.batch(paths),
+            |wait| {
+                // Some of it was too busy for Gmail.
+                self.quota.slow_down();
+                std::thread::sleep(wait)
+            },
+        )?;
+        let open: Vec<&String> = ids
+            .iter()
+            .zip(&settled)
+            .filter(|(_, row)| row.is_none())
+            .map(|(id, _)| id)
+            .collect();
+        let mut fetched = self.one_by_one(&open, recipient)?;
+        Ok(settled
+            .into_iter()
+            .map(|row| row.unwrap_or_else(|| fetched.next().flatten()))
+            .collect())
+    }
+
+    /// Rows fetched one request each, a few side by side: what `summaries` falls back on.
+    fn one_by_one(
+        &self,
+        ids: &[&String],
+        recipient: bool,
+    ) -> Result<std::vec::IntoIter<Option<Summary>>> {
+        let mut rows: Vec<Option<Result<Option<Summary>>>> = Vec::new();
+        rows.resize_with(ids.len(), || None);
+        if !ids.is_empty() {
+            self.access_token()?;
+            let workers = 6.min(ids.len());
+            let chunk = ids.len().div_ceil(workers);
+            let priority = &crate::quota::context();
+            std::thread::scope(|scope| {
+                for (ids, out) in ids.chunks(chunk).zip(rows.chunks_mut(chunk)) {
+                    scope.spawn(move || {
+                        let _priority = crate::quota::enter(priority);
+                        for (id, slot) in ids.iter().zip(out) {
+                            *slot = Some(match self.summary(id, recipient) {
+                                Ok(row) => Ok(Some(row)),
+                                Err(error) if is_gone(&error) => Ok(None),
+                                Err(error) => Err(error),
+                            });
+                        }
+                    });
+                }
+            });
+        }
+        let rows: Result<Vec<Option<Summary>>> = rows.into_iter().flatten().collect();
+        Ok(rows?.into_iter())
+    }
+
+    /// Sends a batch of GET calls (`gmail_batch`), and gives each call's answer. `None`
+    /// when Gmail answered, but not with a batch answer that can be read: the caller asks
+    /// one by one instead. Fails when offline, signed out, or Gmail stays too busy.
+    fn batch(&self, paths: &[String]) -> Result<Option<Vec<Option<gmail_batch::Reply>>>> {
+        use std::io::Read as _;
+        let boundary = format!("nimbra-{}", random_hex(12)?);
+        let body = gmail_batch::body(&boundary, paths);
+        let request = http()
+            .post(gmail_batch::ENDPOINT)
+            .timeout(HTTP_TIMEOUT)
+            .set("Content-Type", &gmail_batch::content_type(&boundary));
+        let mut wait = Duration::from_millis(1500);
+        let mut attempt = 0;
+        loop {
+            // Only reads: no change was asked of Gmail.
+            // Each call in it is charged as on its own (a thread's metadata: 10).
+            let cost = (paths.len() as u32).saturating_mul(THREAD_UNITS);
+            match self.authorized_as(&request, Payload::Bytes(&body), false, cost)? {
+                Ok(response) => {
+                    let content_type = response.header("Content-Type").unwrap_or("").to_string();
+                    let mut bytes = Vec::new();
+                    if response
+                        .into_reader()
+                        .take(gmail_batch::MAX_REPLY_BYTES + 1)
+                        .read_to_end(&mut bytes)
+                        .is_err()
+                    {
+                        return Err(Offline.into());
+                    }
+                    if bytes.len() as u64 > gmail_batch::MAX_REPLY_BYTES {
+                        return Ok(None);
+                    }
+                    let Ok(text) = String::from_utf8(bytes) else {
+                        return Ok(None);
+                    };
+                    return Ok(gmail_batch::parse(&content_type, &text, paths.len()).ok());
+                }
+                Err(ureq::Error::Status(code @ (403 | 429), response)) => {
+                    let text = response.into_string().unwrap_or_default();
+                    if !is_rate_limited(code, &text) {
+                        return Ok(None);
+                    }
+                    self.quota.slow_down();
+                    if attempt == 3 {
+                        return Err(api_error(code, &text));
+                    }
+                    std::thread::sleep(wait);
+                    wait *= 2;
+                    attempt += 1;
+                }
+                // Gmail answered, but not to the batch.
+                Err(ureq::Error::Status(..)) => return Ok(None),
+                // Lost on the way. A read, so nothing is unclear about what Gmail did.
+                Err(_) => return Err(Offline.into()),
+            }
+        }
     }
 
     /// Where the page after the first `count` threads starts, for a list that came from
@@ -946,8 +1123,11 @@ impl Client {
         limit: usize,
         page: Option<&str>,
     ) -> Result<Listing> {
-        let mut request =
-            ureq::get(&format!("{API}/threads")).query("maxResults", &limit.to_string());
+        let mut request = http()
+            .get(&format!("{API}/threads"))
+            .query("maxResults", &limit.to_string())
+            // Only what a page needs (partial response): `Listing`.
+            .query("fields", "threads(id,historyId),nextPageToken");
         if let Some(page) = page {
             if page.len() > 512 || !page.chars().all(|c| c.is_ascii_graphic()) {
                 bail!("unexpected page token");
@@ -1001,78 +1181,12 @@ impl Client {
         if !is_id(id) {
             bail!("unexpected thread id");
         }
-        let thread: Thread = self.send(
-            ureq::get(&format!("{API}/threads/{id}"))
-                .query("format", "metadata")
-                .query("metadataHeaders", "From")
-                .query("metadataHeaders", "To")
-                .query("metadataHeaders", "Cc")
-                .query("metadataHeaders", "Subject")
-                .query("metadataHeaders", "Date")
-                .query("metadataHeaders", "Authentication-Results"),
-            None,
-        )?;
-        let first = thread.messages.first();
-        let last = thread.messages.last();
-        // Who the row names: the first recipient is enough for a list row.
-        let named = last
-            .map(|m| {
-                if recipient {
-                    m.header("To").split(',').next().unwrap_or("")
-                } else {
-                    m.header("From")
-                }
-            })
-            .unwrap_or("");
-        Ok(Summary {
-            id: thread.id,
-            sender: sender_name(named),
-            sender_address: address_of(named),
-            // Gmail lists a message's headers top down: the first is Google's own.
-            brand_domain: last.filter(|_| !recipient).and_then(|m| {
-                crate::mail::dmarc_domain(
-                    m.header("Authentication-Results"),
-                    &address_of(m.header("From")),
-                )
-            }),
-            subject: first
-                .map(|m| m.header("Subject").trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "(no subject)".to_string()),
-            snippet: last
-                .map(|m| decode_entities(&m.snippet))
-                .unwrap_or_default(),
-            timestamp_ms: last.map(|m| m.timestamp_ms()).unwrap_or(0),
-            message_count: thread.messages.len(),
-            unread: thread
-                .messages
-                .iter()
-                .any(|m| m.label_ids.iter().any(|l| l == "UNREAD")),
-            starred: thread
-                .messages
-                .iter()
-                .any(|m| m.label_ids.iter().any(|l| l == "STARRED")),
-            labels: {
-                let mut labels: Vec<String> = Vec::new();
-                for label in thread.messages.iter().flat_map(|m| &m.label_ids) {
-                    if !labels.contains(label) {
-                        labels.push(label.clone());
-                    }
-                }
-                labels
-            },
-            message_labels: thread
-                .messages
-                .iter()
-                .map(|m| m.label_ids.clone())
-                .collect(),
-            senders: thread
-                .messages
-                .iter()
-                .map(|m| address_of(m.header("From")).to_lowercase())
-                .collect(),
-            people: thread.messages.iter().map(met).collect(),
-        })
+        let mut request = http().get(&format!("{API}/threads/{id}"));
+        for (name, value) in METADATA {
+            request = request.query(name, value);
+        }
+        let thread: Thread = self.send(request, None)?;
+        Ok(summary_of(thread, recipient))
     }
 
     /// A page of the newest messages' people: in Sent, or of what came in that a person
@@ -1094,8 +1208,9 @@ impl Client {
         struct Id {
             id: String,
         }
-        let mut request =
-            ureq::get(&format!("{API}/messages")).query("maxResults", &PEOPLE_PAGE.to_string());
+        let mut request = http()
+            .get(&format!("{API}/messages"))
+            .query("maxResults", &PEOPLE_PAGE.to_string());
         if let Some(page) = page {
             if page.len() > 512 || !page.chars().all(|c| c.is_ascii_graphic()) {
                 bail!("unexpected page token");
@@ -1122,14 +1237,17 @@ impl Client {
         let mut found: Vec<Option<Result<RawMessage>>> = Vec::new();
         found.resize_with(ids.len(), || None);
         let workers = 4.min(ids.len().max(1));
+        let priority = &crate::quota::context();
         std::thread::scope(|scope| {
             let chunk = ids.len().div_ceil(workers).max(1);
             for (ids, out) in ids.chunks(chunk).zip(found.chunks_mut(chunk)) {
                 scope.spawn(move || {
+                    let _priority = crate::quota::enter(priority);
                     for (id, slot) in ids.iter().zip(out) {
                         *slot = Some(
                             self.send(
-                                ureq::get(&format!("{API}/messages/{id}"))
+                                http()
+                                    .get(&format!("{API}/messages/{id}"))
                                     .query("format", "metadata")
                                     .query("metadataHeaders", "From")
                                     .query("metadataHeaders", "To")
@@ -1165,7 +1283,9 @@ impl Client {
             bail!("unexpected thread id");
         }
         let thread: Thread = self.send(
-            ureq::get(&format!("{API}/threads/{id}")).query("format", "full"),
+            http()
+                .get(&format!("{API}/threads/{id}"))
+                .query("format", "full"),
             None,
         )?;
         let mut messages: Vec<Message> = thread
@@ -1265,7 +1385,7 @@ impl Client {
             bail!("unexpected attachment id");
         }
         let body: Body = self.send(
-            ureq::get(&format!(
+            http().get(&format!(
                 "{API}/messages/{message_id}/attachments/{attachment_id}"
             )),
             None,
@@ -1302,13 +1422,13 @@ impl Client {
                 // Trash also takes a thread out of the inbox, and untrash does not put it
                 // back: restore it to the inbox as a second step.
                 self.send::<serde_json::Value>(
-                    ureq::post(&format!("{API}/threads/{id}/untrash")),
+                    http().post(&format!("{API}/threads/{id}/untrash")),
                     Some(serde_json::json!({})),
                 )?;
                 labels(&["INBOX"], &[])
             }
         };
-        self.send::<serde_json::Value>(ureq::post(&format!("{API}/threads/{id}/{action}")), body)?;
+        self.send::<serde_json::Value>(http().post(&format!("{API}/threads/{id}/{action}")), body)?;
         Ok(())
     }
 
@@ -1330,7 +1450,9 @@ impl Client {
             thread_id: String,
         }
         let listing: Listing = self.send(
-            ureq::get(&format!("{API}/drafts")).query("maxResults", "100"),
+            http()
+                .get(&format!("{API}/drafts"))
+                .query("maxResults", "100"),
             None,
         )?;
         let id = listing
@@ -1354,7 +1476,9 @@ impl Client {
         }
         let id = id.to_string();
         let full: Full = self.send(
-            ureq::get(&format!("{API}/drafts/{id}")).query("format", "full"),
+            http()
+                .get(&format!("{API}/drafts/{id}"))
+                .query("format", "full"),
             None,
         )?;
         let message = &full.message;
@@ -1409,8 +1533,8 @@ impl Client {
                 message["threadId"] = thread_id.clone().into();
             }
             let request = match id {
-                Some(id) => ureq::put(&format!("{UPLOAD}/drafts/{id}")),
-                None => ureq::post(&format!("{UPLOAD}/drafts")),
+                Some(id) => http().put(&format!("{UPLOAD}/drafts/{id}")),
+                None => http().post(&format!("{UPLOAD}/drafts")),
             };
             self.upload(request, serde_json::json!({ "message": message }), &raw)?
         } else {
@@ -1419,8 +1543,8 @@ impl Client {
                 message["threadId"] = thread_id.clone().into();
             }
             let request = match id {
-                Some(id) => ureq::put(&format!("{API}/drafts/{id}")),
-                None => ureq::post(&format!("{API}/drafts")),
+                Some(id) => http().put(&format!("{API}/drafts/{id}")),
+                None => http().post(&format!("{API}/drafts")),
             };
             self.send(request, Some(serde_json::json!({ "message": message })))?
         };
@@ -1467,7 +1591,7 @@ impl Client {
             bail!("unexpected draft id");
         }
         self.send::<serde_json::Value>(
-            ureq::post(&format!("{API}/drafts/send")),
+            http().post(&format!("{API}/drafts/send")),
             Some(serde_json::json!({ "id": id })),
         )
         .map_err(while_sending)?;
@@ -1480,7 +1604,9 @@ impl Client {
             bail!("unexpected draft id");
         }
         let result = self.authorized(
-            &ureq::delete(&format!("{API}/drafts/{id}")).timeout(HTTP_TIMEOUT),
+            &http()
+                .delete(&format!("{API}/drafts/{id}"))
+                .timeout(HTTP_TIMEOUT),
             Payload::None,
         )?;
         self.finish(result)?;
@@ -1498,7 +1624,7 @@ impl Client {
                 metadata["threadId"] = thread_id.into();
             }
             self.upload::<serde_json::Value>(
-                ureq::post(&format!("{UPLOAD}/messages/send")),
+                http().post(&format!("{UPLOAD}/messages/send")),
                 metadata,
                 &raw,
             )
@@ -1508,8 +1634,11 @@ impl Client {
             if let Some(thread_id) = thread_id {
                 body["threadId"] = thread_id.into();
             }
-            self.send::<serde_json::Value>(ureq::post(&format!("{API}/messages/send")), Some(body))
-                .map_err(while_sending)?;
+            self.send::<serde_json::Value>(
+                http().post(&format!("{API}/messages/send")),
+                Some(body),
+            )
+            .map_err(while_sending)?;
         }
         Ok(())
     }
@@ -1519,7 +1648,7 @@ impl Client {
         if !is_id(id) {
             bail!("unexpected thread id");
         }
-        match self.send::<serde_json::Value>(ureq::delete(&format!("{API}/threads/{id}")), None) {
+        match self.send::<serde_json::Value>(http().delete(&format!("{API}/threads/{id}")), None) {
             Err(error) if error.to_string().to_lowercase().contains("insufficient") => {
                 Err(NeedsFullAccess.into())
             }
@@ -1534,7 +1663,7 @@ impl Client {
             bail!("A label name needs 1 to 100 characters.");
         }
         self.send::<serde_json::Value>(
-            ureq::request("PATCH", &format!("{API}/labels/{id}")),
+            http().request("PATCH", &format!("{API}/labels/{id}")),
             Some(serde_json::json!({ "name": name })),
         )?;
         Ok(())
@@ -1545,7 +1674,7 @@ impl Client {
         if !is_label_id(id) {
             bail!("unexpected label id");
         }
-        self.send::<serde_json::Value>(ureq::delete(&format!("{API}/labels/{id}")), None)?;
+        self.send::<serde_json::Value>(http().delete(&format!("{API}/labels/{id}")), None)?;
         Ok(())
     }
 
@@ -1562,7 +1691,7 @@ impl Client {
             bail!("unexpected id");
         }
         self.send::<serde_json::Value>(
-            ureq::post(&format!("{API}/threads/{id}/modify")),
+            http().post(&format!("{API}/threads/{id}/modify")),
             Some(serde_json::json!({ "addLabelIds": add, "removeLabelIds": remove })),
         )?;
         Ok(())
@@ -1580,7 +1709,7 @@ impl Client {
             bail!("A label name needs 1 to 100 characters.");
         }
         let created: Created = self.send(
-            ureq::post(&format!("{API}/labels")),
+            http().post(&format!("{API}/labels")),
             Some(serde_json::json!({
                 "name": name,
                 "labelListVisibility": "labelShow",
@@ -1602,7 +1731,7 @@ impl Client {
             bail!("unexpected id");
         }
         self.send::<serde_json::Value>(
-            ureq::post(&format!("{API}/threads/{id}/modify")),
+            http().post(&format!("{API}/threads/{id}/modify")),
             Some(serde_json::json!({ "addLabelIds": [label_id] })),
         )?;
         Ok(())
@@ -1625,12 +1754,14 @@ impl Client {
         }
         let mut found: Vec<Option<(u32, u32)>> = vec![None; ids.len()];
         let chunk = ids.len().div_ceil(6).max(1);
+        let priority = &crate::quota::context();
         std::thread::scope(|scope| {
             for (ids, out) in ids.chunks(chunk).zip(found.chunks_mut(chunk)) {
                 scope.spawn(move || {
+                    let _priority = crate::quota::enter(priority);
                     for (id, slot) in ids.iter().zip(out) {
                         *slot = if id.as_str() == "DRAFT" {
-                            self.send::<Detail>(ureq::get(&format!("{API}/labels/{id}")), None)
+                            self.send::<Detail>(http().get(&format!("{API}/labels/{id}")), None)
                                 .ok()
                                 .map(|d| (0, d.threads_total))
                         } else {
@@ -1659,7 +1790,8 @@ impl Client {
         let mut count = 0u32;
         let mut token: Option<String> = None;
         loop {
-            let mut request = ureq::get(&format!("{API}/threads"))
+            let mut request = http()
+                .get(&format!("{API}/threads"))
                 .query("maxResults", "500")
                 .query("fields", "threads/id,nextPageToken")
                 .query("labelIds", "INBOX")
@@ -1693,7 +1825,7 @@ impl Client {
             #[serde(default, rename = "type")]
             kind: String,
         }
-        let listing: Listing = self.send(ureq::get(&format!("{API}/labels")), None)?;
+        let listing: Listing = self.send(http().get(&format!("{API}/labels")), None)?;
         let mut labels: Vec<Label> = listing
             .labels
             .into_iter()
@@ -1750,6 +1882,9 @@ impl Provider for Client {
     }
     fn summary(&self, id: &str, recipient: bool) -> Result<Summary> {
         Client::summary(self, id, recipient)
+    }
+    fn summaries(&self, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
+        Client::summaries(self, ids, recipient)
     }
     fn thread(&self, id: &str) -> Result<Vec<Message>> {
         Client::thread(self, id)
@@ -1856,7 +1991,7 @@ fn api_error(code: u16, body: &str) -> anyhow::Error {
         message: String,
     }
     if is_rate_limited(code, body) {
-        return anyhow!("Gmail is busy right now (too many requests). Try again in a minute.");
+        return crate::mail::RateLimited.into();
     }
     let message = serde_json::from_str::<ApiError>(body)
         .map(|e| e.error.message)
@@ -1925,7 +2060,7 @@ fn own_photo(photos: &[ListedPhoto]) -> Option<&str> {
 /// `PHOTO_LIMIT`.
 fn photo_bytes(link: &str) -> Result<Option<Vec<u8>>> {
     use std::io::Read as _;
-    let response = ureq::get(link).timeout(HTTP_TIMEOUT).call()?;
+    let response = http().get(link).timeout(HTTP_TIMEOUT).call()?;
     let mut bytes = Vec::new();
     response
         .into_reader()
@@ -1993,6 +2128,170 @@ fn met(message: &RawMessage) -> Met {
     }
 }
 
+/// What a list row asks of a thread (`summary_of`): its messages' metadata, only the
+/// headers the row reads, and only the fields `Thread` reads (partial response).
+const METADATA: &[(&str, &str)] = &[
+    ("format", "metadata"),
+    ("metadataHeaders", "From"),
+    ("metadataHeaders", "To"),
+    ("metadataHeaders", "Cc"),
+    ("metadataHeaders", "Subject"),
+    ("metadataHeaders", "Date"),
+    ("metadataHeaders", "Authentication-Results"),
+    (
+        "fields",
+        "id,messages(snippet,labelIds,internalDate,payload/headers)",
+    ),
+];
+
+/// A thread's metadata call, as a path on Gmail's host (for a batch). `id` is checked.
+fn metadata_path(id: &str) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(METADATA)
+        .finish();
+    format!("{API_PATH}/threads/{id}?{query}")
+}
+
+/// What batch requests settle of `ids` (at most `MOST_CALLS`), by thread: its row,
+/// `Some(None)` when it is gone, `None` when it is left to fetch one by one (no usable
+/// answer). `batch` sends one (`Client::batch`); `pause` waits before asking again for the
+/// threads Gmail was too busy for (three times, waiting longer each time). Fails with the
+/// first error Gmail gave for a thread, or when it stays too busy.
+fn batched_rows(
+    ids: &[String],
+    recipient: bool,
+    mut batch: impl FnMut(&[String]) -> Result<Option<Vec<Option<gmail_batch::Reply>>>>,
+    mut pause: impl FnMut(Duration),
+) -> Result<Vec<Option<Option<Summary>>>> {
+    enum Slot {
+        /// Not answered yet (or not usably): asked again, else one by one.
+        Open,
+        /// Gmail is too busy for it.
+        Busy(u16, String),
+        Done(Option<Box<Summary>>),
+    }
+    let mut slots: Vec<Slot> = ids.iter().map(|_| Slot::Open).collect();
+    let mut wait = Duration::from_millis(1500);
+    for attempt in 0..=3 {
+        let asked: Vec<usize> = (0..ids.len())
+            .filter(|&i| !matches!(slots[i], Slot::Done(_)))
+            .collect();
+        if asked.is_empty() {
+            break;
+        }
+        if attempt > 0 {
+            pause(wait);
+            wait *= 2;
+        }
+        let paths: Vec<String> = asked.iter().map(|&i| metadata_path(&ids[i])).collect();
+        let Some(replies) = batch(&paths)? else {
+            break;
+        };
+        for (&i, reply) in asked.iter().zip(replies) {
+            slots[i] = match reply {
+                Some(gmail_batch::Reply { status: 200, body }) => {
+                    match serde_json::from_str::<Thread>(&body) {
+                        // Only the thread asked for.
+                        Ok(thread) if thread.id == ids[i] => {
+                            Slot::Done(Some(Box::new(summary_of(thread, recipient))))
+                        }
+                        _ => Slot::Open,
+                    }
+                }
+                Some(gmail_batch::Reply { status: 404, .. }) => Slot::Done(None),
+                Some(gmail_batch::Reply {
+                    status: status @ (403 | 429),
+                    body,
+                }) if is_rate_limited(status, &body) => Slot::Busy(status, body),
+                // A refused token: one by one, which renews it.
+                Some(gmail_batch::Reply { status: 401, .. }) | None => Slot::Open,
+                Some(gmail_batch::Reply { status, body }) => {
+                    return Err(api_error(status, &body));
+                }
+            };
+        }
+        // Only threads Gmail was too busy for are worth another batch.
+        if !slots.iter().any(|s| matches!(s, Slot::Busy(..))) {
+            break;
+        }
+    }
+    if let Some(Slot::Busy(status, body)) = slots.iter().find(|s| matches!(s, Slot::Busy(..))) {
+        return Err(api_error(*status, body));
+    }
+    Ok(slots
+        .into_iter()
+        .map(|slot| match slot {
+            Slot::Done(row) => Some(row.map(|row| *row)),
+            _ => None,
+        })
+        .collect())
+}
+
+/// A thread's list row, from its metadata (`METADATA`).
+fn summary_of(thread: Thread, recipient: bool) -> Summary {
+    let first = thread.messages.first();
+    let last = thread.messages.last();
+    // Who the row names: the first recipient is enough for a list row.
+    let named = last
+        .map(|m| {
+            if recipient {
+                m.header("To").split(',').next().unwrap_or("")
+            } else {
+                m.header("From")
+            }
+        })
+        .unwrap_or("");
+    Summary {
+        id: thread.id,
+        sender: sender_name(named),
+        sender_address: address_of(named),
+        // Gmail lists a message's headers top down: the first is Google's own.
+        brand_domain: last.filter(|_| !recipient).and_then(|m| {
+            crate::mail::dmarc_domain(
+                m.header("Authentication-Results"),
+                &address_of(m.header("From")),
+            )
+        }),
+        subject: first
+            .map(|m| m.header("Subject").trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "(no subject)".to_string()),
+        snippet: last
+            .map(|m| decode_entities(&m.snippet))
+            .unwrap_or_default(),
+        timestamp_ms: last.map(|m| m.timestamp_ms()).unwrap_or(0),
+        message_count: thread.messages.len(),
+        unread: thread
+            .messages
+            .iter()
+            .any(|m| m.label_ids.iter().any(|l| l == "UNREAD")),
+        starred: thread
+            .messages
+            .iter()
+            .any(|m| m.label_ids.iter().any(|l| l == "STARRED")),
+        labels: {
+            let mut labels: Vec<String> = Vec::new();
+            for label in thread.messages.iter().flat_map(|m| &m.label_ids) {
+                if !labels.contains(label) {
+                    labels.push(label.clone());
+                }
+            }
+            labels
+        },
+        message_labels: thread
+            .messages
+            .iter()
+            .map(|m| m.label_ids.clone())
+            .collect(),
+        senders: thread
+            .messages
+            .iter()
+            .map(|m| address_of(m.header("From")).to_lowercase())
+            .collect(),
+        people: thread.messages.iter().map(met).collect(),
+    }
+}
+
 /// The Gmail thread a message goes into: a reply's, unless it has none (a reply written
 /// from another account, whose thread is not this one's: its In-Reply-To and References
 /// still thread it for whoever gets it).
@@ -2004,6 +2303,9 @@ fn thread_of(outgoing: &Outgoing) -> Result<Option<String>> {
         None => Ok(None),
     }
 }
+
+/// What Gmail charges for a thread's metadata (threads.get), in quota units.
+const THREAD_UNITS: u32 = 10;
 
 fn is_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
@@ -2166,6 +2468,188 @@ mod tests {
             "body": { "data": URL_SAFE_NO_PAD.encode(html) },
         }))
         .unwrap()
+    }
+
+    /// A thread as `METADATA`'s partial response gives it.
+    fn metadata_json(id: &str, subject: &str) -> String {
+        serde_json::json!({
+            "id": id,
+            "messages": [{
+                "snippet": "See you &amp; them",
+                "labelIds": ["INBOX", "UNREAD"],
+                "internalDate": "1764000000000",
+                "payload": { "headers": [
+                    { "name": "From", "value": "Ana <ana@example.com>" },
+                    { "name": "To", "value": "me@example.com" },
+                    { "name": "Subject", "value": subject },
+                ]},
+            }],
+        })
+        .to_string()
+    }
+
+    fn reply(status: u16, body: &str) -> Option<gmail_batch::Reply> {
+        Some(gmail_batch::Reply {
+            status,
+            body: body.to_string(),
+        })
+    }
+
+    const BUSY: &str = r#"{"error":{"code":429,"errors":[{"reason":"rateLimitExceeded"}]}}"#;
+
+    #[test]
+    fn a_row_reads_only_the_fields_it_asks_for() {
+        let thread: Thread = serde_json::from_str(&metadata_json("a1", " Lunch ")).unwrap();
+        let row = summary_of(thread, false);
+        assert_eq!((row.id.as_str(), row.subject.as_str()), ("a1", "Lunch"));
+        assert_eq!(
+            (row.sender.as_str(), row.sender_address.as_str()),
+            ("Ana", "ana@example.com")
+        );
+        assert_eq!(row.snippet, "See you & them");
+        assert!(row.unread && !row.starred && row.message_count == 1);
+        assert_eq!(row.senders, ["ana@example.com"]);
+        // The path a batch asks for: the same query as `summary`, fields included.
+        let path = metadata_path("a1");
+        assert!(path.starts_with("/gmail/v1/users/me/threads/a1?format=metadata&"));
+        assert!(path.contains("metadataHeaders=Authentication-Results"));
+        assert!(path.contains(
+            "fields=id%2Cmessages%28snippet%2ClabelIds%2CinternalDate%2Cpayload%2Fheaders%29"
+        ));
+        assert!(!path.contains([' ', '\r', '\n']));
+    }
+
+    #[test]
+    fn a_batch_settles_rows_and_gone_threads_and_asks_again_for_busy_ones() {
+        let ids: Vec<String> = ["a1", "b2", "c3", "d4", "e5"].map(String::from).to_vec();
+        let mut asked: Vec<usize> = Vec::new();
+        let mut pauses = Vec::new();
+        let rows = batched_rows(
+            &ids,
+            false,
+            |paths| {
+                asked.push(paths.len());
+                Ok(Some(if asked.len() == 1 {
+                    vec![
+                        reply(200, &metadata_json("a1", "Hi")),
+                        reply(404, r#"{"error":{"code":404}}"#),
+                        reply(429, BUSY),
+                        // No answer, and an answer about another thread.
+                        None,
+                        reply(200, &metadata_json("zz", "Not asked")),
+                    ]
+                } else {
+                    // Only the busy one and the unanswered ones are asked again.
+                    assert!(paths[0].contains("/threads/c3?"));
+                    vec![reply(200, &metadata_json("c3", "Later")), None, None]
+                }))
+            },
+            |wait| pauses.push(wait),
+        )
+        .unwrap();
+        assert_eq!(asked, [5, 3]);
+        assert_eq!(pauses, [Duration::from_millis(1500)]);
+        assert_eq!(rows[0].as_ref().unwrap().as_ref().unwrap().subject, "Hi");
+        assert!(matches!(rows[1], Some(None)));
+        assert_eq!(rows[2].as_ref().unwrap().as_ref().unwrap().subject, "Later");
+        // Left to fetch one by one.
+        assert!(rows[3].is_none() && rows[4].is_none());
+    }
+
+    #[test]
+    fn a_batch_gmail_stays_busy_for_fails_after_three_waits() {
+        let ids = vec!["a1".to_string()];
+        let mut pauses = Vec::new();
+        let error = batched_rows(
+            &ids,
+            false,
+            |_| Ok(Some(vec![reply(429, BUSY)])),
+            |wait| pauses.push(wait.as_millis()),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(pauses, [1500, 3000, 6000]);
+        assert!(error.to_string().starts_with("Gmail is busy"));
+        // A quota answer is a 403 that says so; any other 403 is an error at once.
+        let quota = r#"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#;
+        let mut waits = 0;
+        assert!(
+            batched_rows(
+                &ids,
+                false,
+                |_| Ok(Some(vec![reply(403, quota)])),
+                |_| waits += 1
+            )
+            .is_err()
+        );
+        assert_eq!(waits, 3);
+        let denied = r#"{"error":{"message":"Forbidden"}}"#;
+        let error = batched_rows(
+            &ids,
+            false,
+            |_| Ok(Some(vec![reply(403, denied)])),
+            |_| panic!("no wait"),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), "Gmail error 403: Forbidden");
+    }
+
+    #[test]
+    fn a_batch_that_fails_leaves_its_threads_to_fetch_one_by_one_or_fails_offline() {
+        let ids: Vec<String> = ["a1", "b2"].map(String::from).to_vec();
+        let no_pause = |_| panic!("no wait");
+        // Gmail answered, but not usably: every thread one by one.
+        let rows = batched_rows(&ids, false, |_| Ok(None), no_pause).unwrap();
+        assert!(rows.iter().all(Option::is_none));
+        // A refused token is renewed one by one; a broken row is fetched again that way.
+        let rows = batched_rows(
+            &ids,
+            false,
+            |_| Ok(Some(vec![reply(401, "{}"), reply(200, "{not json")])),
+            no_pause,
+        )
+        .unwrap();
+        assert!(rows.iter().all(Option::is_none));
+        // Offline is offline: no thread is asked again.
+        let error = batched_rows(&ids, false, |_| Err(Offline.into()), no_pause)
+            .err()
+            .unwrap();
+        assert!(error.is::<Offline>());
+        // An error for a thread fails it all, as `summary` would.
+        let error = batched_rows(
+            &ids,
+            false,
+            |_| {
+                Ok(Some(vec![
+                    reply(200, &metadata_json("a1", "Hi")),
+                    reply(500, "{}"),
+                ]))
+            },
+            no_pause,
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().starts_with("Gmail error 500"));
+    }
+
+    /// Requests for one 30-thread page of a mailbox whose rows are all new, before and
+    /// after batching. Not a test of the network: it counts what `threads_page` sends.
+    #[test]
+    fn a_page_of_new_threads_takes_two_requests() {
+        const PAGE: usize = 30;
+        // Before: threads.list, then one threads.get per thread, each on a new TLS
+        // connection: 31 requests, 31 handshakes.
+        let before = 1 + PAGE;
+        // After: threads.list, then batches of as many threads as the rate limit's
+        // bucket holds at once (20), on one kept-alive connection: 3 requests, 1
+        // handshake (none once it is warm).
+        let batch = crate::quota::batch_size(crate::quota::Priority::Foreground, THREAD_UNITS)
+            .min(gmail_batch::MOST_CALLS);
+        let after = 1 + PAGE.div_ceil(batch);
+        assert_eq!((before, after), (31, 3));
+        // A sync of the most changes a sync applies takes two.
+        assert_eq!(crate::listing::MOST_CHANGES.div_ceil(batch), 2);
     }
 
     #[test]
