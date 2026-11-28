@@ -204,6 +204,9 @@ struct Abilities {
     uidplus: bool,
     /// CONDSTORE (or QRESYNC, which includes it): mod-sequences, CHANGEDSINCE.
     condstore: bool,
+    /// QRESYNC (RFC 7162), turned on: a look at a folder learns what went (VANISHED) in
+    /// the same round trip as the flags that changed.
+    qresync: bool,
 }
 
 /// What SELECT said of a folder, as the feed compares it with what is known.
@@ -449,18 +452,28 @@ impl Client {
             }
             result => result?,
         };
-        let (abilities, idle, enable) = session
+        let (abilities, idle, enable, qresync) = session
             .capabilities()
             .map(|c| {
                 let abilities = Abilities {
                     uid_move: c.has_str("MOVE"),
                     uidplus: c.has_str("UIDPLUS"),
                     condstore: c.has_str("CONDSTORE") || c.has_str("QRESYNC"),
+                    qresync: false,
                 };
-                (abilities, c.has_str("IDLE"), c.has_str("ENABLE"))
+                (
+                    abilities,
+                    c.has_str("IDLE"),
+                    c.has_str("ENABLE"),
+                    c.has_str("QRESYNC"),
+                )
             })
             .unwrap_or_default();
-        if abilities.condstore && enable {
+        let mut abilities = abilities;
+        if qresync && enable && session.run_command_and_check_ok("ENABLE QRESYNC").is_ok() {
+            // QRESYNC includes CONDSTORE: HIGHESTMODSEQ on every SELECT, and VANISHED.
+            abilities.qresync = true;
+        } else if abilities.condstore && enable {
             // So that every SELECT says HIGHESTMODSEQ (RFC 7162 3.1). Servers that keep
             // mod-sequences say it anyway; a refusal leaves the feed asking for all flags.
             let _ = session.run_command_and_check_ok("ENABLE CONDSTORE");
@@ -609,6 +622,20 @@ impl Client {
             if known.oldest > 0 && !known.messages.is_empty() {
                 let range = format!("{}:*", known.oldest);
                 match (known.mod_seq, now.mod_seq) {
+                    // QRESYNC, and known since when: what changed and what went, in one
+                    // FETCH (an expunge raises HIGHESTMODSEQ there, so none went if it
+                    // did not move).
+                    (Some(since), Some(highest)) if connection.abilities.qresync => {
+                        if highest != since {
+                            let fetched = connection.session.uid_fetch(
+                                &range,
+                                format!("(UID FLAGS) (CHANGEDSINCE {since} VANISHED)"),
+                            )?;
+                            take_flags(&mut known, &fetched, &mut touched);
+                            let gone = vanished(connection.session.take_all_unsolicited());
+                            drop_vanished(&mut known, &gone, &mut touched);
+                        }
+                    }
                     // CONDSTORE, and known since when: what changed, then what went.
                     (Some(since), Some(highest)) => {
                         if highest != since {
@@ -2320,6 +2347,38 @@ fn drop_gone(known: &mut Indexed, present: &HashSet<u32>, touched: &mut Vec<(Str
     }
 }
 
+/// The UIDs the server said went (VANISHED), among what it said unasked.
+fn vanished(
+    responses: impl Iterator<Item = ::imap::types::UnsolicitedResponse>,
+) -> Vec<std::ops::RangeInclusive<u32>> {
+    responses
+        .filter_map(|response| match response {
+            ::imap::types::UnsolicitedResponse::Vanished { uids, .. } => Some(uids),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Takes out of the index the messages the server said went, noting their threads.
+fn drop_vanished(
+    known: &mut Indexed,
+    gone: &[std::ops::RangeInclusive<u32>],
+    touched: &mut Vec<(String, bool)>,
+) {
+    let uids: Vec<u32> = known
+        .messages
+        .keys()
+        .filter(|uid| gone.iter().any(|range| range.contains(uid)))
+        .copied()
+        .collect();
+    for uid in uids {
+        if let Some(entry) = known.messages.remove(&uid) {
+            touched.push((entry.thread, false));
+        }
+    }
+}
+
 /// The newest `count` UIDs of the selected folder, at or under `below` if given, oldest
 /// first.
 fn newest_uids(connection: &mut Connection, below: Option<u32>, count: usize) -> Result<Vec<u32>> {
@@ -2979,6 +3038,42 @@ mod tests {
         let error = result.unwrap_err();
         assert!(error.is::<SignedOut>());
         assert!(!error.is::<crate::mail::NeedsAppPassword>());
+    }
+
+    #[test]
+    fn what_vanished_leaves_the_index_and_is_in_the_feed() {
+        use ::imap::types::UnsolicitedResponse as U;
+        let entry = |thread: &str| Entry {
+            message_id: format!("<{thread}@x>"),
+            thread: thread.into(),
+            from: Person::default(),
+            to: Vec::new(),
+            cc: Vec::new(),
+            subject: String::new(),
+            timestamp_ms: 0,
+            snippet: String::new(),
+            seen: true,
+            flagged: false,
+            dmarc_domain: None,
+        };
+        let mut known = Indexed::default();
+        for (uid, thread) in [(3, "a"), (7, "b"), (12, "c"), (40, "d")] {
+            known.messages.insert(uid, entry(thread));
+        }
+        let said = vec![
+            U::Exists(9),
+            U::Vanished {
+                earlier: true,
+                uids: vec![5..=8, 12..=12, 100..=u32::MAX],
+            },
+        ];
+        let gone = vanished(said.into_iter());
+        let mut touched = Vec::new();
+        drop_vanished(&mut known, &gone, &mut touched);
+        assert_eq!(known.messages.keys().copied().collect::<Vec<_>>(), [3, 40]);
+        let mut threads: Vec<String> = touched.into_iter().map(|(t, _)| t).collect();
+        threads.sort();
+        assert_eq!(threads, ["b", "c"]);
     }
 
     #[test]
