@@ -612,6 +612,38 @@ impl Store {
             .collect()
     }
 
+    /// Every record's name and size on disk, the least recently written first: what a
+    /// cache with a cap evicts first.
+    pub fn records_by_age(&self) -> Vec<(String, u64)> {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut records: Vec<(std::time::SystemTime, String, u64)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let file = entry.file_name();
+                let name = file.to_str()?.strip_suffix(".bin")?.to_string();
+                let meta = entry.metadata().ok()?;
+                Some((meta.modified().ok()?, name, meta.len()))
+            })
+            .collect();
+        records.sort();
+        records
+            .into_iter()
+            .map(|(_, name, size)| (name, size))
+            .collect()
+    }
+
+    /// Dates a record's last write, as an older write would have.
+    #[cfg(test)]
+    pub(crate) fn set_written(&self, name: &str, at: std::time::SystemTime) {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(self.path(name).unwrap())
+            .unwrap();
+        file.set_modified(at).unwrap();
+    }
+
     /// Claims a record for this process for as long as the file returned is open. `None`
     /// while someone has it.
     pub fn claim(&self, name: &str) -> Option<std::fs::File> {

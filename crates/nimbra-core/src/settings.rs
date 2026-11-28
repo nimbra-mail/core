@@ -93,6 +93,18 @@ pub struct Settings {
     /// how far back the background fill goes (`MailStore::set_window` with it). One year
     /// unless chosen (settings kept before it too).
     pub keep_mail: crate::mailstore::Window,
+    /// Where sender pictures come from, in the order they are asked (`avatars::Source`), each
+    /// on or off. Always whole (`avatars::normalize`): read it as is, change it through
+    /// `set_avatar_sources`.
+    pub avatar_sources: Vec<AvatarSourceSetting>,
+}
+
+/// One source of sender pictures, as kept: its id (`avatars::Source::id`) and whether it is
+/// asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvatarSourceSetting {
+    pub id: String,
+    pub enabled: bool,
 }
 
 /// The interface sizes on offer, in percent.
@@ -216,6 +228,7 @@ impl Default for Settings {
             last_version: String::new(),
             interface_zoom: full_size(),
             keep_mail: crate::mailstore::Window::default(),
+            avatar_sources: crate::avatars::normalize(&[]),
         }
     }
 }
@@ -238,6 +251,17 @@ impl Settings {
         let account = self.accounts.remove(from);
         self.accounts.insert(to, account);
         true
+    }
+
+    /// Sets the sources of sender pictures, made whole (`avatars::normalize`): unknown ids
+    /// and repeats go, and a source left out keeps its place by default.
+    pub fn set_avatar_sources(&mut self, sources: &[AvatarSourceSetting]) {
+        self.avatar_sources = crate::avatars::normalize(sources);
+    }
+
+    /// The sources of sender pictures that are on, in order.
+    pub fn avatar_order(&self) -> Vec<crate::avatars::Source> {
+        crate::avatars::enabled(&self.avatar_sources)
     }
 
     /// The default account's id, when any account is signed in. The first account's id is
@@ -342,11 +366,13 @@ impl Settings {
         }
     }
 
-    /// Settings from before signatures belonged to accounts: the one plain-text signature
-    /// becomes each account's first (and default) signature. Done once, when there are
-    /// accounts to give it to; the old text is emptied so a signature deleted later stays
-    /// deleted.
+    /// Brings settings kept by an earlier (or later) version up to this one. The sources of
+    /// sender pictures are made whole (`avatars::normalize`). Settings from before
+    /// signatures belonged to accounts: the one plain-text signature becomes each account's
+    /// first (and default) signature. Done once, when there are accounts to give it to; the
+    /// old text is emptied so a signature deleted later stays deleted.
     pub fn migrate(&mut self) {
+        self.avatar_sources = crate::avatars::normalize(&self.avatar_sources);
         let old = self.signature.trim_end();
         if old.trim().is_empty() || !self.signatures.is_empty() || self.accounts.is_empty() {
             return;

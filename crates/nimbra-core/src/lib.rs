@@ -11,8 +11,9 @@
 //! - `servers`, `discover`, `dns`: an account's servers, found from its address (`dns` can
 //!   be answered by the app: iOS).
 //! - `mime`, `rich`: raw mail into the model, and HTML or text as styled blocks.
-//! - `fetching`, `svg`: the hardened download for what the engine fetches on its own, and
-//!   SVG pictures checked and drawn into bitmaps.
+//! - `avatars`, `bimi`, `svg`, `fetching`: sender pictures from the sources the user
+//!   orders (brand logos, Gravatar, site icons), SVG drawn into bitmaps, and the hardened
+//!   download they all go through.
 //! - `store`: the encrypted on-disk store. `listing`: mailboxes as kept in it (rows, sync
 //!   from the change feed, All inboxes, the Split Inbox, labels). `mailstore`: every
 //!   thread kept in an encrypted database, paged from the store first, synced from the
@@ -30,6 +31,7 @@
 //! - `testing` (with `test-support`): a mail server in memory, for tests.
 
 pub mod accounts;
+pub mod avatars;
 pub mod bimi;
 pub mod blocking;
 pub mod composing;
