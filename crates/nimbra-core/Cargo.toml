@@ -18,6 +18,8 @@ chrono = "0.4.45"
 futures = "0.3"
 getrandom = "0.2"
 html2text = "0.17.4"
+# Width and height from an image's header, to refuse pictures too small to show.
+imagesize = { version = "0.15.0", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
 # IMAP for accounts that are not Gmail. Without its own TLS: `tls.rs` gives it rustls.
 imap = { version = "=3.0.0-alpha.15", default-features = false }
@@ -26,6 +28,10 @@ imap-proto = "0.16"
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 # The Public Suffix List, compiled in: a sender's organisational domain (`mail::organisation`).
 psl = "2.1.266"
+# Draws SVG logos and icons into PNGs, without text, raster images or file access.
+resvg = { version = "0.50.0", default-features = false }
+# The XML parser resvg uses, to check an SVG is plain drawing before it is drawn.
+roxmltree = "0.21.2"
 # The same TLS stack ureq uses, for IMAP and SMTP.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 scraper = "0.29.0"

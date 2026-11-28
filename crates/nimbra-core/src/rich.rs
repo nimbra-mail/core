@@ -481,7 +481,7 @@ fn clean(text: &str) -> String {
 
 // ------------------------------------------------------------------ images
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageKind {
     Png,
     Jpeg,
@@ -537,7 +537,7 @@ pub fn fetch_image(url: &str) -> Result<(ImageKind, Vec<u8>)> {
 
 /// An https URL on a public-looking host name: no IP literals, no names for this Mac or
 /// its local network.
-fn image_url(url: &str) -> Result<url::Url> {
+pub(crate) fn image_url(url: &str) -> Result<url::Url> {
     let parsed = url::Url::parse(url)?;
     let host = match (parsed.scheme(), parsed.host()) {
         ("https", Some(url::Host::Domain(host))) => host.to_ascii_lowercase(),
@@ -556,7 +556,7 @@ fn image_url(url: &str) -> Result<url::Url> {
 }
 
 /// The addresses of `netloc` ("host:port"), refused unless every one is public.
-fn public_addresses(netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+pub(crate) fn public_addresses(netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
     use std::net::ToSocketAddrs as _;
     let addresses: Vec<_> = netloc.to_socket_addrs()?.collect();
     if addresses.is_empty() || addresses.iter().any(|a| !is_public(a.ip())) {
