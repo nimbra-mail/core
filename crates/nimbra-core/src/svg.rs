@@ -4,6 +4,11 @@
 //! Drawing is resvg's, which runs no scripts. It is also given nothing to load: no files,
 //! no images, no fonts (text in a logo is not drawn; BIMI logos have their text as shapes),
 //! and only documents that already passed `is_plain` are drawn.
+//!
+//! resvg has no time limit of its own, so what could keep it busy is refused before
+//! drawing: filters, masks, patterns, clip paths and markers (none of which SVG Tiny PS,
+//! BIMI's profile, allows), more than `MAX_ELEMENTS` elements, and a document that grows
+//! past `MAX_DRAWN` nodes once its `<use>` copies are made.
 
 use resvg::{tiny_skia, usvg};
 
@@ -12,11 +17,31 @@ pub const MAX_BYTES: usize = 32 * 1024;
 /// The most `<use>` elements: each can copy a whole group, so a few nested ones multiply.
 const MAX_USES: usize = 16;
 const MAX_NODES: u32 = 20_000;
+/// The most elements in the document as written.
+const MAX_ELEMENTS: usize = 2000;
+/// The most nodes drawn, once `<use>` copies and groups are made (`to_png`).
+const MAX_DRAWN: usize = 4000;
+/// Elements whose drawing costs grow with the picture's area many times over (each filter
+/// primitive, a mask or pattern is an offscreen canvas of its own) or that copy shapes
+/// along a path (markers). None is in SVG Tiny PS, BIMI's profile for its logos.
+const COSTLY: [&str; 5] = ["filter", "mask", "pattern", "clippath", "marker"];
+/// Attributes and CSS properties that apply those (a `filter` can also be a CSS function,
+/// `blur(…)`, with no element behind it).
+const COSTLY_STYLES: [&str; 7] = [
+    "filter",
+    "mask",
+    "clip-path",
+    "marker",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+];
 
 /// Whether `bytes` is an SVG document small enough with nothing in it but drawing: no
-/// scripts, embedded HTML, event handlers, entities or links to anything outside itself.
-/// A leading XML declaration, comments and a `<!DOCTYPE svg ...>` without an internal
-/// subset are fine.
+/// scripts, embedded HTML, event handlers, entities or links to anything outside itself,
+/// and nothing costly to draw (filters, masks, patterns, clip paths, markers, more than
+/// `MAX_ELEMENTS` elements). A leading XML declaration, comments and a `<!DOCTYPE svg ...>`
+/// without an internal subset are fine.
 pub fn is_plain(bytes: &[u8]) -> bool {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return false;
@@ -43,17 +68,58 @@ pub fn is_plain(bytes: &[u8]) -> bool {
     };
     let root = document.root_element();
     root.tag_name().name() == "svg"
+        && root.descendants().filter(|n| n.is_element()).count() <= MAX_ELEMENTS
         && root.descendants().filter(|n| n.is_element()).all(|node| {
             let name = node.tag_name().name().to_ascii_lowercase();
             !matches!(
                 name.as_str(),
                 "script" | "foreignobject" | "iframe" | "object" | "embed" | "audio" | "video"
-            ) && node.attributes().all(|attribute| {
-                let name = attribute.name().to_ascii_lowercase();
-                !name.starts_with("on")
-                    && (name != "href" || attribute.value().trim_start().starts_with('#'))
-            })
+            ) && !COSTLY.contains(&name.as_str())
+                && !name.starts_with("fe")
+                && (name != "style" || !styles_costly(&text_of(node)))
+                && node.attributes().all(|attribute| {
+                    let name = attribute.name().to_ascii_lowercase();
+                    !name.starts_with("on")
+                        && !COSTLY_STYLES.contains(&name.as_str())
+                        && (name != "style"
+                            || !styles_costly(&attribute.value().to_ascii_lowercase()))
+                        && (name != "href" || attribute.value().trim_start().starts_with('#'))
+                })
         })
+}
+
+/// All the text in `node`, in lowercase: a comment can split a `<style>` in two.
+fn text_of(node: roxmltree::Node) -> String {
+    node.descendants()
+        .filter(|n| n.is_text())
+        .filter_map(|n| n.text())
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// Whether CSS (`css`, in lowercase) sets any of `COSTLY_STYLES`.
+fn styles_costly(css: &str) -> bool {
+    css.split([';', '{', '}']).any(|declaration| {
+        declaration
+            .split_once(':')
+            .is_some_and(|(property, _)| COSTLY_STYLES.contains(&property.trim()))
+    })
+}
+
+/// The nodes resvg would draw, its `<use>` copies made, and whatever they clip or mask.
+fn drawn_nodes(group: &usvg::Group) -> usize {
+    group
+        .children()
+        .iter()
+        .map(|node| {
+            let mut count = 1;
+            if let usvg::Node::Group(group) = node {
+                count += drawn_nodes(group);
+            }
+            node.subroots(|subroot| count += drawn_nodes(subroot));
+            count
+        })
+        .sum()
 }
 
 /// After whitespace, any of an XML declaration, comments and a doctype without an internal
@@ -99,6 +165,15 @@ pub fn to_png(bytes: &[u8], pixels: u32) -> Option<Vec<u8>> {
             ..Default::default()
         };
         let tree = usvg::Tree::from_data(bytes, &options).ok()?;
+        // `is_plain` already refused these as written; this is what usvg made of it.
+        if !(tree.filters().is_empty()
+            && tree.masks().is_empty()
+            && tree.patterns().is_empty()
+            && tree.clip_paths().is_empty())
+            || drawn_nodes(tree.root()) > MAX_DRAWN
+        {
+            return None;
+        }
         let size = tree.size();
         if !(size.width() > 0. && size.height() > 0.) {
             return None;
@@ -179,6 +254,55 @@ mod tests {
             "<use href=\"#a\"/>".repeat(MAX_USES + 1)
         );
         assert!(!is_plain(uses.as_bytes()));
+    }
+
+    #[test]
+    fn a_filter_that_would_keep_the_drawing_busy_is_refused() {
+        let busy = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><filter id="f" x="-50%" y="-50%" width="200%" height="200%"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="10"/><feGaussianBlur stdDeviation="500"/></filter><rect width="10" height="10" filter="url(#f)"/></svg>"##;
+        assert!(!is_plain(busy.as_bytes()));
+        assert_eq!(to_png(busy.as_bytes(), 1024), None);
+    }
+
+    #[test]
+    fn masks_patterns_clip_paths_markers_and_css_filters_are_refused() {
+        for costly in [
+            r##"<svg><mask id="m"><rect width="9" height="9"/></mask><rect mask="url(#m)"/></svg>"##,
+            r##"<svg><pattern id="p" width="1" height="1"><rect/></pattern><rect fill="url(#p)"/></svg>"##,
+            r##"<svg><clipPath id="c"><rect/></clipPath><rect clip-path="url(#c)"/></svg>"##,
+            r##"<svg><marker id="k"><rect/></marker><path d="M0 0L9 9" marker-end="url(#k)"/></svg>"##,
+            r##"<svg><feDropShadow/><rect/></svg>"##,
+            r##"<svg><rect width="9" height="9" filter="blur(40)"/></svg>"##,
+            r##"<svg><rect width="9" height="9" style="fill:red; Filter: blur(40)"/></svg>"##,
+            r##"<svg><style>rect { filter: blur(40) }</style><rect width="9" height="9"/></svg>"##,
+            r##"<svg><style>a{}<!-- -->rect { filter: blur(40) }</style><rect/></svg>"##,
+        ] {
+            assert!(!is_plain(costly.as_bytes()), "{costly}");
+        }
+        // A word in a style that only looks like one is fine.
+        assert!(is_plain(
+            br##"<svg><style>.filter-icon { fill: red }</style><rect class="filter-icon"/></svg>"##
+        ));
+    }
+
+    #[test]
+    fn too_many_elements_or_copies_of_them_are_not_drawn() {
+        let many = format!("<svg>{}</svg>", "<rect/>".repeat(MAX_ELEMENTS));
+        assert!(!is_plain(many.as_bytes()));
+        // Few elements and uses, but each use copies the one before four times over.
+        let rects = r#"<rect width="1" height="1"/>"#.repeat(300);
+        let four = |id: &str, of: &str| {
+            format!(
+                "<g id=\"{id}\">{}</g>",
+                format!("<use href=\"#{of}\"/>").repeat(4)
+            )
+        };
+        let copies = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><g id="a">{rects}</g>{}{}</defs><use href="#c"/></svg>"##,
+            four("b", "a"),
+            four("c", "b"),
+        );
+        assert!(is_plain(copies.as_bytes()));
+        assert_eq!(to_png(copies.as_bytes(), 64), None);
     }
 
     #[test]
