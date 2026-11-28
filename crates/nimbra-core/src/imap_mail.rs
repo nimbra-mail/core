@@ -512,6 +512,11 @@ impl Client {
 
     /// Connects, secures and signs in. A refused token is renewed and tried once more, on a
     /// new connection.
+    /// Whose `Authentication-Results` this account's mail is judged by: its IMAP host's.
+    fn receiver(&self) -> crate::mail::Receiver {
+        crate::mail::Receiver::Imap(self.servers.imap.host.clone())
+    }
+
     fn open(&self) -> Result<Connection> {
         let attempt = |secret: &Secret| {
             let stream = secure_stream(&self.servers)?;
@@ -833,10 +838,17 @@ impl Client {
                     .first()
                     .or(headers.in_reply_to.as_ref())
                     .unwrap_or(&message_id);
-                let dmarc_domain =
-                    crate::mail::dmarc_domain(&headers.authentication, &headers.from.address);
-                let authenticity =
-                    crate::mail::authenticity(&headers.authentication, &headers.from.address);
+                let receiver = self.receiver();
+                let dmarc_domain = crate::mail::dmarc_domain(
+                    &headers.authentication,
+                    &headers.from.address,
+                    &receiver,
+                );
+                let authenticity = crate::mail::authenticity(
+                    &headers.authentication,
+                    &headers.from.address,
+                    &receiver,
+                );
                 rows.push((
                     uid,
                     Entry {
@@ -1870,7 +1882,7 @@ impl Provider for Client {
                 .map_or(0, |k| k.uid_validity);
             let key = message_key(&folder.name, validity, uid);
             let raw = self.raw(&key)?;
-            if let Some(mut message) = crate::mime::message(&raw, &key) {
+            if let Some(mut message) = crate::mime::message(&raw, &key, &self.receiver()) {
                 if message.timestamp_ms == 0 {
                     message.timestamp_ms = entry.timestamp_ms;
                 }

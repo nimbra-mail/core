@@ -10130,7 +10130,8 @@ public func knownServers(email: String) -> Discovery?  {
 /**
  * Parses one raw RFC 5322 message (a `.eml`): its people, body as text blocks and HTML,
  * and attachments (whose ids are their position, for this message only). `None` when it
- * is not a message. Memory only.
+ * is not a message. Its `authenticity` is `unknown`: no provider of the user's took it in.
+ * Memory only.
  */
 public func parseMessage(raw: Data) -> MailMessage?  {
     return try!  FfiConverterOptionTypeMailMessage.lift(try! rustCall() {
@@ -10304,7 +10305,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_func_known_servers() != 39027) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_func_parse_message() != 48980) {
+    if (uniffi_nimbra_ffi_checksum_func_parse_message() != 21103) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_parse_time() != 53058) {

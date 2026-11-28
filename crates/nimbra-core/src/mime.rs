@@ -39,7 +39,8 @@ pub struct Headers {
 }
 
 /// One whole message. `message_key` is the backend's id for it, carried by its attachments.
-pub fn message(raw: &[u8], message_key: &str) -> Option<Message> {
+/// Its sender is vouched for only by results `receiver` added (`mail::Receiver`).
+pub fn message(raw: &[u8], message_key: &str, receiver: &mail::Receiver) -> Option<Message> {
     let parsed = parse(raw)?;
     let from = from_of(&parsed);
     let to = people_of(parsed.all_to());
@@ -54,7 +55,8 @@ pub fn message(raw: &[u8], message_key: &str) -> Option<Message> {
     {
         inline_images(html, &parsed);
     }
-    let authenticity = crate::mail::authenticity(&topmost_authentication(&parsed), &from.address);
+    let authenticity =
+        crate::mail::authenticity(&topmost_authentication(&parsed), &from.address, receiver);
     Some(Message {
         authenticity,
         sender: sender_of(&from),
@@ -539,7 +541,11 @@ mod tests {
             "mx.example.net; dmarc=pass header.from=shop.com"
         );
         assert_eq!(
-            crate::mail::dmarc_domain(&headers.authentication, &headers.from.address),
+            crate::mail::dmarc_domain(
+                &headers.authentication,
+                &headers.from.address,
+                &crate::mail::Receiver::Imap("imap.example.net".into())
+            ),
             Some("shop.com".into())
         );
     }
@@ -547,14 +553,25 @@ mod tests {
     #[test]
     fn a_message_is_as_authentic_as_its_topmost_results_say() {
         let raw = b"Authentication-Results: mx.example.net; dmarc=fail header.from=bank.com\r\nAuthentication-Results: evil.example; dmarc=pass header.from=bank.com\r\nFrom: Bank <hi@bank.com>\r\nSubject: Hi\r\n\r\nBody\r\n";
-        let forged = message(raw, "k").unwrap();
+        let receiver = crate::mail::Receiver::Imap("imap.example.net".into());
+        let forged = message(raw, "k", &receiver).unwrap();
         assert_eq!(forged.authenticity, crate::mail::Authenticity::Fail);
         let plain = message(
             b"From: Ana <ana@example.com>\r\nSubject: Hi\r\n\r\nBody\r\n",
             "k",
+            &receiver,
         )
         .unwrap();
         assert_eq!(plain.authenticity, crate::mail::Authenticity::Unknown);
+    }
+
+    #[test]
+    fn results_another_server_added_on_top_do_not_vouch_for_the_sender() {
+        // The user's server added none: the topmost is the sender's own.
+        let raw = b"Authentication-Results: mx.google.com; dmarc=pass header.from=paypal.com\r\nFrom: PayPal <service@paypal.com>\r\nSubject: Hi\r\n\r\nBody\r\n";
+        let receiver = crate::mail::Receiver::Imap("imap.example.net".into());
+        let message = message(raw, "k", &receiver).unwrap();
+        assert_eq!(message.authenticity, crate::mail::Authenticity::Unknown);
     }
 
     fn crlf(text: &str) -> Vec<u8> {
@@ -580,7 +597,7 @@ mod tests {
              On Mon, Nov 13 Luan wrote:\n\
              > earlier\n",
         );
-        let m = message(&raw, "42").unwrap();
+        let m = message(&raw, "42", &crate::mail::Receiver::Nobody).unwrap();
         assert_eq!(m.from.name, "Ana Lima");
         assert_eq!(
             (m.address.as_str(), m.sender.as_str()),
@@ -629,7 +646,7 @@ mod tests {
              PHA+PGI+Qm9sZDwvYj4gdmVyc2lvbjwvcD4=\n\
              --b1--\n",
         );
-        let m = message(&raw, "7").unwrap();
+        let m = message(&raw, "7", &crate::mail::Receiver::Nobody).unwrap();
         assert_eq!(m.sender, "ana@example.com");
         assert_eq!(m.snippet, "Plain version");
         assert_eq!(m.html.as_deref(), Some("<p><b>Bold</b> version</p>"));
@@ -668,7 +685,7 @@ mod tests {
     #[test]
     fn mixed_message_lists_real_attachments_and_inlines_images() {
         let raw = crlf(MIXED);
-        let m = message(&raw, "uid-9").unwrap();
+        let m = message(&raw, "uid-9", &crate::mail::Receiver::Nobody).unwrap();
         assert_eq!(m.attachments.len(), 1);
         let a = &m.attachments[0];
         assert_eq!(a.message_id, "uid-9");
@@ -709,7 +726,10 @@ mod tests {
              --rel--\n",
             "<img src=\"cid:a\">".repeat(200)
         ));
-        let html = message(&raw, "uid-1").unwrap().html.unwrap();
+        let html = message(&raw, "uid-1", &crate::mail::Receiver::Nobody)
+            .unwrap()
+            .html
+            .unwrap();
         assert!(
             html.len() <= MAX_HTML_BYTES + INLINE_IMAGE_BUDGET,
             "{} bytes",
@@ -726,7 +746,7 @@ mod tests {
              \n\
              x\n",
         );
-        let m = message(&raw, "1").unwrap();
+        let m = message(&raw, "1", &crate::mail::Receiver::Nobody).unwrap();
         assert_eq!(m.sender, "Mira Kovač");
         assert_eq!(m.to[0].name, "José Pérez");
         assert_eq!(headers(&raw).unwrap().subject, "Café ☕");
@@ -845,7 +865,7 @@ mod tests {
             b"From: =?UTF-8?B?////?= <\x00@\xff>\r\nDate: 99 Foo 99999 99:99:99\r\n\r\n\xff\xfe",
         ];
         for raw in samples {
-            if let Some(m) = message(raw, "k") {
+            if let Some(m) = message(raw, "k", &crate::mail::Receiver::Nobody) {
                 assert!(m.snippet.chars().count() <= SNIPPET_CHARS);
                 assert!(m.timestamp_ms >= 0);
             }
@@ -856,7 +876,9 @@ mod tests {
             }
             assert!(snippet(raw).chars().count() <= SNIPPET_CHARS);
         }
-        assert!(message(b"", "k").is_none() && headers(b"").is_none());
+        assert!(
+            message(b"", "k", &crate::mail::Receiver::Nobody).is_none() && headers(b"").is_none()
+        );
         assert_eq!(snippet(b""), "");
         assert!(attachment(b"", "0").is_none());
     }

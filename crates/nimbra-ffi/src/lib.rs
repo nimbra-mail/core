@@ -40,10 +40,11 @@ pub fn core_version() -> String {
 
 /// Parses one raw RFC 5322 message (a `.eml`): its people, body as text blocks and HTML,
 /// and attachments (whose ids are their position, for this message only). `None` when it
-/// is not a message. Memory only.
+/// is not a message. Its `authenticity` is `unknown`: no provider of the user's took it in.
+/// Memory only.
 #[uniffi::export]
 pub fn parse_message(raw: Vec<u8>) -> Option<MailMessage> {
-    mime::message(&raw, "local").map(|message| MailMessage::from(&message))
+    mime::message(&raw, "local", &mail::Receiver::Nobody).map(|message| MailMessage::from(&message))
 }
 
 /// The servers of a well-known provider for this address, without the network. `None`

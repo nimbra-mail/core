@@ -1315,6 +1315,7 @@ impl Client {
                 authenticity: crate::mail::authenticity(
                     m.header("Authentication-Results"),
                     &address_of(m.header("From")),
+                    &crate::mail::Receiver::Gmail,
                 ),
                 sender: sender_name(m.header("From")),
                 address: address_of(m.header("From")),
@@ -2266,6 +2267,7 @@ fn summary_of(thread: Thread, recipient: bool) -> Summary {
             crate::mail::dmarc_domain(
                 m.header("Authentication-Results"),
                 &address_of(m.header("From")),
+                &crate::mail::Receiver::Gmail,
             )
         }),
         authenticity: last
@@ -2274,6 +2276,7 @@ fn summary_of(thread: Thread, recipient: bool) -> Summary {
                 crate::mail::authenticity(
                     m.header("Authentication-Results"),
                     &address_of(m.header("From")),
+                    &crate::mail::Receiver::Gmail,
                 )
             }),
         subject: first
