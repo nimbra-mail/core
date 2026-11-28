@@ -1046,7 +1046,8 @@ impl Engine {
     /// The picture of whoever sent mail from `address`, from the first source that has one
     /// in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
     /// for every account, a picture for a week and that a source has none for a day.
-    /// `None` when no source has one, `authenticity` is `fail`, or `address` is not one. An
+    /// `None` when no source has one, `authenticity` is not `pass` (the brand logo, Gravatar
+    /// and the site icon are asked only on `pass`), or `address` is not one. An
     /// error only when nothing was found and a source could not be asked now (offline, a
     /// server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's
     /// web servers) on a miss, else disk.

@@ -8,8 +8,10 @@
 //! - `Website`: the icon of the sender's organisation's site, for a company domain (never a
 //!   personal mail provider's, whose icon says nothing about the person).
 //!
-//! No source is asked for a message whose authentication failed (`Authenticity::Fail`), so
-//! a forged message never wears the real sender's face.
+//! Each source says how far the sender must be vouched for (`Source::needs_pass`): these
+//! three are asked only when the message passed DMARC (`Authenticity::Pass`). No source is
+//! asked for a message whose authentication failed (`Authenticity::Fail`), so a forged
+//! message never wears the real sender's face.
 //!
 //! Every picture is kept in a shared encrypted store (`Store::open_shared("avatars")`) as the
 //! bitmap the apps show (PNG, JPEG, GIF or WebP; SVG is drawn into PNG here), by source,
@@ -63,6 +65,17 @@ impl Source {
     /// Whether a user who never saw the source has it on.
     fn on_by_default(self) -> bool {
         !matches!(self, Source::Website)
+    }
+
+    /// Whether the source is asked only for a sender whose provider vouched for them
+    /// (`Authenticity::Pass`), rather than also for one it said nothing of (`Unknown`).
+    /// No source is asked for a sender that failed (`Fail`). A picture found by address or
+    /// domain on the open web would make an unauthenticated message look like its claimed
+    /// sender's.
+    fn needs_pass(self) -> bool {
+        match self {
+            Source::Business | Source::Gravatar | Source::Website => true,
+        }
     }
 }
 
@@ -354,14 +367,17 @@ impl Asked {
     /// What `source` is asked about for this sender (an address or a domain), or `None`
     /// when it is not to be asked.
     fn subject(&self, source: Source) -> Option<String> {
-        if self.authenticity == Authenticity::Fail {
+        let vouched = match self.authenticity {
+            Authenticity::Pass => true,
+            Authenticity::Unknown => !source.needs_pass(),
+            Authenticity::Fail => false,
+        };
+        if !vouched {
             return None;
         }
         match source {
             Source::Gravatar => Some(self.address.clone()),
-            Source::Business => (self.authenticity == Authenticity::Pass
-                && !is_personal(&self.domain))
-            .then(|| self.domain.clone()),
+            Source::Business => (!is_personal(&self.domain)).then(|| self.domain.clone()),
             Source::Website => crate::mail::organisation(&self.domain)
                 .filter(|organisation| !is_personal(organisation) && under_icann(organisation)),
         }
@@ -850,7 +866,7 @@ mod tests {
         let server = Server::start(&["tracker-123.github.io", "tracker-123.netlify.app"]);
         server.reply("/apple-touch-icon.png", Reply::ok(png(180)));
         for address in ["a@tracker-123.github.io", "a@mail.tracker-123.netlify.app"] {
-            let request = ask(address, Authenticity::Unknown);
+            let request = ask(address, Authenticity::Pass);
             assert_eq!(picture(&store, &[Source::Website], &request).unwrap(), None);
         }
         assert_eq!(server.requests(), 0);
@@ -939,6 +955,31 @@ mod tests {
     }
 
     #[test]
+    fn gravatar_and_site_icons_are_only_asked_for_mail_that_passed_dmarc() {
+        let store = Store::temp();
+        let server = Server::start(&["gravatar.com", "shop.com"]);
+        server.reply("/apple-touch-icon.png", Reply::ok(png(180)));
+        let sources = [Source::Gravatar, Source::Website];
+        let unknown = ask("ana@shop.com", Authenticity::Unknown);
+        assert_eq!(picture(&store, &sources, &unknown).unwrap(), None);
+        assert_eq!(server.requests(), 0);
+        // Not from a picture kept for mail that passed either.
+        kept(
+            &store,
+            Source::Gravatar,
+            "ana@shop.com",
+            Some(&png(128)),
+            Duration::ZERO,
+        );
+        assert_eq!(cached(&store, &sources, &unknown), None);
+        let passed = ask("ana@shop.com", Authenticity::Pass);
+        assert_eq!(
+            cached(&store, &sources, &passed).map(|p| p.source),
+            Some(Source::Gravatar)
+        );
+    }
+
+    #[test]
     fn a_brand_logo_is_only_asked_for_mail_that_passed_dmarc() {
         let store = Store::temp();
         let server = Server::start(&["shop.com"]);
@@ -990,7 +1031,7 @@ mod tests {
         let server = Server::start(&["gravatar.com"]);
         let path = format!("/avatar/{ANA_HASH}?s=128&d=404&r=g");
         server.reply(&path, Reply::ok(png(128)));
-        let request = ask("Ana@Example.com", Authenticity::Unknown);
+        let request = ask("Ana@Example.com", Authenticity::Pass);
         let found = picture(&store, &[Source::Gravatar], &request)
             .unwrap()
             .unwrap();
@@ -1010,7 +1051,7 @@ mod tests {
     fn no_picture_at_gravatar_is_kept_for_a_day() {
         let store = Store::temp();
         let server = Server::start(&["gravatar.com"]);
-        let request = ask("ana@example.com", Authenticity::Unknown);
+        let request = ask("ana@example.com", Authenticity::Pass);
         assert_eq!(
             picture(&store, &[Source::Gravatar], &request).unwrap(),
             None
@@ -1043,7 +1084,7 @@ mod tests {
             &format!("/avatar/{ANA_HASH}?s=128&d=404&r=g"),
             Reply::status(503),
         );
-        let request = ask("ana@example.com", Authenticity::Unknown);
+        let request = ask("ana@example.com", Authenticity::Pass);
         assert!(picture(&store, &[Source::Gravatar], &request).is_err());
         assert!(picture(&store, &[Source::Gravatar], &request).is_err());
         assert_eq!(server.requests(), 2);
@@ -1063,7 +1104,7 @@ mod tests {
             Some(&old),
             KEEP_PICTURE - Duration::from_secs(60),
         );
-        let request = ask("ana@example.com", Authenticity::Unknown);
+        let request = ask("ana@example.com", Authenticity::Pass);
         assert_eq!(
             picture(&store, &[Source::Gravatar], &request)
                 .unwrap()
@@ -1109,14 +1150,14 @@ mod tests {
             picture: Some(STANDARD.encode(png(64))),
         };
         store.save(&key.picture, &kept).unwrap();
-        let request = ask("ana@example.com", Authenticity::Unknown);
+        let request = ask("ana@example.com", Authenticity::Pass);
         assert_eq!(cached(&store, &[Source::Gravatar], &request), None);
     }
 
     #[test]
     fn what_is_kept_is_checked_again_as_it_is_read() {
         let store = Store::temp();
-        let request = ask("ana@example.com", Authenticity::Unknown);
+        let request = ask("ana@example.com", Authenticity::Pass);
         for bytes in [&b"not an image"[..], &png(8)] {
             kept(
                 &store,
@@ -1136,7 +1177,7 @@ mod tests {
         let store = Store::temp();
         let server = Server::start(&["gravatar.com", "shop.com"]);
         server.reply("shop.com/apple-touch-icon.png", Reply::ok(png(180)));
-        let request = ask("ana@shop.com", Authenticity::Unknown);
+        let request = ask("ana@shop.com", Authenticity::Pass);
         let order = [Source::Gravatar, Source::Website];
         assert_eq!(
             picture(&store, &order, &request).unwrap().unwrap().source,
@@ -1171,7 +1212,7 @@ mod tests {
             Some(&png(180)),
             Duration::ZERO,
         );
-        let request = ask("ana@shop.com", Authenticity::Unknown);
+        let request = ask("ana@shop.com", Authenticity::Pass);
         assert_eq!(
             cached(&store, &[Source::Gravatar, Source::Website], &request),
             None
@@ -1196,7 +1237,7 @@ mod tests {
             Reply::status(429),
         );
         server.reply("shop.com/apple-touch-icon.png", Reply::ok(png(180)));
-        let request = ask("ana@shop.com", Authenticity::Unknown);
+        let request = ask("ana@shop.com", Authenticity::Pass);
         let found = picture(&store, &[Source::Gravatar, Source::Website], &request).unwrap();
         assert_eq!(found.unwrap().source, Source::Website);
         // Gravatar was not answered, so cache only still waits for it.
@@ -1234,7 +1275,7 @@ mod tests {
         );
         server.reply("cdn.shop.co.uk/big.png", Reply::ok(png(192)));
         server.reply("www.shop.co.uk/mid.png", Reply::ok(png(96)));
-        let request = ask("orders@news.shop.co.uk", Authenticity::Unknown);
+        let request = ask("orders@news.shop.co.uk", Authenticity::Pass);
         let found = picture(&store, &[Source::Website], &request)
             .unwrap()
             .unwrap();
@@ -1280,7 +1321,7 @@ mod tests {
         let found = picture(
             &store,
             &[Source::Website],
-            &ask("a@shop.com", Authenticity::Unknown),
+            &ask("a@shop.com", Authenticity::Pass),
         )
         .unwrap()
         .unwrap();
@@ -1305,7 +1346,7 @@ mod tests {
             "/apple-touch-icon.png",
             Reply::ok(&b"<html>not found</html>"[..]),
         );
-        let request = ask("a@shop.com", Authenticity::Unknown);
+        let request = ask("a@shop.com", Authenticity::Pass);
         assert_eq!(picture(&store, &[Source::Website], &request).unwrap(), None);
         server.reply(
             "/i.svg",
@@ -1323,7 +1364,7 @@ mod tests {
         let store = Store::temp();
         let server = Server::start(&["shop.com"]);
         server.reply("/", Reply::status(502));
-        let request = ask("a@shop.com", Authenticity::Unknown);
+        let request = ask("a@shop.com", Authenticity::Pass);
         assert!(picture(&store, &[Source::Website], &request).is_err());
         server.reply("/", Reply::ok("<html></html>"));
         assert_eq!(picture(&store, &[Source::Website], &request).unwrap(), None);
@@ -1433,7 +1474,7 @@ mod tests {
             cached(
                 &store,
                 &Source::ALL,
-                &ask("ana@example.com", Authenticity::Unknown)
+                &ask("ana@example.com", Authenticity::Pass)
             ),
             None
         );

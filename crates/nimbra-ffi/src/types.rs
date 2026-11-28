@@ -619,9 +619,10 @@ pub enum TextSize {
 
 // ------------------------------------------------------------------ sender pictures
 
-/// Whether the server the mail came in through vouches for its From address: DMARC passed
-/// for its domain, failed, or neither is known. Decides which pictures may stand for the
-/// sender: none on `fail`, so a forged message never shows the real sender's face.
+/// Whether the user's own provider, which took the mail in, vouches for its From address:
+/// DMARC passed for its domain, failed, or neither is known. Decides which pictures may
+/// stand for the sender: the brand logo, Gravatar and the site icon only on `pass`, and
+/// none on `fail`, so a forged message never shows the real sender's face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum Authenticity {
     Pass,

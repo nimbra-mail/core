@@ -1398,7 +1398,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * The picture of whoever sent mail from `address`, from the first source that has one
      * in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
      * for every account, a picture for a week and that a source has none for a day.
-     * `None` when no source has one, `authenticity` is `fail`, or `address` is not one. An
+     * `None` when no source has one, `authenticity` is not `pass` (the brand logo, Gravatar
+     * and the site icon are asked only on `pass`), or `address` is not one. An
      * error only when nothing was found and a source could not be asked now (offline, a
      * server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's
      * web servers) on a miss, else disk.
@@ -2375,7 +2376,8 @@ open func search(accountId: String, query: String, page: String?, limit: UInt32)
      * The picture of whoever sent mail from `address`, from the first source that has one
      * in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
      * for every account, a picture for a week and that a source has none for a day.
-     * `None` when no source has one, `authenticity` is `fail`, or `address` is not one. An
+     * `None` when no source has one, `authenticity` is not `pass` (the brand logo, Gravatar
+     * and the site icon are asked only on `pass`), or `address` is not one. An
      * error only when nothing was found and a source could not be asked now (offline, a
      * server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's
      * web servers) on a miss, else disk.
@@ -6951,9 +6953,10 @@ public func FfiConverterTypeAnswerKind_lift(_ buf: RustBuffer) throws -> AnswerK
 
 
 /**
- * Whether the server the mail came in through vouches for its From address: DMARC passed
- * for its domain, failed, or neither is known. Decides which pictures may stand for the
- * sender: none on `fail`, so a forged message never shows the real sender's face.
+ * Whether the user's own provider, which took the mail in, vouches for its From address:
+ * DMARC passed for its domain, failed, or neither is known. Decides which pictures may
+ * stand for the sender: the brand logo, Gravatar and the site icon only on `pass`, and
+ * none on `fail`, so a forged message never shows the real sender's face.
  */
 
 public enum Authenticity: Equatable, Hashable {
@@ -10472,7 +10475,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_search() != 49027) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_sender_picture() != 44496) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_sender_picture() != 38226) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_set_avatar_sources() != 55257) {

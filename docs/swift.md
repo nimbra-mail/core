@@ -57,7 +57,8 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 
 A sender's picture comes from the first source in the user's order that has one: `business` (the BIMI logo
 of a domain that passed DMARC), `gravatar` and `website` (the icon of a company's site, never a personal mail
-provider's). Pass the row's or message's `authenticity`: on `fail` no source is asked. Pictures arrive as
+provider's). Pass the row's or message's `authenticity`: these three are asked only on `pass`, and on `fail`
+no source is asked. Pictures arrive as
 bitmaps (`SenderPicture.kind`, an SVG already drawn into a PNG of the size asked) and are kept on the device for
 every account, so ask by the size drawn in pixels.
 
