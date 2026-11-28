@@ -111,6 +111,10 @@ fn mx_hosts(answers: Vec<Answer>) -> Vec<String> {
 /// The TXT records of `domain` (names may have `_` labels, as `_dmarc.example.com`), each
 /// one's strings joined. Empty when it has none. Blocks for up to six seconds.
 pub fn txt(domain: &str) -> Result<Vec<String>> {
+    #[cfg(test)]
+    if let Some(answer) = answers::txt(domain) {
+        return answer;
+    }
     if let Some(resolver) = RESOLVER.get() {
         return resolver.txt(domain.trim_end_matches('.'));
     }
@@ -121,6 +125,40 @@ pub fn txt(domain: &str) -> Result<Vec<String>> {
             Answer::Mx(..) => None,
         })
         .collect())
+}
+
+/// TXT answers for this crate's tests, set per thread: once any is set, every other name
+/// on that thread has no records, so no test asks a real resolver.
+#[cfg(test)]
+pub(crate) mod answers {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static TXT: RefCell<Option<HashMap<String, Option<Vec<String>>>>> = const { RefCell::new(None) };
+    }
+
+    /// `name` has these TXT records; `None`: its lookup fails (a resolver that is down).
+    pub(crate) fn set_txt(name: &str, records: Option<&[&str]>) {
+        TXT.with(|txt| {
+            txt.borrow_mut().get_or_insert_default().insert(
+                name.to_string(),
+                records.map(|r| r.iter().map(|r| r.to_string()).collect()),
+            )
+        });
+    }
+
+    pub(super) fn txt(name: &str) -> Option<anyhow::Result<Vec<String>>> {
+        TXT.with(|txt| {
+            let txt = txt.borrow();
+            let answers = txt.as_ref()?;
+            Some(match answers.get(name) {
+                Some(Some(records)) => Ok(records.clone()),
+                Some(None) => Err(anyhow::anyhow!("the resolver did not answer")),
+                None => Ok(Vec::new()),
+            })
+        })
+    }
 }
 
 /// What a reply answers.
