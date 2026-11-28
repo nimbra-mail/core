@@ -62,7 +62,7 @@ impl Source {
 
     /// Whether a user who never saw the source has it on.
     fn on_by_default(self) -> bool {
-        true
+        !matches!(self, Source::Website)
     }
 }
 
@@ -772,14 +772,14 @@ mod tests {
     // ---------------------------------------------------------- the order
 
     #[test]
-    fn a_new_user_has_every_source_on_in_the_default_order() {
+    fn a_new_user_has_every_source_but_website_icons_on_in_the_default_order() {
         assert_eq!(
             ids(&normalize(&[])),
-            [("business", true), ("gravatar", true), ("website", true)]
+            [("business", true), ("gravatar", true), ("website", false)]
         );
         assert_eq!(
             crate::settings::Settings::default().avatar_order(),
-            [Source::Business, Source::Gravatar, Source::Website]
+            [Source::Business, Source::Gravatar]
         );
     }
 
@@ -826,10 +826,10 @@ mod tests {
         settings.migrate();
         assert_eq!(
             ids(&settings.avatar_sources),
-            [("business", true), ("gravatar", false), ("website", true)]
+            [("business", true), ("gravatar", false), ("website", false)]
         );
         let old: crate::settings::Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(old.avatar_order(), Source::ALL);
+        assert_eq!(old.avatar_order(), [Source::Business, Source::Gravatar]);
         let mut set = crate::settings::Settings::default();
         set.set_avatar_sources(&[
             setting("website", true),
