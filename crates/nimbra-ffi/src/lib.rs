@@ -64,8 +64,12 @@ pub fn undo_action(action: ThreadAction) -> Option<ThreadAction> {
 /// Memory only.
 #[uniffi::export]
 pub fn snooze_times() -> Vec<SnoozeTime> {
+    snooze_times_at(chrono::Local::now())
+}
+
+/// `snooze_times` from `now`.
+fn snooze_times_at(now: chrono::DateTime<chrono::Local>) -> Vec<SnoozeTime> {
     use nimbra_core::snooze::{self, MenuTime, Quick};
-    let now = chrono::Local::now();
     let mut times: Vec<SnoozeTime> = snooze::quick_times(now)
         .into_iter()
         .map(|(kind, when)| SnoozeTime {
@@ -169,11 +173,24 @@ Friday at noon?\r\n";
 
     #[test]
     fn snooze_times_are_ahead_and_typed_times_read_as_on_the_mac() {
+        use chrono::TimeZone as _;
+        // Fixed clocks: a Sunday just after midnight offers the fewest (next week is
+        // tomorrow morning), a Wednesday morning the most.
+        for (day, hour, minute, offered) in [(29, 0, 5, 5), (29, 22, 30, 5), (25, 10, 0, 7)] {
+            let now = chrono::Local
+                .with_ymd_and_hms(2026, 11, day, hour, minute, 0)
+                .single()
+                .unwrap();
+            let times = snooze_times_at(now);
+            assert_eq!(times.len(), offered, "{now}");
+            assert!(times.iter().all(|t| t.until_ms > now.timestamp_millis()));
+            assert_eq!(times.iter().filter(|t| t.only_if_no_reply).count(), 2);
+        }
+        // The exported one is the same from the clock now.
         let now = chrono::Utc::now().timestamp_millis();
         let times = snooze_times();
-        assert!(times.len() >= 6);
+        assert!(times.len() >= 5);
         assert!(times.iter().all(|t| t.until_ms > now));
-        assert_eq!(times.iter().filter(|t| t.only_if_no_reply).count(), 2);
         assert_eq!(
             parse_time("430p".into()),
             Some(TimeOfDay {

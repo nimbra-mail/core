@@ -424,16 +424,54 @@ mod tests {
 
     #[test]
     fn the_quick_times_are_ahead_and_in_order() {
-        let now = Local::now();
-        let times = quick_times(now);
-        assert!(times.len() >= 4);
-        assert!(
-            times
-                .iter()
-                .all(|(_, w)| w.timestamp_millis() > now.timestamp_millis())
-        );
-        assert!(times.windows(2).all(|w| w[0].1 <= w[1].1));
-        assert!(menu_times(now).iter().any(|(kind, _)| kind.no_reply()));
+        use Quick::*;
+        // Fixed clocks (late November: no daylight saving change near them), as the
+        // offer depends on the hour and the weekday: on a Sunday next week is tomorrow
+        // morning, and on a Friday the weekend is.
+        // A day of November 2026 and a time, and what is offered then.
+        type Case = ((u32, u32, u32, u32), &'static [Quick]);
+        let cases: [Case; 6] = [
+            // Sunday, just after midnight and late in the evening.
+            ((29, 0, 5, 0), &[LaterToday, Tomorrow, TomorrowEvening]),
+            ((29, 22, 30, 0), &[InThreeHours, Tomorrow, TomorrowEvening]),
+            // A Wednesday morning, and just before 17:00 and at it.
+            (
+                (25, 10, 0, 0),
+                &[LaterToday, Tomorrow, TomorrowEvening, ThisWeekend, NextWeek],
+            ),
+            (
+                (25, 16, 59, 59),
+                &[LaterToday, Tomorrow, TomorrowEvening, ThisWeekend, NextWeek],
+            ),
+            // A Friday just before midnight: the weekend is tomorrow morning.
+            (
+                (27, 23, 50, 0),
+                &[InThreeHours, Tomorrow, TomorrowEvening, NextWeek],
+            ),
+            // A Saturday just after midnight.
+            (
+                (28, 0, 1, 0),
+                &[LaterToday, Tomorrow, TomorrowEvening, NextWeek],
+            ),
+        ];
+        for ((day, hour, minute, second), kinds) in cases {
+            let now = Local
+                .with_ymd_and_hms(2026, 11, day, hour, minute, second)
+                .single()
+                .unwrap();
+            let times = quick_times(now);
+            let offered: Vec<Quick> = times.iter().map(|(kind, _)| *kind).collect();
+            assert_eq!(offered, kinds, "{now}");
+            assert!(times.iter().all(|(_, w)| *w > now), "{now}");
+            assert!(times.windows(2).all(|w| w[0].1 < w[1].1), "{now}");
+            assert!(menu_times(now).iter().any(|(kind, _)| kind.no_reply()));
+        }
+        // At 17:00 and after, Later today is in three hours.
+        let five = Local
+            .with_ymd_and_hms(2026, 11, 25, 17, 0, 0)
+            .single()
+            .unwrap();
+        assert_eq!(quick_times(five)[0], (InThreeHours, five + Days::hours(3)));
     }
 
     #[test]
