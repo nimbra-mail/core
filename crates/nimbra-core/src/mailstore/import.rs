@@ -37,6 +37,7 @@ fn summary_of(row: &Row) -> Option<Summary> {
         sender: row.sender.clone(),
         sender_address: row.sender_address.clone(),
         brand_domain: row.brand_domain.clone(),
+        authenticity: row.authenticity,
         subject: row.subject.clone(),
         snippet: row.snippet.clone(),
         timestamp_ms: row.timestamp_ms,

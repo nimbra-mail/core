@@ -1049,6 +1049,7 @@ fn read_stored(row: &rusqlite::Row) -> rusqlite::Result<Kept> {
             sender: row.get(2)?,
             sender_address: row.get(3)?,
             brand_domain: row.get(4)?,
+            authenticity: Default::default(),
             subject: row.get(7)?,
             snippet: row.get(8)?,
             timestamp_ms: row.get(9)?,

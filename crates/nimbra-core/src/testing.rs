@@ -69,6 +69,7 @@ impl Fake {
             sender: format!("Sender {id}"),
             sender_address: format!("{id}@example.com"),
             brand_domain: None,
+            authenticity: Default::default(),
             subject: format!("Subject {id}"),
             snippet: format!("Snippet {id}"),
             timestamp_ms: at,
@@ -240,6 +241,7 @@ impl Provider for Fake {
             timestamp_ms: summary.timestamp_ms,
             blocks: crate::rich::from_text(vec![format!("Body of {id}")]),
             html: None,
+            authenticity: Default::default(),
         }])
     }
     fn download(&self, _: &str, _: &str) -> Result<Vec<u8>> {

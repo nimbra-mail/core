@@ -153,6 +153,20 @@ struct Entry {
     /// (Indexes saved before this was kept still load.)
     #[serde(default)]
     dmarc_domain: Option<String>,
+    /// Whether the sender is vouched for (`mail::authenticity`). Indexes saved before it
+    /// was read load as `Unknown`, or `Pass` with a `dmarc_domain` (`Entry::authenticity`).
+    #[serde(default)]
+    authenticity: crate::mail::Authenticity,
+}
+
+impl Entry {
+    fn authenticity(&self) -> crate::mail::Authenticity {
+        if self.dmarc_domain.is_some() {
+            crate::mail::Authenticity::Pass
+        } else {
+            self.authenticity
+        }
+    }
 }
 
 /// What is known of one folder.
@@ -821,12 +835,15 @@ impl Client {
                     .unwrap_or(&message_id);
                 let dmarc_domain =
                     crate::mail::dmarc_domain(&headers.authentication, &headers.from.address);
+                let authenticity =
+                    crate::mail::authenticity(&headers.authentication, &headers.from.address);
                 rows.push((
                     uid,
                     Entry {
                         thread: thread_id(root),
                         message_id,
                         dmarc_domain,
+                        authenticity,
                         from: headers.from,
                         to: headers.to,
                         cc: headers.cc,
@@ -2051,6 +2068,7 @@ impl Provider for Client {
                 seen: true,
                 flagged: false,
                 dmarc_domain: None,
+                authenticity: Default::default(),
             };
             self.delete_copy(
                 connection,
@@ -2793,11 +2811,15 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
     let brand_domain = latest
         .filter(|_| !recipient)
         .and_then(|m| m.dmarc_domain.clone());
+    let authenticity = latest
+        .filter(|_| !recipient)
+        .map_or_else(Default::default, Entry::authenticity);
     Summary {
         id: id.to_string(),
         sender,
         sender_address,
         brand_domain,
+        authenticity,
         subject: messages
             .first()
             .map(|m| m.subject.clone())
@@ -3376,6 +3398,7 @@ mod tests {
             seen: true,
             flagged: false,
             dmarc_domain: None,
+            authenticity: Default::default(),
         };
         let mut known = Indexed::default();
         for (uid, thread) in [(3, "a"), (7, "b"), (12, "c"), (40, "d")] {
@@ -3729,6 +3752,7 @@ mod tests {
             seen,
             flagged: false,
             dmarc_domain: None,
+            authenticity: Default::default(),
         }
     }
 

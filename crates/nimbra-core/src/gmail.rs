@@ -1312,6 +1312,10 @@ impl Client {
                     .map(|p| attachments(p, &m.id))
                     .unwrap_or_default(),
                 unsubscribe: unsubscribe_link(m.header("List-Unsubscribe")),
+                authenticity: crate::mail::authenticity(
+                    m.header("Authentication-Results"),
+                    &address_of(m.header("From")),
+                ),
                 sender: sender_name(m.header("From")),
                 address: address_of(m.header("From")),
                 message_id: m.header("Message-ID").trim().to_string(),
@@ -2264,6 +2268,14 @@ fn summary_of(thread: Thread, recipient: bool) -> Summary {
                 &address_of(m.header("From")),
             )
         }),
+        authenticity: last
+            .filter(|_| !recipient)
+            .map_or_else(Default::default, |m| {
+                crate::mail::authenticity(
+                    m.header("Authentication-Results"),
+                    &address_of(m.header("From")),
+                )
+            }),
         subject: first
             .map(|m| m.header("Subject").trim().to_string())
             .filter(|s| !s.is_empty())
@@ -2800,6 +2812,7 @@ mod tests {
             sender: String::new(),
             sender_address: String::new(),
             brand_domain: None,
+            authenticity: Default::default(),
             subject: String::new(),
             snippet: String::new(),
             timestamp_ms: 0,

@@ -822,6 +822,7 @@ mod tests {
             sender: "Ana".into(),
             sender_address: String::new(),
             brand_domain: None,
+            authenticity: Default::default(),
             subject: String::new(),
             snippet: String::new(),
             timestamp_ms: 0,

@@ -54,7 +54,9 @@ pub fn message(raw: &[u8], message_key: &str) -> Option<Message> {
     {
         inline_images(html, &parsed);
     }
+    let authenticity = crate::mail::authenticity(&topmost_authentication(&parsed), &from.address);
     Some(Message {
+        authenticity,
         sender: sender_of(&from),
         address: from.address.clone(),
         from,
@@ -143,20 +145,24 @@ pub fn headers(raw_header_bytes: &[u8]) -> Option<Headers> {
         cc: people_of(parsed.all_cc()),
         subject: parsed.subject().map(clean_header).unwrap_or_default(),
         timestamp_ms: timestamp_ms(&parsed),
-        // The first in the block, the topmost: `header_raw` would give the last one, which
-        // the sender could have written.
-        authentication: parsed
-            .headers()
-            .iter()
-            .find(|h| h.name().eq_ignore_ascii_case("Authentication-Results"))
-            .and_then(|h| {
-                parsed
-                    .raw_message()
-                    .get(h.offset_start as usize..h.offset_end as usize)
-            })
-            .map(|raw| String::from_utf8_lossy(raw).trim().to_string())
-            .unwrap_or_default(),
+        authentication: topmost_authentication(&parsed),
     })
+}
+
+/// The first Authentication-Results in the header block, the topmost: `header_raw` would
+/// give the last one, which the sender could have written.
+fn topmost_authentication(parsed: &Parsed) -> String {
+    parsed
+        .headers()
+        .iter()
+        .find(|h| h.name().eq_ignore_ascii_case("Authentication-Results"))
+        .and_then(|h| {
+            parsed
+                .raw_message()
+                .get(h.offset_start as usize..h.offset_end as usize)
+        })
+        .map(|raw| String::from_utf8_lossy(raw).trim().to_string())
+        .unwrap_or_default()
 }
 
 /// A short preview from the start of a message, which may be cut off anywhere.
@@ -536,6 +542,19 @@ mod tests {
             crate::mail::dmarc_domain(&headers.authentication, &headers.from.address),
             Some("shop.com".into())
         );
+    }
+
+    #[test]
+    fn a_message_is_as_authentic_as_its_topmost_results_say() {
+        let raw = b"Authentication-Results: mx.example.net; dmarc=fail header.from=bank.com\r\nAuthentication-Results: evil.example; dmarc=pass header.from=bank.com\r\nFrom: Bank <hi@bank.com>\r\nSubject: Hi\r\n\r\nBody\r\n";
+        let forged = message(raw, "k").unwrap();
+        assert_eq!(forged.authenticity, crate::mail::Authenticity::Fail);
+        let plain = message(
+            b"From: Ana <ana@example.com>\r\nSubject: Hi\r\n\r\nBody\r\n",
+            "k",
+        )
+        .unwrap();
+        assert_eq!(plain.authenticity, crate::mail::Authenticity::Unknown);
     }
 
     fn crlf(text: &str) -> Vec<u8> {

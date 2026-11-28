@@ -108,6 +108,10 @@ pub struct Header {
     pub unsubscribe: Option<String>,
     /// The RFC 5322 Message-ID, to reply to this message specifically.
     pub message_id: String,
+    /// Whether its sender is vouched for (`mail::authenticity`). `Unknown` for a message
+    /// kept before it was read.
+    #[serde(default)]
+    pub authenticity: mail::Authenticity,
 }
 
 impl Header {
@@ -122,6 +126,7 @@ impl Header {
             attachments: message.attachments.clone(),
             unsubscribe: message.unsubscribe.clone(),
             message_id: message.message_id.clone(),
+            authenticity: message.authenticity,
         }
     }
 
@@ -171,6 +176,8 @@ pub struct Row {
     /// Whose brand logo may stand for the sender (`Summary::brand_domain`).
     #[serde(default)]
     pub brand_domain: Option<String>,
+    /// Whether the sender is vouched for (`Summary::authenticity`), for their picture.
+    pub authenticity: mail::Authenticity,
     pub subject: String,
     pub snippet: String,
     /// How many messages, as shown beside the row when there is more than one.
@@ -212,6 +219,7 @@ impl Row {
             sender: summary.sender,
             sender_address: summary.sender_address,
             brand_domain: summary.brand_domain,
+            authenticity: summary.authenticity,
             subject: summary.subject,
             snippet: summary.snippet,
             timestamp_ms: summary.timestamp_ms,
@@ -402,9 +410,9 @@ pub struct Meta {
 
 /// The rows' format: 1 added `Row::brand_domain`, 2 previews without the characters that
 /// take no room (`mail::one_line`), 3 Gmail's times as Gmail shows them (`mail::shown_time`), 4 previews
-/// without padding words of joiners alone. Rows kept in an older one only gain what is new when
-/// their thread changes, so `Meta::current` lists each mailbox afresh once.
-pub const ROWS: u32 = 4;
+/// without padding words of joiners alone, 5 `Row::authenticity`. Rows kept in an older one only
+/// gain what is new when their thread changes, so `Meta::current` lists each mailbox afresh once.
+pub const ROWS: u32 = 5;
 
 impl Meta {
     /// As the current rows' format wants it: kept in an older one, without its sync points,
@@ -1220,6 +1228,7 @@ mod tests {
             timestamp_ms: 0,
             blocks: Vec::new(),
             html: html.map(str::to_string),
+            authenticity: Default::default(),
         };
         let mut row = Row::default();
         row.fill(vec![
@@ -1266,6 +1275,7 @@ mod tests {
             sender: "Ana".into(),
             sender_address: String::new(),
             brand_domain: None,
+            authenticity: Default::default(),
             subject: "s".into(),
             snippet: "s".into(),
             timestamp_ms: at,

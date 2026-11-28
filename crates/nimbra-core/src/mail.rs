@@ -1034,6 +1034,10 @@ pub struct Summary {
     /// so a brand logo may stand for the sender (`bimi`). `None` for a recipient's row.
     #[serde(default)]
     pub brand_domain: Option<String>,
+    /// Whether the latest message's sender is vouched for (`authenticity`). `Unknown` for
+    /// a recipient's row and for rows kept before it was read.
+    #[serde(default)]
+    pub authenticity: Authenticity,
     pub subject: String,
     pub snippet: String,
     pub timestamp_ms: i64,
@@ -1088,6 +1092,8 @@ pub struct Message {
     pub blocks: Vec<crate::rich::Block>,
     /// The original HTML body, if the message has one, for "Show original".
     pub html: Option<String>,
+    /// Whether its sender is vouched for (`authenticity`).
+    pub authenticity: Authenticity,
 }
 
 /// `"Mira Kovač" <mira@example.com>` becomes `Mira Kovač`; a bare address stays as is.
@@ -1370,16 +1376,93 @@ pub trait Provider: Send + Sync {
 /// The connection the app holds for an account.
 pub type Client = dyn Provider;
 
+/// Whether the receiving provider vouches for the From address's domain, as its topmost
+/// `Authentication-Results` says. Decides which pictures may stand for the sender
+/// (`avatars`): none for `Fail`, so a forged message never wears the real sender's face.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Authenticity {
+    /// DMARC passed, aligned with the From domain.
+    Pass,
+    /// DMARC (or Microsoft's composite authentication) failed for the From domain.
+    Fail,
+    /// Nothing either way: no results, no DMARC record, a temporary error, or kept before
+    /// it was read.
+    #[default]
+    Unknown,
+}
+
+/// How far the receiving provider vouches for the From address (`Authenticity`), from the
+/// topmost `Authentication-Results` (`results`) as `dmarc_domain` reads it.
+pub fn authenticity(results: &str, from_address: &str) -> Authenticity {
+    if dmarc_domain(results, from_address).is_some() {
+        return Authenticity::Pass;
+    }
+    let Some(from) = from_domain(from_address) else {
+        return Authenticity::Unknown;
+    };
+    let failed = results.split(';').skip(1).any(|method| {
+        let method = method.to_ascii_lowercase();
+        let Some(result) = method.split_whitespace().next() else {
+            return false;
+        };
+        if result != "dmarc=fail" && result != "compauth=fail" {
+            return false;
+        }
+        method
+            .split_whitespace()
+            .find_map(|word| word.strip_prefix("header.from="))
+            .map(|domain| domain.trim_matches(|c| c == '"' || c == ';'))
+            .is_none_or(|domain| domain == from)
+    });
+    if failed {
+        Authenticity::Fail
+    } else {
+        Authenticity::Unknown
+    }
+}
+
+fn from_domain(from_address: &str) -> Option<String> {
+    from_address
+        .trim()
+        .rsplit_once('@')
+        .map(|(_, domain)| domain.trim_end_matches('>').to_ascii_lowercase())
+        .filter(|domain| domain.contains('.'))
+}
+
+/// The organisational domain of `domain` (lowercase ASCII, international names in their
+/// `xn--` form): its registrable domain under the Public Suffix List, as `shop.co.uk` for
+/// `news.shop.co.uk`. `None` for a public suffix itself or a name under no known suffix.
+pub fn organisation(domain: &str) -> Option<String> {
+    let domain = ascii_domain(domain)?;
+    let found = psl::domain(domain.as_bytes())?;
+    if !found.suffix().is_known() {
+        return None;
+    }
+    std::str::from_utf8(found.as_bytes())
+        .ok()
+        .map(str::to_string)
+}
+
+/// `domain` in lowercase ASCII (`xn--` labels for an international name), without a root
+/// dot, when it is a host name with at least two labels.
+pub fn ascii_domain(domain: &str) -> Option<String> {
+    let domain = domain.trim().trim_end_matches('.');
+    if domain.is_empty() || domain.len() > 253 || domain.contains(['/', ':', '@', '[', '%']) {
+        return None;
+    }
+    match url::Host::parse(domain).ok()? {
+        url::Host::Domain(domain) if domain.contains('.') => Some(domain.to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
 /// The sender's domain, when the receiving provider says the message passed DMARC for it.
 /// Only the topmost `Authentication-Results` (`results`) counts: it is the provider's own,
 /// added last, while any below it came with the message and could say anything. The
 /// domain DMARC passed for (`header.from`) must be the From address's.
 pub fn dmarc_domain(results: &str, from_address: &str) -> Option<String> {
-    let from = from_address
-        .trim()
-        .rsplit_once('@')
-        .map(|(_, domain)| domain.trim_end_matches('>').to_ascii_lowercase())
-        .filter(|domain| domain.contains('.') && !domain.is_empty())?;
+    let from = from_domain(from_address)?;
     results.split(';').skip(1).find_map(|method| {
         let mut words = method.split_whitespace();
         let result = words.next()?.to_ascii_lowercase();
@@ -1491,6 +1574,91 @@ mod tests {
         );
         assert_eq!(dmarc_domain("", "noreply@github.com"), None);
         assert_eq!(dmarc_domain(google, "not an address"), None);
+    }
+
+    #[test]
+    fn authenticity_passes_fails_or_stays_unknown_for_the_from_domain() {
+        let cases = [
+            (
+                "mx.google.com; dkim=pass; dmarc=pass (p=REJECT) header.from=shop.com",
+                Authenticity::Pass,
+            ),
+            (
+                "mx.google.com; spf=fail; dmarc=fail (p=REJECT) header.from=shop.com",
+                Authenticity::Fail,
+            ),
+            (
+                "mx.microsoft.com; spf=fail; dmarc=fail action=quarantine header.from=Shop.com",
+                Authenticity::Fail,
+            ),
+            (
+                "mx.microsoft.com; spf=none; dmarc=none action=none header.from=shop.com;compauth=fail reason=001",
+                Authenticity::Fail,
+            ),
+            ("mx.example.net; dmarc=fail", Authenticity::Fail),
+            (
+                "mx.google.com; dmarc=fail header.from=other.com",
+                Authenticity::Unknown,
+            ),
+            (
+                "mx.google.com; dmarc=pass header.from=other.com",
+                Authenticity::Unknown,
+            ),
+            (
+                "mx.google.com; dmarc=none header.from=shop.com",
+                Authenticity::Unknown,
+            ),
+            (
+                "mx.google.com; dmarc=temperror header.from=shop.com",
+                Authenticity::Unknown,
+            ),
+            (
+                "mx.google.com; compauth=pass reason=100",
+                Authenticity::Unknown,
+            ),
+            // The server's own id is not a result.
+            ("dmarc=fail header.from=shop.com", Authenticity::Unknown),
+            ("", Authenticity::Unknown),
+        ];
+        for (results, expected) in cases {
+            assert_eq!(authenticity(results, "hi@shop.com"), expected, "{results}");
+        }
+        assert_eq!(
+            authenticity("mx.google.com; dmarc=fail", "not an address"),
+            Authenticity::Unknown
+        );
+    }
+
+    #[test]
+    fn rows_kept_before_authenticity_decode_as_unknown() {
+        let kept = r#"{"id":"t","sender":"A","subject":"s","snippet":"","timestamp_ms":0,"message_count":1,"unread":false,"starred":false,"labels":[],"message_labels":[]}"#;
+        let summary: Summary = serde_json::from_str(kept).unwrap();
+        assert_eq!(summary.authenticity, Authenticity::Unknown);
+    }
+
+    #[test]
+    fn the_organisation_is_the_registrable_domain() {
+        for (domain, expected) in [
+            ("example.com", Some("example.com")),
+            ("Mail.News.Example.COM.", Some("example.com")),
+            ("news.shop.co.uk", Some("shop.co.uk")),
+            ("shop.co.uk", Some("shop.co.uk")),
+            ("someone.github.io", Some("someone.github.io")),
+            ("bücher.de", Some("xn--bcher-kva.de")),
+            ("mail.xn--bcher-kva.de", Some("xn--bcher-kva.de")),
+            ("co.uk", None),
+            ("github.io", None),
+            ("com", None),
+            ("printer.local", None),
+            ("intranet.corp", None),
+            ("10.0.0.1", None),
+            ("[::1]", None),
+            ("", None),
+            ("a b.com", None),
+            ("example.com/path", None),
+        ] {
+            assert_eq!(organisation(domain).as_deref(), expected, "{domain}");
+        }
     }
 
     #[test]

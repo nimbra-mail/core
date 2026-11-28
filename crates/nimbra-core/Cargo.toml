@@ -24,6 +24,8 @@ imap = { version = "=3.0.0-alpha.15", default-features = false }
 # Its protocol types (folder attributes, appended UIDs), which it does not re-export.
 imap-proto = "0.16"
 mail-parser = { version = "0.11", features = ["full_encoding"] }
+# The Public Suffix List, compiled in: a sender's organisational domain (`mail::organisation`).
+psl = "2.1.266"
 # The same TLS stack ureq uses, for IMAP and SMTP.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 scraper = "0.29.0"
