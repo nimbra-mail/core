@@ -28,6 +28,8 @@
 //! - `contacts`, `blocking`, `signature`, `signature_images`, `settings`, `mailto`,
 //!   `signin_page`: address suggestions, blocked senders, signatures, preferences, email
 //!   links and the page a desktop sign-in ends on.
+//! - `system_contacts`: Apple Contacts as the app hands them over, for suggestions, people
+//!   search and sender pictures.
 //! - `paths`: where the files go, for a front end other than the Mac app.
 //! - `testing` (with `test-support`): a mail server in memory, for tests.
 
@@ -69,6 +71,7 @@ pub mod smtp;
 pub mod snooze;
 pub mod store;
 pub mod svg;
+pub mod system_contacts;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod tls;

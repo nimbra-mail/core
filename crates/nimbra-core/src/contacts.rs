@@ -230,35 +230,126 @@ pub fn rank<'a>(
     mine: &[String],
     present: &[String],
 ) -> Vec<Person> {
-    let mut found: HashMap<String, (Person, f64)> = HashMap::new();
-    let mut add = |person: Person, score: f64| {
+    rank_with(token, from, Vec::new(), books, seen, mine, present)
+}
+
+/// How much more a saved contact counts than a person only learnt from mail.
+const SAVED_WEIGHT: f64 = 10.0;
+
+/// As `rank`, with the user's saved contacts (`saved`, as
+/// `system_contacts::SystemBook::matches` gives them for `token`): they count for more,
+/// and the name a saved contact has is the one shown. Each address once.
+pub fn rank_with<'a>(
+    token: &str,
+    from: &str,
+    saved: Vec<crate::system_contacts::Match>,
+    books: impl IntoIterator<Item = (&'a str, &'a Contacts)>,
+    seen: impl IntoIterator<Item = &'a Person>,
+    mine: &[String],
+    present: &[String],
+) -> Vec<Person> {
+    // By lowercase address: the person, their score, and whether a saved contact named them.
+    let mut found: HashMap<String, (Person, f64, bool)> = HashMap::new();
+    let mut add = |person: Person, score: f64, saved: bool| {
         let key = person.address.to_lowercase();
         if key.is_empty() || mine.contains(&key) || present.contains(&key) {
             return;
         }
-        let entry = found.entry(key).or_insert_with(|| (person.clone(), 0.0));
+        let entry = found
+            .entry(key)
+            .or_insert_with(|| (person.clone(), 0.0, false));
         entry.1 += score;
-        if entry.0.name.is_empty() && !person.name.is_empty() {
+        if saved && !entry.2 && !person.name.is_empty() {
+            entry.0.name = person.name;
+            entry.2 = true;
+        } else if entry.0.name.is_empty() && !person.name.is_empty() {
             entry.0.name = person.name;
         }
     };
+    for found in saved {
+        add(found.person, found.score * SAVED_WEIGHT, true);
+    }
     for (account, book) in books {
         let weight = if account == from { 2.0 } else { 1.0 };
         for (person, score) in book.suggest(token) {
-            add(person, score * weight);
+            add(person, score * weight, false);
         }
     }
     for person in seen {
         if matches(person, token) && !automated(&person.address) {
-            add(person.clone(), 0.25);
+            add(person.clone(), 0.25, false);
         }
     }
-    let mut found: Vec<(Person, f64)> = found.into_values().collect();
+    let mut found: Vec<(Person, f64, bool)> = found.into_values().collect();
     found.sort_by(|a, b| {
         b.1.total_cmp(&a.1)
             .then_with(|| a.0.address.cmp(&b.0.address))
     });
-    found.into_iter().take(SHOWN).map(|(p, _)| p).collect()
+    found.into_iter().take(SHOWN).map(|(p, _, _)| p).collect()
+}
+
+/// A person a search field offers: who they are, the organisation their saved contact
+/// names (may be empty), and whether they are a saved contact.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundPerson {
+    pub person: Person,
+    pub organization: String,
+    pub saved: bool,
+}
+
+/// The people a search field offers for what is typed (`query`), best first: the saved
+/// contacts (`saved`, as `system_contacts::SystemBook::matches` gives them), then the
+/// people the accounts learnt from mail (`books`). Each address once, never the user's own
+/// (`mine`, lowercase), at most `limit`. Nothing for a query with a search word such as
+/// `from:`. Memory only.
+pub fn people<'a>(
+    query: &str,
+    saved: Vec<crate::system_contacts::Match>,
+    books: impl IntoIterator<Item = &'a Contacts>,
+    mine: &[String],
+    limit: usize,
+) -> Vec<FoundPerson> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() || query.contains(':') || limit == 0 {
+        return Vec::new();
+    }
+    let mut found: Vec<FoundPerson> = Vec::new();
+    for found_saved in saved {
+        let address = found_saved.person.address.to_lowercase();
+        if found.len() >= limit
+            || mine.contains(&address)
+            || found.iter().any(|f| f.person.address == address)
+        {
+            continue;
+        }
+        found.push(FoundPerson {
+            person: Person {
+                name: found_saved.person.name,
+                address,
+            },
+            organization: found_saved.organization,
+            saved: true,
+        });
+    }
+    if found.len() < limit {
+        // No account counts double: an id no account has (they are hex).
+        let present: Vec<String> = found.iter().map(|f| f.person.address.clone()).collect();
+        let books = books.into_iter().map(|book| ("-", book));
+        for person in rank(&query, "-", books, std::iter::empty(), mine, &present) {
+            if found.len() >= limit {
+                break;
+            }
+            found.push(FoundPerson {
+                person: Person {
+                    name: person.name,
+                    address: person.address.to_lowercase(),
+                },
+                organization: String::new(),
+                saved: false,
+            });
+        }
+    }
+    found
 }
 
 /// Whether what is being typed (`token`, lowercase) starts the person's address, a word of
@@ -907,6 +998,104 @@ mod tests {
         assert!(
             !addresses.contains(&"sara@home.example") && !addresses.contains(&"me@example.com")
         );
+    }
+
+    fn saved(
+        name: &str,
+        address: &str,
+        organization: &str,
+        score: f64,
+    ) -> crate::system_contacts::Match {
+        crate::system_contacts::Match {
+            person: person(name, address),
+            organization: organization.into(),
+            score,
+        }
+    }
+
+    #[test]
+    fn saved_contacts_come_first_with_their_saved_name_each_address_once() {
+        let now = now_ms();
+        let work = Contacts::new("me@example.com");
+        work.learn(&[met(
+            me(),
+            &[
+                person("ana (old name)", "ana@work.example"),
+                person("Andy", "andy@work.example"),
+            ],
+            now,
+            true,
+        )]);
+        let found = rank_with(
+            "an",
+            "work",
+            vec![
+                saved("Ana Lima", "ana@work.example", "Orchard", 1.0),
+                saved("Me Myself", "me@example.com", "", 3.0),
+                saved("Anton", "anton@else.example", "", 1.0),
+            ],
+            [("work", &work)],
+            std::iter::empty(),
+            &["me@example.com".to_string()],
+            &["anton@else.example".to_string()],
+        );
+        let shown: Vec<(&str, &str)> = found
+            .iter()
+            .map(|p| (p.name.as_str(), p.address.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Ana Lima", "ana@work.example"),
+                ("Andy", "andy@work.example")
+            ]
+        );
+    }
+
+    #[test]
+    fn people_for_a_search_are_saved_contacts_then_learnt_ones_never_mine() {
+        let now = now_ms();
+        let work = Contacts::new("me@example.com");
+        work.learn(&[met(
+            me(),
+            &[
+                person("Ana Learnt", "ana@work.example"),
+                person("Anders", "anders@work.example"),
+            ],
+            now,
+            true,
+        )]);
+        let mine = ["me@example.com".to_string()];
+        let found = people(
+            " An ",
+            vec![
+                saved("Ana Lima", "ANA@work.example", "Orchard", 2.0),
+                saved("Me", "me@example.com", "", 3.0),
+            ],
+            [&work],
+            &mine,
+            3,
+        );
+        let shown: Vec<(&str, &str, &str, bool)> = found
+            .iter()
+            .map(|f| {
+                (
+                    f.person.name.as_str(),
+                    f.person.address.as_str(),
+                    f.organization.as_str(),
+                    f.saved,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Ana Lima", "ana@work.example", "Orchard", true),
+                ("Anders", "anders@work.example", "", false),
+            ]
+        );
+        assert!(people("from:ana", Vec::new(), [&work], &mine, 3).is_empty());
+        assert_eq!(people("an", Vec::new(), [&work], &mine, 1).len(), 1);
     }
 
     #[test]
