@@ -83,6 +83,7 @@ impl Fake {
             labels: labels.iter().map(|l| l.to_string()).collect(),
             message_labels: vec![labels.iter().map(|l| l.to_string()).collect()],
             senders: vec![format!("{id}@example.com")],
+            has_attachments: None,
             people: Vec::new(),
         }
     }
@@ -158,6 +159,26 @@ impl Provider for Fake {
     }
     fn wait_for_change(&self, _: std::time::Duration) -> bool {
         self.changed.swap(false, Ordering::SeqCst)
+    }
+    /// What each thread's row says of its files, as Gmail's own list would answer.
+    fn attachment_flags(
+        &self,
+        _view: View,
+        _label_id: Option<&str>,
+        ids: &[String],
+        _newest_ms: i64,
+    ) -> Result<Vec<Option<bool>>> {
+        self.online()?;
+        let threads = locked(&self.threads);
+        Ok(ids
+            .iter()
+            .map(|id| {
+                threads
+                    .iter()
+                    .find(|t| &t.id == id)
+                    .and_then(|t| t.has_attachments)
+            })
+            .collect())
     }
     /// The threads whose subject has `query` in it, as `threads_page` finds them; none
     /// for a blank query, as Gmail and IMAP count it.

@@ -145,6 +145,29 @@ impl Engine {
         })
     }
 
+    /// Whether threads have files attached, for rows shown whose `hasAttachments` is `nil`,
+    /// one answer for each of `thread_ids` in the same order (`nil` when not known). The ids
+    /// are a run of `mailbox`'s rows as listed, newest first with none left out between
+    /// them (ask with the rows around the ones that do not know, not those alone), the
+    /// newest dated `newest_ms`. Asked apart from the list so the rows never wait for it:
+    /// call it in the background once they are shown, about 50 rows at a time, and set
+    /// what comes back on the rows. Network for Gmail (one `has:attachment` list, at most
+    /// two, 10 quota units each); other accounts answer `nil` at once, as their rows
+    /// already say.
+    pub fn attachment_flags(
+        &self,
+        account_id: String,
+        mailbox: Mailbox,
+        thread_ids: Vec<String>,
+        newest_ms: i64,
+    ) -> Result<Vec<Option<bool>>> {
+        let open = self.connect(&account_id)?;
+        let (view, label) = mailbox.view();
+        Ok(open
+            .client
+            .attachment_flags(view, label, &thread_ids, newest_ms)?)
+    }
+
     /// All inboxes as kept: every account's inbox, newest first, each row with its account.
     /// Disk.
     pub fn cached_all_inboxes(&self) -> Result<Vec<ThreadRow>> {

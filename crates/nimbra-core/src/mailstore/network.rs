@@ -668,3 +668,28 @@ fn summaries(
     );
     Ok(rows)
 }
+
+/// Whether threads have files attached, for rows shown that do not say
+/// (`Provider::attachment_flags`: `ids` a run of `view`'s rows in their listed order, the
+/// newest dated `newest_ms`), kept in the store for those it keeps. Each `None` when not
+/// known. Apart from the rows, so a page never waits for it: an app asks once they are
+/// shown, in the background. Blocking (network for Gmail, then disk).
+pub fn attachment_flags(
+    client: &mail::Client,
+    db: Option<&MailStore>,
+    view: View,
+    label_id: Option<&str>,
+    ids: &[String],
+    newest_ms: i64,
+) -> Result<Vec<Option<bool>>> {
+    let flags = client.attachment_flags(view, label_id, ids, newest_ms)?;
+    if let Some(db) = db {
+        let known: Vec<(String, bool)> = ids
+            .iter()
+            .zip(&flags)
+            .filter_map(|(id, has)| has.map(|has| (id.clone(), has)))
+            .collect();
+        db.keep_attachment_flags(known)?;
+    }
+    Ok(flags)
+}

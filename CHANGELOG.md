@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- Swift: `ThreadRow` has a new field `hasAttachments` (`Bool?`): code that builds it with its initializer (sample data, tests) passes it too (`nil` where it is not known). In the crate, `mail::Summary` and `listing::Row` have a new field `has_attachments` (`Option<bool>`).
+
+### Added
+- List rows say whether a thread has files attached (`Summary::has_attachments`, `Row::has_attachments`, Swift `ThreadRow.hasAttachments`; images shown in the body are not files), for a paperclip on the row. `None` when not known. IMAP (Microsoft too): the row fetch asks for each message's BODYSTRUCTURE in the same FETCH, read by the rule a thread being read lists files by (a part with a file name, but not an image shown in the body: inline, with a Content-ID); messages indexed before this are looked at from their BODYSTRUCTURE alone, at most 500 a folder a look, newest first, with no new index format. Gmail: the rows and their call are unchanged (`format=metadata`, nothing more to wait for); `Provider::attachment_flags` (`mailstore::attachment_flags`, which keeps the answers; Swift `attachmentFlags(accountId:mailbox:threadIds:newestMs:)`, network) answers for a run of rows shown, apart from the list, with one more `threads.list` of the same mailbox (or search) and `has:attachment`, up to a day past the newest row, newest first, read until it passes the rows or ends (at most 2 pages of 100, 10 quota units each, through the same limiter): a thread it lists has files, one it passes does not, and when it does not get that far the rest stay not known rather than guessed. The store keeps it in a new nullable column `threads.attachments` (1, 0 or NULL), added once on opening (the schema stays 2, so the database still opens in earlier versions; nothing is listed again for it). A row listed again without knowing keeps what was known, unless its thread changed (a new message or date): then it is not known again, to be asked again.
+
 ## [0.1.14] - 2026-11-29
 
 ### Breaking

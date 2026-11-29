@@ -914,3 +914,102 @@ fn a_database_from_before_authenticity_keeps_its_mail_and_lists_afresh_once() {
     );
     remove_db(&db);
 }
+
+#[test]
+fn attachment_flags_are_kept_until_the_thread_changes_and_an_older_database_gains_the_column() {
+    let db = MailStore::temp();
+    let fake = inbox(3);
+    fake.threads.lock().unwrap()[0].has_attachments = Some(true);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let kept = db.page(View::Inbox, None, None, 10).unwrap();
+    assert_eq!(kept.rows[0].has_attachments, Some(true));
+    assert_eq!(kept.rows[1].has_attachments, None);
+    // Asked apart from the rows (as for Gmail), and kept: what is known, for kept threads.
+    fake.threads.lock().unwrap()[1].has_attachments = Some(false);
+    let ids: Vec<String> = ["t1", "t2", "elsewhere"].map(String::from).to_vec();
+    let flags = attachment_flags(&*fake, Some(&db), View::Inbox, None, &ids, now_ms()).unwrap();
+    assert_eq!(flags, [Some(false), None, None]);
+    let kept = db.page(View::Inbox, None, None, 10).unwrap();
+    assert_eq!(
+        kept.rows
+            .iter()
+            .map(|r| r.has_attachments)
+            .collect::<Vec<_>>(),
+        [Some(true), Some(false), None]
+    );
+    // Listed again without knowing, unchanged: what was known stays.
+    fake.threads.lock().unwrap()[0].has_attachments = None;
+    fake.threads.lock().unwrap()[1].has_attachments = None;
+    sync(&*fake, &db, &[]).unwrap();
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert_eq!(
+        db.page(View::Inbox, None, None, 10).unwrap().rows[0].has_attachments,
+        Some(true)
+    );
+    // Changed (a new message): not known again, to be asked again.
+    {
+        let mut threads = fake.threads.lock().unwrap();
+        threads[1].message_count = 2;
+        threads[1].timestamp_ms += 1;
+    }
+    let changed = fake.threads.lock().unwrap()[1].clone();
+    db.write(move |tx| {
+        put_thread(tx, &changed, None)?;
+        Ok(())
+    })
+    .unwrap();
+    let kept = db.page(View::Inbox, None, None, 10).unwrap();
+    let t1 = kept
+        .rows
+        .iter()
+        .find(|r| r.id.as_deref() == Some("t1"))
+        .unwrap();
+    assert_eq!(t1.has_attachments, None);
+    let path = db.path().to_path_buf();
+    db.close();
+    drop(db);
+    // As versions before kept it: no column, schema 2 all the same.
+    let key = DbKey::from_bytes([3; 32]);
+    {
+        let old = connect(&path, &key, true).unwrap();
+        old.execute_batch("ALTER TABLE threads DROP COLUMN attachments;")
+            .unwrap();
+        let version: i32 = old
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+    }
+    let db = MailStore::open_at(&path, key).unwrap();
+    let kept = db.page(View::Inbox, None, None, 10).unwrap();
+    assert_eq!(kept.rows.len(), 3, "nothing kept is lost");
+    assert!(kept.rows.iter().all(|r| r.has_attachments.is_none()));
+    // Nothing is listed afresh for it: rows learn when they are shown and asked for.
+    assert!(db.history().unwrap().is_some());
+    attachment_flags(
+        &*fake,
+        Some(&db),
+        View::Inbox,
+        None,
+        &["t2".to_string()],
+        now_ms(),
+    )
+    .unwrap();
+    fake.threads.lock().unwrap()[2].has_attachments = Some(true);
+    attachment_flags(
+        &*fake,
+        Some(&db),
+        View::Inbox,
+        None,
+        &["t2".to_string()],
+        now_ms(),
+    )
+    .unwrap();
+    let kept = db.page(View::Inbox, None, None, 10).unwrap();
+    let t2 = kept
+        .rows
+        .iter()
+        .find(|r| r.id.as_deref() == Some("t2"))
+        .unwrap();
+    assert_eq!(t2.has_attachments, Some(true));
+    remove_db(&db);
+}

@@ -655,6 +655,15 @@ impl<P: Provider> Provider for Learning<P> {
     fn search_count(&self, query: &str) -> Result<Option<SearchCount>> {
         self.inner.search_count(query)
     }
+    fn attachment_flags(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        ids: &[String],
+        newest_ms: i64,
+    ) -> Result<Vec<Option<bool>>> {
+        self.inner.attachment_flags(view, label_id, ids, newest_ms)
+    }
     fn summary(&self, id: &str, recipient: bool) -> Result<Summary> {
         let row = self.inner.summary(id, recipient)?;
         if !row.labels.iter().any(|l| l == "SPAM") {
@@ -937,6 +946,7 @@ mod tests {
             labels: vec!["INBOX".into(), "DRAFT".into()],
             message_labels: vec![vec!["INBOX".into()], vec!["DRAFT".into()]],
             senders: Vec::new(),
+            has_attachments: None,
             people: vec![
                 met(
                     person("Ana Lima", "ana@example.com"),

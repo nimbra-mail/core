@@ -81,8 +81,13 @@ const INDEX: &str = "imap-index";
 /// An index kept in an older one is not taken up (`keep_rows_in`): its entries were read by
 /// code that believed what a sender wrote, so each folder is indexed afresh.
 const INDEX_FORMAT: u32 = 1;
-/// What a list row needs: flags, date, the header, and the start of the text for a snippet.
-const ROW_FETCH: &str = "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)";
+/// What a list row needs: flags, date, the header, the start of the text for a snippet,
+/// and the parts' outline, to tell whether files are attached (`has_attachment`).
+const ROW_FETCH: &str =
+    "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048> BODYSTRUCTURE)";
+/// Most messages indexed before their attachments were looked at (by an older version) that
+/// one look checks, newest first: an index kept then catches up over a few looks.
+const RECOUNT: usize = 500;
 /// What address suggestions need of a message: who it was from and to, and when.
 const PEOPLE_FETCH: &str = "(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO CC DATE)])";
 /// Messages a page of `people_page` fetches.
@@ -163,6 +168,10 @@ struct Entry {
     /// read are not taken up (`INDEX_FORMAT`).
     #[serde(default)]
     authenticity: crate::mail::Authenticity,
+    /// Whether files are attached (`has_attachment`). `None` for an entry indexed before
+    /// they were looked at, until `recheck_attachments` does.
+    #[serde(default)]
+    has_attachments: Option<bool>,
 }
 
 impl Entry {
@@ -284,6 +293,81 @@ struct Seen {
 /// nothing came (UIDNEXT), and so nothing went either, as the count is the same (with
 /// nothing new, the count can only fall by messages going). Only with CONDSTORE: without
 /// it a flag change shows in nothing SELECT says.
+/// Looks at the parts of up to `RECOUNT` of the newest messages indexed before their
+/// attachments were looked at, from their BODYSTRUCTURE alone (a few hundred bytes each). A
+/// thread with files goes into the feed, for its row to show them.
+fn recheck_attachments(
+    connection: &mut Connection,
+    known: &mut Indexed,
+    touched: &mut Vec<(String, bool)>,
+) -> Result<()> {
+    let uids: Vec<u32> = known
+        .messages
+        .iter()
+        .rev()
+        .filter(|(_, entry)| entry.has_attachments.is_none())
+        .map(|(uid, _)| *uid)
+        .take(RECOUNT)
+        .collect();
+    for batch in uids.chunks(100) {
+        let set = uid_set(batch);
+        if set.is_empty() {
+            continue;
+        }
+        let fetched = connection.session.uid_fetch(&set, "(UID BODYSTRUCTURE)")?;
+        for fetch in fetched.iter() {
+            let (Some(uid), Some(structure)) = (fetch.uid, fetch.bodystructure()) else {
+                continue;
+            };
+            if let Some(entry) = known.messages.get_mut(&uid) {
+                let has = has_attachment(structure);
+                entry.has_attachments = Some(has);
+                if has {
+                    touched.push((entry.thread.clone(), false));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether files are attached to a message, from its BODYSTRUCTURE, by the rule a message
+/// being read lists them with (`mime::is_attachment`): a part that is not multipart and
+/// has a file name, unless it is inline with a Content-ID (an image in the body). An
+/// attached message is a file; what is inside it is not looked at.
+fn has_attachment(structure: &imap_proto::BodyStructure) -> bool {
+    use imap_proto::BodyStructure as Part;
+    match structure {
+        Part::Multipart { bodies, .. } => bodies.iter().any(has_attachment),
+        Part::Basic { common, other, .. }
+        | Part::Text { common, other, .. }
+        | Part::Message { common, other, .. } => is_attached(common, other),
+    }
+}
+
+/// One part's side of `has_attachment`. Names may be split or encoded (RFC 2231:
+/// `filename*`, `filename*0*`), as servers pass them on.
+fn is_attached(
+    common: &imap_proto::BodyContentCommon,
+    part: &imap_proto::BodyContentSinglePart,
+) -> bool {
+    fn named(params: &imap_proto::BodyParams, key: &str) -> bool {
+        params.iter().flatten().any(|(name, value)| {
+            let name = name.to_ascii_lowercase();
+            (name == key
+                || name
+                    .strip_prefix(key)
+                    .is_some_and(|rest| rest.starts_with('*')))
+                && !value.trim().is_empty()
+        })
+    }
+    let disposition = common.disposition.as_ref();
+    let has_name = disposition.is_some_and(|d| named(&d.params, "filename"))
+        || named(&common.ty.params, "name");
+    let inline = disposition.is_some_and(|d| d.ty.eq_ignore_ascii_case("inline"));
+    has_name && !(inline && part.id.is_some())
+}
+
 fn unchanged(known: &Indexed, now: Seen) -> bool {
     known.mod_seq.is_some()
         && known.mod_seq == now.mod_seq
@@ -706,7 +790,8 @@ impl Client {
             .cloned()
             .unwrap_or_default();
         let fresh = known.uid_validity != validity || known.uid_next == 0;
-        if !fresh && unchanged(&known, now) {
+        let uncounted = known.messages.values().any(|e| e.has_attachments.is_none());
+        if !fresh && !uncounted && unchanged(&known, now) {
             if let Some(known) = self.state.lock().unwrap().folders.get_mut(&folder.name) {
                 known.synced = Some(Instant::now());
             }
@@ -782,6 +867,9 @@ impl Client {
                         drop_gone(&mut known, &present, &mut touched);
                     }
                 }
+            }
+            if uncounted {
+                recheck_attachments(connection, &mut known, &mut touched)?;
             }
         }
         known.uid_next = next.max(known.uid_next);
@@ -894,6 +982,7 @@ impl Client {
                         message_id,
                         dmarc_domain,
                         authenticity,
+                        has_attachments: fetch.bodystructure().map(has_attachment),
                         from: headers.from,
                         to: headers.to,
                         cc: headers.cc,
@@ -2175,6 +2264,7 @@ impl Provider for Client {
                 flagged: false,
                 dmarc_domain: None,
                 authenticity: Default::default(),
+                has_attachments: None,
             };
             self.delete_copy(
                 connection,
@@ -2920,6 +3010,22 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
     let authenticity = latest
         .filter(|_| !recipient)
         .map_or_else(Default::default, Entry::authenticity);
+    // Each message from whichever copy has been looked at: any with files is enough; none
+    // only once every message has been looked at.
+    let looked: Vec<Option<bool>> = messages
+        .iter()
+        .map(|message| {
+            copies
+                .iter()
+                .filter(|(_, e)| e.message_id == message.message_id)
+                .find_map(|(_, e)| e.has_attachments)
+        })
+        .collect();
+    let has_attachments = if looked.contains(&Some(true)) {
+        Some(true)
+    } else {
+        looked.iter().all(Option::is_some).then_some(false)
+    };
     Summary {
         id: id.to_string(),
         sender,
@@ -2941,6 +3047,7 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
             .iter()
             .map(|m| m.from.address.trim().to_lowercase())
             .collect(),
+        has_attachments,
         people,
     }
 }
@@ -3515,6 +3622,7 @@ mod tests {
             flagged: false,
             dmarc_domain: None,
             authenticity: Default::default(),
+            has_attachments: None,
         };
         let mut known = Indexed::default();
         for (uid, thread) in [(3, "a"), (7, "b"), (12, "c"), (40, "d")] {
@@ -3926,6 +4034,7 @@ mod tests {
             flagged: false,
             dmarc_domain: None,
             authenticity: Default::default(),
+            has_attachments: Some(false),
         }
     }
 
@@ -4011,6 +4120,101 @@ mod tests {
         assert_eq!(row.timestamp_ms, 2);
         // Done holds what is in no inbox: this thread is not.
         assert!(!View::Done.takes(&row, None) || !row.labels.contains(&"INBOX".to_string()));
+    }
+
+    #[test]
+    fn a_thread_has_files_when_any_message_does_and_none_only_once_all_were_looked_at() {
+        let inbox = Folder {
+            name: "INBOX".into(),
+            role: Role::Inbox,
+        };
+        let work = Folder {
+            name: "Work".into(),
+            role: Role::Label,
+        };
+        let mut a = entry("<a@x>", "t", 1, false);
+        a.has_attachments = Some(true);
+        let mut a_copy = entry("<a@x>", "t", 1, true);
+        a_copy.has_attachments = None;
+        let mut reply = entry("<b@x>", "t", 2, true);
+        reply.has_attachments = None;
+        // One message has files: so does the thread, whatever is not known of the other.
+        let copies = [(&inbox, &a), (&work, &a_copy), (&inbox, &reply)];
+        assert_eq!(summary("t", &copies, false).has_attachments, Some(true));
+        // None known to have files, and one not looked at: not known.
+        a.has_attachments = Some(false);
+        let copies = [(&inbox, &a), (&inbox, &reply)];
+        assert_eq!(summary("t", &copies, false).has_attachments, None);
+        // Every message looked at (a copy is enough): none.
+        reply.has_attachments = Some(false);
+        let copies = [(&inbox, &a), (&work, &a_copy), (&inbox, &reply)];
+        assert_eq!(summary("t", &copies, false).has_attachments, Some(false));
+    }
+
+    /// The parts' outline of one FETCH answer, as the server sends it.
+    fn attached(bodystructure: &str) -> bool {
+        let line = format!("* 1 FETCH (UID 7 BODYSTRUCTURE {bodystructure})\r\n");
+        let (_, response) = imap_proto::parser::parse_response(line.as_bytes()).unwrap();
+        let imap_proto::Response::Fetch(_, attributes) = response else {
+            panic!("not a FETCH: {response:?}");
+        };
+        let structure = attributes
+            .iter()
+            .find_map(|a| match a {
+                imap_proto::AttributeValue::BodyStructure(s) => Some(s),
+                _ => None,
+            })
+            .expect("a BODYSTRUCTURE");
+        has_attachment(structure)
+    }
+
+    #[test]
+    fn bodystructure_tells_files_attached() {
+        // Text and a PDF attached.
+        assert!(attached(
+            r#"(("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" 12 1 NIL NIL NIL NIL)("APPLICATION" "PDF" ("NAME" "Plan.pdf") NIL NIL "BASE64" 4200 NIL ("ATTACHMENT" ("FILENAME" "Plan.pdf")) NIL NIL) "MIXED" ("BOUNDARY" "b1") NIL NIL NIL)"#
+        ));
+        // Only text, without extension data.
+        assert!(!attached(
+            r#"("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" 12 1)"#
+        ));
+        // A message that is one file, named only by its Content-Type.
+        assert!(attached(
+            r#"("APPLICATION" "PDF" ("NAME" "Plan.pdf") NIL NIL "BASE64" 4200)"#
+        ));
+        // A part called an attachment with no name is not a file (the reader agrees).
+        assert!(!attached(
+            r#"(("TEXT" "PLAIN" NIL NIL NIL "7BIT" 12 1 NIL NIL NIL NIL)("APPLICATION" "OCTET-STREAM" NIL NIL NIL "BASE64" 10 NIL ("ATTACHMENT" NIL) NIL NIL) "MIXED" ("BOUNDARY" "b1") NIL NIL NIL)"#
+        ));
+        // A name in RFC 2231 pieces.
+        assert!(attached(
+            r#"(("TEXT" "PLAIN" NIL NIL NIL "7BIT" 12 1 NIL NIL NIL NIL)("APPLICATION" "ZIP" NIL NIL NIL "BASE64" 5000 NIL ("ATTACHMENT" ("FILENAME*0*" "utf-8''Pl%C3%A0n" "FILENAME*1" ".zip")) NIL NIL) "MIXED" ("BOUNDARY" "b1") NIL NIL NIL)"#
+        ));
+    }
+
+    #[test]
+    fn bodystructure_leaves_out_images_in_the_body_and_reads_nested_parts() {
+        // related( alternative(text, html), the logo inline with a Content-ID ): no files.
+        let logo = r#"((("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" 12 1 NIL NIL NIL NIL)("TEXT" "HTML" ("CHARSET" "utf-8") NIL NIL "7BIT" 40 2 NIL NIL NIL NIL) "ALTERNATIVE" ("BOUNDARY" "b3") NIL NIL NIL)("IMAGE" "PNG" ("NAME" "logo.png") "<logo1>" NIL "BASE64" 900 NIL ("INLINE" ("FILENAME" "logo.png")) NIL NIL) "RELATED" ("BOUNDARY" "b2") NIL NIL NIL)"#;
+        assert!(!attached(logo));
+        // mixed( that, a photo inline without a Content-ID ): the photo is a file.
+        let photo = format!(
+            r#"({logo}("IMAGE" "JPEG" ("NAME" "photo.jpg") NIL NIL "BASE64" 9000 NIL ("INLINE" ("FILENAME" "photo.jpg")) NIL NIL) "MIXED" ("BOUNDARY" "b1") NIL NIL NIL)"#
+        );
+        assert!(attached(&photo));
+        // A forwarded message named as a file is one.
+        let named = r#"(("TEXT" "PLAIN" NIL NIL NIL "7BIT" 12 1 NIL NIL NIL NIL)("MESSAGE" "RFC822" NIL NIL NIL "7BIT" 800 ("Mon, 1 Dec 2025 10:00:00 +0000" "Fwd" NIL NIL NIL NIL NIL NIL NIL "<f@x>") ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 10 1 NIL NIL NIL NIL) 12 NIL ("ATTACHMENT" ("FILENAME" "fwd.eml")) NIL NIL) "MIXED" ("BOUNDARY" "b1") NIL NIL NIL)"#;
+        assert!(attached(named));
+        // One shown in the message, unnamed: what is inside it is not looked at, as the
+        // reader does not list it.
+        let inside = r#"(("TEXT" "PLAIN" NIL NIL NIL "7BIT" 12 1 NIL NIL NIL NIL)("MESSAGE" "RFC822" NIL NIL NIL "7BIT" 800 ("Mon, 1 Dec 2025 10:00:00 +0000" "Fwd" NIL NIL NIL NIL NIL NIL NIL "<f@x>") ("APPLICATION" "PDF" ("NAME" "inner.pdf") NIL NIL "BASE64" 10 NIL ("ATTACHMENT" ("FILENAME" "inner.pdf")) NIL NIL) 12 NIL ("INLINE" NIL) NIL NIL) "MIXED" ("BOUNDARY" "b1") NIL NIL NIL)"#;
+        assert!(!attached(inside));
+    }
+
+    #[test]
+    fn the_row_fetch_asks_for_the_parts_outline() {
+        assert!(ROW_FETCH.contains("BODYSTRUCTURE"));
+        assert!(ROW_FETCH.starts_with('(') && ROW_FETCH.ends_with(')'));
     }
 }
 

@@ -40,7 +40,7 @@ use crate::store::{DbKey, Store};
 pub use backfill::{
     Backfill, Pace, Progress, Step, Window, backfill_step, progress as backfill_progress,
 };
-pub use network::{Page, Synced, page, recheck, sync};
+pub use network::{Page, Synced, attachment_flags, page, recheck, sync};
 
 /// The schema's version, in `PRAGMA user_version`: 2 added `threads.authenticity`
 /// (`migrate`).
@@ -335,6 +335,23 @@ impl MailStore {
     /// Where the change feed was last read. Blocking (disk).
     pub fn history(&self) -> Result<Option<String>> {
         self.value(HISTORY)
+    }
+
+    /// Keeps whether threads have files attached (`Summary::has_attachments`), as
+    /// `attachment_flags` found, for those the store keeps; the others are left alone.
+    /// Blocking (disk).
+    pub fn keep_attachment_flags(&self, flags: Vec<(String, bool)>) -> Result<()> {
+        if flags.is_empty() {
+            return Ok(());
+        }
+        self.write(move |tx| {
+            let mut statement =
+                tx.prepare_cached("UPDATE threads SET attachments = ?2 WHERE id = ?1")?;
+            for (id, has) in &flags {
+                statement.execute(params![id, has])?;
+            }
+            Ok(())
+        })
     }
 
     // ------------------------------------------------------------ reading
@@ -735,6 +752,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
            sender_address TEXT NOT NULL,
            brand_domain TEXT,
            authenticity TEXT,
+           attachments INTEGER,
            recipient TEXT,
            recipient_address TEXT,
            subject TEXT NOT NULL,
@@ -797,6 +815,7 @@ const LEFT_SPAM_AND_TRASH: &str = "left_spam_and_trash";
 /// Fixes, once, what earlier versions kept wrongly. A flag in `state` rather than a schema
 /// version, so a database tidied this way still opens in those versions.
 fn tidy(connection: &mut Connection) -> Result<()> {
+    keep_attachments(connection)?;
     if get_value::<bool>(connection, LEFT_SPAM_AND_TRASH)?.is_some() {
         return Ok(());
     }
@@ -804,6 +823,22 @@ fn tidy(connection: &mut Connection) -> Result<()> {
     leave_spam_and_trash(&tx)?;
     set_value(&tx, LEFT_SPAM_AND_TRASH, &true)?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Adds `threads.attachments` (`Summary::has_attachments`: 1, 0, or NULL when not known) to
+/// a database made before it was, once. A column older versions do not name, so the
+/// database still opens in them. Rows kept before it are NULL until an app asks for them
+/// (`attachment_flags`), as it does for any row shown that does not know.
+fn keep_attachments(connection: &mut Connection) -> Result<()> {
+    let has: bool = connection.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('threads') WHERE name = 'attachments'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has {
+        connection.execute("ALTER TABLE threads ADD COLUMN attachments INTEGER", [])?;
+    }
     Ok(())
 }
 
@@ -1105,7 +1140,7 @@ fn stored_page(
 const COLUMNS: &str = "t.rowid, t.id, t.sender, t.sender_address, t.brand_domain, t.recipient,
     t.recipient_address, t.subject, t.snippet, t.timestamp_ms, t.message_count, t.unread,
     t.starred, t.labels, t.message_labels, t.senders, t.history,
-    c.snippet, c.message_count, c.data, c.html, t.authenticity";
+    c.snippet, c.message_count, c.data, c.html, t.authenticity, t.attachments";
 
 /// How `threads.authenticity` keeps it (NULL, for rows kept before it was, is `Unknown`).
 fn authenticity_text(authenticity: mail::Authenticity) -> Option<&'static str> {
@@ -1161,6 +1196,7 @@ fn read_stored(row: &rusqlite::Row) -> rusqlite::Result<Kept> {
             labels: json(row.get(13)?),
             message_labels: json(row.get(14)?),
             senders: json(row.get(15)?),
+            has_attachments: row.get::<_, Option<i64>>(22)?.map(|n| n != 0),
             people: Vec::new(),
         },
         recipient,
@@ -1214,8 +1250,8 @@ fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str
     let rowid: i64 = tx.query_row(
         "INSERT INTO threads (id, sender, sender_address, brand_domain, recipient,
            recipient_address, subject, snippet, timestamp_ms, message_count, unread, starred,
-           labels, message_labels, senders, fetched_ms, authenticity)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+           labels, message_labels, senders, fetched_ms, authenticity, attachments)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT (id) DO UPDATE SET
            sender = excluded.sender, sender_address = excluded.sender_address,
            brand_domain = excluded.brand_domain, authenticity = excluded.authenticity,
@@ -1225,7 +1261,11 @@ fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str
            timestamp_ms = excluded.timestamp_ms, message_count = excluded.message_count,
            unread = excluded.unread, starred = excluded.starred, labels = excluded.labels,
            message_labels = excluded.message_labels, senders = excluded.senders,
-           fetched_ms = excluded.fetched_ms
+           fetched_ms = excluded.fetched_ms,
+           attachments = CASE
+             WHEN excluded.timestamp_ms <> timestamp_ms
+               OR excluded.message_count <> message_count THEN excluded.attachments
+             ELSE coalesce(excluded.attachments, attachments) END
          RETURNING rowid",
         params![
             summary.id,
@@ -1245,6 +1285,7 @@ fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str
             to_json(&summary.senders),
             now_ms(),
             authenticity_text(summary.authenticity),
+            summary.has_attachments,
         ],
         |row| row.get(0),
     )?;

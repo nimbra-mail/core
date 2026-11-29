@@ -52,6 +52,7 @@ fn summary_of(row: &Row) -> Option<Summary> {
         // Rows kept no labels per message: the thread's stand in, until it changes.
         message_labels: vec![row.labels.clone()],
         senders: vec![row.sender_address.to_lowercase()],
+        has_attachments: row.has_attachments,
         people: Vec::new(),
     })
 }

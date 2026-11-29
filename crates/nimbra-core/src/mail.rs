@@ -1189,6 +1189,11 @@ pub struct Summary {
     /// Each message's sender, as a bare lowercase address (for blocked senders).
     #[serde(default)]
     pub senders: Vec<String>,
+    /// Whether any of its messages has files attached (images shown in the body are not
+    /// files). Gmail answers it for a page at a time (`has:attachment`), IMAP from each
+    /// message's parts. `None` when not known: not answered yet, or a row kept before it was.
+    #[serde(default)]
+    pub has_attachments: Option<bool>,
     /// Who each message was from and to, for address suggestions (`contacts.rs`), which
     /// learn them as the row is fetched. Not kept with the row: what was learnt is kept.
     #[serde(skip)]
@@ -1473,6 +1478,22 @@ pub trait Provider: Send + Sync {
     /// - Others: none (`None`).
     fn search_count(&self, _query: &str) -> Result<Option<SearchCount>> {
         Ok(None)
+    }
+    /// Whether threads have files attached (`Summary::has_attachments`), for rows that do
+    /// not say: `ids` are a run of a mailbox's rows (`view`, and `label_id` as for
+    /// `threads_page`) in their listed order, the newest of them dated `newest_ms`. Each
+    /// `None` when not known. Asked apart from the rows, so a page never waits for it.
+    /// - Gmail: one `has:attachment` list of the same mailbox (`gmail::Client::
+    ///   attachment_flags`), at most two (network, 10 quota units each).
+    /// - Others: their rows already say (IMAP reads each message's parts with it): `None`.
+    fn attachment_flags(
+        &self,
+        _view: View,
+        _label_id: Option<&str>,
+        ids: &[String],
+        _newest_ms: i64,
+    ) -> Result<Vec<Option<bool>>> {
+        Ok(vec![None; ids.len()])
     }
     /// A thread's messages, oldest first.
     fn thread(&self, id: &str) -> Result<Vec<Message>>;

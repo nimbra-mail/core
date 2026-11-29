@@ -166,6 +166,10 @@ pub struct ThreadRow {
     /// Whether the receiving server vouches for the sender, for `Engine::sender_picture`.
     /// `unknown` for a recipient's row (Sent, Drafts).
     pub authenticity: Authenticity,
+    /// Whether any of its messages has files attached (images shown in the body are not
+    /// files), for a paperclip on the row. `None` when not known: Gmail's rows do not say
+    /// until `attachment_flags` is asked for them.
+    pub has_attachments: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -1018,6 +1022,7 @@ impl From<&listing::Row> for ThreadRow {
             loaded: row.loaded,
             brand_domain: row.brand_domain.clone(),
             authenticity: row.authenticity.into(),
+            has_attachments: row.has_attachments,
         }
     }
 }

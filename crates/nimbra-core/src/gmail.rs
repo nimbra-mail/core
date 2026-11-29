@@ -11,7 +11,7 @@
 //! - Tokens and the client secret are never logged or put into error messages.
 //! - HTML mail is converted to text; no remote content is ever fetched.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1186,41 +1186,49 @@ impl Client {
             }
             request = request.query("pageToken", page);
         }
-        // Every account's mailbox is listed here as this account's own.
-        let request = match view.base() {
-            // (A base is never every account's.)
-            View::Inbox | View::Every(_) => request.query("labelIds", "INBOX"),
-            View::Primary => category(request, "CATEGORY_PERSONAL"),
-            View::Updates => category(request, "CATEGORY_UPDATES"),
-            View::Promotions => category(request, "CATEGORY_PROMOTIONS"),
-            View::Social => category(request, "CATEGORY_SOCIAL"),
-            // Gmail's own search syntax; the client library URL-encodes it.
-            View::Search => request.query("q", &search_query(label_id)?),
-            View::Label(_) => match label_id.filter(|id| is_label_id(id)) {
-                Some(id) => request.query("labelIds", id),
-                None => bail!("unknown label"),
-            },
-            View::Starred => request.query("labelIds", "STARRED"),
-            View::Drafts => request.query("labelIds", "DRAFT"),
-            View::Sent => request.query("labelIds", "SENT"),
-            View::Snoozed => request.query("q", "in:snoozed"),
-            // Kept on this Mac only.
-            View::Reminders => return Ok(Listing::default()),
-            // "Done" is Gmail's archive: everything that is not somewhere else.
-            View::Done => request.query(
-                "q",
-                "-in:inbox -in:sent -in:drafts -in:chats -in:spam -in:trash",
-            ),
-            View::AllMail => request,
-            View::Important => request.query("labelIds", "IMPORTANT"),
-            View::Spam => request
-                .query("labelIds", "SPAM")
-                .query("includeSpamTrash", "true"),
-            View::Trash => request
-                .query("labelIds", "TRASH")
-                .query("includeSpamTrash", "true"),
+        // Kept on this Mac only.
+        let Some(scope) = Scope::of(view, label_id)? else {
+            return Ok(Listing::default());
         };
-        self.send(request, None)
+        self.send(scope.apply(request, None), None)
+    }
+
+    /// Which threads of a run of listed rows have files attached (`Summary::has_attachments`),
+    /// as Gmail's `has:attachment` says (`Provider::attachment_flags`): one more
+    /// `threads.list` of the same mailbox, threads dated up to a day past the newest row
+    /// (`newest_ms`; a day, as Gmail may read a date in its own time zone), newest first as
+    /// the rows are. No earlier bound: a thread whose only file came long before its latest
+    /// message would be left out. It is read until it ends or passes the rows (a thread not
+    /// among them after one that is: the rows are a run of the mailbox's threads in the
+    /// same order), at most `ATTACHMENT_PAGES` pages of `ATTACHMENT_PAGE`. Each of `page`
+    /// (their ids, in order): `Some(true)` when listed, `Some(false)` when the list was
+    /// read past the rows and it was not, else `None`. Blocking (network: 10 units a page,
+    /// as any list).
+    pub fn attachment_flags(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        page: &[String],
+        newest_ms: i64,
+    ) -> Result<Vec<Option<bool>>> {
+        if page.iter().any(|id| !is_id(id)) {
+            bail!("unexpected thread id");
+        }
+        let Some(scope) = Scope::of(view, label_id)? else {
+            return Ok(vec![None; page.len()]);
+        };
+        let before = newest_ms.div_euclid(1000) + DAY_SECONDS;
+        let words = format!("has:attachment before:{before}");
+        page_with_files(page, |token| {
+            let mut request = http()
+                .get(&format!("{API}/threads"))
+                .query("maxResults", &ATTACHMENT_PAGE.to_string())
+                .query("fields", "threads(id),nextPageToken");
+            if let Some(token) = token {
+                request = request.query("pageToken", token);
+            }
+            self.send(scope.apply(request, Some(&words)), None)
+        })
     }
 
     pub fn summary(&self, id: &str, recipient: bool) -> Result<Summary> {
@@ -1906,6 +1914,15 @@ impl Provider for Client {
     fn summaries(&self, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
         Client::summaries(self, ids, recipient)
     }
+    fn attachment_flags(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        ids: &[String],
+        newest_ms: i64,
+    ) -> Result<Vec<Option<bool>>> {
+        Client::attachment_flags(self, view, label_id, ids, newest_ms)
+    }
     fn thread(&self, id: &str) -> Result<Vec<Message>> {
         Client::thread(self, id)
     }
@@ -1968,9 +1985,123 @@ impl Provider for Client {
     }
 }
 
-fn category(request: ureq::Request, label: &str) -> ureq::Request {
-    request.query("labelIds", "INBOX").query("labelIds", label)
+/// What a list of a mailbox asks of Gmail besides the page (`Client::list`): its labels,
+/// its search words, and whether Spam and Trash are in it.
+struct Scope {
+    labels: Vec<String>,
+    words: Option<String>,
+    spam_and_trash: bool,
 }
+
+impl Scope {
+    /// A mailbox's, as this account's own (every account's is listed account by account).
+    /// `None` for Reminders, kept on this Mac only.
+    fn of(view: View, label_id: Option<&str>) -> Result<Option<Scope>> {
+        let labels = |labels: &[&str]| labels.iter().map(|l| l.to_string()).collect();
+        let (labels, words, spam_and_trash) = match view.base() {
+            // (A base is never every account's.)
+            View::Inbox | View::Every(_) => (labels(&["INBOX"]), None, false),
+            View::Primary => (labels(&["INBOX", "CATEGORY_PERSONAL"]), None, false),
+            View::Updates => (labels(&["INBOX", "CATEGORY_UPDATES"]), None, false),
+            View::Promotions => (labels(&["INBOX", "CATEGORY_PROMOTIONS"]), None, false),
+            View::Social => (labels(&["INBOX", "CATEGORY_SOCIAL"]), None, false),
+            // Gmail's own search syntax; the client library URL-encodes it.
+            View::Search => (Vec::new(), Some(search_query(label_id)?), false),
+            View::Label(_) => match label_id.filter(|id| is_label_id(id)) {
+                Some(id) => (vec![id.to_string()], None, false),
+                None => bail!("unknown label"),
+            },
+            View::Starred => (labels(&["STARRED"]), None, false),
+            View::Drafts => (labels(&["DRAFT"]), None, false),
+            View::Sent => (labels(&["SENT"]), None, false),
+            View::Snoozed => (Vec::new(), Some("in:snoozed".to_string()), false),
+            View::Reminders => return Ok(None),
+            // "Done" is Gmail's archive: everything that is not somewhere else.
+            View::Done => (
+                Vec::new(),
+                Some("-in:inbox -in:sent -in:drafts -in:chats -in:spam -in:trash".to_string()),
+                false,
+            ),
+            View::AllMail => (Vec::new(), None, false),
+            View::Important => (labels(&["IMPORTANT"]), None, false),
+            View::Spam => (labels(&["SPAM"]), None, true),
+            View::Trash => (labels(&["TRASH"]), None, true),
+        };
+        Ok(Some(Scope {
+            labels,
+            words,
+            spam_and_trash,
+        }))
+    }
+
+    /// A list request of this mailbox, with `more` search words (`has:attachment …`) after
+    /// its own, if any: Gmail's search takes words side by side as all of them.
+    fn apply(&self, mut request: ureq::Request, more: Option<&str>) -> ureq::Request {
+        for label in &self.labels {
+            request = request.query("labelIds", label);
+        }
+        let words = match (&self.words, more) {
+            (Some(words), Some(more)) => Some(format!("({words}) {more}")),
+            (words, more) => words.clone().or(more.map(String::from)),
+        };
+        if let Some(words) = words {
+            request = request.query("q", &words);
+        }
+        if self.spam_and_trash {
+            request = request.query("includeSpamTrash", "true");
+        }
+        request
+    }
+}
+
+/// `Client::attachment_flags` without the network: `list` gives each page of the
+/// `has:attachment` list after the one whose token it is given (`None`: the first).
+fn page_with_files(
+    page: &[String],
+    mut list: impl FnMut(Option<&str>) -> Result<Listing>,
+) -> Result<Vec<Option<bool>>> {
+    let on_page: HashSet<&str> = page.iter().map(String::as_str).collect();
+    let mut found: HashSet<String> = HashSet::new();
+    let (mut met_page, mut done) = (false, false);
+    let mut token: Option<String> = None;
+    for _ in 0..ATTACHMENT_PAGES {
+        let listing = list(token.as_deref())?;
+        for thread in listing.threads {
+            if on_page.contains(thread.id.as_str()) {
+                met_page = true;
+                found.insert(thread.id);
+            } else if met_page {
+                // Past the page: none of the rest of it has files.
+                done = true;
+                break;
+            }
+        }
+        token = listing
+            .next_page_token
+            .filter(|t| t.len() <= 512 && t.chars().all(|c| c.is_ascii_graphic()));
+        if done || token.is_none() {
+            done = true;
+            break;
+        }
+    }
+    Ok(page
+        .iter()
+        .map(|id| {
+            if found.contains(id) {
+                Some(true)
+            } else {
+                done.then_some(false)
+            }
+        })
+        .collect())
+}
+
+/// Threads a page of `has:attachment` asks for (`Client::attachment_flags`).
+const ATTACHMENT_PAGE: usize = 100;
+/// The most pages of `has:attachment` read for one run of rows: past them, what is not
+/// listed is left not known.
+const ATTACHMENT_PAGES: usize = 2;
+const DAY_SECONDS: i64 = 24 * 60 * 60;
 
 /// Gmail's answer to drafts.create and drafts.update: the draft and its message now.
 #[derive(Deserialize)]
@@ -2352,6 +2483,8 @@ fn summary_of(thread: Thread, recipient: bool) -> Summary {
             .iter()
             .map(|m| address_of(m.header("From")).to_lowercase())
             .collect(),
+        // Not in the metadata: asked for a run of rows at a time (`Client::attachment_flags`).
+        has_attachments: None,
         people: thread.messages.iter().map(met).collect(),
     }
 }
@@ -2643,6 +2776,151 @@ fn body_blocks(payload: &Part) -> Vec<crate::rich::Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page of a `has:attachment` list.
+    fn listed(ids: &[&str], next: Option<&str>) -> Listing {
+        Listing {
+            threads: ids
+                .iter()
+                .map(|id| ListedThread {
+                    id: id.to_string(),
+                    history_id: String::new(),
+                })
+                .collect(),
+            next_page_token: next.map(String::from),
+        }
+    }
+
+    /// `page_with_files` over these pages of the list, and how many it read.
+    fn with_files(page: &[&str], pages: &[Listing]) -> (Vec<Option<bool>>, usize) {
+        let page: Vec<String> = page.iter().map(|id| id.to_string()).collect();
+        let mut read = 0;
+        let found = page_with_files(&page, |token| {
+            assert_eq!(token.is_some(), read > 0);
+            read += 1;
+            Ok(Listing {
+                threads: pages[read - 1]
+                    .threads
+                    .iter()
+                    .map(|t| ListedThread {
+                        id: t.id.clone(),
+                        history_id: String::new(),
+                    })
+                    .collect(),
+                next_page_token: pages[read - 1].next_page_token.clone(),
+            })
+        })
+        .unwrap();
+        (found, read)
+    }
+
+    #[test]
+    fn a_page_s_files_come_from_one_list_read_past_the_page() {
+        let (t, f) = (Some(true), Some(false));
+        // Newer threads first (up to a day past the page), then the page's, then older: past
+        // the page, the rest of it has none.
+        let (found, read) = with_files(
+            &["a", "b", "c"],
+            &[listed(&["x", "a", "c", "y"], Some("p2"))],
+        );
+        assert_eq!((found, read), (vec![t, f, t], 1));
+        // The list ends: what it did not list has none.
+        let (found, _) = with_files(&["a", "b"], &[listed(&["x"], None)]);
+        assert_eq!(found, vec![f, f]);
+        // The page goes on onto the list's second page.
+        let (found, read) = with_files(
+            &["a", "b", "c"],
+            &[
+                listed(&["x", "a"], Some("p2")),
+                listed(&["b", "q"], Some("p3")),
+            ],
+        );
+        assert_eq!((found, read), (vec![t, t, f], 2));
+        // Neither ended nor passed the page within two pages: only what was listed is
+        // known; never more pages than that.
+        let (found, read) = with_files(
+            &["a", "b", "c"],
+            &[listed(&["x", "a"], Some("p2")), listed(&["b"], Some("p3"))],
+        );
+        assert_eq!((found, read), (vec![t, t, None], 2));
+        let (found, read) = with_files(
+            &["a", "b"],
+            &[listed(&["x"], Some("p2")), listed(&["y"], Some("p3"))],
+        );
+        assert_eq!((found, read), (vec![None, None], 2));
+    }
+
+    #[test]
+    fn the_files_list_asks_the_same_mailbox_with_its_own_words_first() {
+        let pairs = |view: View, label: Option<&str>, more: Option<&str>| {
+            let scope = Scope::of(view, label).unwrap().unwrap();
+            let request = scope.apply(http().get(&format!("{API}/threads")), more);
+            let url = request.request_url().unwrap();
+            url.query_pairs()
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let own = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let more = Some("has:attachment before:1764086400");
+        // The list itself is as it was.
+        assert_eq!(
+            pairs(View::Inbox, None, None),
+            own(&[("labelIds", "INBOX")])
+        );
+        assert_eq!(
+            pairs(View::Primary, None, None),
+            own(&[("labelIds", "INBOX"), ("labelIds", "CATEGORY_PERSONAL")])
+        );
+        assert_eq!(pairs(View::AllMail, None, None), own(&[]));
+        assert_eq!(
+            pairs(View::Spam, None, more),
+            own(&[
+                ("labelIds", "SPAM"),
+                ("q", "has:attachment before:1764086400"),
+                ("includeSpamTrash", "true")
+            ])
+        );
+        assert_eq!(
+            pairs(View::Label(0), Some("Label_12"), more),
+            own(&[
+                ("labelIds", "Label_12"),
+                ("q", "has:attachment before:1764086400")
+            ])
+        );
+        // A search, and Done (words of its own): theirs in brackets, then the files' words.
+        assert_eq!(
+            pairs(View::Done, None, more),
+            own(&[(
+                "q",
+                "(-in:inbox -in:sent -in:drafts -in:chats -in:spam -in:trash) \
+                 has:attachment before:1764086400"
+            )])
+        );
+        let search = pairs(View::Search, Some("from:ana invoice"), more);
+        assert_eq!(search.len(), 1);
+        assert!(
+            search[0].1.starts_with('(')
+                && search[0].1.ends_with(") has:attachment before:1764086400")
+        );
+        assert_eq!(
+            pairs(View::Search, Some("from:ana invoice"), None)[0].1,
+            search_query(Some("from:ana invoice")).unwrap()
+        );
+        // Reminders are kept on this Mac: nothing to ask.
+        assert!(Scope::of(View::Reminders, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_listed_row_does_not_know_its_files_until_its_page_says() {
+        let thread: Thread = serde_json::from_str(&metadata_json("a1", "Lunch")).unwrap();
+        assert_eq!(summary_of(thread, false).has_attachments, None);
+    }
 
     #[test]
     fn the_drafts_count_is_counted_from_the_drafts_list_not_the_label() {
@@ -3033,6 +3311,7 @@ mod tests {
                 .map(|m| m.iter().map(|l| l.to_string()).collect())
                 .collect(),
             senders: Vec::new(),
+            has_attachments: None,
             people: Vec::new(),
         };
         let done = |messages: &[&[&str]]| View::Done.takes(&thread(messages), None);
@@ -3134,6 +3413,7 @@ mod tests {
                 .map(|m| m.iter().map(|l| l.to_string()).collect())
                 .collect(),
             senders: Vec::new(),
+            has_attachments: None,
             people: Vec::new(),
         };
         let takes = |view: View, messages: &[&[&str]]| view.takes(&thread(messages), None);

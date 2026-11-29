@@ -183,6 +183,8 @@ pub struct Row {
     pub brand_domain: Option<String>,
     /// Whether the sender is vouched for (`Summary::authenticity`), for their picture.
     pub authenticity: mail::Authenticity,
+    /// Whether any of its messages has files attached (`Summary::has_attachments`).
+    pub has_attachments: Option<bool>,
     pub subject: String,
     pub snippet: String,
     /// How many messages, as shown beside the row when there is more than one.
@@ -225,6 +227,7 @@ impl Row {
             sender_address: summary.sender_address,
             brand_domain: summary.brand_domain,
             authenticity: summary.authenticity,
+            has_attachments: summary.has_attachments,
             subject: summary.subject,
             snippet: summary.snippet,
             timestamp_ms: summary.timestamp_ms,
@@ -1336,6 +1339,7 @@ mod tests {
             labels: labels.iter().map(|l| l.to_string()).collect(),
             message_labels: vec![labels.iter().map(|l| l.to_string()).collect()],
             senders: Vec::new(),
+            has_attachments: None,
             people: Vec::new(),
         }
     }

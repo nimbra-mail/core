@@ -54,6 +54,17 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 | Preferences | `preferences`, `setPreferences` (the shared `Settings`), `clearKeptMail` |
 | Staying current | `checkForChanges` (what to notify about), `watch` (`ChangeWatch`), `checkIntervalSeconds`, `pendingWork` (the next deadline for a timer or background task), `badgeCount`, `markReadAfterMs` |
 
+## Attachments in a list
+
+`ThreadRow.hasAttachments` says whether any of the thread's messages has files attached (images shown in the
+body are not files): show a paperclip when it is `true`; `nil` (not known) is drawn like `false`. IMAP rows say it
+as they are listed. Gmail rows do not: once rows are shown, ask `attachmentFlags(accountId:mailbox:threadIds:newestMs:)`
+in the background for those that are `nil`, with the rows around them (a run of the list as shown, newest first,
+none left out between them, about 50 at a time) and the newest one's `timestampMs`, and set the answers on the
+rows. It goes to the network (one `has:attachment` list, 10 quota units), apart from the list, so the rows never
+wait for it. A thread that changes (a new message) comes back `nil`: ask again. Code that builds a `ThreadRow`
+with its initializer (sample data, tests) passes `hasAttachments:` too.
+
 ## Editing a saved draft
 
 Gmail gives a draft a new message at every save and, for one that is not a reply, a new
