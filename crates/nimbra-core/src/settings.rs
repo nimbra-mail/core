@@ -97,6 +97,8 @@ pub struct Settings {
     /// on or off. Always whole (`avatars::normalize`): read it as is, change it through
     /// `set_avatar_sources`.
     pub avatar_sources: Vec<AvatarSourceSetting>,
+    /// New-mail notifications show the sender's picture. On unless turned off.
+    pub notification_pictures: bool,
     /// Picture downloads go through Cloudflare WARP, so sites see a Cloudflare address
     /// (`warp`). Off unless turned on.
     pub warp: bool,
@@ -235,6 +237,7 @@ impl Default for Settings {
             interface_zoom: full_size(),
             keep_mail: crate::mailstore::Window::default(),
             avatar_sources: crate::avatars::normalize(&[]),
+            notification_pictures: true,
             warp: false,
             secure_dns: true,
         }
