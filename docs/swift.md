@@ -46,6 +46,7 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 | Mailboxes | `mailboxes`, `cachedThreads`, `refreshMailbox`, `loadMore`, `cachedAllInboxes`, `allInboxes`, `cachedEveryMailbox`, `everyMailbox`, `search` (with `peopleSearchQuery`), `labels`, `counts`, `cachedCounts` |
 | Reading | `readThread`, `cachedThread`, `downloadAttachment`, `fetchRemoteImage`, `parseMailto`, `unsubscribeAction`, `brandLogo` (deprecated: `senderPicture`) |
 | Sender pictures | `ownPicture`, `cachedSenderPictures`, `senderPicture`, `avatarSources`, `setAvatarSources`, `clearAvatarCache` |
+| Apple Contacts | `setSystemContacts`, `clearSystemContacts`, `systemContactsCount`, `searchPeople` |
 | Actions | `apply` (queued when offline), `undoAction`, `moveToInbox`, `moveToLabel`, `relabel`, label CRUD, `deleteThread`, `blockSender`, `unblockSender`, `blockedSenders` |
 | Snooze | `snooze`, `snoozed`, `unsnooze`, `wakeDue`, `snoozeTimes`, `parseTime`, `dayTime` |
 | Writing | `startAnswer`, `messageHtml`, `splitDraftHtml`, `textToHtml`, `saveDraft`, `saveToDrafts`, `draftForThread`, `deleteDraft`, `queueSend` then `OutgoingSend.deliver`/`undo`, `unsent`, `catchUp`, `scheduleSend`, `scheduledSends`, `cancelScheduled`, `sendDue`, `sendLaterTimes`, `suggestContacts`, `learnContacts` |
@@ -55,12 +56,14 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 
 ## Sender pictures
 
-A sender's picture comes from the first source in the user's order that has one: `business` (the BIMI logo
-of a domain that passed DMARC), `gravatar` and `website` (the icon of a company's site, never a personal mail
-provider's). Only `business` is on by default. Gravatar is sent a SHA-256 hash of the sender's address, which is
+A sender's picture comes from the first source in the user's order that has one: `apple` (the thumbnail of a
+card with the address in Apple Contacts, `setSystemContacts`, read on the device each time), `business` (the
+BIMI logo of a domain that passed DMARC), `gravatar` and `website` (the icon of a company's site, never a
+personal mail provider's). `apple` and `business` are on by default; `apple` gives nothing until the user turns
+Apple Contacts on. Gravatar is sent a SHA-256 hash of the sender's address, which is
 easy to reverse for an address someone already knows, and the reader's IP address; a site icon shows the
 sender's site the reader's IP address. Say so beside their switches. Pass the row's or message's
-`authenticity`: these three are asked only on `pass`, and on `fail` no source is asked. Pictures arrive as
+`authenticity`: every source is asked only on `pass`, so a contact's photo never shows on unverified mail. Pictures arrive as
 bitmaps (`SenderPicture.kind`, an SVG already drawn into a PNG of the size asked) and are kept on the device for
 every account, so ask by the size drawn in pixels.
 
@@ -81,9 +84,11 @@ for any sender, so a forged "From: me" never wears the user's picture.
 ## Account pictures
 
 An account's picture is, in turn: the one the user chose (`setAccountPicture(accountId:bytes:)`, "Choose a
-picture…"), the provider's photo (Gmail's profile, Microsoft Graph's `/me/photo`), or the Gravatar of the
-account's address while the `gravatar` source is on. `keptAccountPhoto` gives it from the device at once;
-`accountPhoto` (network) asks the provider again, and Gravatar when the provider has none and the source is on.
+picture…"), the provider's photo (Gmail's profile, Microsoft Graph's `/me/photo`), the photo on the user's own
+card in Apple Contacts when it lists the account's address (`isMe` in `setSystemContacts`), or the Gravatar of
+the account's address while the `gravatar` source is on. `keptAccountPhoto` gives it from the device at once;
+`accountPhoto` (network) asks the provider again, and Gravatar only when neither the provider nor the card has
+one and the source is on.
 A chosen picture is kept in the account's encrypted store and never sent anywhere: scale it down first (at most
 1 MB, a PNG, JPEG, GIF or WebP of 32 to 2048 pixels a side; anything else is `invalid`). `chosenAccountPicture`
 says whether there is one to offer "Remove picture" (`clearAccountPicture`). Clearing kept mail keeps it;
@@ -96,3 +101,28 @@ it signs in again: the sign-in now also asks for Microsoft Graph's `User.Read`, 
 address: from them, to them or copied to them. Pass it to `search` on any account, alone or with other words
 (`with:ana@example.com invoice`); Gmail and IMAP servers (Microsoft's included) each run it as their own
 search. It is `nil` for anything but one plain address, and `search` refuses a `with:` that does not hold one.
+
+`searchPeople(query:limit:)` (disk, no network) gives the people to offer for what is typed (`FoundPerson`:
+`name`, `address`, `organization`, `saved`): Apple Contacts first, then the people the accounts write with, each
+address once, never the user's own, and nothing for a query with a search word such as `from:`.
+
+## Apple Contacts
+
+Apple Contacts is opt-in: off until the user turns it on in Settings, and only then does the app ask for
+Contacts access (`CNContactStore.requestAccess`). It is read on the device only and never sent anywhere; the
+engine never reads Contacts itself and never syncs contacts from any server.
+
+While it is on and access is allowed, the app reads every card (`CNContactStore`, off the main actor) and
+hands them over at once with `setSystemContacts`, which takes the place of the last set and returns how many it
+kept: the first 50,000 with an address, each `identifier` once, 10 addresses each. Pass `name` from
+`CNContactFormatter` (`.fullName`), the other names, `organizationName`, the addresses with their labels and
+`thumbnailImageData` (kept only as a PNG or JPEG of at most 128 KB), and `isMe` for the user's own card
+(`unifiedMeContactWithKeys`), whose photo becomes the picture of an account whose address it lists. Call it after each read: at launch, after
+`CNContactStoreDidChange` (debounced) and after the limited-access picker closes. An unchanged set is not
+written again. A hand-over that was still running when the cards were cleared keeps nothing. The cards feed `suggestContacts` (they count for more and give the name shown), `searchPeople`
+and the `apple` sender pictures (on `pass` only).
+
+What is kept is encrypted like mail, in an app-wide store. Call `clearSystemContacts` when the user turns
+Apple Contacts off and when access is `.denied` or `.restricted`; `clearKeptMail` (Settings › Privacy) and
+`removeAccount` of the last account forget them too. When a read fails or access is refused, say so plainly in
+Settings with a way to try again or to open System Settings. None of these calls uses the network.
