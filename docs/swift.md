@@ -42,10 +42,10 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 | Area | Calls |
 | --- | --- |
 | Setup | `Engine(config:dataDir:cacheDir:secrets:)`, `flush`, `useDnsResolver` (MX and TXT lookups through the system on iOS), `coreVersion` |
-| Accounts | `accounts`, `setDefaultAccount`, `moveAccount`, `accountPhoto`, `keptAccountPhoto`, `begin`/`finishGoogleSignIn`, `begin`/`finishMicrosoftSignIn`, `cancelSignIn`, `knownServers`, `discoverServers`, `addImapAccount`, `updateImapPassword`, `removeAccount`, `isEmailAddress` |
-| Mailboxes | `mailboxes`, `cachedThreads`, `refreshMailbox`, `loadMore`, `cachedAllInboxes`, `allInboxes`, `cachedEveryMailbox`, `everyMailbox`, `search`, `labels`, `counts`, `cachedCounts` |
+| Accounts | `accounts`, `setDefaultAccount`, `moveAccount`, `accountPhoto`, `keptAccountPhoto`, `setAccountPicture`, `clearAccountPicture`, `chosenAccountPicture`, `begin`/`finishGoogleSignIn`, `begin`/`finishMicrosoftSignIn`, `cancelSignIn`, `knownServers`, `discoverServers`, `addImapAccount`, `updateImapPassword`, `removeAccount`, `isEmailAddress` |
+| Mailboxes | `mailboxes`, `cachedThreads`, `refreshMailbox`, `loadMore`, `cachedAllInboxes`, `allInboxes`, `cachedEveryMailbox`, `everyMailbox`, `search` (with `peopleSearchQuery`), `labels`, `counts`, `cachedCounts` |
 | Reading | `readThread`, `cachedThread`, `downloadAttachment`, `fetchRemoteImage`, `parseMailto`, `unsubscribeAction`, `brandLogo` (deprecated: `senderPicture`) |
-| Sender pictures | `cachedSenderPictures`, `senderPicture`, `avatarSources`, `setAvatarSources`, `clearAvatarCache` |
+| Sender pictures | `ownPicture`, `cachedSenderPictures`, `senderPicture`, `avatarSources`, `setAvatarSources`, `clearAvatarCache` |
 | Actions | `apply` (queued when offline), `undoAction`, `moveToInbox`, `moveToLabel`, `relabel`, label CRUD, `deleteThread`, `blockSender`, `unblockSender`, `blockedSenders` |
 | Snooze | `snooze`, `snoozed`, `unsnooze`, `wakeDue`, `snoozeTimes`, `parseTime`, `dayTime` |
 | Writing | `startAnswer`, `messageHtml`, `splitDraftHtml`, `textToHtml`, `saveDraft`, `saveToDrafts`, `draftForThread`, `deleteDraft`, `queueSend` then `OutgoingSend.deliver`/`undo`, `unsent`, `catchUp`, `scheduleSend`, `scheduledSends`, `cancelScheduled`, `sendDue`, `sendLaterTimes`, `suggestContacts`, `learnContacts` |
@@ -70,3 +70,29 @@ then `senderPicture` for the misses, a few at a time (at most 4 at once) and onc
 `avatarSources` and `setAvatarSources` are the Settings list (a `Toggle` per source, reordered with
 `.onMove`); after a change, ask again for what is shown. Clearing kept mail in Settings › Privacy also calls
 `clearAvatarCache`.
+
+Mail from one of the user's own addresses shows that account's picture: call `ownPicture(address:held:)` first
+(disk, no network) and use `senderPicture` only when it is `nil`. Pass `.ownCopy` only for the account's own
+copies of what the user wrote: a message whose `ownCopy` is true (in a thread, the user's own replies), and rows
+listed in Sent, Drafts, the outbox or send later. Everything else, the Inbox included and mail to self that is not the sent copy, is
+`.received(authenticity:)` with the row's or message's `authenticity`: the picture shows only on `pass`, as
+for any sender, so a forged "From: me" never wears the user's picture.
+
+## Account pictures
+
+An account's picture is, in turn: the one the user chose (`setAccountPicture(accountId:bytes:)`, "Choose a
+picture…"), the provider's photo (Gmail's profile, Microsoft Graph's `/me/photo`), or the Gravatar of the
+account's address while the `gravatar` source is on. `keptAccountPhoto` gives it from the device at once;
+`accountPhoto` (network) asks the provider again, and Gravatar when the provider has none and the source is on.
+A chosen picture is kept in the account's encrypted store and never sent anywhere: scale it down first (at most
+1 MB, a PNG, JPEG, GIF or WebP of 32 to 2048 pixels a side; anything else is `invalid`). `chosenAccountPicture`
+says whether there is one to offer "Remove picture" (`clearAccountPicture`). Clearing kept mail keeps it;
+removing the account deletes it. An Outlook account signed in before this version answers `notAllowed` until
+it signs in again: the sign-in now also asks for Microsoft Graph's `User.Read`, for the photo alone.
+
+## Searching for a person
+
+`peopleSearchQuery(address:)` (memory only) gives the search for mail exchanged with someone, `with:` and the
+address: from them, to them or copied to them. Pass it to `search` on any account, alone or with other words
+(`with:ana@example.com invoice`); Gmail and IMAP servers (Microsoft's included) each run it as their own
+search. It is `nil` for anything but one plain address, and `search` refuses a `with:` that does not hold one.
