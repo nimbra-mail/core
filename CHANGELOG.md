@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- Edit draft finds a thread's draft past the first 100 in Drafts: `draft_for_thread` reads Drafts page by page (500 a page, at most 20 pages, each through the rate limiter) until it finds it.
+
 ## [0.1.12] - 2026-11-29
 
 ### Breaking

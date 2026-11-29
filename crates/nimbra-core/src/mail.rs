@@ -23,6 +23,19 @@ impl std::fmt::Display for HistoryExpired {
 
 impl std::error::Error for HistoryExpired {}
 
+/// The thread has no draft in the account's Drafts (`Provider::draft_for_thread`): it was
+/// sent, discarded or moved to Trash.
+#[derive(Debug)]
+pub struct DraftGone;
+
+impl std::fmt::Display for DraftGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("That draft is no longer in Gmail.")
+    }
+}
+
+impl std::error::Error for DraftGone {}
+
 /// What changed since a point in the change feed.
 #[derive(Default, Debug)]
 pub struct Changes {
@@ -1398,7 +1411,8 @@ pub trait Provider: Send + Sync {
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>>;
     /// Archives, trashes, stars, marks read… a thread.
     fn change(&self, id: &str, change: Change) -> Result<()>;
-    /// The draft in a thread (Drafts lists threads).
+    /// The draft in a thread (Drafts lists threads). Fails with [`DraftGone`] when the
+    /// account's Drafts has none for it.
     fn draft_for_thread(&self, thread_id: &str) -> Result<Draft>;
     /// Saves a draft, new or over `id`; returns its id.
     fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String>;

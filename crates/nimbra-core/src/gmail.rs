@@ -472,6 +472,43 @@ fn send(mut stream: &TcpStream, status: &str, body: &str) {
     );
 }
 
+/// Drafts asked for in one page of `drafts.list` (Gmail's most).
+const DRAFTS_PAGE: usize = 500;
+/// The most pages of Drafts `draft_for_thread` reads.
+const DRAFT_PAGES: usize = 20;
+
+/// The id of the draft in `thread_id`, from Drafts read page by page with `page` (given the
+/// page token, `None` for the first; it answers each draft's id and thread, and the next
+/// page's token). Stops at the first match, at the last page, at a page token that is not
+/// one, or after `DRAFT_PAGES` pages: then [`DraftGone`].
+fn find_draft(
+    thread_id: &str,
+    mut page: impl FnMut(Option<&str>) -> Result<(Vec<(String, String)>, Option<String>)>,
+) -> Result<String> {
+    let mut token: Option<String> = None;
+    for _ in 0..DRAFT_PAGES {
+        let (drafts, next) = page(token.as_deref())?;
+        if let Some(id) = drafts
+            .into_iter()
+            .find(|(_, thread)| thread == thread_id)
+            .map(|(id, _)| id)
+        {
+            return if is_draft_id(&id) {
+                Ok(id)
+            } else {
+                bail!("unexpected draft id")
+            };
+        }
+        match next {
+            Some(next) if next.len() <= 512 && next.chars().all(|c| c.is_ascii_graphic()) => {
+                token = Some(next)
+            }
+            _ => break,
+        }
+    }
+    Err(DraftGone.into())
+}
+
 // ------------------------------------------------------------------ client
 
 pub struct Client {
@@ -1407,11 +1444,15 @@ impl Client {
     }
 
     /// Loads the draft that belongs to a thread in the Drafts mailbox, ready for editing.
+    /// Drafts is read page by page until the thread's draft is found (at most
+    /// `DRAFT_PAGES` pages, each through the rate limiter); [`DraftGone`] when it has none.
     pub fn draft_for_thread(&self, thread_id: &str) -> Result<Draft> {
         #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
         struct Listing {
             #[serde(default)]
             drafts: Vec<Entry>,
+            next_page_token: Option<String>,
         }
         #[derive(Deserialize)]
         struct Entry {
@@ -1423,19 +1464,21 @@ impl Client {
         struct EntryMessage {
             thread_id: String,
         }
-        let listing: Listing = self.send(
-            http()
+        let id = find_draft(thread_id, |token| {
+            let mut request = http()
                 .get(&format!("{API}/drafts"))
-                .query("maxResults", "100"),
-            None,
-        )?;
-        let id = listing
-            .drafts
-            .into_iter()
-            .find(|entry| entry.message.thread_id == thread_id)
-            .map(|entry| entry.id)
-            .filter(|id| is_draft_id(id))
-            .ok_or_else(|| anyhow!("That draft is no longer in Gmail."))?;
+                .query("maxResults", &DRAFTS_PAGE.to_string());
+            if let Some(token) = token {
+                request = request.query("pageToken", token);
+            }
+            let listing: Listing = self.send(request, None)?;
+            let drafts = listing
+                .drafts
+                .into_iter()
+                .map(|entry| (entry.id, entry.message.thread_id))
+                .collect();
+            Ok((drafts, listing.next_page_token))
+        })?;
         self.draft(&id, thread_id)
     }
 
@@ -2873,6 +2916,46 @@ mod tests {
         let all = |messages: &[&[&str]]| View::AllMail.takes(&thread(messages), None);
         assert!(all(&[&["INBOX"]]) && all(&[&["SPAM"], &["SENT"]]) && !all(&[&["SPAM"]]));
         assert!(View::Done.syncs(None) && !View::Search.syncs(None));
+    }
+
+    #[test]
+    fn a_threads_draft_is_found_past_the_first_page_of_drafts() {
+        // Two pages of Drafts, as Gmail answers them: the thread's draft is on the second.
+        let pages = |asked: &mut Vec<Option<String>>, token: Option<&str>| {
+            asked.push(token.map(String::from));
+            Ok(match token {
+                None => (
+                    vec![("r-1".into(), "t1".into()), ("r-2".into(), "t2".into())],
+                    Some("page2".into()),
+                ),
+                Some("page2") => (vec![("r-3".into(), "t3".into())], None),
+                Some(_) => bail!("unknown page"),
+            })
+        };
+        let mut asked = Vec::new();
+        let found = find_draft("t3", |token| pages(&mut asked, token)).unwrap();
+        assert_eq!(found, "r-3");
+        assert_eq!(asked, [None, Some("page2".to_string())]);
+        // The first page's draft is found without asking for the second.
+        let mut asked = Vec::new();
+        assert_eq!(find_draft("t1", |t| pages(&mut asked, t)).unwrap(), "r-1");
+        assert_eq!(asked.len(), 1);
+        // None in any page: gone, after the last page.
+        let mut asked = Vec::new();
+        let gone = find_draft("t9", |t| pages(&mut asked, t)).unwrap_err();
+        assert!(gone.is::<DraftGone>());
+        assert_eq!(asked.len(), 2);
+        // A Drafts that never ends is read no further than its cap.
+        let mut count = 0;
+        let endless = find_draft("t9", |_| {
+            count += 1;
+            Ok((vec![("r-1".into(), "t1".into())], Some("more".into())))
+        });
+        assert!(endless.unwrap_err().is::<DraftGone>());
+        assert_eq!(count, DRAFT_PAGES);
+        // A failing page fails the lookup (offline is not "gone").
+        let failed = find_draft("t3", |_| Err(anyhow!("offline")));
+        assert!(!failed.unwrap_err().is::<DraftGone>());
     }
 
     #[test]

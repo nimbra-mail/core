@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use anyhow::{Result, anyhow};
 
 use crate::mail::{
-    Change, Changes, Draft, HistoryExpired, Label, Message, Offline, Outgoing, Person, Provider,
-    SearchCount, Summary, View,
+    Change, Changes, Draft, DraftGone, HistoryExpired, Label, Message, Offline, Outgoing, Person,
+    Provider, SearchCount, Summary, View,
 };
 use crate::store::Store;
 
@@ -266,8 +266,10 @@ impl Provider for Fake {
         };
         self.edit(id, add, remove)
     }
-    fn draft_for_thread(&self, thread_id: &str) -> Result<Draft> {
-        Err(anyhow!("Gmail error 404: no draft in {}", thread_id.len()))
+    /// Drafts here are kept by id, not by thread: none is found from its thread.
+    fn draft_for_thread(&self, _thread_id: &str) -> Result<Draft> {
+        self.online()?;
+        Err(DraftGone.into())
     }
     fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String> {
         self.online()?;
