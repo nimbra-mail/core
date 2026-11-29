@@ -1,11 +1,21 @@
 //! The accounts on a device: which kind each is, its sign-in from the Keychain, its
-//! connection, and what signing out or removing it deletes. Kept in `settings.accounts`.
+//! connection, its picture, and what signing out or removing it deletes. Kept in
+//! `settings.accounts`.
+//!
+//! An account's picture is, in turn: one the user chose for it (`choose_photo`), the
+//! provider's photo (`keep_photo`: Gmail's profile, Microsoft Graph's), or the Gravatar of
+//! its address while the user has the Gravatar source on (`refresh_photo`). All three are
+//! kept in the account's encrypted store and shown with no network (`shown_photo`), also
+//! on the user's own copies of their mail, and on received mail from their address that
+//! passed DMARC (`own_account`).
 
 use std::sync::Arc;
 
 use anyhow::Result;
 
 use crate::imap_mail::Credential;
+use crate::mail::Authenticity;
+use crate::rich::ImageKind;
 use crate::settings::{AccountRef, Settings};
 use crate::{contacts, gmail, mail, microsoft, servers, store};
 
@@ -106,14 +116,169 @@ pub fn kept_photo(store: &store::Store) -> Option<Vec<u8>> {
     store.load(PHOTO)
 }
 
+/// The store record of the picture the user chose for the account.
+pub const CHOSEN_PHOTO: &str = "chosen-photo";
+/// The store record of the Gravatar picture of the account's address.
+pub const GRAVATAR_PHOTO: &str = "gravatar-photo";
+/// The largest picture the user may choose: the apps scale it down before.
+pub const MAX_CHOSEN_PHOTO: usize = 1024 * 1024;
+/// The size the account's Gravatar is asked for, in pixels.
+const GRAVATAR_SIZE: u32 = 256;
+
+/// A picture as a store record: base64, a third larger rather than JSON's list of numbers.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept(String);
+
+fn save_picture(store: &store::Store, name: &str, bytes: &[u8]) -> Result<()> {
+    use base64::Engine as _;
+    store.save(
+        name,
+        &Kept(base64::engine::general_purpose::STANDARD.encode(bytes)),
+    )
+}
+
+/// A kept picture, only while it is still one the apps show (`avatars::showable`).
+fn load_picture(store: &store::Store, name: &str) -> Option<(ImageKind, Vec<u8>)> {
+    use base64::Engine as _;
+    let Kept(text) = store.load(name)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .ok()?;
+    Some((crate::avatars::showable(&bytes)?, bytes))
+}
+
+/// Keeps `bytes` as the picture the user chose for the account, in place of the provider's
+/// and Gravatar's. Refused unless it is a PNG, JPEG, GIF or WebP of 32 to 2048 pixels a
+/// side (`avatars::showable`) and at most `MAX_CHOSEN_PHOTO`. Never sent anywhere.
+/// Blocking (disk).
+pub fn choose_photo(store: &store::Store, bytes: &[u8]) -> Result<ImageKind> {
+    if bytes.len() > MAX_CHOSEN_PHOTO {
+        anyhow::bail!("That picture is too large. Choose one under 1 MB.");
+    }
+    let Some(kind) = crate::avatars::showable(bytes) else {
+        anyhow::bail!("That picture cannot be used. Choose a PNG, JPEG, GIF or WebP image.");
+    };
+    save_picture(store, CHOSEN_PHOTO, bytes)?;
+    Ok(kind)
+}
+
+/// Forgets the picture the user chose: the provider's or Gravatar's shows again. Blocking
+/// (disk).
+pub fn clear_chosen_photo(store: &store::Store) {
+    store.remove(CHOSEN_PHOTO);
+}
+
+/// The picture the user chose for the account (`choose_photo`), if any. Blocking (disk).
+pub fn chosen_photo(store: &store::Store) -> Option<(ImageKind, Vec<u8>)> {
+    load_picture(store, CHOSEN_PHOTO)
+}
+
+/// The account's picture as it is shown, from what is kept alone: the one the user chose,
+/// else the provider's photo, else the Gravatar of its address while `gravatar_on` (the
+/// user's Gravatar source). `None` when there is none: its initials show. No network:
+/// blocking (disk).
+pub fn shown_photo(store: &store::Store, gravatar_on: bool) -> Option<(ImageKind, Vec<u8>)> {
+    chosen_photo(store)
+        .or_else(|| {
+            let bytes = kept_photo(store)?;
+            Some((crate::rich::sniff(&bytes)?, bytes))
+        })
+        .or_else(|| {
+            gravatar_on
+                .then(|| load_picture(store, GRAVATAR_PHOTO))
+                .flatten()
+        })
+}
+
+/// Asks the provider for the account's photo (`mail::Provider::profile_photo`) and keeps
+/// its answer (`keep_photo`). When it has none and `gravatar_on` (the user has the Gravatar
+/// source on), asks Gravatar for `email`'s picture and keeps that apart; with the source
+/// off, a Gravatar kept before is forgotten. The answer is what is shown now: the chosen
+/// picture as an `Image` when there is one, else the provider's, else Gravatar's as an
+/// `Image`. Errors when the provider could not be asked now. Blocking (network).
+pub fn refresh_photo(
+    store: &store::Store,
+    client: &mail::Client,
+    email: &str,
+    gravatar_on: bool,
+) -> Result<mail::Photo> {
+    let photo = client.profile_photo()?;
+    keep_photo(store, &photo)?;
+    let mut shown = photo;
+    if !gravatar_on {
+        store.remove(GRAVATAR_PHOTO);
+    } else if matches!(shown, mail::Photo::NoPhoto | mail::Photo::NotAllowed) {
+        match crate::avatars::own_gravatar(email, GRAVATAR_SIZE) {
+            Ok(Some((_, bytes))) => {
+                save_picture(store, GRAVATAR_PHOTO, &bytes)?;
+                shown = mail::Photo::Image(bytes);
+            }
+            Ok(None) => store.remove(GRAVATAR_PHOTO),
+            // Kept as it was: asked again next time.
+            Err(_) => {}
+        }
+    }
+    Ok(match chosen_photo(store) {
+        Some((_, bytes)) => mail::Photo::Image(bytes),
+        None => shown,
+    })
+}
+
+/// How the mail whose sender is one of the user's own addresses is held, which says
+/// whether its account's picture may be shown on it (`own_account`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// The account's own copy of what the user wrote: in Sent or Drafts (Gmail's `SENT`
+    /// or `DRAFT` label, the IMAP `\Sent` or `\Drafts` mailbox), or waiting in the
+    /// outbox or to be sent later. Nobody else can put mail there, so nothing is checked.
+    OwnCopy,
+    /// Mail that arrived (the Inbox, any other mailbox, mail to self that is not the sent
+    /// copy), with the authenticity its provider found: anyone can write the user's own
+    /// address in a From, so it must have passed DMARC (`Authenticity::Pass`), as for every
+    /// other picture.
+    Received(Authenticity),
+}
+
+impl Held {
+    /// Whether a picture may be shown on mail held this way.
+    pub fn vouched_for(self) -> bool {
+        matches!(self, Held::OwnCopy | Held::Received(Authenticity::Pass))
+    }
+}
+
+/// The account whose picture shows on mail from `address` (as written in a message), held
+/// as `held` says: the account the address is for, when it is one of the user's, and only
+/// for the user's own copies or for received mail that passed DMARC (`Held`). A forged
+/// "From: me" in the Inbox never wears the user's picture. No network.
+pub fn own_account<'a>(
+    accounts: &'a [AccountRef],
+    address: &str,
+    held: Held,
+) -> Option<&'a AccountRef> {
+    let address = address.trim();
+    if address.is_empty() || !held.vouched_for() {
+        return None;
+    }
+    accounts
+        .iter()
+        .find(|account| account.email.trim().eq_ignore_ascii_case(address))
+}
+
 /// Forgets the mail kept on the device for an account, as Settings › Privacy clears it:
 /// every record of its store (after what was handed to its writer before), and the rows
 /// its connection keeps in memory. The mail on the server, the sign-in and the store's key
 /// stay; what is kept is downloaded again as needed. What the store also held goes with
 /// it: the snoozes and reminders kept on the device, changes and messages waiting for the
-/// connection, the blocked senders, the addresses learnt for suggestions and the photo.
+/// connection, the blocked senders, the addresses learnt for suggestions and the photos
+/// from the provider and Gravatar; the picture the user chose stays.
 pub fn clear_kept_mail(store: &Arc<store::Store>, client: &mail::Client) {
+    // The picture the user chose is theirs, not kept mail: written back after the clear
+    // (the store's writer keeps the order).
+    let chosen = store.load::<Kept>(CHOSEN_PHOTO);
     store.clear_soon();
+    if let Some(chosen) = chosen {
+        store.save_soon(CHOSEN_PHOTO, chosen);
+    }
     crate::mailstore::clear(store);
     client.forget_rows();
 }
@@ -197,6 +362,125 @@ mod tests {
         assert_eq!(kept_photo(&store).as_deref(), Some(&b"letter"[..]));
         keep_photo(&store, &mail::Photo::NoPhoto).unwrap();
         assert_eq!(kept_photo(&store), None);
+    }
+
+    fn png(side: u32) -> Vec<u8> {
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side).unwrap();
+        pixmap.fill(resvg::tiny_skia::Color::from_rgba8(20, 160, 90, 255));
+        pixmap.encode_png().unwrap()
+    }
+
+    #[test]
+    fn a_chosen_picture_must_be_a_picture_of_a_sensible_size() {
+        let store = store::Store::temp();
+        assert!(choose_photo(&store, b"<svg/>").is_err());
+        assert!(choose_photo(&store, &png(8)).is_err());
+        assert!(choose_photo(&store, &png(4000)).is_err());
+        let mut large = png(64);
+        large.resize(MAX_CHOSEN_PHOTO + 1, 0);
+        assert!(choose_photo(&store, &large).is_err());
+        assert_eq!(chosen_photo(&store), None);
+        assert_eq!(choose_photo(&store, &png(64)).unwrap(), ImageKind::Png);
+        assert_eq!(chosen_photo(&store), Some((ImageKind::Png, png(64))));
+        clear_chosen_photo(&store);
+        assert_eq!(chosen_photo(&store), None);
+    }
+
+    #[test]
+    fn the_chosen_picture_comes_before_the_providers_and_gravatar_only_while_on() {
+        let store = store::Store::temp();
+        assert_eq!(shown_photo(&store, true), None);
+        save_picture(&store, GRAVATAR_PHOTO, &png(40)).unwrap();
+        assert_eq!(shown_photo(&store, false), None);
+        assert_eq!(shown_photo(&store, true), Some((ImageKind::Png, png(40))));
+        keep_photo(&store, &mail::Photo::Image(png(50))).unwrap();
+        assert_eq!(shown_photo(&store, true), Some((ImageKind::Png, png(50))));
+        choose_photo(&store, &png(60)).unwrap();
+        assert_eq!(shown_photo(&store, false), Some((ImageKind::Png, png(60))));
+        clear_chosen_photo(&store);
+        assert_eq!(shown_photo(&store, false), Some((ImageKind::Png, png(50))));
+    }
+
+    #[test]
+    fn gravatar_is_asked_for_the_accounts_address_only_while_the_source_is_on() {
+        use crate::fetching::serve::{Reply, Server};
+        let server = Server::start(&["gravatar.com"]);
+        let fake = crate::testing::Fake::new("me@example.com");
+        let store = store::Store::temp();
+        let off = refresh_photo(&store, &*fake, "me@example.com", false).unwrap();
+        assert!(matches!(off, mail::Photo::NoPhoto));
+        assert_eq!(server.requests(), 0);
+
+        use sha2::Digest as _;
+        let hash: String = sha2::Sha256::digest(b"me@example.com")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        server.reply(
+            &format!("/avatar/{hash}?s={GRAVATAR_SIZE}&d=404&r=g"),
+            Reply::ok(png(64)),
+        );
+        let on = refresh_photo(&store, &*fake, "me@example.com", true).unwrap();
+        assert!(matches!(on, mail::Photo::Image(ref b) if *b == png(64)));
+        assert_eq!(server.requests(), 1);
+        assert!(server.asked()[0].starts_with("gravatar.com/avatar/"));
+        assert_eq!(shown_photo(&store, true), Some((ImageKind::Png, png(64))));
+
+        // Turned off: forgotten, and nothing asked.
+        refresh_photo(&store, &*fake, "me@example.com", false).unwrap();
+        assert_eq!(server.requests(), 1);
+        assert_eq!(shown_photo(&store, true), None);
+
+        // A chosen picture is what shows.
+        choose_photo(&store, &png(70)).unwrap();
+        let chosen = refresh_photo(&store, &*fake, "me@example.com", false).unwrap();
+        assert!(matches!(chosen, mail::Photo::Image(ref b) if *b == png(70)));
+    }
+
+    #[test]
+    fn own_mail_is_matched_to_its_account_by_address_in_any_case() {
+        let accounts = [
+            account("a1", "ana@example.com"),
+            account("b2", "Ben@Example.org"),
+        ];
+        let own = |address| own_account(&accounts, address, Held::OwnCopy).map(|a| a.id.as_str());
+        assert_eq!(own(" ben@example.org "), Some("b2"));
+        assert_eq!(own("ANA@example.com"), Some("a1"));
+        assert_eq!(own("ana@example.co"), None);
+        assert_eq!(own(""), None);
+    }
+
+    #[test]
+    fn received_mail_from_the_users_own_address_shows_their_picture_only_on_a_pass() {
+        let accounts = [account("a1", "ana@example.com")];
+        let received = |authenticity| {
+            own_account(&accounts, "ana@example.com", Held::Received(authenticity))
+                .map(|a| a.id.as_str())
+        };
+        // A forged "From: me" in the Inbox: unchecked or failed, so no picture.
+        assert_eq!(received(Authenticity::Unknown), None);
+        assert_eq!(received(Authenticity::Fail), None);
+        assert_eq!(received(Authenticity::Pass), Some("a1"));
+        // The sent copy itself needs no check.
+        assert_eq!(
+            own_account(&accounts, "ana@example.com", Held::OwnCopy).map(|a| a.id.as_str()),
+            Some("a1")
+        );
+    }
+
+    #[test]
+    fn clearing_kept_mail_keeps_the_chosen_picture() {
+        let store = Arc::new(store::Store::temp());
+        choose_photo(&store, &png(64)).unwrap();
+        keep_photo(&store, &mail::Photo::Image(png(50))).unwrap();
+        let fake = crate::testing::Fake::new("clear@example.com");
+        clear_kept_mail(&store, &*fake);
+        assert!(store::flush_store(
+            &store,
+            std::time::Instant::now() + std::time::Duration::from_secs(5)
+        ));
+        assert_eq!(kept_photo(&store), None);
+        assert_eq!(chosen_photo(&store), Some((ImageKind::Png, png(64))));
     }
 
     #[test]

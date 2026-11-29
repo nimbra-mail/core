@@ -1120,9 +1120,12 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func startAnswer(accountId: String, threadId: String, kind: AnswerKind, dateText: String) throws  -> DraftStart
     
     /**
-     * Asks the provider for the account's profile photo, and keeps what it answered (an
-     * image, or that there is none) for `kept_account_photo`. Only Gmail accounts have
-     * one; the others answer `NoPhoto`. Network.
+     * Asks the provider for the account's profile photo (Gmail's profile, Microsoft
+     * Graph's `/me/photo`), and keeps what it answered for `kept_account_photo`. When it
+     * has none and the Gravatar source is on, asks Gravatar for the account's address.
+     * The answer is what shows now: the picture the user chose (as `image`) when there is
+     * one. A Microsoft sign-in made before Nimbra asked for `User.Read` answers
+     * `notAllowed` until the user signs in again. Network (the provider, and Gravatar).
      */
     func accountPhoto(accountId: String) throws  -> AccountPhoto
     
@@ -1228,6 +1231,18 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func checkForChanges(accountId: String, cursor: String?) throws  -> SyncResult
     
     /**
+     * The picture chosen for the account (`set_account_picture`), to tell whether to offer
+     * removing it. `None` when none was chosen. Disk.
+     */
+    func chosenAccountPicture(accountId: String) throws  -> Data?
+    
+    /**
+     * Forgets the picture chosen for the account: the provider's or Gravatar's shows
+     * again. Disk.
+     */
+    func clearAccountPicture(accountId: String) throws 
+    
+    /**
      * Forgets every sender picture and brand logo kept, and that a source had none, so
      * each is asked for again (Settings › Privacy, with `clear_kept_mail`). Disk (and the
      * Keychain the first time).
@@ -1318,8 +1333,10 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func flush()  -> Bool
     
     /**
-     * The account's profile photo as last fetched (`account_photo`), to show at once.
-     * `None` until it has been fetched, or when the account has none. Disk.
+     * The account's picture as it is shown, from what is kept alone, to show at once: the
+     * one the user chose (`set_account_picture`), else the provider's photo as last fetched
+     * (`account_photo`), else the Gravatar of its address while the Gravatar source is on.
+     * `None` when there is none yet. Disk, no network.
      */
     func keptAccountPhoto(accountId: String) throws  -> Data?
     
@@ -1361,6 +1378,19 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Mac. Network.
      */
     func moveToLabel(accountId: String, threadId: String, labelId: String, from: Mailbox) throws 
+    
+    /**
+     * The picture of the account one of the user's own addresses is for (`address`, as a
+     * row's `senderAddress` or a message's `address`), as `kept_account_photo` gives it,
+     * in place of `sender_picture`. `held` says how the mail is held, and decides:
+     * `ownCopy` (Sent, Drafts, the outbox or send later: Gmail's `SENT` or `DRAFT` label,
+     * the IMAP Sent or Drafts mailbox) shows it with no check; `received` (the Inbox and
+     * every other mailbox, mail to self that is not the sent copy) shows it only when the
+     * message's `authenticity` is `pass`, so a forged "From: me" never wears the user's
+     * picture. `None` when the address is no account's, the mail is not vouched for, or
+     * that account has no picture kept. Disk, no network.
+     */
+    func ownPicture(address: String, held: MailHeld)  -> OwnPicture?
     
     /**
      * The preferences, as set. Memory only.
@@ -1405,6 +1435,14 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * web servers) on a miss, else disk.
      */
     func senderPicture(address: String, authenticity: Authenticity, pixels: UInt32) throws  -> SenderPicture?
+    
+    /**
+     * Keeps `bytes` as the account's picture ("Choose a picture…"), in place of the
+     * provider's and Gravatar's: kept in the account's encrypted store, never sent
+     * anywhere. A PNG, JPEG, GIF or WebP of 32 to 2048 pixels a side and at most 1 MB
+     * (scale it down first); anything else is refused (`invalid`). Disk.
+     */
+    func setAccountPicture(accountId: String, bytes: Data) throws  -> ImageKind
     
     /**
      * Sets the order of the sources of sender pictures and which are on, and saves it. A
@@ -1746,9 +1784,12 @@ open func startAnswer(accountId: String, threadId: String, kind: AnswerKind, dat
 }
     
     /**
-     * Asks the provider for the account's profile photo, and keeps what it answered (an
-     * image, or that there is none) for `kept_account_photo`. Only Gmail accounts have
-     * one; the others answer `NoPhoto`. Network.
+     * Asks the provider for the account's profile photo (Gmail's profile, Microsoft
+     * Graph's `/me/photo`), and keeps what it answered for `kept_account_photo`. When it
+     * has none and the Gravatar source is on, asks Gravatar for the account's address.
+     * The answer is what shows now: the picture the user chose (as `image`) when there is
+     * one. A Microsoft sign-in made before Nimbra asked for `User.Read` answers
+     * `notAllowed` until the user signs in again. Network (the provider, and Gravatar).
      */
 open func accountPhoto(accountId: String)throws  -> AccountPhoto  {
     return try  FfiConverterTypeAccountPhoto_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -1981,6 +2022,33 @@ open func checkForChanges(accountId: String, cursor: String?)throws  -> SyncResu
 }
     
     /**
+     * The picture chosen for the account (`set_account_picture`), to tell whether to offer
+     * removing it. `None` when none was chosen. Disk.
+     */
+open func chosenAccountPicture(accountId: String)throws  -> Data?  {
+    return try  FfiConverterOptionData.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_chosen_account_picture(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Forgets the picture chosen for the account: the provider's or Gravatar's shows
+     * again. Disk.
+     */
+open func clearAccountPicture(accountId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_clear_account_picture(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Forgets every sender picture and brand logo kept, and that a source had none, so
      * each is asked for again (Settings › Privacy, with `clear_kept_mail`). Disk (and the
      * Keychain the first time).
@@ -2184,8 +2252,10 @@ open func flush() -> Bool  {
 }
     
     /**
-     * The account's profile photo as last fetched (`account_photo`), to show at once.
-     * `None` until it has been fetched, or when the account has none. Disk.
+     * The account's picture as it is shown, from what is kept alone, to show at once: the
+     * one the user chose (`set_account_picture`), else the provider's photo as last fetched
+     * (`account_photo`), else the Gravatar of its address while the Gravatar source is on.
+     * `None` when there is none yet. Disk, no network.
      */
 open func keptAccountPhoto(accountId: String)throws  -> Data?  {
     return try  FfiConverterOptionData.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -2285,6 +2355,28 @@ open func moveToLabel(accountId: String, threadId: String, labelId: String, from
         FfiConverterTypeMailbox_lower(from),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * The picture of the account one of the user's own addresses is for (`address`, as a
+     * row's `senderAddress` or a message's `address`), as `kept_account_photo` gives it,
+     * in place of `sender_picture`. `held` says how the mail is held, and decides:
+     * `ownCopy` (Sent, Drafts, the outbox or send later: Gmail's `SENT` or `DRAFT` label,
+     * the IMAP Sent or Drafts mailbox) shows it with no check; `received` (the Inbox and
+     * every other mailbox, mail to self that is not the sent copy) shows it only when the
+     * message's `authenticity` is `pass`, so a forged "From: me" never wears the user's
+     * picture. `None` when the address is no account's, the mail is not vouched for, or
+     * that account has no picture kept. Disk, no network.
+     */
+open func ownPicture(address: String, held: MailHeld) -> OwnPicture?  {
+    return try!  FfiConverterOptionTypeOwnPicture.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_own_picture(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(address),
+        FfiConverterTypeMailHeld_lower(held),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -2391,6 +2483,23 @@ open func senderPicture(address: String, authenticity: Authenticity, pixels: UIn
         FfiConverterString.lower(address),
         FfiConverterTypeAuthenticity_lower(authenticity),
         FfiConverterUInt32.lower(pixels),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Keeps `bytes` as the account's picture ("Choose a picture…"), in place of the
+     * provider's and Gravatar's: kept in the account's encrypted store, never sent
+     * anywhere. A PNG, JPEG, GIF or WebP of 32 to 2048 pixels a side and at most 1 MB
+     * (scale it down first); anything else is refused (`invalid`). Disk.
+     */
+open func setAccountPicture(accountId: String, bytes: Data)throws  -> ImageKind  {
+    return try  FfiConverterTypeImageKind_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_account_picture(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterData.lower(bytes),uniffiCallStatus
     )
 })
 }
@@ -4407,6 +4516,13 @@ public struct MailMessage: Equatable, Hashable {
      * `unknown` for a message kept before it was read, until its thread is read again.
      */
     public var authenticity: Authenticity
+    /**
+     * The account's own copy of what the user wrote (Gmail's `SENT` or `DRAFT` label, or a
+     * copy in the IMAP Sent or Drafts mailbox): pass `MailHeld.ownCopy` to
+     * `Engine::own_picture` for it, else `received` with `authenticity`. False when not
+     * known (a message kept before it was read, until its thread is read again).
+     */
+    public var ownCopy: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4436,7 +4552,13 @@ public struct MailMessage: Equatable, Hashable {
         /**
          * Whether the receiving server vouches for the sender, for `Engine::sender_picture`.
          * `unknown` for a message kept before it was read, until its thread is read again.
-         */authenticity: Authenticity) {
+         */authenticity: Authenticity, 
+        /**
+         * The account's own copy of what the user wrote (Gmail's `SENT` or `DRAFT` label, or a
+         * copy in the IMAP Sent or Drafts mailbox): pass `MailHeld.ownCopy` to
+         * `Engine::own_picture` for it, else `received` with `authenticity`. False when not
+         * known (a message kept before it was read, until its thread is read again).
+         */ownCopy: Bool) {
         self.from = from
         self.to = to
         self.cc = cc
@@ -4454,6 +4576,7 @@ public struct MailMessage: Equatable, Hashable {
         self.attachments = attachments
         self.unsubscribe = unsubscribe
         self.authenticity = authenticity
+        self.ownCopy = ownCopy
     }
 
     
@@ -4488,7 +4611,8 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
                 html: FfiConverterOptionString.read(from: &buf), 
                 attachments: FfiConverterSequenceTypeAttachmentInfo.read(from: &buf), 
                 unsubscribe: FfiConverterOptionString.read(from: &buf), 
-                authenticity: FfiConverterTypeAuthenticity.read(from: &buf)
+                authenticity: FfiConverterTypeAuthenticity.read(from: &buf), 
+                ownCopy: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4510,6 +4634,7 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
         FfiConverterSequenceTypeAttachmentInfo.write(value.attachments, into: &buf)
         FfiConverterOptionString.write(value.unsubscribe, into: &buf)
         FfiConverterTypeAuthenticity.write(value.authenticity, into: &buf)
+        FfiConverterBool.write(value.ownCopy, into: &buf)
     }
 }
 
@@ -5120,6 +5245,73 @@ public func FfiConverterTypeOutgoingMessage_lift(_ buf: RustBuffer) throws -> Ou
 #endif
 @Sendable public func FfiConverterTypeOutgoingMessage_lower(_ value: OutgoingMessage) -> RustBuffer {
     return FfiConverterTypeOutgoingMessage.lower(value)
+}
+
+
+/**
+ * The picture of one of the user's own accounts, for their own mail (`Engine::own_picture`).
+ */
+public struct OwnPicture: Equatable, Hashable {
+    /**
+     * Whose: the account the address is for.
+     */
+    public var accountId: String
+    public var bytes: Data
+    public var kind: ImageKind
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Whose: the account the address is for.
+         */accountId: String, bytes: Data, kind: ImageKind) {
+        self.accountId = accountId
+        self.bytes = bytes
+        self.kind = kind
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension OwnPicture: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOwnPicture: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OwnPicture {
+        return
+            try OwnPicture(
+                accountId: FfiConverterString.read(from: &buf), 
+                bytes: FfiConverterData.read(from: &buf), 
+                kind: FfiConverterTypeImageKind.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: OwnPicture, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.accountId, into: &buf)
+        FfiConverterData.write(value.bytes, into: &buf)
+        FfiConverterTypeImageKind.write(value.kind, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOwnPicture_lift(_ buf: RustBuffer) throws -> OwnPicture {
+    return try FfiConverterTypeOwnPicture.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeOwnPicture_lower(_ value: OwnPicture) -> RustBuffer {
+    return FfiConverterTypeOwnPicture.lower(value)
 }
 
 
@@ -6724,7 +6916,8 @@ public enum AccountPhoto: Equatable, Hashable {
     case unchecked(bytes: Data
     )
     /**
-     * The account has none that Nimbra can see (always so for IMAP and Microsoft).
+     * The account has none that Nimbra can see (always so for an account that signs in
+     * with a password, unless Gravatar has one).
      */
     case noPhoto
     /**
@@ -7585,6 +7778,86 @@ public func FfiConverterTypeLeftBehind_lift(_ buf: RustBuffer) throws -> LeftBeh
 #endif
 @Sendable public func FfiConverterTypeLeftBehind_lower(_ value: LeftBehind) -> RustBuffer {
     return FfiConverterTypeLeftBehind.lower(value)
+}
+
+
+
+/**
+ * How mail from one of the user's own addresses is held (`Engine::own_picture`).
+ */
+
+public enum MailHeld: Equatable, Hashable {
+    
+    /**
+     * The account's own copy of what the user wrote: Sent, Drafts, the outbox or send
+     * later. Nothing is checked.
+     */
+    case ownCopy
+    /**
+     * Mail that arrived (the Inbox and every other mailbox), with its `authenticity`: the
+     * picture shows only on `pass`.
+     */
+    case received(authenticity: Authenticity
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension MailHeld: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMailHeld: FfiConverterRustBuffer {
+    typealias SwiftType = MailHeld
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MailHeld {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .ownCopy
+        
+        case 2: return .received(authenticity: try FfiConverterTypeAuthenticity.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: MailHeld, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .ownCopy:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .received(authenticity):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeAuthenticity.write(authenticity, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMailHeld_lift(_ buf: RustBuffer) throws -> MailHeld {
+    return try FfiConverterTypeMailHeld.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMailHeld_lower(_ value: MailHeld) -> RustBuffer {
+    return FfiConverterTypeMailHeld.lower(value)
 }
 
 
@@ -9310,6 +9583,30 @@ fileprivate struct FfiConverterOptionTypeMailtoDraft: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeOwnPicture: FfiConverterRustBuffer {
+    typealias SwiftType = OwnPicture?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeOwnPicture.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeOwnPicture.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypePerson: FfiConverterRustBuffer {
     typealias SwiftType = Person?
 
@@ -10159,6 +10456,20 @@ public func parseTime(text: String) -> TimeOfDay?  {
 })
 }
 /**
+ * The search for mail exchanged with a person picked from `searchPeople`: from them, to
+ * them or copied to them, as `with:` and the address, to pass to `Engine.search` (alone or
+ * with other words). It means the same on every kind of account. `nil` when it is not one
+ * address that can be searched for. Memory only, no network.
+ */
+public func peopleSearchQuery(address: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_people_search_query(
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+/**
  * The times the Snooze menu offers from now: the quick times, then the two reminders.
  * Memory only.
  */
@@ -10316,6 +10627,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_func_parse_time() != 53058) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_func_people_search_query() != 24356) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_func_snooze_times() != 49777) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -10355,7 +10669,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_start_answer() != 10278) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_account_photo() != 45343) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_account_photo() != 61439) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_accounts() != 52599) {
@@ -10400,6 +10714,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() != 59707) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_chosen_account_picture() != 17557) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_clear_account_picture() != 11674) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_clear_avatar_cache() != 2087) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -10442,7 +10762,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_flush() != 63158) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() != 6430) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() != 18548) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_labels() != 15581) {
@@ -10461,6 +10781,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_move_to_label() != 36179) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_own_picture() != 12983) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_preferences() != 26919) {
@@ -10482,6 +10805,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_sender_picture() != 38226) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_account_picture() != 20116) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_set_avatar_sources() != 282) {

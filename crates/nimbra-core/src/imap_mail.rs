@@ -1688,6 +1688,15 @@ impl Provider for Client {
         ))
     }
 
+    /// A Microsoft account's own photo in Microsoft Graph (`graph::my_photo`); an account
+    /// that signs in with a password has none Nimbra can see. Blocking (network).
+    fn profile_photo(&self) -> Result<crate::mail::Photo> {
+        match &self.credential {
+            Credential::Microsoft(tokens) => crate::graph::my_photo(tokens.as_ref()),
+            Credential::Password(_) => Ok(crate::mail::Photo::NoPhoto),
+        }
+    }
+
     fn writes(&self) -> u64 {
         self.writes.load(Ordering::Relaxed)
     }

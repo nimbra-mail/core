@@ -6,8 +6,9 @@
 //! - `gmail`, `microsoft`, `imap_mail`, `smtp`, `tls`: the providers and their protocols;
 //!   `oauth`: a sign-in that comes back to an app's own redirect (iOS); `http`, `gmail_batch`:
 //!   the HTTP connection the Gmail calls share, and Gmail's batch requests.
-//! - `accounts`: each account's kind, its sign-in from the Keychain, its connection, and
-//!   what removing it deletes.
+//! - `accounts`: each account's kind, its sign-in from the Keychain, its connection, its
+//!   picture (the provider's, Gravatar's or one the user chose), and what removing it
+//!   deletes. `graph`: the account's own photo in Microsoft Graph.
 //! - `servers`, `discover`, `dns`: an account's servers, found from its address (`dns` can
 //!   be answered by the app: iOS).
 //! - `mime`, `rich`: raw mail into the model, and HTML or text as styled blocks.
@@ -41,6 +42,7 @@ pub mod dns;
 pub mod fetching;
 pub mod gmail;
 mod gmail_batch;
+pub mod graph;
 mod http;
 pub mod imap_mail;
 pub mod leaving;

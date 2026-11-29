@@ -178,21 +178,81 @@ impl Engine {
         })
     }
 
-    /// The account's profile photo as last fetched (`account_photo`), to show at once.
-    /// `None` until it has been fetched, or when the account has none. Disk.
+    /// The account's picture as it is shown, from what is kept alone, to show at once: the
+    /// one the user chose (`set_account_picture`), else the provider's photo as last fetched
+    /// (`account_photo`), else the Gravatar of its address while the Gravatar source is on.
+    /// `None` when there is none yet. Disk, no network.
     pub fn kept_account_photo(&self, account_id: String) -> Result<Option<Vec<u8>>> {
         let open = self.connect(&account_id)?;
-        Ok(accounts::kept_photo(&open.store))
+        Ok(accounts::shown_photo(&open.store, self.gravatar_on()).map(|(_, bytes)| bytes))
     }
 
-    /// Asks the provider for the account's profile photo, and keeps what it answered (an
-    /// image, or that there is none) for `kept_account_photo`. Only Gmail accounts have
-    /// one; the others answer `NoPhoto`. Network.
+    /// Asks the provider for the account's profile photo (Gmail's profile, Microsoft
+    /// Graph's `/me/photo`), and keeps what it answered for `kept_account_photo`. When it
+    /// has none and the Gravatar source is on, asks Gravatar for the account's address.
+    /// The answer is what shows now: the picture the user chose (as `image`) when there is
+    /// one. A Microsoft sign-in made before Nimbra asked for `User.Read` answers
+    /// `notAllowed` until the user signs in again. Network (the provider, and Gravatar).
     pub fn account_photo(&self, account_id: String) -> Result<AccountPhoto> {
+        let email = self
+            .account(&account_id)?
+            .map(|a| a.email)
+            .ok_or_else(|| NimbraError::invalid("There is no such account."))?;
         let open = self.connect(&account_id)?;
-        let photo = open.client.profile_photo()?;
-        accounts::keep_photo(&open.store, &photo)?;
+        let photo =
+            accounts::refresh_photo(&open.store, &*open.client, &email, self.gravatar_on())?;
         Ok(photo.into())
+    }
+
+    /// Keeps `bytes` as the account's picture ("Choose a picture…"), in place of the
+    /// provider's and Gravatar's: kept in the account's encrypted store, never sent
+    /// anywhere. A PNG, JPEG, GIF or WebP of 32 to 2048 pixels a side and at most 1 MB
+    /// (scale it down first); anything else is refused (`invalid`). Disk.
+    pub fn set_account_picture(&self, account_id: String, bytes: Vec<u8>) -> Result<ImageKind> {
+        let open = self.connect(&account_id)?;
+        let kind = accounts::choose_photo(&open.store, &bytes)
+            .map_err(|error| NimbraError::invalid(error.to_string()))?;
+        Ok(kind.into())
+    }
+
+    /// Forgets the picture chosen for the account: the provider's or Gravatar's shows
+    /// again. Disk.
+    pub fn clear_account_picture(&self, account_id: String) -> Result<()> {
+        let open = self.connect(&account_id)?;
+        accounts::clear_chosen_photo(&open.store);
+        Ok(())
+    }
+
+    /// The picture chosen for the account (`set_account_picture`), to tell whether to offer
+    /// removing it. `None` when none was chosen. Disk.
+    pub fn chosen_account_picture(&self, account_id: String) -> Result<Option<Vec<u8>>> {
+        let open = self.connect(&account_id)?;
+        Ok(accounts::chosen_photo(&open.store).map(|(_, bytes)| bytes))
+    }
+
+    /// The picture of the account one of the user's own addresses is for (`address`, as a
+    /// row's `senderAddress` or a message's `address`), as `kept_account_photo` gives it,
+    /// in place of `sender_picture`. `held` says how the mail is held, and decides:
+    /// `ownCopy` (Sent, Drafts, the outbox or send later: Gmail's `SENT` or `DRAFT` label,
+    /// the IMAP Sent or Drafts mailbox) shows it with no check; `received` (the Inbox and
+    /// every other mailbox, mail to self that is not the sent copy) shows it only when the
+    /// message's `authenticity` is `pass`, so a forged "From: me" never wears the user's
+    /// picture. `None` when the address is no account's, the mail is not vouched for, or
+    /// that account has no picture kept. Disk, no network.
+    pub fn own_picture(&self, address: String, held: MailHeld) -> Option<OwnPicture> {
+        let id = {
+            let settings = locked(&self.settings);
+            accounts::own_account(&settings.accounts, &address, held.into())?
+                .id
+                .clone()
+        };
+        let open = self.connect(&id).ok()?;
+        let (kind, bytes) = accounts::shown_photo(&open.store, self.gravatar_on())?;
+        Some(OwnPicture {
+            account_id: id,
+            bytes,
+            kind: kind.into(),
+        })
     }
 
     /// Starts a Google sign-in that comes back to `redirect_uri` (for an iOS client,
@@ -1160,6 +1220,13 @@ impl Engine {
         Self::shared(&self.brands, "brands")
     }
 
+    /// Whether the user has the Gravatar source of pictures on (`avatar_sources`).
+    fn gravatar_on(&self) -> bool {
+        locked(&self.settings)
+            .avatar_order()
+            .contains(&avatars::Source::Gravatar)
+    }
+
     /// The store sender pictures are kept in, opened on first use. Disk and Keychain.
     fn avatars(&self) -> Result<Arc<Store>> {
         Self::shared(&self.avatars, "avatars")
@@ -2081,15 +2148,85 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_picture_shows_on_the_account_and_on_its_own_mail() {
+        let engine = engine();
+        let (id, _fake) = fake_account(&engine, "Pic@Example.com");
+        // A PNG's header, as far as telling its kind and size needs.
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&64u32.to_be_bytes());
+        png.extend_from_slice(&64u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(matches!(
+            engine.set_account_picture(id.clone(), b"not a picture".to_vec()),
+            Err(NimbraError::Invalid { .. })
+        ));
+        assert_eq!(
+            engine.own_picture("pic@example.com".into(), MailHeld::OwnCopy),
+            None
+        );
+        assert_eq!(
+            engine.set_account_picture(id.clone(), png.clone()).unwrap(),
+            ImageKind::Png
+        );
+        assert_eq!(
+            engine.chosen_account_picture(id.clone()).unwrap(),
+            Some(png.clone())
+        );
+        assert_eq!(
+            engine.kept_account_photo(id.clone()).unwrap(),
+            Some(png.clone())
+        );
+        assert_eq!(
+            engine.own_picture(" PIC@example.com ".into(), MailHeld::OwnCopy),
+            Some(OwnPicture {
+                account_id: id.clone(),
+                bytes: png.clone(),
+                kind: ImageKind::Png,
+            })
+        );
+        assert_eq!(
+            engine.own_picture("someone@example.com".into(), MailHeld::OwnCopy),
+            None
+        );
+        // Received from the user's own address: only with a pass.
+        let received = |authenticity| MailHeld::Received { authenticity };
+        for unvouched in [Authenticity::Unknown, Authenticity::Fail] {
+            assert_eq!(
+                engine.own_picture("pic@example.com".into(), received(unvouched)),
+                None
+            );
+        }
+        assert_eq!(
+            engine
+                .own_picture("pic@example.com".into(), received(Authenticity::Pass))
+                .map(|p| p.account_id),
+            Some(id.clone())
+        );
+        // The provider has none, and the chosen one is what shows.
+        assert_eq!(
+            engine.account_photo(id.clone()).unwrap(),
+            AccountPhoto::Image { bytes: png }
+        );
+        engine.clear_account_picture(id.clone()).unwrap();
+        assert_eq!(engine.chosen_account_picture(id.clone()).unwrap(), None);
+        assert_eq!(
+            engine.own_picture("pic@example.com".into(), MailHeld::OwnCopy),
+            None
+        );
+        engine.remove_account(id).unwrap();
+    }
+
+    #[test]
     fn a_photo_is_kept_as_answered_and_clearing_kept_mail_lists_afresh() {
         use nimbra_core::testing::Fake;
         let engine = engine();
         let (id, fake) = fake_account(&engine, "photo@example.com");
         let open = engine.connect(&id).unwrap();
-        open.store.save(accounts::PHOTO, &b"png".to_vec()).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nphoto".to_vec();
+        open.store.save(accounts::PHOTO, &png).unwrap();
         assert_eq!(
             engine.kept_account_photo(id.clone()).unwrap().as_deref(),
-            Some(&b"png"[..])
+            Some(&png[..])
         );
         // The fake, as IMAP, has none: the kept one goes.
         assert_eq!(

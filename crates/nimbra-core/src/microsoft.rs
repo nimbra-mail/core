@@ -40,6 +40,14 @@ const TOKEN_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/to
 /// IMAP and SMTP for the mailbox, a refresh token, and the address (in the ID token).
 const SCOPE: &str = "https://outlook.office.com/IMAP.AccessAsUser.All \
                      https://outlook.office.com/SMTP.Send offline_access openid email profile";
+/// The account's own profile (its photo) in Microsoft Graph, and nothing else of it.
+const GRAPH_SCOPE: &str = "https://graph.microsoft.com/User.Read";
+/// What the sign-in page asks the user to allow: `SCOPE` and `GRAPH_SCOPE`. A token is for
+/// one resource, so the code is redeemed for `SCOPE` and Graph's token is asked for apart
+/// (`Tokens::graph_token`), with the same refresh token.
+const PAGE_SCOPE: &str = "https://outlook.office.com/IMAP.AccessAsUser.All \
+                          https://outlook.office.com/SMTP.Send offline_access openid email \
+                          profile https://graph.microsoft.com/User.Read";
 /// What `AccountRef.oauth` says for an account that signs in here.
 pub const PROVIDER: &str = "microsoft";
 
@@ -190,7 +198,49 @@ fn token_error(status: u16, body: &str) -> anyhow::Error {
     }
 }
 
+/// A refused token request for Graph (`Tokens::graph_token`): never a sign-out, since the
+/// mail's own tokens say that. A sign-in from before Nimbra asked for `User.Read` is
+/// refused with one of these codes: it is `NeedsConsent`, and signing in again fixes it.
+fn graph_token_error(status: u16, body: &str) -> anyhow::Error {
+    #[derive(Deserialize, Default)]
+    struct OAuthError {
+        #[serde(default)]
+        error: String,
+    }
+    let error = serde_json::from_str::<OAuthError>(body)
+        .unwrap_or_default()
+        .error;
+    match error.as_str() {
+        "invalid_grant"
+        | "consent_required"
+        | "interaction_required"
+        | "invalid_scope"
+        | "unauthorized_client" => NeedsConsent.into(),
+        _ => anyhow!("Microsoft refused the sign-in for the photo ({status})"),
+    }
+}
+
+/// The sign-in does not allow Nimbra to read the account's profile in Microsoft Graph (it
+/// was made before Nimbra asked for it): signing in again asks for it.
+#[derive(Debug)]
+pub struct NeedsConsent;
+
+impl std::fmt::Display for NeedsConsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sign in to Microsoft again to show the account's photo.")
+    }
+}
+
+impl std::error::Error for NeedsConsent {}
+
 fn token_request(form: &[(&str, &str)]) -> Result<TokenResponse> {
+    token_request_with(form, token_error)
+}
+
+fn token_request_with(
+    form: &[(&str, &str)],
+    refused: fn(u16, &str) -> anyhow::Error,
+) -> Result<TokenResponse> {
     match ureq::post(TOKEN_URL).timeout(HTTP_TIMEOUT).send_form(form) {
         Ok(response) => {
             let body = response
@@ -198,10 +248,9 @@ fn token_request(form: &[(&str, &str)]) -> Result<TokenResponse> {
                 .map_err(|_| anyhow!(Offline).context("reading Microsoft's token reply"))?;
             parse_token_reply(&body)
         }
-        Err(ureq::Error::Status(code, response)) => Err(token_error(
-            code,
-            &response.into_string().unwrap_or_default(),
-        )),
+        Err(ureq::Error::Status(code, response)) => {
+            Err(refused(code, &response.into_string().unwrap_or_default()))
+        }
         Err(_) => Err(Offline.into()),
     }
 }
@@ -233,6 +282,13 @@ fn address_from_id_token(id_token: &str) -> Result<String> {
         .ok_or_else(unreadable)
 }
 
+/// The token in `slot` while it is good for at least a minute more.
+fn unexpired(slot: &Mutex<Option<(String, SystemTime)>>) -> Option<String> {
+    let slot = slot.lock().unwrap();
+    let (token, expiry) = slot.as_ref()?;
+    (SystemTime::now() < *expiry).then(|| token.clone())
+}
+
 /// A Microsoft sign-in: hands out an access token for IMAP and SMTP, renewing it a minute
 /// before it runs out. Shared by the account's connections (its IDLE thread too).
 pub struct Tokens {
@@ -246,6 +302,8 @@ pub struct Tokens {
     /// The access token and when it is over, by the wall clock: an `Instant` stands still
     /// while the Mac sleeps, and the token does not.
     access: Mutex<Option<(String, SystemTime)>>,
+    /// The same for Microsoft Graph (`GRAPH_SCOPE`): the account's own photo.
+    graph: Mutex<Option<(String, SystemTime)>>,
 }
 
 impl Tokens {
@@ -255,6 +313,7 @@ impl Tokens {
             account,
             refresh: Mutex::new(refresh_token),
             access: Mutex::new(None),
+            graph: Mutex::new(None),
         }
     }
 
@@ -265,9 +324,7 @@ impl Tokens {
     }
 
     fn cached(&self) -> Option<String> {
-        let access = self.access.lock().unwrap();
-        let (token, expiry) = access.as_ref()?;
-        (SystemTime::now() < *expiry).then(|| token.clone())
+        unexpired(&self.access)
     }
 
     /// Takes a renewal's answer: the access token, and the new refresh token when it is
@@ -319,12 +376,51 @@ impl Tokens {
         Ok(reply.access_token)
     }
 
+    /// An access token for the account's own profile in Microsoft Graph (`GRAPH_SCOPE`),
+    /// from the same sign-in. `NeedsConsent` when the sign-in does not allow it (made before
+    /// Nimbra asked for it); the sign-in itself stays, and so does the mail. Blocking
+    /// (network when it is renewed).
+    pub fn graph_token(&self) -> Result<String> {
+        if let Some(token) = unexpired(&self.graph) {
+            return Ok(token);
+        }
+        let mut refresh = self.refresh.lock().unwrap();
+        if let Some(token) = unexpired(&self.graph) {
+            return Ok(token);
+        }
+        let reply = token_request_with(
+            &[
+                ("client_id", &self.config.client_id),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh.as_str()),
+                ("scope", GRAPH_SCOPE),
+            ],
+            graph_token_error,
+        )?;
+        let expiry = SystemTime::now() + Duration::from_secs(reply.expires_in.saturating_sub(60));
+        *self.graph.lock().unwrap() = Some((reply.access_token.clone(), expiry));
+        let new = reply
+            .refresh_token
+            .as_ref()
+            .filter(|new| !new.is_empty() && new.as_str() != refresh.as_str())
+            .cloned();
+        if let Some(new) = new {
+            refresh.clone_from(&new);
+            if !self.account.is_empty() && store_refresh_token(&self.account, &new).is_err() {
+                eprintln!("nimbra: could not save the renewed Microsoft sign-in");
+            }
+        }
+        Ok(reply.access_token)
+    }
+
     /// Drops an access token a server refused, unless another thread has put a newer one in
     /// its place, so the next one asked for is new.
     pub fn forget_access(&self, refused: &str) {
-        let mut access = self.access.lock().unwrap();
-        if access.as_ref().is_some_and(|(token, _)| token == refused) {
-            *access = None;
+        for slot in [&self.access, &self.graph] {
+            let mut access = slot.lock().unwrap();
+            if access.as_ref().is_some_and(|(token, _)| token == refused) {
+                *access = None;
+            }
         }
     }
 
@@ -337,6 +433,7 @@ impl Tokens {
             account: account.to_string(),
             refresh: Mutex::new(refresh),
             access: Mutex::new(self.access.lock().unwrap().clone()),
+            graph: Mutex::new(self.graph.lock().unwrap().clone()),
         })
     }
 }
@@ -358,7 +455,7 @@ fn authorize_url(
             ("response_type", "code"),
             ("redirect_uri", redirect_uri),
             ("response_mode", "query"),
-            ("scope", SCOPE),
+            ("scope", PAGE_SCOPE),
             ("state", state),
             ("code_challenge", pkce_challenge(verifier).as_str()),
             ("code_challenge_method", "S256"),
@@ -651,8 +748,11 @@ mod tests {
         assert_eq!(get("response_type"), "code");
         assert_eq!(get("redirect_uri"), "http://localhost:51234");
         assert_eq!(get("response_mode"), "query");
-        assert_eq!(get("scope"), SCOPE);
+        assert_eq!(get("scope"), PAGE_SCOPE);
         assert!(get("scope").contains("IMAP.AccessAsUser.All"));
+        assert!(get("scope").ends_with(" https://graph.microsoft.com/User.Read"));
+        // The code and every renewal are for the mail alone (one resource per token).
+        assert!(!SCOPE.contains("graph.microsoft.com"));
         assert!(get("scope").contains("offline_access"));
         // Encoded, so it cannot add a parameter of its own.
         assert_eq!(get("state"), "st&ate=1");
@@ -675,6 +775,25 @@ mod tests {
             "eyJhbGciOiJSUzI1NiJ9.{}.c2lnbmF0dXJl",
             URL_SAFE_NO_PAD.encode(claims)
         )
+    }
+
+    #[test]
+    fn a_graph_token_refused_for_want_of_consent_never_signs_the_account_out() {
+        for code in [
+            "invalid_grant",
+            "consent_required",
+            "interaction_required",
+            "invalid_scope",
+            "unauthorized_client",
+        ] {
+            let error = graph_token_error(400, &format!(r#"{{"error":"{code}"}}"#));
+            assert!(error.is::<NeedsConsent>(), "{code}");
+            assert!(!error.is::<SignedOut>(), "{code}");
+        }
+        let other = graph_token_error(500, "<html>");
+        assert!(!other.is::<NeedsConsent>() && !other.is::<SignedOut>());
+        // The mail's own renewals still sign out on invalid_grant.
+        assert!(token_error(400, r#"{"error":"invalid_grant"}"#).is::<SignedOut>());
     }
 
     #[test]

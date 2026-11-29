@@ -575,6 +575,19 @@ fn download(
     }
 }
 
+/// The Gravatar picture of one of the user's own addresses, for their account: asked as a
+/// sender's would be (`gravatar_url`), only when the caller has the Gravatar source on. It
+/// is asked for the account itself (`accounts::refresh_photo`), never for a message, so no
+/// message's authenticity comes into it; mail shows it only as `accounts::own_account`
+/// allows. `Ok(None)` when there is none, an
+/// error when Gravatar could not be asked now. Blocking (network).
+pub fn own_gravatar(address: &str, size: u32) -> Result<Option<(ImageKind, Vec<u8>)>> {
+    if !crate::mail::is_address(address.trim()) {
+        return Ok(None);
+    }
+    icon(&gravatar_url(address, size), size)
+}
+
 /// Gravatar's picture of an address (its SHA-256, as Gravatar now hashes them), at `size`,
 /// rated for everyone, and a 404 rather than a made-up picture when it has none. The hash
 /// stands for the address: anyone who has a list of addresses can tell whose it is.
@@ -638,7 +651,7 @@ fn icon(url: &str, size: u32) -> Result<Option<(ImageKind, Vec<u8>)>> {
 
 /// The format of a bitmap the apps may decode: one they all read, neither too small to be
 /// worth showing nor so large that decoding it would take a lot of memory.
-fn showable(bytes: &[u8]) -> Option<ImageKind> {
+pub fn showable(bytes: &[u8]) -> Option<ImageKind> {
     let kind = crate::rich::sniff(bytes)?;
     let size = imagesize::blob_size(bytes).ok()?;
     ((MIN_SIDE..=MAX_SIDE).contains(&size.width) && (MIN_SIDE..=MAX_SIDE).contains(&size.height))
