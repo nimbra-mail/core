@@ -6,7 +6,8 @@
 
 Nimbra's mail engine, without any UI: Gmail, Microsoft and IMAP/SMTP accounts, MIME, server discovery, the
 encrypted on-device store, sending (undo send and send later), snooze and reminders, blocked senders, address
-suggestions, brand logos (BIMI), signatures and preferences. Both Nimbra apps run it: the macOS app ([desktop](https://github.com/nimbra-mail/desktop))
+suggestions, people search and the `with:` search word, Apple Contacts (handed over by the app), sender and
+account pictures (Apple Contacts, BIMI, Gravatar and website icons), signatures and preferences. Both Nimbra apps run it: the macOS app ([desktop](https://github.com/nimbra-mail/desktop))
 as a Rust crate, and the iOS app ([ios](https://github.com/nimbra-mail/ios)) as a Swift package.
 
 Private by default: mail and sign-ins stay on the device. Secrets live only in the Keychain, the store is encrypted
@@ -16,7 +17,7 @@ with a key kept there, and nothing secret is logged or put into an error.
 
 | Path | What |
 | --- | --- |
-| `crates/nimbra-core` | The engine: the mail model and the `Provider` interface (`mail.rs`), the providers (Gmail, Microsoft, IMAP and SMTP), the encrypted store and the mailboxes kept in it, sending, snooze, signatures, contacts and the shared preferences. Its `lib.rs` lists every module with what it does. |
+| `crates/nimbra-core` | The engine: the mail model and the `Provider` interface (`mail.rs`), the providers (Gmail, Microsoft, IMAP and SMTP), the encrypted store and the mailboxes kept in it, sending, snooze, signatures, suggestions and Apple Contacts (handed over by the app), and the shared preferences. Its `lib.rs` lists every module with what it does. |
 | `crates/nimbra-ffi` | The engine for Swift, through [UniFFI](https://mozilla.github.io/uniffi-rs): one `Engine` object, a `SecretStore` the app implements, and a few free functions. |
 | `Package.swift`, `Sources/NimbraCore` | The Swift package iOS uses: the generated Swift API (kept in git, never edited by hand) over `NimbraFFI.xcframework`. |
 | `scripts/build-ios-core.sh` | Builds the XCFramework (iPhone and Apple silicon simulator) and generates the Swift API. |

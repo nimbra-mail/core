@@ -71,7 +71,8 @@ To fill a list without waiting: show initials, call `cachedSenderPictures` for t
 then `senderPicture` for the misses, a few at a time (at most 4 at once) and once per address. A `nil` from
 `senderPicture` means there is none for now (asked again after a day); an error means ask again later.
 `avatarSources` and `setAvatarSources` are the Settings list (a `Toggle` per source, reordered with
-`.onMove`); after a change, ask again for what is shown. Clearing kept mail in Settings › Privacy also calls
+`.onMove`); after a change, ask again for what is shown. Clearing kept mail in Settings › Privacy & Security › Mail on this Mac ›
+Clear mail kept on this Mac also calls
 `clearAvatarCache`.
 
 Mail from one of the user's own addresses shows that account's picture: call `ownPicture(address:held:)` first
@@ -108,7 +109,7 @@ address once, never the user's own, and nothing for a query with a search word s
 
 ## Apple Contacts
 
-Apple Contacts is opt-in: off until the user turns it on in Settings, and only then does the app ask for
+Apple Contacts is opt-in: off until the user turns it on in Settings › Privacy & Security, and only then does the app ask for
 Contacts access (`CNContactStore.requestAccess`). It is read on the device only and never sent anywhere; the
 engine never reads Contacts itself and never syncs contacts from any server.
 
@@ -123,6 +124,6 @@ written again. A hand-over that was still running when the cards were cleared ke
 and the `apple` sender pictures (on `pass` only).
 
 What is kept is encrypted like mail, in an app-wide store. Call `clearSystemContacts` when the user turns
-Apple Contacts off and when access is `.denied` or `.restricted`; `clearKeptMail` (Settings › Privacy) and
+Apple Contacts off and when access is `.denied` or `.restricted`; `clearKeptMail` (Settings › Privacy & Security › Mail on this Mac › Clear mail kept on this Mac) and
 `removeAccount` of the last account forget them too. When a read fails or access is refused, say so plainly in
 Settings with a way to try again or to open System Settings. None of these calls uses the network.
