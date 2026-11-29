@@ -4356,6 +4356,75 @@ public func FfiConverterTypeDraftParts_lift(_ buf: RustBuffer) throws -> DraftPa
 
 
 /**
+ * A saved draft's HTML split at its quote block (`draft_parts`).
+ */
+public struct DraftQuote: Equatable, Hashable {
+    /**
+     * What was written, with its signature (`split_draft_html` takes that apart).
+     */
+    public var written: String
+    /**
+     * The quote block as the draft has it, HTML, to save again as it is.
+     */
+    public var quote: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * What was written, with its signature (`split_draft_html` takes that apart).
+         */written: String, 
+        /**
+         * The quote block as the draft has it, HTML, to save again as it is.
+         */quote: String) {
+        self.written = written
+        self.quote = quote
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DraftQuote: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDraftQuote: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DraftQuote {
+        return
+            try DraftQuote(
+                written: FfiConverterString.read(from: &buf), 
+                quote: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DraftQuote, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.written, into: &buf)
+        FfiConverterString.write(value.quote, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDraftQuote_lift(_ buf: RustBuffer) throws -> DraftQuote {
+    return try FfiConverterTypeDraftQuote.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDraftQuote_lower(_ value: DraftQuote) -> RustBuffer {
+    return FfiConverterTypeDraftQuote.lower(value)
+}
+
+
+/**
  * What a reply or forward starts with (`Engine::start_answer`).
  */
 public struct DraftStart: Equatable, Hashable {
@@ -9895,6 +9964,30 @@ fileprivate struct FfiConverterOptionTypeSecretStore: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeDraftQuote: FfiConverterRustBuffer {
+    typealias SwiftType = DraftQuote?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDraftQuote.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDraftQuote.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeMailMessage: FfiConverterRustBuffer {
     typealias SwiftType = MailMessage?
 
@@ -10952,6 +11045,21 @@ public func undoAction(action: ThreadAction) -> ThreadAction?  {
 })
 }
 /**
+ * A saved draft's HTML split at its quote block, for editing it again: what was written
+ * (without the wrapper and line breaks `message_html` puts around it; its signature still
+ * in it, for `split_draft_html`) and the quote block exactly as the draft has it. Keep the
+ * quote and save with `message_html_quoting`, so it goes out as it was, once. `None` when
+ * the HTML has no quote block. Memory only.
+ */
+public func draftParts(html: String) -> DraftQuote?  {
+    return try!  FfiConverterOptionTypeDraftQuote.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_draft_parts(
+        FfiConverterString.lower(html),uniffiCallStatus
+    )
+})
+}
+/**
  * The HTML part of an outgoing message, as the Mac sends it: what was written, the
  * signature (already cleaned: a `SignatureInfo`'s HTML) in its own block, then the quoted
  * earlier message (as text) in the usual quote block. Memory only.
@@ -10963,6 +11071,21 @@ public func messageHtml(written: String, signature: String?, quoted: String?) ->
         FfiConverterString.lower(written),
         FfiConverterOptionString.lower(signature),
         FfiConverterOptionString.lower(quoted),uniffiCallStatus
+    )
+})
+}
+/**
+ * The HTML part of a draft edited again: what was written and the signature as
+ * `message_html` puts them, then the draft's own quote block (`draft_parts`) unchanged.
+ * Memory only.
+ */
+public func messageHtmlQuoting(written: String, signature: String?, quote: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_message_html_quoting(
+        FfiConverterString.lower(written),
+        FfiConverterOptionString.lower(signature),
+        FfiConverterString.lower(quote),uniffiCallStatus
     )
 })
 }
@@ -11095,7 +11218,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_func_undo_action() != 19290) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_func_draft_parts() != 55410) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_func_message_html() != 47596) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_message_html_quoting() != 553) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_split_draft_html() != 17313) {

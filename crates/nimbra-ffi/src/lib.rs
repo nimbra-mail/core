@@ -21,7 +21,9 @@ mod system_contacts;
 mod types;
 mod watching;
 
-pub use composing::{message_html, split_draft_html, text_to_html};
+pub use composing::{
+    draft_parts, message_html, message_html_quoting, split_draft_html, text_to_html,
+};
 pub use dns::{DnsError, DnsResolver, MxRecord, use_dns_resolver};
 pub use engine::Engine;
 pub use error::NimbraError;
@@ -225,6 +227,20 @@ Friday at noon?\r\n";
         assert_eq!(parts.signature.as_deref(), Some("<b>Luan</b>"));
         assert!(parts.written.contains("Hi") && !parts.written.contains("old"));
         assert_eq!(text_to_html("a<b".into()), "<div>a&lt;b</div>");
+    }
+
+    #[test]
+    fn a_draft_edited_again_keeps_its_quote_as_it_was() {
+        let html = message_html(
+            "<div>Hi</div>".into(),
+            None,
+            Some("On Tue, Ana wrote:\n> old".into()),
+        );
+        let parts = draft_parts(html.clone()).unwrap();
+        assert_eq!(parts.written, "<div>Hi</div>");
+        assert!(parts.quote.contains("On Tue, Ana wrote:"));
+        assert_eq!(message_html_quoting(parts.written, None, parts.quote), html);
+        assert!(draft_parts("<div>Hi</div>".into()).is_none());
     }
 
     #[test]

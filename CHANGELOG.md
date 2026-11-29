@@ -12,6 +12,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Added
 - In the crate: `mailstore::recheck` brings one thread's kept row up to date from the server now, or takes it out when the server no longer has it (network). `mail::DraftGone` is the error `Provider::draft_for_thread` fails with when the account's Drafts has no draft for the thread.
+- Editing a draft again keeps its quote as it was: `composing::draft_parts` splits a saved draft's HTML into what was written (without the wrapper and line breaks `message_html` put around it, so saving again no longer nests another wrapper and adds an empty line each time) and its quote block, and `composing::message_html_quoting` saves what was written with that quote block unchanged, rather than rebuilding it from text. Swift: `draftParts(html:)` (a new `DraftQuote` record) and `messageHtmlQuoting(written:signature:quote:)`, both memory only.
 
 ## [0.1.12] - 2026-11-29
 

@@ -99,6 +99,24 @@ pub fn split_draft_html(html: String) -> DraftParts {
     DraftParts { written, signature }
 }
 
+/// A saved draft's HTML split at its quote block, for editing it again: what was written
+/// (without the wrapper and line breaks `message_html` puts around it; its signature still
+/// in it, for `split_draft_html`) and the quote block exactly as the draft has it. Keep the
+/// quote and save with `message_html_quoting`, so it goes out as it was, once. `None` when
+/// the HTML has no quote block. Memory only.
+#[uniffi::export]
+pub fn draft_parts(html: String) -> Option<DraftQuote> {
+    composing::draft_parts(&html).map(|(written, quote)| DraftQuote { written, quote })
+}
+
+/// The HTML part of a draft edited again: what was written and the signature as
+/// `message_html` puts them, then the draft's own quote block (`draft_parts`) unchanged.
+/// Memory only.
+#[uniffi::export]
+pub fn message_html_quoting(written: String, signature: Option<String>, quote: String) -> String {
+    composing::message_html_quoting(&written, signature.as_deref(), &quote)
+}
+
 /// Text as the editor's HTML: escaped, a `<div>` per line. Memory only.
 #[uniffi::export]
 pub fn text_to_html(text: String) -> String {

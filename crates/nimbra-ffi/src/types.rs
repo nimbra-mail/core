@@ -435,6 +435,15 @@ pub struct DraftParts {
     pub signature: Option<String>,
 }
 
+/// A saved draft's HTML split at its quote block (`draft_parts`).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct DraftQuote {
+    /// What was written, with its signature (`split_draft_html` takes that apart).
+    pub written: String,
+    /// The quote block as the draft has it, HTML, to save again as it is.
+    pub quote: String,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DraftMessage {
     pub id: String,

@@ -49,10 +49,33 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 | Apple Contacts | `setSystemContacts`, `clearSystemContacts`, `systemContactsCount`, `searchPeople` |
 | Actions | `apply` (queued when offline), `undoAction`, `moveToInbox`, `moveToLabel`, `relabel`, label CRUD, `deleteThread`, `blockSender`, `unblockSender`, `blockedSenders` |
 | Snooze | `snooze`, `snoozed`, `unsnooze`, `wakeDue`, `snoozeTimes`, `parseTime`, `dayTime` |
-| Writing | `startAnswer`, `messageHtml`, `splitDraftHtml`, `textToHtml`, `saveDraft`, `saveToDrafts`, `draftForThread`, `deleteDraft`, `queueSend` then `OutgoingSend.deliver`/`undo`, `unsent`, `catchUp`, `scheduleSend`, `scheduledSends`, `cancelScheduled`, `sendDue`, `sendLaterTimes`, `suggestContacts`, `learnContacts` |
+| Writing | `startAnswer`, `messageHtml`, `splitDraftHtml`, `draftParts`, `messageHtmlQuoting`, `textToHtml`, `saveDraft`, `saveToDrafts`, `draftForThread`, `deleteDraft`, `queueSend` then `OutgoingSend.deliver`/`undo`, `unsent`, `catchUp`, `scheduleSend`, `scheduledSends`, `cancelScheduled`, `sendDue`, `sendLaterTimes`, `suggestContacts`, `learnContacts` |
 | Signatures | `signatures`, `addSignature`, `updateSignature`, `deleteSignature`, `setDefaultSignature` |
 | Preferences | `preferences`, `setPreferences` (the shared `Settings`), `clearKeptMail` |
 | Staying current | `checkForChanges` (what to notify about), `watch` (`ChangeWatch`), `checkIntervalSeconds`, `pendingWork` (the next deadline for a timer or background task), `badgeCount`, `markReadAfterMs` |
+
+## Editing a saved draft
+
+A draft opened again (`draftForThread`) has its HTML with the quote of the message it
+answers or forwards in it, and that quote as text in `DraftMessage.quoted`. Save it the way
+it came, so the quote goes out once and as it was (its formatting and its "On … wrote:"
+line kept):
+
+1. `draftParts(html:)` splits the draft's HTML into `written` and `quote`. Keep `quote`
+   (the HTML block, unchanged) with the composer; `splitDraftHtml(html: written)` then
+   takes the signature apart from what was written, and `written` is what the editor
+   loads. `written` has no `<div dir="ltr">` or trailing line breaks around it: no
+   unwrapping of your own is needed.
+2. On every save and on send, build the HTML part with
+   `messageHtmlQuoting(written:signature:quote:)`, not `messageHtml(…, quoted:)`: the
+   quote is never rebuilt from `quoted`. The text part stays as before: what was written,
+   the signature after "-- ", then `quoted`.
+3. `draftParts` is `nil` when the draft's HTML has no quote block (a new message, or one
+   whose quote was not recognised): load all of the HTML, and save with `messageHtml` and
+   `quoted` as for a new message.
+
+Both are memory only. A saved draft opened and saved again without a change gives the
+very same HTML.
 
 ## Sender pictures
 
