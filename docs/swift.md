@@ -49,12 +49,18 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 | Apple Contacts | `setSystemContacts`, `clearSystemContacts`, `systemContactsCount`, `searchPeople` |
 | Actions | `apply` (queued when offline), `undoAction`, `moveToInbox`, `moveToLabel`, `relabel`, label CRUD, `deleteThread`, `blockSender`, `unblockSender`, `blockedSenders` |
 | Snooze | `snooze`, `snoozed`, `unsnooze`, `wakeDue`, `snoozeTimes`, `parseTime`, `dayTime` |
-| Writing | `startAnswer`, `messageHtml`, `splitDraftHtml`, `draftParts`, `messageHtmlQuoting`, `textToHtml`, `saveDraft`, `saveToDrafts`, `draftForThread`, `deleteDraft`, `queueSend` then `OutgoingSend.deliver`/`undo`, `unsent`, `catchUp`, `scheduleSend`, `scheduledSends`, `cancelScheduled`, `sendDue`, `sendLaterTimes`, `suggestContacts`, `learnContacts` |
+| Writing | `startAnswer`, `messageHtml`, `splitDraftHtml`, `draftParts`, `messageHtmlQuoting`, `textToHtml`, `saveDraft` (a `SavedDraft`: the draft's id and the thread it is in now), `saveToDrafts`, `draftForThread`, `draft` (by its id), `deleteDraft`, `queueSend` then `OutgoingSend.deliver`/`undo`, `unsent`, `catchUp`, `scheduleSend`, `scheduledSends`, `cancelScheduled`, `sendDue`, `sendLaterTimes`, `suggestContacts`, `learnContacts` |
 | Signatures | `signatures`, `addSignature`, `updateSignature`, `deleteSignature`, `setDefaultSignature` |
 | Preferences | `preferences`, `setPreferences` (the shared `Settings`), `clearKeptMail` |
 | Staying current | `checkForChanges` (what to notify about), `watch` (`ChangeWatch`), `checkIntervalSeconds`, `pendingWork` (the next deadline for a timer or background task), `badgeCount`, `markReadAfterMs` |
 
 ## Editing a saved draft
+
+Gmail gives a draft a new message at every save and, for one that is not a reply, a new
+thread too: the row Drafts listed it under is gone once it is saved. Take `threadId` from
+the `SavedDraft` that `saveDraft` answers for its row, and open a draft this app saved with
+`draft(accountId:draftId:)`, by its id, which stays the same; `draftForThread` is for a row
+you know only from a listing.
 
 A draft opened again (`draftForThread`) has its HTML with the quote of the message it
 answers or forwards in it, and that quote as text in `DraftMessage.quoted`. Save it the way
