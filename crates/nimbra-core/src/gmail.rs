@@ -1297,47 +1297,7 @@ impl Client {
                 .query("format", "full"),
             None,
         )?;
-        let mut messages: Vec<Message> = thread
-            .messages
-            .iter()
-            .map(|m| Message {
-                from: person(m.header("From")),
-                to: people(m.header("To")),
-                cc: people(m.header("Cc")),
-                bcc: people(m.header("Bcc")),
-                reply_to: people(m.header("Reply-To")).into_iter().next(),
-                attachments: m
-                    .payload
-                    .as_ref()
-                    .map(|p| attachments(p, &m.id))
-                    .unwrap_or_default(),
-                unsubscribe: unsubscribe_link(m.header("List-Unsubscribe")),
-                authenticity: crate::mail::authenticity(
-                    m.header("Authentication-Results"),
-                    &address_of(m.header("From")),
-                    &crate::mail::Receiver::Gmail,
-                ),
-                sender: sender_name(m.header("From")),
-                address: address_of(m.header("From")),
-                message_id: m.header("Message-ID").trim().to_string(),
-                others: people(m.header("To"))
-                    .into_iter()
-                    .chain(people(m.header("Cc")))
-                    .map(|p| p.address)
-                    .collect(),
-                snippet: decode_entities(&m.snippet),
-                timestamp_ms: m.timestamp_ms(),
-                blocks: m.payload.as_ref().map(body_blocks).unwrap_or_default(),
-                html: m
-                    .payload
-                    .as_ref()
-                    .and_then(|payload| find_part(payload, "text/html"))
-                    .and_then(decode_part)
-                    // Very large bodies stay in the native reader only.
-                    .filter(|bytes| bytes.len() <= crate::mail::MAX_HTML_BYTES)
-                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
-            })
-            .collect();
+        let mut messages: Vec<Message> = thread.messages.iter().map(message_of).collect();
         // Images embedded in the message itself (`cid:` links) are inlined as data URLs,
         // so the original view can show them without any network access.
         for (message, raw) in messages.iter_mut().zip(&thread.messages) {
@@ -2429,6 +2389,55 @@ impl Part {
     }
 }
 
+/// One message of a thread as the apps show it (`Client::thread`).
+fn message_of(m: &RawMessage) -> Message {
+    Message {
+        from: person(m.header("From")),
+        to: people(m.header("To")),
+        cc: people(m.header("Cc")),
+        bcc: people(m.header("Bcc")),
+        reply_to: people(m.header("Reply-To")).into_iter().next(),
+        attachments: m
+            .payload
+            .as_ref()
+            .map(|p| attachments(p, &m.id))
+            .unwrap_or_default(),
+        unsubscribe: unsubscribe_link(m.header("List-Unsubscribe")),
+        authenticity: crate::mail::authenticity(
+            m.header("Authentication-Results"),
+            &address_of(m.header("From")),
+            &crate::mail::Receiver::Gmail,
+        ),
+        own_copy: is_own_copy(&m.label_ids),
+        sender: sender_name(m.header("From")),
+        address: address_of(m.header("From")),
+        message_id: m.header("Message-ID").trim().to_string(),
+        others: people(m.header("To"))
+            .into_iter()
+            .chain(people(m.header("Cc")))
+            .map(|p| p.address)
+            .collect(),
+        snippet: decode_entities(&m.snippet),
+        timestamp_ms: m.timestamp_ms(),
+        blocks: m.payload.as_ref().map(body_blocks).unwrap_or_default(),
+        html: m
+            .payload
+            .as_ref()
+            .and_then(|payload| find_part(payload, "text/html"))
+            .and_then(decode_part)
+            // Very large bodies stay in the native reader only.
+            .filter(|bytes| bytes.len() <= crate::mail::MAX_HTML_BYTES)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+    }
+}
+
+/// Whether a message's labels make it the account's own copy (`Message::own_copy`).
+fn is_own_copy(label_ids: &[String]) -> bool {
+    label_ids
+        .iter()
+        .any(|label| label == "SENT" || label == "DRAFT")
+}
+
 impl RawMessage {
     fn header(&self, name: &str) -> &str {
         self.payload
@@ -2761,6 +2770,29 @@ mod tests {
         assert_eq!((before, after), (31, 3));
         // A sync of the most changes a sync applies takes two.
         assert_eq!(crate::listing::MOST_CHANGES.div_ceil(batch), 2);
+    }
+
+    #[test]
+    fn a_message_labelled_sent_or_draft_is_the_accounts_own_copy() {
+        let message = |labels: &[&str]| {
+            let raw: RawMessage = serde_json::from_value(serde_json::json!({
+                "id": "18c",
+                "labelIds": labels,
+                "internalDate": "1764000000000",
+                "payload": { "headers": [
+                    { "name": "From", "value": "Me <me@example.com>" },
+                ]},
+            }))
+            .unwrap();
+            message_of(&raw)
+        };
+        assert!(message(&["SENT"]).own_copy);
+        assert!(message(&["DRAFT"]).own_copy);
+        // Mail to self has both: the sent copy is still the account's own.
+        assert!(message(&["INBOX", "SENT"]).own_copy);
+        assert!(!message(&["INBOX"]).own_copy);
+        assert!(!message(&["INBOX", "UNREAD", "CATEGORY_PERSONAL"]).own_copy);
+        assert!(!message(&[]).own_copy);
     }
 
     #[test]

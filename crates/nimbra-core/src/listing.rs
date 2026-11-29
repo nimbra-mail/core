@@ -112,6 +112,10 @@ pub struct Header {
     /// kept before it was read.
     #[serde(default)]
     pub authenticity: mail::Authenticity,
+    /// The account's own copy (`mail::Message::own_copy`). False for a message kept before
+    /// it was read, until its thread is read again.
+    #[serde(default)]
+    pub own_copy: bool,
 }
 
 impl Header {
@@ -127,6 +131,7 @@ impl Header {
             unsubscribe: message.unsubscribe.clone(),
             message_id: message.message_id.clone(),
             authenticity: message.authenticity,
+            own_copy: message.own_copy,
         }
     }
 
@@ -1211,6 +1216,23 @@ mod tests {
     }
 
     #[test]
+    fn whether_a_message_is_the_accounts_own_copy_is_kept_and_false_when_kept_before() {
+        // As kept by a version before `own_copy`: not the user's own, until read again.
+        let old: Header = serde_json::from_str(
+            r#"{"from":{"name":"","address":"me@example.com"},"to":[],"cc":[],"reply_to":null,
+                "date_ms":0,"attachments":[],"unsubscribe":null,"message_id":"<1@x>"}"#,
+        )
+        .unwrap();
+        assert!(!old.own_copy);
+        let own = Header {
+            own_copy: true,
+            ..Header::default()
+        };
+        let again: Header = serde_json::from_str(&serde_json::to_string(&own).unwrap()).unwrap();
+        assert!(again.own_copy);
+    }
+
+    #[test]
     fn a_fetched_thread_keeps_every_messages_html() {
         let message = |sender: &str, html: Option<&str>| mail::Message {
             from: mail::Person::default(),
@@ -1229,6 +1251,7 @@ mod tests {
             blocks: Vec::new(),
             html: html.map(str::to_string),
             authenticity: Default::default(),
+            own_copy: false,
         };
         let mut row = Row::default();
         row.fill(vec![

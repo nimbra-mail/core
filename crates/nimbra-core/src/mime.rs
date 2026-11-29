@@ -59,6 +59,8 @@ pub fn message(raw: &[u8], message_key: &str, receiver: &mail::Receiver) -> Opti
         crate::mail::authenticity(&topmost_authentication(&parsed), &from.address, receiver);
     Some(Message {
         authenticity,
+        // The backend says: Gmail by its labels, IMAP by the mailbox it is in.
+        own_copy: false,
         sender: sender_of(&from),
         address: from.address.clone(),
         from,

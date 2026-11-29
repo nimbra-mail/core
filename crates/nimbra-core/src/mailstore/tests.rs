@@ -241,6 +241,16 @@ fn sent_names_the_recipient_and_the_inbox_the_sender() {
 }
 
 #[test]
+fn the_accounts_own_copy_is_kept_with_its_thread() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("s", &["SENT"], 1_000)]);
+    page(&*fake, &db, View::Sent, None, None, 10).unwrap();
+    db.keep_thread("s", fake.thread("s").unwrap()).unwrap();
+    assert!(db.thread("s").unwrap().unwrap().header.own_copy);
+    remove_db(&db);
+}
+
+#[test]
 fn a_thread_kept_with_its_messages_opens_from_the_store_until_it_changes() {
     let db = MailStore::temp();
     let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
@@ -251,6 +261,8 @@ fn a_thread_kept_with_its_messages_opens_from_the_store_until_it_changes() {
     let kept = db.thread("a").unwrap().unwrap();
     assert!(kept.loaded);
     assert_eq!(kept.body[0].text, "Body of a");
+    // Not the account's own copy (the fake's thread is in INBOX alone).
+    assert!(!kept.header.own_copy);
     assert!(db.page(View::Inbox, None, None, 10).unwrap().rows[0].loaded);
     // A reply: the snippet changes, the messages are fetched again.
     fake.threads.lock().unwrap()[0].snippet = "A reply".into();

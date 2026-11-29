@@ -1150,6 +1150,11 @@ pub struct Message {
     pub html: Option<String>,
     /// Whether its sender is vouched for (`authenticity`).
     pub authenticity: Authenticity,
+    /// The account's own copy of what the user wrote: Gmail labels it `SENT` or `DRAFT`,
+    /// or over IMAP a copy of it is in the Sent or Drafts mailbox. Mail that arrived, mail
+    /// to self as received, and anything not known is false, so the account's picture shows
+    /// on it only as `accounts::Held::Received` allows.
+    pub own_copy: bool,
 }
 
 /// `"Mira Kovač" <mira@example.com>` becomes `Mira Kovač`; a bare address stays as is.

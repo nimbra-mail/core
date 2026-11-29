@@ -242,6 +242,7 @@ impl Provider for Fake {
             blocks: crate::rich::from_text(vec![format!("Body of {id}")]),
             html: None,
             authenticity: Default::default(),
+            own_copy: summary.labels.iter().any(|l| l == "SENT" || l == "DRAFT"),
         }])
     }
     fn download(&self, _: &str, _: &str) -> Result<Vec<u8>> {

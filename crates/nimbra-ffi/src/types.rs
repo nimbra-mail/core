@@ -314,6 +314,11 @@ pub struct MailMessage {
     /// Whether the receiving server vouches for the sender, for `Engine::sender_picture`.
     /// `unknown` for a message kept before it was read, until its thread is read again.
     pub authenticity: Authenticity,
+    /// The account's own copy of what the user wrote (Gmail's `SENT` or `DRAFT` label, or a
+    /// copy in the IMAP Sent or Drafts mailbox): pass `MailHeld.ownCopy` to
+    /// `Engine::own_picture` for it, else `received` with `authenticity`. False when not
+    /// known (a message kept before it was read, until its thread is read again).
+    pub own_copy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -965,6 +970,7 @@ impl MailMessage {
                 .collect(),
             unsubscribe: header.unsubscribe.clone(),
             authenticity: header.authenticity.into(),
+            own_copy: header.own_copy,
         }
     }
 }
@@ -1108,6 +1114,7 @@ impl From<&mail::Message> for MailMessage {
                 .collect(),
             unsubscribe: message.unsubscribe.clone(),
             authenticity: message.authenticity.into(),
+            own_copy: message.own_copy,
         }
     }
 }

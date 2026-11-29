@@ -1898,6 +1898,13 @@ impl Provider for Client {
             bail!("unexpected thread id");
         }
         let copies = self.with(true, |connection| self.copies(connection, id))?;
+        // The account's own copies: any copy of them is in Sent or Drafts (Gmail's
+        // `[Gmail]/Sent Mail` too, as a message is in every mailbox it is labelled with).
+        let own: HashSet<String> = copies
+            .iter()
+            .filter(|(folder, ..)| matches!(folder.role, Role::Sent | Role::Drafts))
+            .map(|(_, _, entry)| entry.message_id.clone())
+            .collect();
         // One copy of each message: not the one in Trash when there is another.
         let mut chosen: BTreeMap<String, (Folder, u32, Entry)> = BTreeMap::new();
         for copy in copies {
@@ -1923,6 +1930,7 @@ impl Provider for Client {
                 if message.timestamp_ms == 0 {
                     message.timestamp_ms = entry.timestamp_ms;
                 }
+                message.own_copy = own.contains(&entry.message_id);
                 messages.push(message);
             }
         }
@@ -4123,6 +4131,12 @@ mod live {
         let messages = c.thread(&trip.id).unwrap();
         assert_eq!(messages.len(), 3);
         assert_eq!(messages[0].message_id, "<1@x>");
+        // The reply in Sent is the account's own copy; what arrived in INBOX is not.
+        let own: Vec<(&str, bool)> = messages
+            .iter()
+            .map(|m| (m.message_id.as_str(), m.own_copy))
+            .collect();
+        assert_eq!(own, [("<1@x>", false), ("<2@x>", false), ("<3@x>", true)]);
 
         // The feed sees a new unread message arriving.
         let changes = c.history(&start).unwrap();
