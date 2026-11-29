@@ -6,6 +6,9 @@
 //! What came of it is told apart so callers can cache it: `Fetched::Missing` is an answer
 //! (not found, refused, too large) worth remembering for a while; an error is transient
 //! (offline, a timeout, a server error or rate limit) and worth asking again soon.
+//!
+//! `get_signed_in` is the same GET with an OAuth access token (the account's own photo in
+//! Microsoft Graph), sent to the origin asked only and never logged.
 
 use std::io::Read as _;
 use std::time::Duration;
@@ -40,20 +43,68 @@ pub enum Oversize {
 
 /// Downloads `url` (blocking: network), sending `accept` as the Accept header.
 pub fn get(url: &str, accept: &str, max_bytes: usize, oversize: Oversize) -> Result<Fetched> {
+    match fetch(url, accept, None, max_bytes, oversize)? {
+        Answer::Body { bytes, url } => Ok(Fetched::Body { bytes, url }),
+        Answer::Status(status) => answer_to(status),
+        Answer::Missing => Ok(Fetched::Missing),
+    }
+}
+
+/// What a server answered a request that signs in (`get_signed_in`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum SignedIn {
+    Body(Vec<u8>),
+    /// The sign-in was refused (401 or 403): not allowed, or a token to renew.
+    Refused,
+    /// Not there, or not something to keep, as `Fetched::Missing`.
+    Missing,
+}
+
+/// As `get` with an over-cap body refused, signing in with `bearer` (an OAuth access
+/// token). The token is sent to the origin of `url` only: a redirect to another origin is
+/// followed without it. Never logged. Blocking (network).
+pub fn get_signed_in(url: &str, accept: &str, bearer: &str, max_bytes: usize) -> Result<SignedIn> {
+    match fetch(url, accept, Some(bearer), max_bytes, Oversize::Refuse)? {
+        Answer::Body { bytes, .. } => Ok(SignedIn::Body(bytes)),
+        Answer::Status(401 | 403) => Ok(SignedIn::Refused),
+        Answer::Status(status) => answer_to(status).map(|_| SignedIn::Missing),
+        Answer::Missing => Ok(SignedIn::Missing),
+    }
+}
+
+/// What one fetch came to, before it is told apart for the caller.
+enum Answer {
+    Body {
+        bytes: Vec<u8>,
+        url: url::Url,
+    },
+    /// A status that is neither a success nor a redirect.
+    Status(u16),
+    Missing,
+}
+
+fn fetch(
+    url: &str,
+    accept: &str,
+    bearer: Option<&str>,
+    max_bytes: usize,
+    oversize: Oversize,
+) -> Result<Answer> {
     let Some(mut url) = target(url) else {
-        return Ok(Fetched::Missing);
+        return Ok(Answer::Missing);
     };
+    let origin = url.origin();
     let agent = agent();
     for _ in 0..=MAX_REDIRECTS {
-        let response = match agent
-            .get(routed(&url).as_str())
-            .set("Accept", accept)
-            .call()
-        {
+        let mut request = agent.get(routed(&url).as_str()).set("Accept", accept);
+        if let Some(token) = bearer.filter(|_| url.origin() == origin) {
+            request = request.set("Authorization", &format!("Bearer {token}"));
+        }
+        let response = match request.call() {
             Ok(response) => response,
-            Err(ureq::Error::Status(status, _)) => return answer_to(status),
+            Err(ureq::Error::Status(status, _)) => return Ok(Answer::Status(status)),
             Err(ureq::Error::Transport(transport)) if refused(&transport) => {
-                return Ok(Fetched::Missing);
+                return Ok(Answer::Missing);
             }
             Err(ureq::Error::Transport(_)) => return Err(anyhow!("could not be reached")),
         };
@@ -68,18 +119,18 @@ pub fn get(url: &str, accept: &str, max_bytes: usize, oversize: Oversize) -> Res
                     url = next;
                     continue;
                 }
-                None => return Ok(Fetched::Missing),
+                None => return Ok(Answer::Missing),
             }
         }
         if !(200..300).contains(&status) {
-            return Ok(Fetched::Missing);
+            return Ok(Answer::Missing);
         }
         let declared = response
             .header("content-length")
             .and_then(|length| length.trim().parse::<u64>().ok());
         if oversize == Oversize::Refuse && declared.is_some_and(|length| length > max_bytes as u64)
         {
-            return Ok(Fetched::Missing);
+            return Ok(Answer::Missing);
         }
         let mut bytes =
             Vec::with_capacity(declared.map_or(8192, |l| l.min(max_bytes as u64)) as usize);
@@ -90,13 +141,13 @@ pub fn get(url: &str, accept: &str, max_bytes: usize, oversize: Oversize) -> Res
             .map_err(|_| anyhow!("could not be read"))?;
         if bytes.len() > max_bytes {
             match oversize {
-                Oversize::Refuse => return Ok(Fetched::Missing),
+                Oversize::Refuse => return Ok(Answer::Missing),
                 Oversize::Truncate => bytes.truncate(max_bytes),
             }
         }
-        return Ok(Fetched::Body { bytes, url });
+        return Ok(Answer::Body { bytes, url });
     }
-    Ok(Fetched::Missing)
+    Ok(Answer::Missing)
 }
 
 /// An https URL on a public host name (`rich::image_url`), on the https port: mail cannot
@@ -242,6 +293,7 @@ pub(crate) mod serve {
     pub(crate) struct Server {
         replies: Arc<Mutex<HashMap<String, Reply>>>,
         asked: Arc<Mutex<Vec<String>>>,
+        signed_in: Arc<Mutex<Vec<Option<String>>>>,
         count: Arc<AtomicUsize>,
     }
 
@@ -252,8 +304,10 @@ pub(crate) mod serve {
             let port = listener.local_addr().unwrap().port();
             let replies: Arc<Mutex<HashMap<String, Reply>>> = Default::default();
             let asked: Arc<Mutex<Vec<String>>> = Default::default();
+            let signed_in: Arc<Mutex<Vec<Option<String>>>> = Default::default();
             let count = Arc::new(AtomicUsize::new(0));
             let (r, a, c) = (replies.clone(), asked.clone(), count.clone());
+            let s = signed_in.clone();
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
@@ -263,6 +317,7 @@ pub(crate) mod serve {
                         continue;
                     }
                     let mut host = String::new();
+                    let mut authorization = None;
                     loop {
                         let mut header = String::new();
                         if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
@@ -273,11 +328,17 @@ pub(crate) mod serve {
                         {
                             host = value.trim().split(':').next().unwrap_or("").to_string();
                         }
+                        if let Some((name, value)) = header.split_once(':')
+                            && name.eq_ignore_ascii_case("authorization")
+                        {
+                            authorization = Some(value.trim().to_string());
+                        }
                     }
                     let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
                     let key = format!("{host}{path}");
                     c.fetch_add(1, Ordering::SeqCst);
                     a.lock().unwrap().push(key.clone());
+                    s.lock().unwrap().push(authorization);
                     let replies = r.lock().unwrap();
                     let fallback = Reply::status(404);
                     let reply = replies
@@ -303,6 +364,7 @@ pub(crate) mod serve {
             Server {
                 replies,
                 asked,
+                signed_in,
                 count,
             }
         }
@@ -320,6 +382,11 @@ pub(crate) mod serve {
         pub fn asked(&self) -> Vec<String> {
             self.asked.lock().unwrap().clone()
         }
+
+        /// The Authorization header of each request, in order (`None` when it had none).
+        pub fn signed_in(&self) -> Vec<Option<String>> {
+            self.signed_in.lock().unwrap().clone()
+        }
     }
 }
 
@@ -333,6 +400,53 @@ mod tests {
             Fetched::Body { bytes, .. } => bytes,
             Fetched::Missing => panic!("expected a body"),
         }
+    }
+
+    #[test]
+    fn a_signed_in_request_sends_its_token_to_the_origin_asked_only() {
+        let server = Server::start(&["api.example.com", "cdn.example.com"]);
+        server.reply("api.example.com/a", Reply::redirect("/b"));
+        server.reply(
+            "api.example.com/b",
+            Reply::redirect("https://cdn.example.com/c"),
+        );
+        server.reply("cdn.example.com/c", Reply::ok("photo"));
+        assert_eq!(
+            get_signed_in("https://api.example.com/a", "image/*", "t0k", 100).unwrap(),
+            SignedIn::Body(b"photo".to_vec())
+        );
+        assert_eq!(
+            server.signed_in(),
+            [Some("Bearer t0k".into()), Some("Bearer t0k".into()), None]
+        );
+    }
+
+    #[test]
+    fn a_signed_in_request_tells_a_refusal_from_a_miss_and_caps_the_body() {
+        let server = Server::start(&["api.example.com"]);
+        for (status, answer) in [(401, SignedIn::Refused), (403, SignedIn::Refused)] {
+            server.reply("/x", Reply::status(status));
+            assert_eq!(
+                get_signed_in("https://api.example.com/x", "*/*", "t", 100).unwrap(),
+                answer
+            );
+        }
+        server.reply("/x", Reply::status(404));
+        assert_eq!(
+            get_signed_in("https://api.example.com/x", "*/*", "t", 100).unwrap(),
+            SignedIn::Missing
+        );
+        server.reply("/x", Reply::status(503));
+        assert!(get_signed_in("https://api.example.com/x", "*/*", "t", 100).is_err());
+        server.reply("/x", Reply::ok(vec![0u8; 101]));
+        assert_eq!(
+            get_signed_in("https://api.example.com/x", "*/*", "t", 100).unwrap(),
+            SignedIn::Missing
+        );
+        assert_eq!(
+            get_signed_in("http://api.example.com/x", "*/*", "t", 100).unwrap(),
+            SignedIn::Missing
+        );
     }
 
     #[test]
