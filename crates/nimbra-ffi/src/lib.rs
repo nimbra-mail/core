@@ -2,8 +2,8 @@
 //! (`nimbra-core`), behind an API made for a SwiftUI client.
 //!
 //! - `Engine` (in `engine.rs`): accounts and sign-in, mailboxes, threads, actions, snooze,
-//!   blocking, drafts, sending, contacts, signatures and preferences. Every method blocks:
-//!   call them off the main actor.
+//!   blocking, drafts, sending, contacts, signatures and preferences; Apple Contacts in
+//!   `system_contacts.rs`. Every method blocks: call them off the main actor.
 //! - `SecretStore`: the app's Keychain, which the engine keeps every secret in.
 //! - The free functions below need no account and do not touch the network.
 
@@ -17,6 +17,7 @@ mod links;
 mod mailboxes;
 mod secrets;
 mod sending;
+mod system_contacts;
 mod types;
 mod watching;
 
@@ -27,6 +28,7 @@ pub use error::NimbraError;
 pub use links::{MailtoDraft, Unsubscribe, fetch_remote_image, parse_mailto, unsubscribe_action};
 pub use secrets::{SecretError, SecretStore};
 pub use sending::{OutgoingSend, send_later_times};
+pub use system_contacts::{ContactEmail, FoundPerson, SystemContact};
 pub use types::*;
 pub use watching::ChangeWatch;
 

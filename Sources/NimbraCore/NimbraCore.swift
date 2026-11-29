@@ -1122,7 +1122,9 @@ public protocol EngineProtocol: AnyObject, Sendable {
     /**
      * Asks the provider for the account's profile photo (Gmail's profile, Microsoft
      * Graph's `/me/photo`), and keeps what it answered for `kept_account_photo`. When it
-     * has none and the Gravatar source is on, asks Gravatar for the account's address.
+     * has none, the photo on the user's own card in Apple Contacts shows (read on the
+     * device); only without one, and while the Gravatar source is on, is Gravatar asked for
+     * the account's address.
      * The answer is what shows now: the picture the user chose (as `image`) when there is
      * one. A Microsoft sign-in made before Nimbra asked for `User.Read` answers
      * `notAllowed` until the user signs in again. Network (the provider, and Gravatar).
@@ -1254,7 +1256,9 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Privacy does for its account (`accounts::clear_kept_mail`): the lists, threads and
      * everything else each account's store holds, also the snoozes and reminders kept on
      * the device, changes and messages waiting for the connection, the blocked senders,
-     * the addresses learnt for suggestions and the profile photo. The mail on the server,
+     * the addresses learnt for suggestions and the profile photo; and Apple Contacts as
+     * handed over (`set_system_contacts`: hand them over again if they are still on). The
+     * mail on the server,
      * the sign-ins, the settings and the brand logos stay; mailboxes are downloaded again
      * as they are opened. An account whose store cannot be opened (signed out) is left
      * out. Disk (and the Keychain for a store not opened yet).
@@ -1335,8 +1339,9 @@ public protocol EngineProtocol: AnyObject, Sendable {
     /**
      * The account's picture as it is shown, from what is kept alone, to show at once: the
      * one the user chose (`set_account_picture`), else the provider's photo as last fetched
-     * (`account_photo`), else the Gravatar of its address while the Gravatar source is on.
-     * `None` when there is none yet. Disk, no network.
+     * (`account_photo`), else the photo on the user's own card in Apple Contacts when it
+     * lists the account's address (`set_system_contacts`), else the Gravatar of its address
+     * while the Gravatar source is on. `None` when there is none yet. Disk, no network.
      */
     func keptAccountPhoto(accountId: String) throws  -> Data?
     
@@ -1405,7 +1410,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
     
     /**
      * Removes an account from this device: its sign-in, its stored mail and its
-     * signatures. Nothing on the server changes. Disk and Keychain.
+     * signatures, and with the last account Apple Contacts as handed over
+     * (`set_system_contacts`). Nothing on the server changes. Disk and Keychain.
      */
     func removeAccount(accountId: String) throws 
     
@@ -1428,8 +1434,9 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * The picture of whoever sent mail from `address`, from the first source that has one
      * in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
      * for every account, a picture for a week and that a source has none for a day.
-     * `None` when no source has one, `authenticity` is not `pass` (the brand logo, Gravatar
-     * and the site icon are asked only on `pass`), or `address` is not one. An
+     * `None` when no source has one, `authenticity` is not `pass` (every source is asked
+     * only on `pass`), or `address` is not one. `apple` is the thumbnail of a card with the
+     * address in Apple Contacts (`set_system_contacts`), read from there each time. An
      * error only when nothing was found and a source could not be asked now (offline, a
      * server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's
      * web servers) on a miss, else disk.
@@ -1487,8 +1494,10 @@ public protocol EngineProtocol: AnyObject, Sendable {
     /**
      * Address suggestions for what is typed, best first, as the Mac ranks them: what every
      * account on the device learnt of the people it writes with, the account the message
-     * is written from (`account_id`) counting double. Never the user's own addresses, nor
-     * anyone already in the field (`present`). Disk.
+     * is written from (`account_id`) counting double, and Apple Contacts
+     * (`set_system_contacts`), which count for more and give the name shown. Each address
+     * once. Never the user's own addresses, nor anyone already in the field (`present`).
+     * Disk, no network.
      */
     func suggestContacts(accountId: String, query: String, present: [String]) throws  -> [Person]
     
@@ -1676,6 +1685,36 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func waitForConnection(send: OutgoingSend) 
     
     /**
+     * Forgets every card handed over, and their photos: call it when the user turns Apple
+     * Contacts off or access is denied or restricted. `clear_kept_mail` and removing the
+     * last account do it too. Disk, no network.
+     */
+    func clearSystemContacts() throws 
+    
+    /**
+     * The people a search field offers for what is typed, best first: Apple Contacts (by a
+     * word of their name, nickname or organisation, or the start of an address), then the
+     * people the accounts write with. Each address once, never the user's own; at most
+     * `limit` (and 50); nothing for a query with a search word such as `from:`. Choosing
+     * one searches mail exchanged with them (`people_search_query`). Disk, no network.
+     */
+    func searchPeople(query: String, limit: UInt32)  -> [FoundPerson]
+    
+    /**
+     * Takes Apple Contacts in place of those handed over before, all at once: call it
+     * with every card after each read, only while the user has Apple Contacts on and
+     * access is allowed. Keeps the first 50,000 with an address, each identifier once,
+     * names on one line and cut. How many are kept. An unchanged set is not written again.
+     * Disk, no network.
+     */
+    func setSystemContacts(contacts: [SystemContact]) throws  -> UInt32
+    
+    /**
+     * How many cards are kept. Disk the first time (and the Keychain), no network.
+     */
+    func systemContactsCount() throws  -> UInt32
+    
+    /**
      * How long to wait between two checks for mail, as set in Preferences (10 seconds to
      * an hour). Memory only.
      */
@@ -1786,7 +1825,9 @@ open func startAnswer(accountId: String, threadId: String, kind: AnswerKind, dat
     /**
      * Asks the provider for the account's profile photo (Gmail's profile, Microsoft
      * Graph's `/me/photo`), and keeps what it answered for `kept_account_photo`. When it
-     * has none and the Gravatar source is on, asks Gravatar for the account's address.
+     * has none, the photo on the user's own card in Apple Contacts shows (read on the
+     * device); only without one, and while the Gravatar source is on, is Gravatar asked for
+     * the account's address.
      * The answer is what shows now: the picture the user chose (as `image`) when there is
      * one. A Microsoft sign-in made before Nimbra asked for `User.Read` answers
      * `notAllowed` until the user signs in again. Network (the provider, and Gravatar).
@@ -2066,7 +2107,9 @@ open func clearAvatarCache()throws   {try rustCallWithError(FfiConverterTypeNimb
      * Privacy does for its account (`accounts::clear_kept_mail`): the lists, threads and
      * everything else each account's store holds, also the snoozes and reminders kept on
      * the device, changes and messages waiting for the connection, the blocked senders,
-     * the addresses learnt for suggestions and the profile photo. The mail on the server,
+     * the addresses learnt for suggestions and the profile photo; and Apple Contacts as
+     * handed over (`set_system_contacts`: hand them over again if they are still on). The
+     * mail on the server,
      * the sign-ins, the settings and the brand logos stay; mailboxes are downloaded again
      * as they are opened. An account whose store cannot be opened (signed out) is left
      * out. Disk (and the Keychain for a store not opened yet).
@@ -2254,8 +2297,9 @@ open func flush() -> Bool  {
     /**
      * The account's picture as it is shown, from what is kept alone, to show at once: the
      * one the user chose (`set_account_picture`), else the provider's photo as last fetched
-     * (`account_photo`), else the Gravatar of its address while the Gravatar source is on.
-     * `None` when there is none yet. Disk, no network.
+     * (`account_photo`), else the photo on the user's own card in Apple Contacts when it
+     * lists the account's address (`set_system_contacts`), else the Gravatar of its address
+     * while the Gravatar source is on. `None` when there is none yet. Disk, no network.
      */
 open func keptAccountPhoto(accountId: String)throws  -> Data?  {
     return try  FfiConverterOptionData.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -2409,7 +2453,8 @@ open func relabel(accountId: String, threadId: String, add: [String], remove: [S
     
     /**
      * Removes an account from this device: its sign-in, its stored mail and its
-     * signatures. Nothing on the server changes. Disk and Keychain.
+     * signatures, and with the last account Apple Contacts as handed over
+     * (`set_system_contacts`). Nothing on the server changes. Disk and Keychain.
      */
 open func removeAccount(accountId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
         uniffiCallStatus in
@@ -2469,8 +2514,9 @@ open func search(accountId: String, query: String, page: String?, limit: UInt32)
      * The picture of whoever sent mail from `address`, from the first source that has one
      * in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
      * for every account, a picture for a week and that a source has none for a day.
-     * `None` when no source has one, `authenticity` is not `pass` (the brand logo, Gravatar
-     * and the site icon are asked only on `pass`), or `address` is not one. An
+     * `None` when no source has one, `authenticity` is not `pass` (every source is asked
+     * only on `pass`), or `address` is not one. `apple` is the thumbnail of a card with the
+     * address in Apple Contacts (`set_system_contacts`), read from there each time. An
      * error only when nothing was found and a source could not be asked now (offline, a
      * server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's
      * web servers) on a miss, else disk.
@@ -2602,8 +2648,10 @@ open func snoozed(accountId: String)throws  -> [SnoozedThread]  {
     /**
      * Address suggestions for what is typed, best first, as the Mac ranks them: what every
      * account on the device learnt of the people it writes with, the account the message
-     * is written from (`account_id`) counting double. Never the user's own addresses, nor
-     * anyone already in the field (`present`). Disk.
+     * is written from (`account_id`) counting double, and Apple Contacts
+     * (`set_system_contacts`), which count for more and give the name shown. Each address
+     * once. Never the user's own addresses, nor anyone already in the field (`present`).
+     * Disk, no network.
      */
 open func suggestContacts(accountId: String, query: String, present: [String])throws  -> [Person]  {
     return try  FfiConverterSequenceTypePerson.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3020,6 +3068,66 @@ open func waitForConnection(send: OutgoingSend)  {try! rustCall() {
         FfiConverterTypeOutgoingSend_lower(send),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Forgets every card handed over, and their photos: call it when the user turns Apple
+     * Contacts off or access is denied or restricted. `clear_kept_mail` and removing the
+     * last account do it too. Disk, no network.
+     */
+open func clearSystemContacts()throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_clear_system_contacts(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The people a search field offers for what is typed, best first: Apple Contacts (by a
+     * word of their name, nickname or organisation, or the start of an address), then the
+     * people the accounts write with. Each address once, never the user's own; at most
+     * `limit` (and 50); nothing for a query with a search word such as `from:`. Choosing
+     * one searches mail exchanged with them (`people_search_query`). Disk, no network.
+     */
+open func searchPeople(query: String, limit: UInt32) -> [FoundPerson]  {
+    return try!  FfiConverterSequenceTypeFoundPerson.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_search_people(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(query),
+        FfiConverterUInt32.lower(limit),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Takes Apple Contacts in place of those handed over before, all at once: call it
+     * with every card after each read, only while the user has Apple Contacts on and
+     * access is allowed. Keeps the first 50,000 with an address, each identifier once,
+     * names on one line and cut. How many are kept. An unchanged set is not written again.
+     * Disk, no network.
+     */
+open func setSystemContacts(contacts: [SystemContact])throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_system_contacts(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeSystemContact.lower(contacts),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * How many cards are kept. Disk the first time (and the Keychain), no network.
+     */
+open func systemContactsCount()throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_system_contacts_count(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -4034,6 +4142,64 @@ public func FfiConverterTypeCatchUpResult_lift(_ buf: RustBuffer) throws -> Catc
 }
 
 
+/**
+ * An address on a card, with its label as the app shows it
+ * (`CNLabeledValue.localizedString`).
+ */
+public struct ContactEmail: Equatable, Hashable {
+    public var address: String
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(address: String, label: String) {
+        self.address = address
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ContactEmail: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeContactEmail: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ContactEmail {
+        return
+            try ContactEmail(
+                address: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ContactEmail, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.address, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeContactEmail_lift(_ buf: RustBuffer) throws -> ContactEmail {
+    return try FfiConverterTypeContactEmail.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeContactEmail_lower(_ value: ContactEmail) -> RustBuffer {
+    return FfiConverterTypeContactEmail.lower(value)
+}
+
+
 public struct DraftMessage: Equatable, Hashable {
     public var id: String
     public var to: String
@@ -4357,6 +4523,95 @@ public func FfiConverterTypeEngineConfig_lift(_ buf: RustBuffer) throws -> Engin
 #endif
 @Sendable public func FfiConverterTypeEngineConfig_lower(_ value: EngineConfig) -> RustBuffer {
     return FfiConverterTypeEngineConfig.lower(value)
+}
+
+
+/**
+ * A person a search field offers (`Engine::search_people`).
+ */
+public struct FoundPerson: Equatable, Hashable {
+    /**
+     * May be empty.
+     */
+    public var name: String
+    /**
+     * Lowercase.
+     */
+    public var address: String
+    /**
+     * The organisation their card names; may be empty.
+     */
+    public var organization: String
+    /**
+     * They are in Apple Contacts (not only learnt from mail).
+     */
+    public var saved: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * May be empty.
+         */name: String, 
+        /**
+         * Lowercase.
+         */address: String, 
+        /**
+         * The organisation their card names; may be empty.
+         */organization: String, 
+        /**
+         * They are in Apple Contacts (not only learnt from mail).
+         */saved: Bool) {
+        self.name = name
+        self.address = address
+        self.organization = organization
+        self.saved = saved
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FoundPerson: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFoundPerson: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FoundPerson {
+        return
+            try FoundPerson(
+                name: FfiConverterString.read(from: &buf), 
+                address: FfiConverterString.read(from: &buf), 
+                organization: FfiConverterString.read(from: &buf), 
+                saved: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FoundPerson, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.address, into: &buf)
+        FfiConverterString.write(value.organization, into: &buf)
+        FfiConverterBool.write(value.saved, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFoundPerson_lift(_ buf: RustBuffer) throws -> FoundPerson {
+    return try FfiConverterTypeFoundPerson.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFoundPerson_lower(_ value: FoundPerson) -> RustBuffer {
+    return FfiConverterTypeFoundPerson.lower(value)
 }
 
 
@@ -6320,6 +6575,123 @@ public func FfiConverterTypeSyncResult_lift(_ buf: RustBuffer) throws -> SyncRes
 
 
 /**
+ * A card from Apple Contacts, as the app reads it (`CNContact`).
+ */
+public struct SystemContact: Equatable, Hashable {
+    /**
+     * `CNContact.identifier`.
+     */
+    public var identifier: String
+    /**
+     * The name `CNContactFormatter` gives (`.fullName`); may be empty.
+     */
+    public var name: String
+    public var given: String
+    public var family: String
+    public var nickname: String
+    public var organization: String
+    /**
+     * The card's addresses in its order (at most 10 are kept).
+     */
+    public var emails: [ContactEmail]
+    /**
+     * `thumbnailImageData`: a PNG or JPEG of at most 128 KB, else it is left out.
+     */
+    public var thumbnail: Data?
+    /**
+     * The user's own card ("My Card", `unifiedMeContactWithKeys`): its photo is an
+     * account's picture when the card lists the account's address.
+     */
+    public var isMe: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * `CNContact.identifier`.
+         */identifier: String, 
+        /**
+         * The name `CNContactFormatter` gives (`.fullName`); may be empty.
+         */name: String, given: String, family: String, nickname: String, organization: String, 
+        /**
+         * The card's addresses in its order (at most 10 are kept).
+         */emails: [ContactEmail], 
+        /**
+         * `thumbnailImageData`: a PNG or JPEG of at most 128 KB, else it is left out.
+         */thumbnail: Data?, 
+        /**
+         * The user's own card ("My Card", `unifiedMeContactWithKeys`): its photo is an
+         * account's picture when the card lists the account's address.
+         */isMe: Bool) {
+        self.identifier = identifier
+        self.name = name
+        self.given = given
+        self.family = family
+        self.nickname = nickname
+        self.organization = organization
+        self.emails = emails
+        self.thumbnail = thumbnail
+        self.isMe = isMe
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SystemContact: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSystemContact: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SystemContact {
+        return
+            try SystemContact(
+                identifier: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                given: FfiConverterString.read(from: &buf), 
+                family: FfiConverterString.read(from: &buf), 
+                nickname: FfiConverterString.read(from: &buf), 
+                organization: FfiConverterString.read(from: &buf), 
+                emails: FfiConverterSequenceTypeContactEmail.read(from: &buf), 
+                thumbnail: FfiConverterOptionData.read(from: &buf), 
+                isMe: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SystemContact, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.identifier, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.given, into: &buf)
+        FfiConverterString.write(value.family, into: &buf)
+        FfiConverterString.write(value.nickname, into: &buf)
+        FfiConverterString.write(value.organization, into: &buf)
+        FfiConverterSequenceTypeContactEmail.write(value.emails, into: &buf)
+        FfiConverterOptionData.write(value.thumbnail, into: &buf)
+        FfiConverterBool.write(value.isMe, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSystemContact_lift(_ buf: RustBuffer) throws -> SystemContact {
+    return try FfiConverterTypeSystemContact.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSystemContact_lower(_ value: SystemContact) -> RustBuffer {
+    return FfiConverterTypeSystemContact.lower(value)
+}
+
+
+/**
  * A message's body as native blocks (the reader view), quoted history marked by depth.
  */
 public struct TextBlock: Equatable, Hashable {
@@ -7234,6 +7606,12 @@ public func FfiConverterTypeAuthenticity_lift(_ buf: RustBuffer) throws -> Authe
 public enum AvatarSourceId: Equatable, Hashable {
     
     /**
+     * The thumbnail of a card with the address in Apple Contacts
+     * (`Engine::set_system_contacts`), for mail that passed DMARC. Read on the device
+     * only. On by default; gives nothing until the user turns Apple Contacts on.
+     */
+    case apple
+    /**
      * The BIMI logo of the sender's domain, for mail that passed DMARC. On by default.
      */
     case business
@@ -7269,11 +7647,13 @@ public struct FfiConverterTypeAvatarSourceId: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .business
+        case 1: return .apple
         
-        case 2: return .gravatar
+        case 2: return .business
         
-        case 3: return .website
+        case 3: return .gravatar
+        
+        case 4: return .website
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -7283,16 +7663,20 @@ public struct FfiConverterTypeAvatarSourceId: FfiConverterRustBuffer {
         switch value {
         
         
-        case .business:
+        case .apple:
             writeInt(&buf, Int32(1))
         
         
-        case .gravatar:
+        case .business:
             writeInt(&buf, Int32(2))
         
         
-        case .website:
+        case .gravatar:
             writeInt(&buf, Int32(3))
+        
+        
+        case .website:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -9924,6 +10308,56 @@ fileprivate struct FfiConverterSequenceTypeAvatarSource: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeContactEmail: FfiConverterRustBuffer {
+    typealias SwiftType = [ContactEmail]
+
+    public static func write(_ value: [ContactEmail], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeContactEmail.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ContactEmail] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ContactEmail]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeContactEmail.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeFoundPerson: FfiConverterRustBuffer {
+    typealias SwiftType = [FoundPerson]
+
+    public static func write(_ value: [FoundPerson], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFoundPerson.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FoundPerson] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FoundPerson]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFoundPerson.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeLabel: FfiConverterRustBuffer {
     typealias SwiftType = [Label]
 
@@ -10266,6 +10700,31 @@ fileprivate struct FfiConverterSequenceTypeSnoozedThread: FfiConverterRustBuffer
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSnoozedThread.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSystemContact: FfiConverterRustBuffer {
+    typealias SwiftType = [SystemContact]
+
+    public static func write(_ value: [SystemContact], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSystemContact.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SystemContact] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SystemContact]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSystemContact.read(from: &buf))
         }
         return seq
     }
@@ -10669,7 +11128,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_start_answer() != 10278) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_account_photo() != 61439) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_account_photo() != 65432) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_accounts() != 52599) {
@@ -10723,7 +11182,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_clear_avatar_cache() != 2087) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_clear_kept_mail() != 23543) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_clear_kept_mail() != 24597) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_counts() != 59907) {
@@ -10762,7 +11221,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_flush() != 63158) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() != 18548) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() != 12275) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_labels() != 15581) {
@@ -10792,7 +11251,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_relabel() != 26244) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_remove_account() != 41250) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_remove_account() != 40463) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_rename_label() != 44613) {
@@ -10804,7 +11263,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_search() != 49027) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_sender_picture() != 38226) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_sender_picture() != 6403) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_set_account_picture() != 20116) {
@@ -10831,7 +11290,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_snoozed() != 44478) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_suggest_contacts() != 19405) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_suggest_contacts() != 23572) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_thread_summary() != 13322) {
@@ -10910,6 +11369,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_wait_for_connection() != 47733) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_clear_system_contacts() != 61968) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_search_people() != 4276) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_system_contacts() != 63896) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_system_contacts_count() != 32832) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_check_interval_seconds() != 15347) {

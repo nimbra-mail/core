@@ -71,6 +71,8 @@ pub struct Engine {
     brands: Mutex<Option<Arc<Store>>>,
     /// Sender pictures, the same way (`avatars`).
     avatars: Mutex<Option<Arc<Store>>>,
+    /// Apple Contacts as the app hands them over (`system_contacts`), opened on first use.
+    pub(crate) system: Mutex<Option<Arc<nimbra_core::system_contacts::SystemBook>>>,
 }
 
 #[uniffi::export]
@@ -125,6 +127,7 @@ impl Engine {
             waiting: Mutex::new(HashMap::new()),
             brands: Mutex::new(None),
             avatars: Mutex::new(None),
+            system: Mutex::new(None),
         }))
     }
 
@@ -180,16 +183,20 @@ impl Engine {
 
     /// The account's picture as it is shown, from what is kept alone, to show at once: the
     /// one the user chose (`set_account_picture`), else the provider's photo as last fetched
-    /// (`account_photo`), else the Gravatar of its address while the Gravatar source is on.
-    /// `None` when there is none yet. Disk, no network.
+    /// (`account_photo`), else the photo on the user's own card in Apple Contacts when it
+    /// lists the account's address (`set_system_contacts`), else the Gravatar of its address
+    /// while the Gravatar source is on. `None` when there is none yet. Disk, no network.
     pub fn kept_account_photo(&self, account_id: String) -> Result<Option<Vec<u8>>> {
         let open = self.connect(&account_id)?;
-        Ok(accounts::shown_photo(&open.store, self.gravatar_on()).map(|(_, bytes)| bytes))
+        let card = self.card_photo(&account_id);
+        Ok(accounts::shown_photo(&open.store, card, self.gravatar_on()).map(|(_, bytes)| bytes))
     }
 
     /// Asks the provider for the account's profile photo (Gmail's profile, Microsoft
     /// Graph's `/me/photo`), and keeps what it answered for `kept_account_photo`. When it
-    /// has none and the Gravatar source is on, asks Gravatar for the account's address.
+    /// has none, the photo on the user's own card in Apple Contacts shows (read on the
+    /// device); only without one, and while the Gravatar source is on, is Gravatar asked for
+    /// the account's address.
     /// The answer is what shows now: the picture the user chose (as `image`) when there is
     /// one. A Microsoft sign-in made before Nimbra asked for `User.Read` answers
     /// `notAllowed` until the user signs in again. Network (the provider, and Gravatar).
@@ -199,8 +206,9 @@ impl Engine {
             .map(|a| a.email)
             .ok_or_else(|| NimbraError::invalid("There is no such account."))?;
         let open = self.connect(&account_id)?;
+        let card = self.card_photo(&account_id);
         let photo =
-            accounts::refresh_photo(&open.store, &*open.client, &email, self.gravatar_on())?;
+            accounts::refresh_photo(&open.store, &*open.client, &email, card, self.gravatar_on())?;
         Ok(photo.into())
     }
 
@@ -247,7 +255,8 @@ impl Engine {
                 .clone()
         };
         let open = self.connect(&id).ok()?;
-        let (kind, bytes) = accounts::shown_photo(&open.store, self.gravatar_on())?;
+        let card = self.card_photo(&id);
+        let (kind, bytes) = accounts::shown_photo(&open.store, card, self.gravatar_on())?;
         Some(OwnPicture {
             account_id: id,
             bytes,
@@ -508,7 +517,8 @@ impl Engine {
     }
 
     /// Removes an account from this device: its sign-in, its stored mail and its
-    /// signatures. Nothing on the server changes. Disk and Keychain.
+    /// signatures, and with the last account Apple Contacts as handed over
+    /// (`set_system_contacts`). Nothing on the server changes. Disk and Keychain.
     pub fn remove_account(&self, account_id: String) -> Result<()> {
         if self.account(&account_id)?.is_none() {
             return Err(NimbraError::invalid("There is no such account."));
@@ -525,7 +535,11 @@ impl Engine {
         self.change_settings(|settings| {
             accounts::remove(settings, &account_id);
             Ok(())
-        })
+        })?;
+        if self.accounts().is_empty() {
+            self.clear_system_contacts()?;
+        }
+        Ok(())
     }
 
     // -------------------------------------------------------------- mailboxes
@@ -956,8 +970,10 @@ impl Engine {
 
     /// Address suggestions for what is typed, best first, as the Mac ranks them: what every
     /// account on the device learnt of the people it writes with, the account the message
-    /// is written from (`account_id`) counting double. Never the user's own addresses, nor
-    /// anyone already in the field (`present`). Disk.
+    /// is written from (`account_id`) counting double, and Apple Contacts
+    /// (`set_system_contacts`), which count for more and give the name shown. Each address
+    /// once. Never the user's own addresses, nor anyone already in the field (`present`).
+    /// Disk, no network.
     pub fn suggest_contacts(
         &self,
         account_id: String,
@@ -974,9 +990,11 @@ impl Engine {
         let books = open
             .iter()
             .filter_map(|(id, open)| Some((id.as_str(), open.client.contacts()?.as_ref())));
-        Ok(contacts::rank(
+        let saved = self.saved_matches(query.trim(), contacts::SHOWN);
+        Ok(contacts::rank_with(
             query.trim(),
             &account_id,
+            saved,
             books,
             std::iter::empty(),
             &mine,
@@ -1107,8 +1125,9 @@ impl Engine {
     /// The picture of whoever sent mail from `address`, from the first source that has one
     /// in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
     /// for every account, a picture for a week and that a source has none for a day.
-    /// `None` when no source has one, `authenticity` is not `pass` (the brand logo, Gravatar
-    /// and the site icon are asked only on `pass`), or `address` is not one. An
+    /// `None` when no source has one, `authenticity` is not `pass` (every source is asked
+    /// only on `pass`), or `address` is not one. `apple` is the thumbnail of a card with the
+    /// address in Apple Contacts (`set_system_contacts`), read from there each time. An
     /// error only when nothing was found and a source could not be asked now (offline, a
     /// server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's
     /// web servers) on a miss, else disk.
@@ -1125,7 +1144,9 @@ impl Engine {
         };
         let sources = locked(&self.settings).avatar_order();
         let store = self.avatars()?;
-        Ok(avatars::picture(&store, &sources, &request)?.map(SenderPicture::from))
+        let book = self.system_book().ok();
+        let contacts = book.as_deref().map(|b| b as &dyn avatars::ContactPhotos);
+        Ok(avatars::picture_with(&store, &sources, &request, contacts)?.map(SenderPicture::from))
     }
 
     /// The pictures `sender_picture` would give from what is kept alone, one for each
@@ -1142,12 +1163,14 @@ impl Engine {
         let Ok(store) = self.avatars() else {
             return vec![None; requests.len()];
         };
+        let book = self.system_book().ok();
+        let contacts = book.as_deref().map(|b| b as &dyn avatars::ContactPhotos);
         requests
             .iter()
             .enumerate()
             .map(|(index, request)| {
                 (index < MOST)
-                    .then(|| avatars::cached(&store, &sources, &request.into()))
+                    .then(|| avatars::cached_with(&store, &sources, &request.into(), contacts))
                     .flatten()
                     .map(SenderPicture::from)
             })
@@ -1169,7 +1192,9 @@ impl Engine {
     /// Privacy does for its account (`accounts::clear_kept_mail`): the lists, threads and
     /// everything else each account's store holds, also the snoozes and reminders kept on
     /// the device, changes and messages waiting for the connection, the blocked senders,
-    /// the addresses learnt for suggestions and the profile photo. The mail on the server,
+    /// the addresses learnt for suggestions and the profile photo; and Apple Contacts as
+    /// handed over (`set_system_contacts`: hand them over again if they are still on). The
+    /// mail on the server,
     /// the sign-ins, the settings and the brand logos stay; mailboxes are downloaded again
     /// as they are opened. An account whose store cannot be opened (signed out) is left
     /// out. Disk (and the Keychain for a store not opened yet).
@@ -1179,6 +1204,7 @@ impl Engine {
                 Self::clear_kept(&open);
             }
         }
+        let _ = self.clear_system_contacts();
     }
 
     // -------------------------------------------------------------- preferences
@@ -1375,12 +1401,12 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// One engine per test process, in a fresh temporary folder: the folders are set once per
     /// process, and no test may touch the Mac app's own files or Keychain.
-    fn engine() -> Arc<Engine> {
+    pub(crate) fn engine() -> Arc<Engine> {
         static ENGINE: std::sync::OnceLock<Arc<Engine>> = std::sync::OnceLock::new();
         ENGINE
             .get_or_init(|| {
@@ -2286,6 +2312,7 @@ mod tests {
         assert_eq!(
             engine.avatar_sources(),
             [
+                source(AvatarSourceId::Apple, true),
                 source(AvatarSourceId::Business, true),
                 source(AvatarSourceId::Gravatar, false),
                 source(AvatarSourceId::Website, false),
@@ -2298,24 +2325,25 @@ mod tests {
                 source(AvatarSourceId::Website, true),
             ])
             .unwrap();
-        // Business, left out, keeps its default place: first.
+        // Apple and Business, left out, keep their default places: first.
         assert_eq!(
             engine.avatar_sources(),
             [
+                source(AvatarSourceId::Apple, true),
                 source(AvatarSourceId::Business, true),
                 source(AvatarSourceId::Website, false),
                 source(AvatarSourceId::Gravatar, true),
             ]
         );
         assert_eq!(
-            locked(&engine.settings).avatar_sources[1],
+            locked(&engine.settings).avatar_sources[2],
             settings::AvatarSourceSetting {
                 id: "website".into(),
                 enabled: false
             }
         );
         engine.set_avatar_sources(Vec::new()).unwrap();
-        assert_eq!(engine.avatar_sources().len(), 3);
+        assert_eq!(engine.avatar_sources().len(), 4);
     }
 
     #[test]

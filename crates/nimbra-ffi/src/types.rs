@@ -641,6 +641,10 @@ pub enum Authenticity {
 /// source a later version adds keeps its place for users who reordered the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum AvatarSourceId {
+    /// The thumbnail of a card with the address in Apple Contacts
+    /// (`Engine::set_system_contacts`), for mail that passed DMARC. Read on the device
+    /// only. On by default; gives nothing until the user turns Apple Contacts on.
+    Apple,
     /// The BIMI logo of the sender's domain, for mail that passed DMARC. On by default.
     Business,
     /// The picture the person keeps at Gravatar. Gravatar is sent a SHA-256 hash of the
@@ -710,6 +714,7 @@ impl From<Authenticity> for mail::Authenticity {
 impl From<avatars::Source> for AvatarSourceId {
     fn from(source: avatars::Source) -> Self {
         match source {
+            avatars::Source::Apple => AvatarSourceId::Apple,
             avatars::Source::Business => AvatarSourceId::Business,
             avatars::Source::Gravatar => AvatarSourceId::Gravatar,
             avatars::Source::Website => AvatarSourceId::Website,
@@ -720,6 +725,7 @@ impl From<avatars::Source> for AvatarSourceId {
 impl From<AvatarSourceId> for avatars::Source {
     fn from(id: AvatarSourceId) -> Self {
         match id {
+            AvatarSourceId::Apple => avatars::Source::Apple,
             AvatarSourceId::Business => avatars::Source::Business,
             AvatarSourceId::Gravatar => avatars::Source::Gravatar,
             AvatarSourceId::Website => avatars::Source::Website,
