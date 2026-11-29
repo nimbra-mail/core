@@ -77,6 +77,9 @@ line kept):
 Both are memory only. A saved draft opened and saved again without a change gives the
 very same HTML.
 
+`draftForThread` fails with `NotFound` when the thread's draft is no longer in Drafts (sent,
+discarded or trashed elsewhere): take its row out of Drafts and list Drafts again.
+
 ## Sender pictures
 
 A sender's picture comes from the first source in the user's order that has one: `apple` (the thumbnail of a

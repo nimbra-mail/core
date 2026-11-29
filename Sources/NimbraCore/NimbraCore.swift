@@ -8666,7 +8666,8 @@ enum NimbraError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
      */
     case Offline
     /**
-     * The thread, message, draft or label is gone.
+     * The thread, message, draft or label is gone. Also a thread whose draft is no longer
+     * in the account's Drafts (`draft_for_thread`: sent, discarded or trashed elsewhere).
      */
     case NotFound
     /**

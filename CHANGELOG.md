@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- Swift: a thread whose draft is no longer in the account's Drafts (`draftForThread`, `DraftGone` in the crate) fails with `NotFound`, as anything gone does, rather than `Failed` with its words, so the app can tell it apart without reading the message.
+
 ## [0.1.13] - 2026-11-29
 
 ### Fixed

@@ -17,7 +17,8 @@ pub enum NimbraError {
     NeedsAppPassword { account_id: Option<String> },
     /// No connection to the server.
     Offline,
-    /// The thread, message, draft or label is gone.
+    /// The thread, message, draft or label is gone. Also a thread whose draft is no longer
+    /// in the account's Drafts (`draft_for_thread`: sent, discarded or trashed elsewhere).
     NotFound,
     /// The change feed is too old: list the mailbox afresh.
     HistoryExpired,
@@ -100,7 +101,7 @@ impl From<anyhow::Error> for NimbraError {
         if error.is::<gmail::NeedsFullAccess>() {
             return NimbraError::NeedsFullAccess;
         }
-        if mail::is_gone(&error) {
+        if mail::is_gone(&error) || error.is::<mail::DraftGone>() {
             return NimbraError::NotFound;
         }
         let message = format!("{error:#}");
@@ -116,6 +117,17 @@ pub type Result<T> = std::result::Result<T, NimbraError>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_that_is_gone_is_not_found() {
+        assert!(matches!(
+            NimbraError::from(anyhow::Error::from(mail::DraftGone)),
+            NimbraError::NotFound
+        ));
+        // Also with context added on its way up.
+        let opening = anyhow::Error::from(mail::DraftGone).context("opening the draft");
+        assert!(matches!(NimbraError::from(opening), NimbraError::NotFound));
+    }
 
     #[test]
     fn signed_out_names_an_account_id_or_none() {
