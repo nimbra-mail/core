@@ -1059,7 +1059,8 @@ impl Client {
             | View::Social
             | View::Important
             | View::Snoozed
-            | View::Reminders => Vec::new(),
+            | View::Reminders
+            | View::Scheduled => Vec::new(),
         })
     }
 

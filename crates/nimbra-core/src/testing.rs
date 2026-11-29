@@ -208,7 +208,7 @@ impl Provider for Fake {
             .iter()
             .filter(|t| match view {
                 View::Search => label_id.is_some_and(|q| t.subject.contains(q)),
-                View::Snoozed | View::Reminders => false,
+                View::Snoozed | View::Reminders | View::Scheduled => false,
                 view => view.takes(t, label_id),
             })
             .cloned()
