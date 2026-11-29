@@ -1441,8 +1441,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * The picture of whoever sent mail from `address`, from the first source that has one
      * in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
      * for every account, a picture for a week and that a source has none for a day.
-     * `None` when no source has one, `authenticity` is not `pass` (every source is asked
-     * only on `pass`), or `address` is not one. `apple` is the thumbnail of a card with the
+     * `None` when no source has one, `authenticity` is `fail`, or `address` is not one;
+     * `business` is asked only on `pass`, the rest unless it is `fail`. `apple` is the thumbnail of a card with the
      * address in Apple Contacts (`set_system_contacts`), read from there each time. An
      * error only when nothing was found and a source could not be asked now (offline, a
      * server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's
@@ -2550,8 +2550,8 @@ open func search(accountId: String, query: String, page: String?, limit: UInt32)
      * The picture of whoever sent mail from `address`, from the first source that has one
      * in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
      * for every account, a picture for a week and that a source has none for a day.
-     * `None` when no source has one, `authenticity` is not `pass` (every source is asked
-     * only on `pass`), or `address` is not one. `apple` is the thumbnail of a card with the
+     * `None` when no source has one, `authenticity` is `fail`, or `address` is not one;
+     * `business` is asked only on `pass`, the rest unless it is `fail`. `apple` is the thumbnail of a card with the
      * address in Apple Contacts (`set_system_contacts`), read from there each time. An
      * error only when nothing was found and a source could not be asked now (offline, a
      * server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's
@@ -5893,6 +5893,14 @@ public struct Preferences: Equatable, Hashable {
      * The size of mail text in the reader.
      */
     public var textSize: TextSize
+    /**
+     * Sender pictures download through Cloudflare WARP, so sites see a Cloudflare address.
+     */
+    public var warp: Bool
+    /**
+     * Picture lookups ask 1.1.1.1 over HTTPS.
+     */
+    public var secureDns: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -5930,7 +5938,13 @@ public struct Preferences: Equatable, Hashable {
          */subjectOwnLine: Bool, 
         /**
          * The size of mail text in the reader.
-         */textSize: TextSize) {
+         */textSize: TextSize, 
+        /**
+         * Sender pictures download through Cloudflare WARP, so sites see a Cloudflare address.
+         */warp: Bool, 
+        /**
+         * Picture lookups ask 1.1.1.1 over HTTPS.
+         */secureDns: Bool) {
         self.notifications = notifications
         self.originalView = originalView
         self.loadImages = loadImages
@@ -5944,6 +5958,8 @@ public struct Preferences: Equatable, Hashable {
         self.newestFirst = newestFirst
         self.subjectOwnLine = subjectOwnLine
         self.textSize = textSize
+        self.warp = warp
+        self.secureDns = secureDns
     }
 
     
@@ -5974,7 +5990,9 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
                 notificationSound: FfiConverterBool.read(from: &buf), 
                 newestFirst: FfiConverterBool.read(from: &buf), 
                 subjectOwnLine: FfiConverterBool.read(from: &buf), 
-                textSize: FfiConverterTypeTextSize.read(from: &buf)
+                textSize: FfiConverterTypeTextSize.read(from: &buf), 
+                warp: FfiConverterBool.read(from: &buf), 
+                secureDns: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -5992,6 +6010,8 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
         FfiConverterBool.write(value.newestFirst, into: &buf)
         FfiConverterBool.write(value.subjectOwnLine, into: &buf)
         FfiConverterTypeTextSize.write(value.textSize, into: &buf)
+        FfiConverterBool.write(value.warp, into: &buf)
+        FfiConverterBool.write(value.secureDns, into: &buf)
     }
 }
 
@@ -7829,7 +7849,7 @@ public enum AvatarSourceId: Equatable, Hashable {
     
     /**
      * The thumbnail of a card with the address in Apple Contacts
-     * (`Engine::set_system_contacts`), for mail that passed DMARC. Read on the device
+     * (`Engine::set_system_contacts`), for mail that did not fail DMARC. Read on the device
      * only. On by default; gives nothing until the user turns Apple Contacts on.
      */
     case apple
@@ -11599,7 +11619,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_search() != 49027) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_sender_picture() != 6403) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_sender_picture() != 63247) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_set_account_picture() != 20116) {
