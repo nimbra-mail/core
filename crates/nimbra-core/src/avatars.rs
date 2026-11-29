@@ -17,12 +17,12 @@
 //! nothing until the user turns Apple Contacts on): the other two tell a third party about
 //! the mail, so they wait until the user turns them on.
 //!
-//! Each source says how far the sender must be vouched for (`Source::needs_pass`): the
-//! ones that find a picture on the open web are asked only when the message passed DMARC
-//! (`Authenticity::Pass`); Apple Contacts also when its provider said nothing either way
-//! (`Unknown`), as Apple Mail shows them. No source is asked for a message whose
-//! authentication failed (`Authenticity::Fail`), so a forged message never wears the
-//! real sender's face.
+//! Each source says how far the sender must be vouched for (`Source::needs_pass`): a brand
+//! logo only when the message passed DMARC (`Authenticity::Pass`), as BIMI itself requires;
+//! the others also when its provider said nothing either way (`Unknown`), as most mail apps
+//! show them, since a domain that publishes no DMARC policy can never pass. No source is
+//! asked for a message whose authentication failed (`Authenticity::Fail`), so a forged
+//! message never wears the real sender's face.
 //!
 //! Every picture is kept in a shared encrypted store (`Store::open_shared("avatars")`) as the
 //! bitmap the apps show (PNG, JPEG, GIF or WebP; SVG is drawn into PNG here), by source,
@@ -91,14 +91,14 @@ impl Source {
 
     /// Whether the source is asked only for a sender whose provider vouched for them
     /// (`Authenticity::Pass`), rather than also for one it said nothing of (`Unknown`).
-    /// No source is asked for a sender that failed (`Fail`). A picture found by address or
-    /// domain on the open web would make an unauthenticated message look like its claimed
-    /// sender's. Apple Contacts is the user's own card for the address: many people's
-    /// domains publish no DMARC policy, so it is shown for `Unknown` too.
+    /// No source is asked for a sender that failed (`Fail`). A brand logo vouches for its
+    /// brand, so it needs the pass BIMI asks for; a contact's photo, Gravatar and a site's
+    /// icon stand for the address or domain the mail claims, which a domain without a DMARC
+    /// policy cannot prove either way.
     fn needs_pass(self) -> bool {
         match self {
-            Source::Apple => false,
-            Source::Business | Source::Gravatar | Source::Website => true,
+            Source::Business => true,
+            Source::Apple | Source::Gravatar | Source::Website => false,
         }
     }
 }
@@ -1234,28 +1234,40 @@ mod tests {
     }
 
     #[test]
-    fn gravatar_and_site_icons_are_only_asked_for_mail_that_passed_dmarc() {
+    fn gravatar_and_site_icons_are_asked_unless_the_mail_failed_dmarc() {
         let store = Store::temp();
         let server = Server::start(&["gravatar.com", "shop.com"]);
         server.reply("/apple-touch-icon.png", Reply::ok(png(180)));
         let sources = [Source::Gravatar, Source::Website];
-        let unknown = ask("ana@shop.com", Authenticity::Unknown);
-        assert_eq!(picture(&store, &sources, &unknown).unwrap(), None);
+        let forged = ask("ana@shop.com", Authenticity::Fail);
+        assert_eq!(picture(&store, &sources, &forged).unwrap(), None);
         assert_eq!(server.requests(), 0);
-        // Not from a picture kept for mail that passed either.
+        // A domain with no DMARC policy can never pass: its icon still shows.
+        let unknown = ask("ana@shop.com", Authenticity::Unknown);
+        assert_eq!(
+            picture(&store, &sources, &unknown)
+                .unwrap()
+                .map(|p| p.source),
+            Some(Source::Website)
+        );
+        // A kept picture is shown on the same terms.
         kept(
             &store,
             Source::Gravatar,
-            "ana@shop.com",
+            "bo@shop.com",
             Some(&png(128)),
             Duration::ZERO,
         );
-        assert_eq!(cached(&store, &sources, &unknown), None);
-        let passed = ask("ana@shop.com", Authenticity::Pass);
         assert_eq!(
-            cached(&store, &sources, &passed).map(|p| p.source),
-            Some(Source::Gravatar)
+            cached(&store, &sources, &ask("bo@shop.com", Authenticity::Fail)),
+            None
         );
+        for authenticity in [Authenticity::Unknown, Authenticity::Pass] {
+            assert_eq!(
+                cached(&store, &sources, &ask("bo@shop.com", authenticity)).map(|p| p.source),
+                Some(Source::Gravatar)
+            );
+        }
     }
 
     #[test]
