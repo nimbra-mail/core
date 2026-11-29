@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mail::{
     self, Change, Changes, Client, Draft, Label, Message, Met, Outgoing, Person, Photo, Provider,
-    Summary, View,
+    SearchCount, Summary, View,
 };
 use crate::store::Store;
 
@@ -561,6 +561,9 @@ impl<P: Provider> Provider for Learning<P> {
     ) -> Result<Option<String>> {
         self.inner.page_after(view, label_id, count)
     }
+    fn search_count(&self, query: &str) -> Result<Option<SearchCount>> {
+        self.inner.search_count(query)
+    }
     fn summary(&self, id: &str, recipient: bool) -> Result<Summary> {
         let row = self.inner.summary(id, recipient)?;
         if !row.labels.iter().any(|l| l == "SPAM") {
@@ -701,6 +704,13 @@ mod tests {
         }
     }
 
+    /// What `Fake` counts for any search: an estimate, so both fields are seen to pass
+    /// through `Learning` unchanged.
+    const COUNT: SearchCount = SearchCount {
+        results: 42,
+        exact: false,
+    };
+
     impl Provider for Fake {
         fn profile(&self) -> Result<(String, String)> {
             Ok(("me@example.com".into(), "1".into()))
@@ -724,6 +734,10 @@ mod tests {
         }
         fn page_after(&self, _: View, _: Option<&str>, _: usize) -> Result<Option<String>> {
             Ok(None)
+        }
+        /// A fixed count, whatever the query (`COUNT`), so a test sees it come through.
+        fn search_count(&self, _: &str) -> Result<Option<SearchCount>> {
+            Ok(Some(COUNT))
         }
         fn summary(&self, _: &str, _: bool) -> Result<Summary> {
             Ok(row())
@@ -1123,6 +1137,12 @@ mod tests {
         );
         assert!(failing.send_message(&outgoing).is_err());
         assert!(contacts_of(&*failing).suggest("bo").is_empty());
+    }
+
+    #[test]
+    fn a_search_count_is_the_wrapped_providers() {
+        let client = wrap(Fake::default(), "me@example.com");
+        assert_eq!(client.search_count("invoice").unwrap(), Some(COUNT));
     }
 
     #[test]

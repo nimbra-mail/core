@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- In the crate: `Provider::search_count(query)`, how many results a search has, for a "See all N results" row, as `SearchCount { results, exact }` (`None` where the provider cannot say). `results` is conversations on Gmail and messages on IMAP. An empty or blank query is exactly 0 on both, with no request. Gmail's is the `resultSizeEstimate` of a `threads.list` with the search's own `q` and one result: one request, 10 quota units, at foreground priority, and never exact. IMAP's is the number of matching messages: right after the same search (one of the last 4, within 2 minutes) it is what that search found in every folder, before taking each folder's newest 200, with no command sent; otherwise a SELECT and a UID SEARCH in each folder the search looks in, on the connections the search uses, with nothing fetched or indexed. The Swift API is unchanged.
+
 ### Fixed
 - IMAP search is faster. Each folder searched costs a SELECT and a SEARCH, and a FETCH only for matches not yet indexed: it used to select every folder again and look up its UIDVALIDITY (EXAMINE, then SELECT) before fetching, even with nothing to fetch. An empty folder is not searched, and a server that refuses `CHARSET UTF-8` is asked without it from then on instead of twice for every folder. Folders are searched side by side on up to three connections (the account's own and two spare ones kept for searches, opened again after 10 minutes unused); a folder a spare connection could not search is searched on the account's own, so the results are the same. A search of five folders goes from 20 IMAP commands, one after another, to 9 spread over three connections: 1.1 s to 0.4 s with 50 ms to the server. Indexing a folder for the first time also skips the EXAMINE and second SELECT.
 

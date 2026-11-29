@@ -1116,6 +1116,21 @@ impl Client {
         Ok(self.list(view, label_id, count, None)?.next_page_token)
     }
 
+    /// How many threads Gmail's search finds for `query`, by the estimate `threads.list`
+    /// gives with its first page (`resultSizeEstimate`): one request of one thread's id,
+    /// 10 quota units, at foreground priority. `None` when Gmail gives no estimate; an
+    /// empty or blank query is `Some(0)`, exact, with no request. Blocking (network).
+    pub fn search_count(&self, query: &str) -> Result<Option<SearchCount>> {
+        if query.trim().is_empty() {
+            return Ok(Some(SearchCount::NONE));
+        }
+        let request = count_request(query)?;
+        let listing: CountListing = crate::quota::with(crate::quota::Priority::Foreground, || {
+            self.send(request, None)
+        })?;
+        Ok(count_of(&listing))
+    }
+
     fn list(
         &self,
         view: View,
@@ -1143,13 +1158,7 @@ impl Client {
             View::Promotions => category(request, "CATEGORY_PROMOTIONS"),
             View::Social => category(request, "CATEGORY_SOCIAL"),
             // Gmail's own search syntax; the client library URL-encodes it.
-            View::Search => match label_id
-                .map(str::trim)
-                .filter(|q| !q.is_empty() && q.len() <= 500)
-            {
-                Some(query) => request.query("q", query),
-                None => bail!("Type something to search for."),
-            },
+            View::Search => request.query("q", search_query(label_id)?),
             View::Label(_) => match label_id.filter(|id| is_label_id(id)) {
                 Some(id) => request.query("labelIds", id),
                 None => bail!("unknown label"),
@@ -1880,6 +1889,9 @@ impl Provider for Client {
     ) -> Result<Option<String>> {
         Client::page_after(self, view, label_id, count)
     }
+    fn search_count(&self, query: &str) -> Result<Option<SearchCount>> {
+        Client::search_count(self, query)
+    }
     fn summary(&self, id: &str, recipient: bool) -> Result<Summary> {
         Client::summary(self, id, recipient)
     }
@@ -2326,6 +2338,42 @@ struct Listing {
     next_page_token: Option<String>,
 }
 
+/// A search's words as Gmail takes them: trimmed, and neither empty nor too long.
+fn search_query(query: Option<&str>) -> Result<&str> {
+    match query
+        .map(str::trim)
+        .filter(|q| !q.is_empty() && q.len() <= 500)
+    {
+        Some(query) => Ok(query),
+        None => bail!("Type something to search for."),
+    }
+}
+
+/// The request for a search's count: `threads.list` with the same `q` as the search's
+/// list (`Client::list`), one thread, and only the estimate in the answer.
+fn count_request(query: &str) -> Result<ureq::Request> {
+    Ok(http()
+        .get(&format!("{API}/threads"))
+        .query("maxResults", "1")
+        .query("fields", "resultSizeEstimate")
+        .query("q", search_query(Some(query))?))
+}
+
+/// The answer to `count_request`.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CountListing {
+    result_size_estimate: Option<u64>,
+}
+
+/// Gmail's estimate, never exact (Google documents it as an estimate).
+fn count_of(listing: &CountListing) -> Option<SearchCount> {
+    listing.result_size_estimate.map(|estimate| SearchCount {
+        results: usize::try_from(estimate).unwrap_or(usize::MAX),
+        exact: false,
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListedThread {
@@ -2461,6 +2509,54 @@ fn body_blocks(payload: &Part) -> Vec<crate::rich::Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_count_asks_for_the_estimate_of_the_searchs_own_query() {
+        let request = count_request("  from:ana invoice ").unwrap();
+        assert_eq!(request.method(), "GET");
+        let url = request.request_url().unwrap();
+        assert!(url.as_url().path().ends_with("/gmail/v1/users/me/threads"));
+        assert_eq!(
+            url.query_pairs(),
+            [
+                ("maxResults", "1"),
+                ("fields", "resultSizeEstimate"),
+                ("q", "from:ana invoice"),
+            ]
+        );
+        // The same quota as a page of the list: 10 units.
+        assert_eq!(crate::quota::cost_of("GET", request.url()), 10);
+        assert!(count_request("   ").is_err());
+        assert!(count_request(&"a".repeat(501)).is_err());
+    }
+
+    #[test]
+    fn an_empty_search_counts_nothing_without_a_request() {
+        // No token and no server: any request would fail.
+        let config = Config {
+            client_id: "id.apps.googleusercontent.com".into(),
+            client_secret: None,
+        };
+        let client = Client::new(config, String::new(), "me@example.com".into());
+        for query in ["", "   ", "\t\n"] {
+            assert_eq!(client.search_count(query).unwrap(), Some(SearchCount::NONE));
+        }
+    }
+
+    #[test]
+    fn a_search_count_is_gmails_estimate_or_none() {
+        let listing: CountListing =
+            serde_json::from_str(r#"{"resultSizeEstimate": 3517}"#).unwrap();
+        assert_eq!(
+            count_of(&listing),
+            Some(SearchCount {
+                results: 3517,
+                exact: false
+            })
+        );
+        let listing: CountListing = serde_json::from_str("{}").unwrap();
+        assert_eq!(count_of(&listing), None);
+    }
 
     fn html_payload(html: &str) -> Part {
         serde_json::from_value(serde_json::json!({

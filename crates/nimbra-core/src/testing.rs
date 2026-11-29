@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow};
 
 use crate::mail::{
     Change, Changes, Draft, HistoryExpired, Label, Message, Offline, Outgoing, Person, Provider,
-    Summary, View,
+    SearchCount, Summary, View,
 };
 use crate::store::Store;
 
@@ -153,6 +153,22 @@ impl Provider for Fake {
     }
     fn wait_for_change(&self, _: std::time::Duration) -> bool {
         self.changed.swap(false, Ordering::SeqCst)
+    }
+    /// The threads whose subject has `query` in it, as `threads_page` finds them; none
+    /// for a blank query, as Gmail and IMAP count it.
+    fn search_count(&self, query: &str) -> Result<Option<SearchCount>> {
+        self.online()?;
+        if query.trim().is_empty() {
+            return Ok(Some(SearchCount::NONE));
+        }
+        let results = locked(&self.threads)
+            .iter()
+            .filter(|t| t.subject.contains(query))
+            .count();
+        Ok(Some(SearchCount {
+            results,
+            exact: true,
+        }))
     }
     fn threads_page(
         &self,

@@ -1241,6 +1241,24 @@ pub enum Photo {
     NotAllowed,
 }
 
+/// How many results a search finds in one account, for "See all N results".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchCount {
+    /// What matches: conversations on Gmail (Gmail's estimate), messages on IMAP (a
+    /// conversation of several matching messages counts each of them).
+    pub results: usize,
+    /// Whether `results` is the exact count, or the provider's estimate.
+    pub exact: bool,
+}
+
+impl SearchCount {
+    /// No results, exactly: the count of an empty search.
+    pub const NONE: SearchCount = SearchCount {
+        results: 0,
+        exact: true,
+    };
+}
+
 /// A connection to one account's mail, whichever provider it is with. Blocking: the app
 /// calls it from background threads. Ids (threads, messages, drafts, labels) are the
 /// provider's, and only ever handed back to the connection that gave them.
@@ -1294,6 +1312,18 @@ pub trait Provider: Send + Sync {
                 Err(error) => Err(error),
             })
             .collect()
+    }
+    /// How many results a search has (`query` as `threads_page` takes it for
+    /// `View::Search`), counted without fetching any row (`SearchCount`). `None` where
+    /// the provider cannot say; on Gmail and IMAP an empty or blank query is `Some(0)`,
+    /// exact, with no request.
+    /// Blocking; whether it goes to the network depends on the provider:
+    /// - Gmail: one `threads.list` request (10 quota units, foreground priority).
+    /// - IMAP: none right after the same search (its total is kept for 2 minutes);
+    ///   otherwise a SELECT and a UID SEARCH in each folder the search looks in.
+    /// - Others: none (`None`).
+    fn search_count(&self, _query: &str) -> Result<Option<SearchCount>> {
+        Ok(None)
     }
     /// A thread's messages, oldest first.
     fn thread(&self, id: &str) -> Result<Vec<Message>>;

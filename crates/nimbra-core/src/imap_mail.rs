@@ -41,7 +41,7 @@ use sha2::{Digest, Sha256};
 
 use crate::mail::{
     Change, Changes, Draft, HistoryExpired, Label, MayHaveArrived, Message, Met, Offline, Outgoing,
-    OutgoingFile, Person, Provider, SignedOut, Summary, View,
+    OutgoingFile, Person, Provider, SearchCount, SignedOut, Summary, View,
 };
 use crate::servers::{Secret, Security, Servers};
 use crate::store::Store;
@@ -57,6 +57,8 @@ const MORE: usize = 300;
 const MAX_LABEL_FOLDERS: usize = 60;
 /// The newest matches of a search taken from each folder.
 const SEARCH_MATCHES: usize = 200;
+/// How long a search's total stands for its count (`SearchTotals`).
+const SEARCH_TOTAL_FRESH: Duration = Duration::from_secs(2 * 60);
 /// The connections a search uses side by side: the account's own, and spare ones kept
 /// for searches (servers allow ten or more per account; IDLE has one more).
 const SEARCH_CONNECTIONS: usize = 3;
@@ -319,6 +321,8 @@ pub struct Client {
     /// Spare connections a search keeps, to search folders side by side, and when each
     /// was last used.
     spares: Mutex<Vec<(Connection, Instant)>>,
+    /// The last few searches' totals, for their counts without asking the server again.
+    search_totals: Mutex<SearchTotals>,
     /// The folders, found once per connection.
     folders: Mutex<Option<Vec<Folder>>>,
     state: Mutex<State>,
@@ -327,6 +331,51 @@ pub struct Client {
     writes: AtomicU64,
     /// Shared with the IDLE thread.
     watch: Arc<Watch>,
+}
+
+/// How many messages the last few searches found in all the folders they looked in
+/// (every UID SEARCH match, before the newest `SEARCH_MATCHES` a folder were taken), by
+/// their criteria, and when. `search_count` answers with a total while it is fresh, so a
+/// count asked for right after its search sends no command. Several are kept so an
+/// older search that ends after a newer one does not push the newer one's total out.
+#[derive(Debug, Default)]
+struct SearchTotals {
+    /// Oldest first, one for each criteria, at most `SEARCH_TOTALS_KEPT`.
+    kept: VecDeque<SearchTotal>,
+}
+
+#[derive(Debug)]
+struct SearchTotal {
+    criteria: String,
+    matches: usize,
+    at: Instant,
+}
+
+/// How many searches' totals `SearchTotals` keeps.
+const SEARCH_TOTALS_KEPT: usize = 4;
+
+impl SearchTotals {
+    /// Keeps a search's total, found at `now`: it replaces one kept for the same
+    /// criteria, and the oldest goes when there are more than `SEARCH_TOTALS_KEPT`.
+    fn keep(&mut self, criteria: String, matches: usize, now: Instant) {
+        self.kept.retain(|total| total.criteria != criteria);
+        self.kept.push_back(SearchTotal {
+            criteria,
+            matches,
+            at: now,
+        });
+        while self.kept.len() > SEARCH_TOTALS_KEPT {
+            self.kept.pop_front();
+        }
+    }
+
+    /// The total kept for these criteria, when it is not older than
+    /// `SEARCH_TOTAL_FRESH` at `now`.
+    fn total(&self, criteria: &str, now: Instant) -> Option<usize> {
+        let total = self.kept.iter().find(|total| total.criteria == criteria)?;
+        let fresh = now.saturating_duration_since(total.at) <= SEARCH_TOTAL_FRESH;
+        fresh.then_some(total.matches)
+    }
 }
 
 /// What the IDLE thread and the client share. The thread holds this, never the client, so
@@ -406,6 +455,7 @@ impl Client {
             credential,
             connection: Mutex::new(None),
             spares: Mutex::new(Vec::new()),
+            search_totals: Mutex::default(),
             folders: Mutex::new(None),
             state: Mutex::new(State::default()),
             store: Mutex::new(None),
@@ -983,19 +1033,14 @@ impl Client {
     /// a search of nothing else finds nothing here. Gmail's servers (an app password) are
     /// given the words as typed, all of its search with them (`gmail_search`).
     fn search(&self, connection: &mut Connection, query: &str) -> Result<Vec<Summary>> {
-        // Gmail's own servers take its search words as they are typed.
-        let criteria = if self.servers.is_gmail() {
-            Some(gmail_search(query)?)
-        } else {
-            search_criteria(query)?
-        };
-        let Some(criteria) = criteria else {
+        let Some(criteria) = self.criteria(query)? else {
             return Ok(Vec::new());
         };
         let folders = self.view_folders(connection, View::Search, None)?;
         let all = self.label_folders(connection)?;
         self.ensure_indexed(connection, &all)?;
-        let threads = self.search_folders(connection, &folders, &criteria)?;
+        let (threads, matches) = self.search_folders(connection, &folders, &criteria)?;
+        self.remember_total(criteria, matches);
         Ok(self
             .rows(&all, false)
             .into_iter()
@@ -1003,23 +1048,110 @@ impl Client {
             .collect())
     }
 
-    /// The threads that match `criteria` in these folders, searched side by side on up to
-    /// `SEARCH_CONNECTIONS` connections: each takes the next folder not yet searched. A
-    /// folder a spare connection could not search is searched again on `connection`, so
-    /// what is found, and any error, is as if one connection had searched them all.
+    /// The SEARCH criteria for the words typed: Gmail's own servers take its search words
+    /// as they are typed (`gmail_search`), others what IMAP has of them
+    /// (`search_criteria`). `None` when nothing IMAP can search for was typed.
+    fn criteria(&self, query: &str) -> Result<Option<String>> {
+        if self.servers.is_gmail() {
+            Ok(Some(gmail_search(query)?))
+        } else {
+            search_criteria(query)
+        }
+    }
+
+    /// How many messages match `criteria` in the folders a search looks in, as `search`
+    /// would find them: a SELECT and a UID SEARCH a folder, on the connections the search uses,
+    /// and the number of UIDs found. Nothing is fetched or indexed. Not ESEARCH's
+    /// `RETURN (COUNT)`: the IMAP library cannot read an ESEARCH answer and gives up
+    /// before the command's end, which leaves the connection out of step.
+    fn count(&self, connection: &mut Connection, criteria: &str) -> Result<usize> {
+        let folders = self.view_folders(connection, View::Search, None)?;
+        let counts = self.each_folder(connection, &folders, |connection, folder| {
+            Ok(Self::search_uids(connection, folder, criteria)?.len())
+        })?;
+        let matches = counts.into_iter().sum();
+        self.remember_total(criteria.to_string(), matches);
+        Ok(matches)
+    }
+
+    /// Keeps a search's total for `search_count` (`SearchTotals`).
+    fn remember_total(&self, criteria: String, matches: usize) {
+        let mut totals = self.search_totals.lock().unwrap();
+        totals.keep(criteria, matches, Instant::now());
+    }
+
+    /// The total a recent search found for these criteria, while it is fresh.
+    fn kept_total(&self, criteria: &str) -> Option<usize> {
+        let totals = self.search_totals.lock().unwrap();
+        totals.total(criteria, Instant::now())
+    }
+
+    /// The UIDs of a folder's messages that match `criteria`: a SELECT and a UID SEARCH.
+    /// An empty folder is not searched.
+    fn search_uids(
+        connection: &mut Connection,
+        folder: &Folder,
+        criteria: &str,
+    ) -> Result<HashSet<u32>> {
+        let mailbox = Self::select(connection, &folder.name)?;
+        if mailbox.exists == 0 {
+            return Ok(HashSet::new());
+        }
+        Self::uid_search(connection, criteria)
+    }
+
+    /// The UIDs a UID SEARCH finds, with `CHARSET UTF-8`, or without it where the server
+    /// refused it (and then always without it on this connection).
+    fn uid_search(connection: &mut Connection, criteria: &str) -> Result<HashSet<u32>> {
+        if connection.no_charset {
+            return Ok(connection.session.uid_search(criteria)?);
+        }
+        match connection
+            .session
+            .uid_search(format!("CHARSET UTF-8 {criteria}"))
+        {
+            Ok(found) => Ok(found),
+            Err(_) => {
+                let found = connection.session.uid_search(criteria)?;
+                connection.no_charset = true;
+                Ok(found)
+            }
+        }
+    }
+
+    /// The threads that match `criteria` in these folders (`each_folder`), and how many
+    /// messages matched in all (every match, not only those taken).
     fn search_folders(
         &self,
         connection: &mut Connection,
         folders: &[Folder],
         criteria: &str,
-    ) -> Result<HashSet<String>> {
+    ) -> Result<(HashSet<String>, usize)> {
+        let found = self.each_folder(connection, folders, |connection, folder| {
+            self.search_folder(connection, folder, criteria)
+        })?;
+        let matches = found.iter().map(|(_, matches)| matches).sum();
+        let threads = found.into_iter().flat_map(|(threads, _)| threads).collect();
+        Ok((threads, matches))
+    }
+
+    /// `job` for each of these folders, side by side on up to `SEARCH_CONNECTIONS`
+    /// connections: each takes the next folder not yet done. A folder a spare connection
+    /// could not do is done again on `connection`, so what is found, and any error, is as
+    /// if one connection had done them all. The answers come in no particular order.
+    fn each_folder<T: Send>(
+        &self,
+        connection: &mut Connection,
+        folders: &[Folder],
+        job: impl Fn(&mut Connection, &Folder) -> Result<T> + Sync,
+    ) -> Result<Vec<T>> {
         let helpers = folders.len().min(SEARCH_CONNECTIONS).saturating_sub(1);
-        let mut threads = HashSet::new();
+        let mut results = Vec::new();
         if helpers == 0 {
             for folder in folders {
-                threads.extend(self.search_folder(connection, folder, criteria)?);
+                results.push(job(connection, folder)?);
             }
-            return Ok(threads);
+            return Ok(results);
         }
         let mut spares: Vec<Option<Connection>> = {
             let mut kept = self.spares.lock().unwrap();
@@ -1033,14 +1165,14 @@ impl Client {
         let next = AtomicUsize::new(0);
         // Each connection's work: the folders it took, until none are left. On an error
         // the folder it was on is handed back (with the error, for `connection`'s own).
-        let work = |connection: &mut Connection, found: &mut HashSet<String>| {
+        let work = |connection: &mut Connection, found: &mut Vec<T>| {
             loop {
                 let at = next.fetch_add(1, Ordering::Relaxed);
                 let Some(folder) = folders.get(at) else {
                     return Ok(());
                 };
-                match self.search_folder(connection, folder, criteria) {
-                    Ok(threads) => found.extend(threads),
+                match job(connection, folder) {
+                    Ok(done) => found.push(done),
                     Err(error) => return Err((at, error)),
                 }
             }
@@ -1051,7 +1183,7 @@ impl Client {
                 .iter_mut()
                 .map(|spare| {
                     scope.spawn(|| {
-                        let mut found = HashSet::new();
+                        let mut found = Vec::new();
                         if spare.is_none() {
                             // A spare that cannot be opened leaves the folders to the rest.
                             *spare = self.open().ok();
@@ -1067,10 +1199,10 @@ impl Client {
                     })
                 })
                 .collect();
-            let mine = work(connection, &mut threads);
+            let mine = work(connection, &mut results);
             for helper in helping {
                 let (found, failed) = helper.join().expect("a search thread panicked");
-                threads.extend(found);
+                results.extend(found);
                 again.extend(failed);
             }
             mine
@@ -1085,39 +1217,23 @@ impl Client {
         }
         again.sort_unstable();
         for at in again {
-            threads.extend(self.search_folder(connection, &folders[at], criteria)?);
+            results.push(job(connection, &folders[at])?);
         }
-        Ok(threads)
+        Ok(results)
     }
 
     /// The threads of a folder's messages that match `criteria`: its newest 200 matches,
-    /// fetched for the index when it does not have them yet. A SELECT and a SEARCH, and a
-    /// FETCH only for matches the index has not seen; an empty folder is not searched.
+    /// fetched for the index when it does not have them yet; and how many matched in all.
+    /// A SELECT and a SEARCH, and a FETCH only for matches the index has not seen; an
+    /// empty folder is not searched.
     fn search_folder(
         &self,
         connection: &mut Connection,
         folder: &Folder,
         criteria: &str,
-    ) -> Result<Vec<String>> {
-        let mailbox = Self::select(connection, &folder.name)?;
-        if mailbox.exists == 0 {
-            return Ok(Vec::new());
-        }
-        let found = if connection.no_charset {
-            connection.session.uid_search(criteria)?
-        } else {
-            match connection
-                .session
-                .uid_search(format!("CHARSET UTF-8 {criteria}"))
-            {
-                Ok(found) => found,
-                Err(_) => {
-                    let found = connection.session.uid_search(criteria)?;
-                    connection.no_charset = true;
-                    found
-                }
-            }
-        };
+    ) -> Result<(Vec<String>, usize)> {
+        let found = Self::search_uids(connection, folder, criteria)?;
+        let matches = found.len();
         let mut found: Vec<u32> = found.into_iter().collect();
         found.sort_unstable();
         let found = &found[found.len().saturating_sub(SEARCH_MATCHES)..];
@@ -1136,11 +1252,12 @@ impl Client {
         for (uid, entry) in rows {
             known.messages.insert(uid, entry);
         }
-        Ok(found
+        let threads = found
             .iter()
             .filter_map(|uid| known.messages.get(uid))
             .map(|entry| entry.thread.clone())
-            .collect())
+            .collect();
+        Ok((threads, matches))
     }
 
     // ---------------------------------------------------------------- changes
@@ -1609,6 +1726,28 @@ impl Provider for Client {
         let page: Vec<Summary> = rows.iter().skip(offset).take(limit).cloned().collect();
         let next = (rows.len() > offset + limit).then(|| (offset + limit).to_string());
         Ok((page, next))
+    }
+
+    /// The messages (not conversations) that match, so not exact as conversations. Right
+    /// after the same search (within `SEARCH_TOTAL_FRESH`), the total it found, with no
+    /// command sent; otherwise counted by SEARCH alone in the folders a search looks in.
+    /// An empty query, or one with nothing IMAP can search for, finds nothing: exactly 0,
+    /// with no command sent.
+    fn search_count(&self, query: &str) -> Result<Option<SearchCount>> {
+        if query.trim().is_empty() {
+            return Ok(Some(SearchCount::NONE));
+        }
+        let Some(criteria) = self.criteria(query)? else {
+            return Ok(Some(SearchCount::NONE));
+        };
+        let results = match self.kept_total(&criteria) {
+            Some(total) => total,
+            None => self.with(true, |connection| self.count(connection, &criteria))?,
+        };
+        Ok(Some(SearchCount {
+            results,
+            exact: false,
+        }))
     }
 
     fn page_after(
@@ -2999,6 +3138,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_search_total_stands_for_the_same_search_while_fresh() {
+        let at = Instant::now();
+        let mut totals = SearchTotals::default();
+        totals.keep("TEXT \"budget\"".into(), 5, at);
+        assert_eq!(totals.total("TEXT \"budget\"", at), Some(5));
+        assert_eq!(
+            totals.total("TEXT \"budget\"", at + SEARCH_TOTAL_FRESH),
+            Some(5)
+        );
+        // Another search, or the same one too late: counted again.
+        assert_eq!(totals.total("TEXT \"budgets\"", at), None);
+        assert_eq!(
+            totals.total(
+                "TEXT \"budget\"",
+                at + SEARCH_TOTAL_FRESH + Duration::from_secs(1)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn an_older_search_ending_later_keeps_the_newer_searchs_total() {
+        let at = Instant::now();
+        let mut totals = SearchTotals::default();
+        // "plan" is typed after "pla", but "pla"'s search ends last.
+        totals.keep("TEXT \"plan\"".into(), 3, at);
+        totals.keep("TEXT \"pla\"".into(), 9, at + Duration::from_millis(50));
+        assert_eq!(totals.total("TEXT \"plan\"", at), Some(3));
+        assert_eq!(totals.total("TEXT \"pla\"", at), Some(9));
+        // The same search again: the freshest total replaces the one kept.
+        totals.keep("TEXT \"plan\"".into(), 4, at + Duration::from_secs(1));
+        assert_eq!(totals.total("TEXT \"plan\"", at), Some(4));
+        assert_eq!(totals.kept.len(), 2);
+        // Past `SEARCH_TOTALS_KEPT`, the oldest goes ("pla"), the rest stay.
+        for (n, words) in ["a", "b", "c"].into_iter().enumerate() {
+            totals.keep(words.into(), n, at + Duration::from_secs(2));
+        }
+        assert_eq!(totals.kept.len(), SEARCH_TOTALS_KEPT);
+        assert_eq!(totals.total("TEXT \"pla\"", at), None);
+        assert_eq!(totals.total("TEXT \"plan\"", at), Some(4));
+        assert_eq!(totals.total("c", at), Some(2));
+    }
+
+    #[test]
+    fn an_empty_search_counts_nothing_without_a_command() {
+        // The client cannot connect: any command would fail.
+        let c = offline_client();
+        for query in ["", "   ", "label:work"] {
+            assert_eq!(c.search_count(query).unwrap(), Some(SearchCount::NONE));
+        }
+    }
+
+    #[test]
     fn kept_raw_messages_stay_under_the_size_budget() {
         let mut kept = VecDeque::new();
         for n in 0..4 {
@@ -4207,6 +4399,41 @@ mod live {
         // Empty only its SELECT. The new message is one FETCH more.
         assert_eq!(warm, 9);
         assert_eq!(new, warm + 1);
+
+        // The count right after the search: every matching message (two of them in one
+        // thread), from what the search found, with no command sent.
+        let before = commands_sent(&c);
+        let count = c.search_count("budget").unwrap();
+        assert_eq!(
+            count,
+            Some(SearchCount {
+                results: 5,
+                exact: false
+            })
+        );
+        assert_eq!(commands_since(&c, before), 0);
+        // Another search's count is counted: a SELECT and a SEARCH for each folder with
+        // mail, as the search, and no FETCH. Asked again, it is kept.
+        let before = commands_sent(&c);
+        assert_eq!(
+            c.search_count("plan").unwrap(),
+            Some(SearchCount {
+                results: 1,
+                exact: false
+            })
+        );
+        assert_eq!(commands_since(&c, before), warm);
+        let before = commands_sent(&c);
+        c.search_count("plan").unwrap();
+        assert_eq!(commands_since(&c, before), 0);
+        // Nothing IMAP can search for, or nothing at all: none, exactly, with no command.
+        let before = commands_sent(&c);
+        assert_eq!(
+            c.search_count("label:work").unwrap(),
+            Some(SearchCount::NONE)
+        );
+        assert_eq!(c.search_count("  ").unwrap(), Some(SearchCount::NONE));
+        assert_eq!(commands_since(&c, before), 0);
 
         // Spare connections the server has ended: their folders are searched on the
         // account's own, with the same result, and the next search opens new ones.
