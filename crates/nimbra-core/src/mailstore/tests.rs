@@ -660,3 +660,107 @@ fn cursors_are_parsed_strictly() {
     }
     remove_db(&db);
 }
+
+#[test]
+fn a_threads_authenticity_is_kept_and_read_back() {
+    use crate::mail::Authenticity;
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("a", &["INBOX", "SENT"], 3_000),
+        ("b", &["INBOX"], 2_000),
+        ("c", &["INBOX"], 1_000),
+    ]);
+    {
+        let mut threads = fake.threads.lock().unwrap();
+        threads[0].authenticity = Authenticity::Pass;
+        threads[0].brand_domain = Some("example.com".into());
+        threads[1].authenticity = Authenticity::Fail;
+    }
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let read =
+        |rows: &[Row]| -> Vec<Authenticity> { rows.iter().map(|r| r.authenticity).collect() };
+    let want = [
+        Authenticity::Pass,
+        Authenticity::Fail,
+        Authenticity::Unknown,
+    ];
+    // From the store alone, and from its search.
+    fake.offline.store(true, Ordering::SeqCst);
+    assert_eq!(
+        read(&db.page(View::Inbox, None, None, 10).unwrap().rows),
+        want
+    );
+    assert_eq!(read(&db.search("Subject", 10).unwrap()), want);
+    // A row changed through the feed keeps what the server now says.
+    fake.offline.store(false, Ordering::SeqCst);
+    fake.threads.lock().unwrap()[1].authenticity = Authenticity::Pass;
+    changed(&fake, &["b"]);
+    sync(&*fake, &db, &[]).unwrap();
+    let inbox = db.page(View::Inbox, None, None, 10).unwrap();
+    assert_eq!(inbox.rows[1].authenticity, Authenticity::Pass);
+    // Sent names the recipient: the sender's say does not stand for them.
+    fake.threads.lock().unwrap()[0].sender = "Recipient".into();
+    page(&*fake, &db, View::Sent, None, None, 10).unwrap();
+    let sent = db.page(View::Sent, None, None, 10).unwrap();
+    assert_eq!(sent.rows[0].authenticity, Authenticity::Unknown);
+    assert_eq!(sent.rows[0].brand_domain, None);
+    let inbox = db.page(View::Inbox, None, None, 10).unwrap();
+    assert_eq!(inbox.rows[0].authenticity, Authenticity::Pass);
+    assert_eq!(inbox.rows[0].brand_domain.as_deref(), Some("example.com"));
+    remove_db(&db);
+}
+
+#[test]
+fn a_database_from_before_authenticity_keeps_its_mail_and_lists_afresh_once() {
+    use crate::mail::Authenticity;
+    let db = MailStore::temp();
+    let fake = inbox(3);
+    {
+        let mut threads = fake.threads.lock().unwrap();
+        threads[0].authenticity = Authenticity::Pass;
+        threads[0].brand_domain = Some("example.com".into());
+    }
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let path = db.path().to_path_buf();
+    db.close();
+    drop(db);
+    // As schema 1 kept it: no authenticity, and a brand domain read from whichever
+    // Authentication-Results came first.
+    let key = DbKey::from_bytes([3; 32]);
+    {
+        let old = connect(&path, &key, true).unwrap();
+        old.execute_batch(
+            "ALTER TABLE threads DROP COLUMN authenticity;
+             UPDATE threads SET brand_domain = 'paypal.com';
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let db = MailStore::open_at(&path, key).unwrap();
+    let kept = db.page(View::Inbox, None, None, 10).unwrap();
+    assert_eq!(ids(&kept.rows), ["t0", "t1", "t2"], "nothing kept is lost");
+    assert!(
+        kept.rows
+            .iter()
+            .all(|r| r.authenticity == Authenticity::Unknown)
+    );
+    assert!(kept.rows.iter().all(|r| r.brand_domain.is_none()));
+    assert_eq!(db.history().unwrap(), None);
+    // The next sync lists the mailbox afresh, and its rows gain what the server says.
+    assert!(sync(&*fake, &db, &[]).unwrap().relisted);
+    let listed = db.page(View::Inbox, None, None, 10).unwrap();
+    assert_eq!(listed.rows[0].authenticity, Authenticity::Pass);
+    assert_eq!(listed.rows[0].brand_domain.as_deref(), Some("example.com"));
+    assert_eq!(db.history().unwrap().as_deref(), Some("1"));
+    // Once: opened again, it is not migrated again.
+    let path = db.path().to_path_buf();
+    db.close();
+    drop(db);
+    let db = MailStore::open_at(&path, DbKey::from_bytes([3; 32])).unwrap();
+    assert_eq!(db.history().unwrap().as_deref(), Some("1"));
+    assert_eq!(
+        db.page(View::Inbox, None, None, 10).unwrap().rows[0].authenticity,
+        Authenticity::Pass
+    );
+    remove_db(&db);
+}

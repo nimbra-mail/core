@@ -42,8 +42,9 @@ pub use backfill::{
 };
 pub use network::{Page, Synced, page, sync};
 
-/// The schema's version, in `PRAGMA user_version`.
-const SCHEMA: i32 = 1;
+/// The schema's version, in `PRAGMA user_version`: 2 added `threads.authenticity`
+/// (`migrate`).
+const SCHEMA: i32 = 2;
 /// Read connections kept open.
 const READERS: usize = 4;
 /// How long a read waits for the writes handed over before it.
@@ -684,6 +685,21 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         bail!("the mail database is from a newer Nimbra");
     }
     let tx = connection.transaction()?;
+    if version == 1 {
+        // Rows kept before `authenticity` was read: Unknown (NULL) until listed again. Their
+        // brand domain was read from whichever `Authentication-Results` came first, which a
+        // sender can write on IMAP: it goes too. Without the feed's point, the next sync
+        // lists every kept mailbox's first page afresh, and the rest is checked as it is
+        // paged (as when the feed expires), so nothing kept is lost.
+        tx.execute_batch(
+            "ALTER TABLE threads ADD COLUMN authenticity TEXT;
+             UPDATE threads SET brand_domain = NULL;",
+        )?;
+        tx.execute("DELETE FROM state WHERE key = ?1", params![HISTORY])?;
+        tx.pragma_update(None, "user_version", SCHEMA)?;
+        tx.commit()?;
+        return Ok(());
+    }
     tx.execute_batch(
         "CREATE TABLE threads (
            rowid INTEGER PRIMARY KEY,
@@ -692,6 +708,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
            sender TEXT NOT NULL,
            sender_address TEXT NOT NULL,
            brand_domain TEXT,
+           authenticity TEXT,
            recipient TEXT,
            recipient_address TEXT,
            subject TEXT NOT NULL,
@@ -1020,7 +1037,24 @@ fn stored_page(
 const COLUMNS: &str = "t.rowid, t.id, t.sender, t.sender_address, t.brand_domain, t.recipient,
     t.recipient_address, t.subject, t.snippet, t.timestamp_ms, t.message_count, t.unread,
     t.starred, t.labels, t.message_labels, t.senders, t.history,
-    c.snippet, c.message_count, c.data, c.html";
+    c.snippet, c.message_count, c.data, c.html, t.authenticity";
+
+/// How `threads.authenticity` keeps it (NULL, for rows kept before it was, is `Unknown`).
+fn authenticity_text(authenticity: mail::Authenticity) -> Option<&'static str> {
+    match authenticity {
+        mail::Authenticity::Pass => Some("pass"),
+        mail::Authenticity::Fail => Some("fail"),
+        mail::Authenticity::Unknown => None,
+    }
+}
+
+fn authenticity_of(text: Option<String>) -> mail::Authenticity {
+    match text.as_deref() {
+        Some("pass") => mail::Authenticity::Pass,
+        Some("fail") => mail::Authenticity::Fail,
+        _ => mail::Authenticity::Unknown,
+    }
+}
 
 /// A thread as kept: its row's summary, and its recipient's name for Sent and Drafts.
 struct Kept {
@@ -1049,7 +1083,7 @@ fn read_stored(row: &rusqlite::Row) -> rusqlite::Result<Kept> {
             sender: row.get(2)?,
             sender_address: row.get(3)?,
             brand_domain: row.get(4)?,
-            authenticity: Default::default(),
+            authenticity: authenticity_of(row.get(21)?),
             subject: row.get(7)?,
             snippet: row.get(8)?,
             timestamp_ms: row.get(9)?,
@@ -1079,6 +1113,7 @@ fn read_row(row: &rusqlite::Row, recipient: bool) -> rusqlite::Result<(i64, Row)
         listed.participants = name;
         listed.sender_address = address;
         listed.brand_domain = None;
+        listed.authenticity = mail::Authenticity::Unknown;
     }
     if let Some((snippet, count, data, html)) = content
         && snippet == kept.summary.snippet
@@ -1105,11 +1140,11 @@ fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str
     let rowid: i64 = tx.query_row(
         "INSERT INTO threads (id, sender, sender_address, brand_domain, recipient,
            recipient_address, subject, snippet, timestamp_ms, message_count, unread, starred,
-           labels, message_labels, senders, fetched_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+           labels, message_labels, senders, fetched_ms, authenticity)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT (id) DO UPDATE SET
            sender = excluded.sender, sender_address = excluded.sender_address,
-           brand_domain = excluded.brand_domain,
+           brand_domain = excluded.brand_domain, authenticity = excluded.authenticity,
            recipient = coalesce(excluded.recipient, recipient),
            recipient_address = coalesce(excluded.recipient_address, recipient_address),
            subject = excluded.subject, snippet = excluded.snippet,
@@ -1135,6 +1170,7 @@ fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str
             to_json(&summary.message_labels),
             to_json(&summary.senders),
             now_ms(),
+            authenticity_text(summary.authenticity),
         ],
         |row| row.get(0),
     )?;

@@ -111,6 +111,7 @@ pub(super) fn once(store: &Store, db: &MailStore) -> Result<()> {
                             summary.sender = known.summary.sender;
                             summary.sender_address = known.summary.sender_address;
                             summary.brand_domain = known.summary.brand_domain;
+                            summary.authenticity = known.summary.authenticity;
                             put_thread(tx, &summary, named)?
                         }
                         None => put_thread(tx, &summary, named)?,

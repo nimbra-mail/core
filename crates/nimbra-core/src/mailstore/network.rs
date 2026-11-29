@@ -373,6 +373,7 @@ pub(super) fn keep_row(tx: &Transaction, summary: &Summary, recipient: bool) -> 
             summary.sender = kept.summary.sender;
             summary.sender_address = kept.summary.sender_address;
             summary.brand_domain = kept.summary.brand_domain;
+            summary.authenticity = kept.summary.authenticity;
             put_thread(tx, &summary, named)
         }
         None => put_thread(tx, summary, named),
