@@ -132,6 +132,15 @@ pub fn is_email_address(text: String) -> bool {
     mail::is_address(text.trim())
 }
 
+/// The search for mail exchanged with a person picked from `searchPeople`: from them, to
+/// them or copied to them, as `with:` and the address, to pass to `Engine.search` (alone or
+/// with other words). It means the same on every kind of account. `nil` when it is not one
+/// address that can be searched for. Memory only, no network.
+#[uniffi::export]
+pub fn people_search_query(address: String) -> Option<String> {
+    mail::people_search_query(&address)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +223,15 @@ Friday at noon?\r\n";
         assert_eq!(parts.signature.as_deref(), Some("<b>Luan</b>"));
         assert!(parts.written.contains("Hi") && !parts.written.contains("old"));
         assert_eq!(text_to_html("a<b".into()), "<div>a&lt;b</div>");
+    }
+
+    #[test]
+    fn a_person_picked_is_searched_with_their_address() {
+        assert_eq!(
+            people_search_query("ana@example.com".into()).as_deref(),
+            Some("with:ana@example.com")
+        );
+        assert_eq!(people_search_query("ana@example.com OR x".into()), None);
     }
 
     #[test]

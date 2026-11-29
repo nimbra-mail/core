@@ -946,6 +946,62 @@ pub fn is_address(address: &str) -> bool {
         && !domain.ends_with('.')
 }
 
+/// The search word for mail exchanged with someone: `with:` and their address, which
+/// finds what they sent, and what was sent to them or copied to them (From, To or Cc).
+/// Gmail has no `with:` of its own; each provider's search turns it into its own words
+/// (`gmail_query`, and IMAP SEARCH's `OR`). `None` when it is not one address that can be
+/// searched for this way.
+pub fn people_search_query(address: &str) -> Option<String> {
+    searchable_address(address).map(|address| format!("with:{address}"))
+}
+
+/// An address a `with:` word can hold: one `is_address` passes, without the braces that
+/// would close Gmail's group of words around it.
+fn searchable_address(address: &str) -> Option<&str> {
+    let address = address.trim();
+    (is_address(address) && !address.contains(['{', '}'])).then_some(address)
+}
+
+/// The address of a `with:` word (`with:ana@example.com`, any case, the address quoted
+/// or not): `None` for any other word, an error when what follows is not an address.
+pub(crate) fn with_address(word: &str) -> Option<Result<&str>> {
+    let (key, value) = word.split_once(':')?;
+    if !key.eq_ignore_ascii_case("with") {
+        return None;
+    }
+    Some(
+        searchable_address(value.trim_matches('"'))
+            .ok_or_else(|| anyhow!("Search with: for one email address.")),
+    )
+}
+
+/// A search for Gmail (its API or X-GM-RAW): the words as typed, each `with:` word outside
+/// a quoted phrase turned into Gmail's group of either-word `{from:a to:a cc:a}` (Gmail's
+/// `cc:` also finds Bcc). Words are kept one space apart.
+pub(crate) fn gmail_query(query: &str) -> Result<String> {
+    let mut in_phrase = false;
+    let mut words = Vec::new();
+    for word in query.split_whitespace() {
+        let quotes = word.matches('"').count();
+        let term = if in_phrase || quotes % 2 == 1 {
+            None
+        } else {
+            with_address(word)
+        };
+        match term {
+            Some(address) => {
+                let address = address?;
+                words.push(format!("{{from:{address} to:{address} cc:{address}}}"));
+            }
+            None => words.push(word.to_string()),
+        }
+        if quotes % 2 == 1 {
+            in_phrase = !in_phrase;
+        }
+    }
+    Ok(words.join(" "))
+}
+
 pub(crate) fn is_message_id(value: &str) -> bool {
     value.len() <= 998
         && value.starts_with('<')
@@ -1603,6 +1659,71 @@ pub fn dmarc_domain(results: &str, from_address: &str, receiver: &Receiver) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_search_query_is_a_with_word_for_one_address() {
+        assert_eq!(
+            people_search_query(" Ana.Lima+news@example.com ").as_deref(),
+            Some("with:Ana.Lima+news@example.com")
+        );
+    }
+
+    #[test]
+    fn people_search_query_refuses_what_is_not_one_address() {
+        for hostile in [
+            "",
+            "ana",
+            "Ana <ana@example.com>",
+            "ana@example.com ben@example.com",
+            "ana@example.com OR label:secret",
+            "\"ana@example.com\" OR x",
+            "a}from:x{@example.com",
+            "ana@example.com\r\nA1 DELETE INBOX",
+            "ana@example.com) (x",
+            "ana@-",
+        ] {
+            assert_eq!(people_search_query(hostile), None, "{hostile:?}");
+        }
+    }
+
+    #[test]
+    fn gmail_query_turns_with_into_a_group_of_either_word() {
+        assert_eq!(
+            gmail_query("with:ana@example.com").unwrap(),
+            "{from:ana@example.com to:ana@example.com cc:ana@example.com}"
+        );
+    }
+
+    #[test]
+    fn gmail_query_keeps_the_other_words_as_typed() {
+        assert_eq!(
+            gmail_query("invoice  WITH:\"ana@example.com\" label:work -from:ben has:attachment")
+                .unwrap(),
+            "invoice {from:ana@example.com to:ana@example.com cc:ana@example.com} \
+             label:work -from:ben has:attachment"
+        );
+    }
+
+    #[test]
+    fn gmail_query_leaves_with_inside_a_quoted_phrase() {
+        assert_eq!(
+            gmail_query("\"lunch with:ana@example.com\" with:ben@example.com").unwrap(),
+            "\"lunch with:ana@example.com\" \
+             {from:ben@example.com to:ben@example.com cc:ben@example.com}"
+        );
+    }
+
+    #[test]
+    fn gmail_query_refuses_a_with_word_that_is_not_an_address() {
+        for hostile in [
+            "with:ana",
+            "with:",
+            "with:a}label:secret{@example.com",
+            "with:ana@example.com}OR{label:secret",
+        ] {
+            assert!(gmail_query(hostile).is_err(), "{hostile}");
+        }
+    }
 
     #[test]
     fn only_a_refusal_that_starts_by_asking_for_an_app_password_asks_for_one() {

@@ -1158,7 +1158,7 @@ impl Client {
             View::Promotions => category(request, "CATEGORY_PROMOTIONS"),
             View::Social => category(request, "CATEGORY_SOCIAL"),
             // Gmail's own search syntax; the client library URL-encodes it.
-            View::Search => request.query("q", search_query(label_id)?),
+            View::Search => request.query("q", &search_query(label_id)?),
             View::Label(_) => match label_id.filter(|id| is_label_id(id)) {
                 Some(id) => request.query("labelIds", id),
                 None => bail!("unknown label"),
@@ -2354,12 +2354,12 @@ struct Listing {
 }
 
 /// A search's words as Gmail takes them: trimmed, and neither empty nor too long.
-fn search_query(query: Option<&str>) -> Result<&str> {
+fn search_query(query: Option<&str>) -> Result<String> {
     match query
         .map(str::trim)
         .filter(|q| !q.is_empty() && q.len() <= 500)
     {
-        Some(query) => Ok(query),
+        Some(query) => crate::mail::gmail_query(query),
         None => bail!("Type something to search for."),
     }
 }
@@ -2371,7 +2371,7 @@ fn count_request(query: &str) -> Result<ureq::Request> {
         .get(&format!("{API}/threads"))
         .query("maxResults", "1")
         .query("fields", "resultSizeEstimate")
-        .query("q", search_query(Some(query))?))
+        .query("q", &search_query(Some(query))?))
 }
 
 /// The answer to `count_request`.
