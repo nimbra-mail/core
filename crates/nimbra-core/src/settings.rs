@@ -97,6 +97,12 @@ pub struct Settings {
     /// on or off. Always whole (`avatars::normalize`): read it as is, change it through
     /// `set_avatar_sources`.
     pub avatar_sources: Vec<AvatarSourceSetting>,
+    /// Picture downloads go through Cloudflare WARP, so sites see a Cloudflare address
+    /// (`warp`). Off unless turned on.
+    pub warp: bool,
+    /// Picture lookups ask 1.1.1.1 over HTTPS rather than the network's resolver. On
+    /// unless turned off.
+    pub secure_dns: bool,
 }
 
 /// One source of sender pictures, as kept: its id (`avatars::Source::id`) and whether it is
@@ -229,6 +235,8 @@ impl Default for Settings {
             interface_zoom: full_size(),
             keep_mail: crate::mailstore::Window::default(),
             avatar_sources: crate::avatars::normalize(&[]),
+            warp: false,
+            secure_dns: true,
         }
     }
 }
@@ -255,6 +263,14 @@ impl Settings {
 
     /// Sets the sources of sender pictures, made whole (`avatars::normalize`): unknown ids
     /// and repeats go, and a source left out keeps its place by default.
+    /// Where picture requests go, as these settings say (`private_net::set_route`).
+    pub fn picture_route(&self) -> crate::private_net::Route {
+        crate::private_net::Route {
+            warp: self.warp,
+            secure_dns: self.secure_dns,
+        }
+    }
+
     pub fn set_avatar_sources(&mut self, sources: &[AvatarSourceSetting]) {
         self.avatar_sources = crate::avatars::normalize(sources);
     }
@@ -408,12 +424,16 @@ pub fn load() -> Settings {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     settings.migrate();
+    #[cfg(not(test))]
+    crate::private_net::set_route(settings.picture_route());
     settings
 }
 
 /// Saves the settings on a writer thread and returns at once. Changes that come faster than
 /// the disk are written as one, the newest; `flush` waits for it.
 pub fn save(settings: &Settings) -> Result<()> {
+    #[cfg(not(test))]
+    crate::private_net::set_route(settings.picture_route());
     writer().put(settings.clone());
     Ok(())
 }

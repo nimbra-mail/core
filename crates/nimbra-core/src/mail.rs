@@ -1544,8 +1544,8 @@ pub trait Provider: Send + Sync {
 /// The connection the app holds for an account.
 pub type Client = dyn Provider;
 
-/// Whether the receiving provider vouches for the From address's domain, as its topmost
-/// `Authentication-Results` says. Decides which pictures may stand for the sender
+/// Whether the receiving provider vouches for the From address's domain, as its own
+/// `Authentication-Results` say (`provider_results`). Decides which pictures may stand for the sender
 /// (`avatars`): none for `Fail`, so a forged message never wears the real sender's face.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1596,6 +1596,16 @@ impl Receiver {
             Receiver::Nobody => false,
         }
     }
+
+    /// Whether this provider writes each result in a header of its own (`ProviderIds::split`).
+    fn splits(&self) -> bool {
+        match self {
+            Receiver::Imap(host) => {
+                organisation(host).is_some_and(|host| provider_ids(&host).split)
+            }
+            Receiver::Gmail | Receiver::Nobody => false,
+        }
+    }
 }
 
 /// Google's authserv-id, on Gmail and on Gmail over IMAP.
@@ -1618,30 +1628,79 @@ struct ProviderIds {
     /// sender's own. No header Microsoft adds beside it marks its
     /// results in a way IMAP clients reliably see, so this is not narrowed further.
     without_id: bool,
+    /// Each method's result in an `Authentication-Results` of its own, as iCloud writes
+    /// them (`provider_results`), rather than all in the topmost.
+    split: bool,
 }
 
 fn provider_ids(host: &str) -> ProviderIds {
-    let (google, organisations, without_id): (bool, &'static [&'static str], bool) = match host {
-        "gmail.com" | "googlemail.com" => (true, &[], false),
+    type Ids = (bool, &'static [&'static str], bool, bool);
+    let (google, organisations, without_id, split): Ids = match host {
+        "gmail.com" | "googlemail.com" => (true, &[], false, false),
         "outlook.com" | "office365.com" | "hotmail.com" | "live.com" => {
-            (false, &["outlook.com", "microsoft.com"], true)
+            (false, &["outlook.com", "microsoft.com"], true, false)
         }
-        // iCloud: imap.mail.me.com, results by dmarc.icloud.com and the like.
-        "me.com" | "icloud.com" | "mac.com" => (false, &["icloud.com"], false),
+        // iCloud: imap.mail.me.com, results by bimi.icloud.com, dmarc.icloud.com,
+        // dkim-verifier.icloud.com and spf.icloud.com, one header each.
+        "me.com" | "icloud.com" | "mac.com" => (false, &["icloud.com"], false, true),
         // Fastmail: imap.fastmail.com, results by mx.messagingengine.com.
-        "fastmail.com" => (false, &["messagingengine.com"], false),
+        "fastmail.com" => (false, &["messagingengine.com"], false, false),
         // AOL runs on Yahoo's mail servers.
-        "aol.com" => (false, &["yahoo.com"], false),
-        "zoho.com" => (false, &["zohomail.com"], false),
-        "zoho.eu" => (false, &["zohomail.eu"], false),
-        "zoho.in" => (false, &["zohomail.in"], false),
-        _ => (false, &[], false),
+        "aol.com" => (false, &["yahoo.com"], false, false),
+        "zoho.com" => (false, &["zohomail.com"], false, false),
+        "zoho.eu" => (false, &["zohomail.eu"], false, false),
+        "zoho.in" => (false, &["zohomail.in"], false, false),
+        _ => (false, &[], false, false),
     };
     ProviderIds {
         google,
         organisations,
         without_id,
+        split,
     }
+}
+
+/// The results the user's provider (`receiver`) wrote, as one `Authentication-Results`
+/// value for `authenticity` and `dmarc_domain`, from all of a message's, topmost first
+/// (`all`). Most providers write every result in the topmost. One that splits them
+/// (`ProviderIds::split`) has the run of its own at the top read as one, where only each
+/// method's topmost result counts: one the sender wrote under the provider's name, below
+/// the provider's own, never overrides it.
+///
+/// The limit: a method the provider wrote no result for at all could be taken from such a
+/// forged header right under its run, as Microsoft's without an id can (`without_id`).
+pub fn provider_results(all: &[String], receiver: &Receiver) -> String {
+    let Some(topmost) = all.first() else {
+        return String::new();
+    };
+    if !receiver.splits() || !receiver.added(topmost) {
+        return topmost.clone();
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut joined = authserv_id(topmost).unwrap_or_default();
+    for results in all.iter().take_while(|results| receiver.added(results)) {
+        for method in methods(results) {
+            let Some(name) = verdict(method).and_then(|v| Some(v.split_once('=')?.0.to_string()))
+            else {
+                continue;
+            };
+            if names.contains(&name) {
+                continue;
+            }
+            names.push(name);
+            joined.push_str("; ");
+            joined.push_str(&method.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+    }
+    joined
+}
+
+/// A method's result as `method=result` in lowercase (`dmarc=pass`), with a comment after it
+/// left off whether a space comes before it or not (Yahoo writes `dmarc=pass(p=REJECT)`).
+fn verdict(method: &str) -> Option<String> {
+    let word = method.split_whitespace().next()?;
+    let word = word.split('(').next().unwrap_or(word);
+    word.contains('=').then(|| word.to_ascii_lowercase())
 }
 
 /// The authserv-id of an `Authentication-Results` value, in lowercase without a root dot:
@@ -1688,7 +1747,7 @@ pub fn authenticity(results: &str, from_address: &str, receiver: &Receiver) -> A
     }
     let failed = methods(results).any(|method| {
         let method = method.to_ascii_lowercase();
-        let Some(result) = method.split_whitespace().next() else {
+        let Some(result) = verdict(&method) else {
             return false;
         };
         if result != "dmarc=fail" && result != "compauth=fail" {
@@ -1759,9 +1818,7 @@ pub fn dmarc_domain(results: &str, from_address: &str, receiver: &Receiver) -> O
         return None;
     }
     methods(results).find_map(|method| {
-        let mut words = method.split_whitespace();
-        let result = words.next()?.to_ascii_lowercase();
-        if result != "dmarc=pass" {
+        if verdict(method)? != "dmarc=pass" {
             return None;
         }
         (header_from(method)? == from).then_some(from.clone())
@@ -1941,6 +1998,47 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_that_splits_its_results_is_read_across_its_own_run() {
+        let icloud = Receiver::Imap("imap.mail.me.com".into());
+        let judge = |all: &[&str], receiver: &Receiver| {
+            let all: Vec<String> = all.iter().map(|s| s.to_string()).collect();
+            authenticity(&provider_results(&all, receiver), "news@shop.com", receiver)
+        };
+        let own = [
+            "bimi.icloud.com; bimi=skipped reason=\"insufficient dmarc\"",
+            "dmarc.icloud.com; dmarc=pass header.from=shop.com",
+            "dkim-verifier.icloud.com; dkim=pass (2048-bit key) header.d=shop.com",
+            "spf.icloud.com; spf=pass (spf.icloud.com: domain of news@shop.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=news@shop.com",
+        ];
+        assert_eq!(judge(&own, &icloud), Authenticity::Pass);
+
+        // A forged result under the provider's name, below its own, never overrides it.
+        let forged = [
+            "dmarc.icloud.com; dmarc=fail header.from=shop.com",
+            "spf.icloud.com; spf=fail",
+            "dmarc.icloud.com; dmarc=pass header.from=shop.com",
+        ];
+        assert_eq!(judge(&forged, &icloud), Authenticity::Fail);
+
+        // Below a header someone else added, nothing more of the provider's is believed.
+        let broken = [
+            "bimi.icloud.com; bimi=none",
+            "evil.example; dmarc=pass header.from=shop.com",
+            "dmarc.icloud.com; dmarc=pass header.from=shop.com",
+        ];
+        assert_eq!(judge(&broken, &icloud), Authenticity::Unknown);
+
+        // A provider that writes all its results in one is read by its topmost alone.
+        let gmail = Receiver::Imap("imap.gmail.com".into());
+        let below = [
+            "mx.google.com; spf=pass smtp.mailfrom=shop.com",
+            "mx.google.com; dmarc=pass header.from=shop.com",
+        ];
+        assert_eq!(judge(&below, &gmail), Authenticity::Unknown);
+        assert_eq!(judge(&[], &icloud), Authenticity::Unknown);
+    }
+
+    #[test]
     fn authenticity_passes_fails_or_stays_unknown_for_the_from_domain() {
         let gmail = Receiver::Gmail;
         let office = Receiver::Imap("outlook.office365.com".into());
@@ -1967,6 +2065,17 @@ mod tests {
                 Authenticity::Fail,
             ),
             ("mx.example.net; dmarc=fail", &example, Authenticity::Fail),
+            // Yahoo writes the policy right after the result, with no space.
+            (
+                "atlas101.aol.mail.bf1.yahoo.com; dkim=pass; dmarc=pass(p=REJECT sp=REJECT) header.from=shop.com",
+                &Receiver::Imap("imap.aol.com".into()),
+                Authenticity::Pass,
+            ),
+            (
+                "atlas101.aol.mail.bf1.yahoo.com; dmarc=fail(p=REJECT) header.from=shop.com",
+                &Receiver::Imap("imap.aol.com".into()),
+                Authenticity::Fail,
+            ),
             (
                 "mx.google.com; dmarc=fail header.from=other.com",
                 &gmail,

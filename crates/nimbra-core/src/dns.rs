@@ -109,11 +109,16 @@ fn mx_hosts(answers: Vec<Answer>) -> Vec<String> {
 }
 
 /// The TXT records of `domain` (names may have `_` labels, as `_dmarc.example.com`), each
-/// one's strings joined. Empty when it has none. Blocks for up to six seconds.
+/// one's strings joined, asked the way picture requests go (`private_net::route`). Empty
+/// when it has none. Blocks for up to six seconds (fifteen through 1.1.1.1).
 pub fn txt(domain: &str) -> Result<Vec<String>> {
     #[cfg(test)]
     if let Some(answer) = answers::txt(domain) {
         return answer;
+    }
+    let route = crate::private_net::route();
+    if route.warp || route.secure_dns {
+        return crate::private_net::doh_txt(domain.trim_end_matches('.'));
     }
     if let Some(resolver) = RESOLVER.get() {
         return resolver.txt(domain.trim_end_matches('.'));

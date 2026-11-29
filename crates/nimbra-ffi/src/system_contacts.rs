@@ -266,7 +266,7 @@ mod tests {
             "never mine"
         );
 
-        // The thumbnail is the sender's picture for mail that passed, and only for it.
+        // The thumbnail is the sender's picture unless the mail failed.
         let picture = engine
             .sender_picture("Quince@Orchard.example".into(), Authenticity::Pass, 64)
             .unwrap()
@@ -279,9 +279,14 @@ mod tests {
             cached(&engine, "quince@orchard.example", Authenticity::Pass),
             Some(AvatarSourceId::Apple)
         );
-        for unvouched in [Authenticity::Unknown, Authenticity::Fail] {
-            assert_eq!(cached(&engine, "quince@orchard.example", unvouched), None);
-        }
+        assert_eq!(
+            cached(&engine, "quince@orchard.example", Authenticity::Unknown),
+            Some(AvatarSourceId::Apple)
+        );
+        assert_eq!(
+            cached(&engine, "quince@orchard.example", Authenticity::Fail),
+            None
+        );
 
         // The user's own card is the account's picture when the provider has none (the
         // fake's has none, and Gravatar is off by default, so nothing goes to the network).

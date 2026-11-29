@@ -1134,8 +1134,8 @@ impl Engine {
     /// The picture of whoever sent mail from `address`, from the first source that has one
     /// in the user's order (`avatar_sources`), at `pixels` (the size drawn, in pixels): kept
     /// for every account, a picture for a week and that a source has none for a day.
-    /// `None` when no source has one, `authenticity` is not `pass` (every source is asked
-    /// only on `pass`), or `address` is not one. `apple` is the thumbnail of a card with the
+    /// `None` when no source has one, `authenticity` is `fail`, or `address` is not one;
+    /// on `unknown` only `apple` is asked, the rest only on `pass`. `apple` is the thumbnail of a card with the
     /// address in Apple Contacts (`set_system_contacts`), read from there each time. An
     /// error only when nothing was found and a source could not be asked now (offline, a
     /// server error): ask again later. Network (DNS, Gravatar, the brand's and the sender's

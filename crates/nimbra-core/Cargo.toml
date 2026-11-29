@@ -38,7 +38,10 @@ scraper = "0.29.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.2"
-ureq = { version = "2", features = ["json"] }
+ureq = { version = "2", features = ["json", "socks-proxy"] }
+# Cloudflare WARP for picture downloads (`warp`): WireGuard in user space, and TCP over it.
+boringtun = { version = "0.7", default-features = false }
+smoltcp = { version = "0.14", default-features = false, features = ["std", "alloc", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp"] }
 url = "2.5.9"
 webpki-roots = "1"
 # The mail database (`mailstore`): SQLite with SQLCipher, on CommonCrypto on Apple targets

@@ -77,10 +77,12 @@ const RAW_KEPT_BYTES: usize = 64 * 1024 * 1024;
 /// The store record of the index.
 const INDEX: &str = "imap-index";
 /// The index's format (`State::format`): 1 `Entry::authenticity`, and `Entry::dmarc_domain`
-/// read only from the user's own provider's `Authentication-Results` (`mail::Receiver`).
+/// read only from the user's own provider's `Authentication-Results` (`mail::Receiver`);
+/// 2 those read from all of a provider's results (`mail::provider_results`), not only
+/// its topmost, which on iCloud is seldom the one with DMARC's.
 /// An index kept in an older one is not taken up (`keep_rows_in`): its entries were read by
 /// code that believed what a sender wrote, so each folder is indexed afresh.
-const INDEX_FORMAT: u32 = 1;
+const INDEX_FORMAT: u32 = 2;
 /// What a list row needs: flags, date, the header, the start of the text for a snippet,
 /// and the parts' outline, to tell whether files are attached (`has_attachment`).
 const ROW_FETCH: &str =
@@ -965,16 +967,11 @@ impl Client {
                     .or(headers.in_reply_to.as_ref())
                     .unwrap_or(&message_id);
                 let receiver = self.receiver();
-                let dmarc_domain = crate::mail::dmarc_domain(
-                    &headers.authentication,
-                    &headers.from.address,
-                    &receiver,
-                );
-                let authenticity = crate::mail::authenticity(
-                    &headers.authentication,
-                    &headers.from.address,
-                    &receiver,
-                );
+                let results = crate::mail::provider_results(&headers.authentication, &receiver);
+                let dmarc_domain =
+                    crate::mail::dmarc_domain(&results, &headers.from.address, &receiver);
+                let authenticity =
+                    crate::mail::authenticity(&results, &headers.from.address, &receiver);
                 rows.push((
                     uid,
                     Entry {

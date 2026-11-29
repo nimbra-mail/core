@@ -58,6 +58,7 @@ pub mod notifying;
 pub mod oauth;
 pub mod outbox;
 pub mod paths;
+pub mod private_net;
 pub mod quota;
 pub mod rich;
 pub mod scheduled;
@@ -75,4 +76,5 @@ pub mod system_contacts;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod tls;
+pub mod warp;
 pub mod watching;

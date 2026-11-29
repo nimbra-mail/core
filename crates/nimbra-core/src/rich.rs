@@ -570,7 +570,7 @@ pub(crate) fn public_addresses(netloc: &str) -> std::io::Result<Vec<std::net::So
 
 /// Reachable on the internet: not this machine, a private or shared network, link-local,
 /// multicast or reserved. IPv6 forms that carry an IPv4 address are judged by it.
-fn is_public(ip: std::net::IpAddr) -> bool {
+pub(crate) fn is_public(ip: std::net::IpAddr) -> bool {
     use std::net::{IpAddr, Ipv4Addr};
     let v4 = |ip: Ipv4Addr| {
         let [a, b, c, _] = ip.octets();

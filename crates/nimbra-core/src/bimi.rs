@@ -1,12 +1,15 @@
 //! Brand logos (BIMI): a sender's logo instead of their initials, for mail that passed
 //! DMARC (`Summary::brand_domain`) from a domain whose DMARC policy is enforced.
 //!
-//! The logo is the SVG named by the domain's BIMI record (`default._bimi.<domain>`). There
-//! is no check of a Verified Mark Certificate: any domain with an enforced policy shows its
-//! own logo, so the sender's address stays beside it. What is looked up and fetched is per
-//! organisational domain, never per message or subdomain, and kept in the store: the
-//! brand's servers learn that it was asked, not when or how often its mail was read, and a
-//! sender cannot tell recipients apart by writing from a subdomain made for each.
+//! The logo is the SVG named by the BIMI record of the sender's own domain
+//! (`default._bimi.<domain>`), else of its organisational domain, as BIMI has receivers look
+//! it up (Target publishes its logo on `oe.target.com` alone). There is no check of a
+//! Verified Mark Certificate: any domain with an enforced policy shows its own logo, so the
+//! sender's address stays beside it. What is looked up and fetched is kept in the store per
+//! domain, never per message: the brand's servers learn that it was asked, not when or how
+//! often its mail was read. The limit: a sender writing from a subdomain made for each
+//! recipient sees each one looked up, at most once a week, from the reader's DNS resolver,
+//! and only for mail that passed DMARC.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -28,13 +31,12 @@ struct Kept {
     svg: Option<Vec<u8>>,
 }
 
-/// The logo (an SVG) of `domain`'s organisational domain (`mail::organisation`), from the
-/// store or else looked up and kept: `None` when it has none to show (kept for a day), or
-/// `domain` is under no ICANN public suffix (`github.io` and the like let anyone make a
-/// domain per recipient). A subdomain's own records are never looked
-/// up, as each lookup reaches the sender's DNS server. Errors (offline, a resolver that doesn't answer, a
-/// server error or rate limit) are not kept, so the next look tries again. Blocking (DNS and
-/// network on a miss).
+/// The logo (an SVG) of `domain`, or else of its organisational domain
+/// (`mail::organisation`), from the store or else looked up and kept: `None` when it has none
+/// to show (kept for a day), or `domain` is under no ICANN public suffix (`github.io` and the
+/// like let anyone make a domain per recipient). Errors (offline, a resolver that doesn't
+/// answer, a server error or rate limit) are not kept, so the next look tries again.
+/// Blocking (DNS and network on a miss).
 pub fn logo(store: &crate::store::Store, domain: &str) -> Result<Option<Vec<u8>>> {
     let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
     record_name(&domain)?;
@@ -43,7 +45,7 @@ pub fn logo(store: &crate::store::Store, domain: &str) -> Result<Option<Vec<u8>>
     else {
         return Ok(None);
     };
-    let name = record_name(&organisation)?;
+    let name = record_name(&domain)?;
     let now = now_ms();
     if let Some(kept) = store.load::<Kept>(&name) {
         let keep = if kept.svg.is_some() {
@@ -55,7 +57,7 @@ pub fn logo(store: &crate::store::Store, domain: &str) -> Result<Option<Vec<u8>>
             return Ok(kept.svg);
         }
     }
-    let svg = match logo_url(&organisation, organisation != domain)? {
+    let svg = match logo_url(&domain, &organisation)? {
         Some(url) => fetch(&url)?,
         None => None,
     };
@@ -88,13 +90,27 @@ fn record_name(domain: &str) -> Result<String> {
     Ok(format!("bimi-{hex}"))
 }
 
-/// The logo's address when the organisational domain `organisation` has an enforced DMARC
-/// policy (for its subdomains, when the sender is on one: `subdomain`) and a BIMI record
-/// with one. Blocking (DNS).
-fn logo_url(organisation: &str, subdomain: bool) -> Result<Option<String>> {
-    let enforced = |record: &str| enforced(record, subdomain);
-    if !first_found(organisation, "_dmarc", enforced)?.unwrap_or(false) {
+/// The logo's address when `domain` has an enforced DMARC policy (its own record, else its
+/// organisation's for subdomains) and a BIMI record with one: its own, else
+/// `organisation`'s. A record of its own that declines (an empty `l=`) is the answer.
+/// Blocking (DNS).
+fn logo_url(domain: &str, organisation: &str) -> Result<Option<String>> {
+    let own = domain != organisation;
+    let policy = match own {
+        true => first_found(domain, "_dmarc", |record| enforced(record, false))?,
+        false => None,
+    };
+    let policy = match policy {
+        Some(policy) => policy,
+        None => {
+            first_found(organisation, "_dmarc", |record| enforced(record, own))?.unwrap_or(false)
+        }
+    };
+    if !policy {
         return Ok(None);
+    }
+    if own && let Some(url) = first_found(domain, "default._bimi", bimi_url)? {
+        return Ok(url);
     }
     Ok(first_found(organisation, "default._bimi", bimi_url)?.flatten())
 }
@@ -217,31 +233,47 @@ mod tests {
     }
 
     #[test]
-    fn a_subdomain_made_for_each_recipient_is_never_looked_up_on_its_own() {
+    fn a_senders_own_domain_is_looked_up_first_then_its_organisations() {
         use crate::fetching::serve::{Reply, Server};
         let store = crate::store::Store::temp();
         let server = Server::start(&["brand.com"]);
         brand();
-        crate::dns::answers::set_txt("_dmarc.ana.brand.com", Some(&["v=DMARC1; p=reject"]));
+        crate::dns::answers::set_txt("_dmarc.oe.brand.com", Some(&["v=DMARC1; p=reject"]));
         crate::dns::answers::set_txt(
-            "default._bimi.ana.brand.com",
-            Some(&["v=BIMI1; l=https://brand.com/ana.svg"]),
+            "default._bimi.oe.brand.com",
+            Some(&["v=BIMI1; l=https://brand.com/oe.svg"]),
         );
+        // Declines a logo of its own: none, rather than the organisation's.
+        crate::dns::answers::set_txt("default._bimi.quiet.brand.com", Some(&["v=BIMI1; l="]));
+        // Its own policy is not enforced: none, whatever the organisation's says.
+        crate::dns::answers::set_txt("_dmarc.lax.brand.com", Some(&["v=DMARC1; p=none"]));
         server.reply("/logo.svg", Reply::ok(LOGO));
-        server.reply("/ana.svg", Reply::ok(LOGO));
-        for domain in ["ana.brand.com", "bo.brand.com", "brand.com"] {
+        server.reply("/oe.svg", Reply::ok(LOGO));
+        for domain in ["oe.brand.com", "bo.brand.com", "brand.com"] {
             assert_eq!(
                 logo(&store, domain).unwrap().as_deref(),
                 Some(LOGO),
                 "{domain}"
             );
         }
-        assert_eq!(server.asked(), ["brand.com/logo.svg"]);
+        assert_eq!(logo(&store, "quiet.brand.com").unwrap(), None);
+        assert_eq!(logo(&store, "lax.brand.com").unwrap(), None);
+        assert_eq!(
+            server.asked(),
+            [
+                "brand.com/oe.svg",
+                "brand.com/logo.svg",
+                "brand.com/logo.svg"
+            ]
+        );
+        // Kept per domain: asked again, nothing more is fetched.
+        assert_eq!(logo(&store, "oe.brand.com").unwrap().as_deref(), Some(LOGO));
+        assert_eq!(server.asked().len(), 3);
         // Nothing for a public suffix or a name under none.
         assert_eq!(logo(&store, "someone.co.uk.invalid").unwrap(), None);
         assert_eq!(logo(&store, "co.uk").unwrap(), None);
         assert_eq!(logo(&store, "ana.github.io").unwrap(), None);
-        assert_eq!(server.asked().len(), 1);
+        assert_eq!(server.asked().len(), 3);
     }
 
     #[test]

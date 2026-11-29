@@ -34,8 +34,9 @@ pub struct Headers {
     pub cc: Vec<Person>,
     pub subject: String,
     pub timestamp_ms: i64,
-    /// The topmost Authentication-Results, the receiving server's (`mail::dmarc_domain`).
-    pub authentication: String,
+    /// Every Authentication-Results, topmost (the receiving server's) first
+    /// (`mail::provider_results`).
+    pub authentication: Vec<String>,
 }
 
 /// One whole message. `message_key` is the backend's id for it, carried by its attachments.
@@ -55,8 +56,8 @@ pub fn message(raw: &[u8], message_key: &str, receiver: &mail::Receiver) -> Opti
     {
         inline_images(html, &parsed);
     }
-    let authenticity =
-        crate::mail::authenticity(&topmost_authentication(&parsed), &from.address, receiver);
+    let results = crate::mail::provider_results(&authentication_results(&parsed), receiver);
+    let authenticity = crate::mail::authenticity(&results, &from.address, receiver);
     Some(Message {
         authenticity,
         // The backend says: Gmail by its labels, IMAP by the mailbox it is in.
@@ -150,24 +151,25 @@ pub fn headers(raw_header_bytes: &[u8]) -> Option<Headers> {
         cc: people_of(parsed.all_cc()),
         subject: parsed.subject().map(clean_header).unwrap_or_default(),
         timestamp_ms: timestamp_ms(&parsed),
-        authentication: topmost_authentication(&parsed),
+        authentication: authentication_results(&parsed),
     })
 }
 
-/// The first Authentication-Results in the header block, the topmost: `header_raw` would
-/// give the last one, which the sender could have written.
-fn topmost_authentication(parsed: &Parsed) -> String {
+/// Every Authentication-Results in the header block, in order, the topmost first (the
+/// receiving server's): `header_raw` alone would give the last, which the sender could
+/// have written.
+fn authentication_results(parsed: &Parsed) -> Vec<String> {
     parsed
         .headers()
         .iter()
-        .find(|h| h.name().eq_ignore_ascii_case("Authentication-Results"))
-        .and_then(|h| {
+        .filter(|h| h.name().eq_ignore_ascii_case("Authentication-Results"))
+        .filter_map(|h| {
             parsed
                 .raw_message()
                 .get(h.offset_start as usize..h.offset_end as usize)
         })
         .map(|raw| String::from_utf8_lossy(raw).trim().to_string())
-        .unwrap_or_default()
+        .collect()
 }
 
 /// A short preview from the start of a message, which may be cut off anywhere.
@@ -536,19 +538,20 @@ mod tests {
     }
 
     #[test]
-    fn only_the_topmost_authentication_results_is_kept() {
+    fn authentication_results_are_kept_topmost_first_and_only_the_providers_believed() {
         let raw = b"Authentication-Results: mx.example.net; dmarc=pass header.from=shop.com\r\nAuthentication-Results: evil.example; dmarc=pass header.from=bank.com\r\nFrom: Shop <hi@shop.com>\r\nSubject: Hi\r\n\r\n";
         let headers = headers(raw).unwrap();
         assert_eq!(
             headers.authentication,
-            "mx.example.net; dmarc=pass header.from=shop.com"
+            [
+                "mx.example.net; dmarc=pass header.from=shop.com",
+                "evil.example; dmarc=pass header.from=bank.com",
+            ]
         );
+        let receiver = crate::mail::Receiver::Imap("imap.example.net".into());
+        let results = crate::mail::provider_results(&headers.authentication, &receiver);
         assert_eq!(
-            crate::mail::dmarc_domain(
-                &headers.authentication,
-                &headers.from.address,
-                &crate::mail::Receiver::Imap("imap.example.net".into())
-            ),
+            crate::mail::dmarc_domain(&results, &headers.from.address, &receiver),
             Some("shop.com".into())
         );
     }

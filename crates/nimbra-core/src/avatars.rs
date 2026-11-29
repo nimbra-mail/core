@@ -17,10 +17,12 @@
 //! nothing until the user turns Apple Contacts on): the other two tell a third party about
 //! the mail, so they wait until the user turns them on.
 //!
-//! Each source says how far the sender must be vouched for (`Source::needs_pass`): every
-//! one is asked only when the message passed DMARC (`Authenticity::Pass`). No source is
-//! asked for a message whose authentication failed (`Authenticity::Fail`), so a forged
-//! message never wears the real sender's face.
+//! Each source says how far the sender must be vouched for (`Source::needs_pass`): the
+//! ones that find a picture on the open web are asked only when the message passed DMARC
+//! (`Authenticity::Pass`); Apple Contacts also when its provider said nothing either way
+//! (`Unknown`), as Apple Mail shows them. No source is asked for a message whose
+//! authentication failed (`Authenticity::Fail`), so a forged message never wears the
+//! real sender's face.
 //!
 //! Every picture is kept in a shared encrypted store (`Store::open_shared("avatars")`) as the
 //! bitmap the apps show (PNG, JPEG, GIF or WebP; SVG is drawn into PNG here), by source,
@@ -91,10 +93,12 @@ impl Source {
     /// (`Authenticity::Pass`), rather than also for one it said nothing of (`Unknown`).
     /// No source is asked for a sender that failed (`Fail`). A picture found by address or
     /// domain on the open web would make an unauthenticated message look like its claimed
-    /// sender's.
+    /// sender's. Apple Contacts is the user's own card for the address: many people's
+    /// domains publish no DMARC policy, so it is shown for `Unknown` too.
     fn needs_pass(self) -> bool {
         match self {
-            Source::Apple | Source::Business | Source::Gravatar | Source::Website => true,
+            Source::Apple => false,
+            Source::Business | Source::Gravatar | Source::Website => true,
         }
     }
 }
@@ -450,9 +454,10 @@ impl Asked {
         }
         match source {
             Source::Apple | Source::Gravatar => Some(self.address.clone()),
-            // `bimi::logo` looks up the organisation's alone: one record for all its domains.
+            // `bimi::logo` looks up the domain's own record, else its organisation's.
             Source::Business => crate::mail::organisation(&self.domain)
-                .filter(|organisation| !is_personal(organisation) && under_icann(organisation)),
+                .filter(|organisation| !is_personal(organisation) && under_icann(organisation))
+                .map(|_| self.domain.clone()),
             Source::Website => crate::mail::organisation(&self.domain)
                 .filter(|organisation| !is_personal(organisation) && under_icann(organisation)),
         }
@@ -714,6 +719,9 @@ fn icon(url: &str, size: u32) -> Result<Option<(ImageKind, Vec<u8>)>> {
     if let Some(png) = ico_png(&bytes) {
         return Ok(showable(png).map(|kind| (kind, png.to_vec())));
     }
+    if let Some(png) = ico_bmp_png(&bytes) {
+        return Ok(showable(&png).map(|kind| (kind, png)));
+    }
     Ok(crate::svg::to_png(&bytes, size).map(|png| (ImageKind::Png, png)))
 }
 
@@ -727,7 +735,7 @@ pub fn showable(bytes: &[u8]) -> Option<ImageKind> {
 }
 
 /// The largest PNG inside an ICO file (as most favicons above 32 pixels are kept). `None`
-/// for anything else, and for an ICO of BMPs only.
+/// for anything else, and for an ICO of BMPs only (`ico_bmp_png`).
 fn ico_png(bytes: &[u8]) -> Option<&[u8]> {
     let u16_at = |at: usize| Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
     let u32_at =
@@ -754,6 +762,54 @@ fn ico_png(bytes: &[u8]) -> Option<&[u8]> {
         })
         .max_by_key(|(width, _)| *width)
         .map(|(_, image)| image)
+}
+
+/// The largest 32-bit bitmap inside an ICO file of BMPs alone (as Google's and Stripe's
+/// favicons are), drawn into a PNG. `None` for anything else, or one smaller than
+/// `MIN_SIDE`. A bitmap without any alpha (older icons) is taken as opaque.
+fn ico_bmp_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    use resvg::tiny_skia::{ColorU8, Pixmap};
+    let u16_at = |at: usize| Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    if u16_at(0)? != 0 || u16_at(2)? != 1 {
+        return None;
+    }
+    let count = usize::from(u16_at(4)?);
+    if count == 0 || count > 64 {
+        return None;
+    }
+    let (side, pixels) = (0..count)
+        .filter_map(|index| {
+            let entry = 6 + index * 16;
+            let (length, offset) = (u32_at(entry + 8)? as usize, u32_at(entry + 12)? as usize);
+            let image = bytes.get(offset..offset.checked_add(length)?)?;
+            let header = u32_at(offset)? as usize;
+            let width = u32_at(offset + 4)?;
+            // The height counts the mask under the colours.
+            let height = u32_at(offset + 8)? / 2;
+            let (bits, compression) = (u16_at(offset + 14)?, u32_at(offset + 16)?);
+            if header < 40 || bits != 32 || compression != 0 || width != height {
+                return None;
+            }
+            let side = width as usize;
+            if !(MIN_SIDE..=256).contains(&side) {
+                return None;
+            }
+            let pixels = image.get(header..header + side * side * 4)?;
+            Some((side, pixels))
+        })
+        .max_by_key(|(side, _)| *side)?;
+    let (pixels, _) = pixels.as_chunks::<4>();
+    let opaque = pixels.iter().all(|bgra| bgra[3] == 0);
+    let mut pixmap = Pixmap::new(side as u32, side as u32)?;
+    for (at, bgra) in pixels.iter().enumerate() {
+        // Rows run bottom up.
+        let (row, column) = (side - 1 - at / side, at % side);
+        let alpha = if opaque { 255 } else { bgra[3] };
+        pixmap.pixels_mut()[row * side + column] =
+            ColorU8::from_rgba(bgra[2], bgra[1], bgra[0], alpha).premultiply();
+    }
+    pixmap.encode_png().ok()
 }
 
 /// The icons a home page links to (`<link rel="icon">`, `apple-touch-icon`), best first:
@@ -1098,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    fn an_apple_contacts_photo_comes_first_only_for_mail_that_passed_and_is_never_kept() {
+    fn an_apple_contacts_photo_comes_first_unless_the_mail_failed_and_is_never_kept() {
         let store = Store::temp();
         let photos = Photos {
             by_address: vec![
@@ -1121,19 +1177,29 @@ mod tests {
             store.names("").is_empty(),
             "read from the contacts each time"
         );
-        // Not for mail its provider said nothing of, nor for a forged sender.
+        // Also for mail its provider said nothing of, where the web sources are not asked.
+        let unknown = ask("ana@example.com", Authenticity::Unknown);
+        assert_eq!(
+            picture_with(&store, &order, &unknown, Some(&photos))
+                .unwrap()
+                .map(|p| p.source),
+            Some(Source::Apple)
+        );
+        assert_eq!(
+            cached_with(&store, &order, &unknown, Some(&photos)).map(|p| p.source),
+            Some(Source::Apple)
+        );
+        // Never for a forged sender.
         let asked = photos.asked.get();
-        for authenticity in [Authenticity::Unknown, Authenticity::Fail] {
-            let request = ask("ana@example.com", authenticity);
-            assert_eq!(
-                picture_with(&store, &[Source::Apple], &request, Some(&photos)).unwrap(),
-                None
-            );
-            assert_eq!(
-                cached_with(&store, &[Source::Apple], &request, Some(&photos)),
-                None
-            );
-        }
+        let forged = ask("ana@example.com", Authenticity::Fail);
+        assert_eq!(
+            picture_with(&store, &[Source::Apple], &forged, Some(&photos)).unwrap(),
+            None
+        );
+        assert_eq!(
+            cached_with(&store, &[Source::Apple], &forged, Some(&photos)),
+            None
+        );
         assert_eq!(photos.asked.get(), asked);
         // A photo that cannot be shown, or no contacts at all, falls through.
         let bad = ask("bad@example.com", Authenticity::Pass);
@@ -1540,6 +1606,53 @@ mod tests {
         .unwrap();
         assert_eq!(found.bytes, png(64));
         assert_eq!(found.kind, ImageKind::Png);
+
+        // An ICO of 32-bit BMPs alone gives its largest, drawn into a PNG: rows bottom up,
+        // colours as BGRA, and one with no alpha at all taken as opaque.
+        let bmp = |side: usize, bottom_blue: bool, alpha: u8| {
+            let mut dib = Vec::new();
+            for value in [40u32, side as u32, side as u32 * 2] {
+                dib.extend(value.to_le_bytes());
+            }
+            dib.extend(1u16.to_le_bytes());
+            dib.extend(32u16.to_le_bytes());
+            dib.extend([0u8; 24]);
+            for row in 0..side {
+                let blue = (row == 0) == bottom_blue;
+                let pixel = if blue {
+                    [255, 0, 0, alpha]
+                } else {
+                    [0, 0, 255, alpha]
+                };
+                for _ in 0..side {
+                    dib.extend(pixel);
+                }
+            }
+            dib.extend(vec![0u8; side.div_ceil(32) * 4 * side]);
+            dib
+        };
+        let store = Store::temp();
+        let server = Server::start(&["bank.com"]);
+        server.reply(
+            "/favicon.ico",
+            Reply::ok(ico(&[
+                (16, bmp(16, true, 255)),
+                (48, bmp(48, true, 0)),
+                (32, bmp(32, true, 255)),
+            ])),
+        );
+        let found = picture(
+            &store,
+            &[Source::Website],
+            &ask("a@bank.com", Authenticity::Pass),
+        )
+        .unwrap()
+        .unwrap();
+        let drawn = resvg::tiny_skia::Pixmap::decode_png(&found.bytes).unwrap();
+        assert_eq!((drawn.width(), drawn.height()), (48, 48));
+        let (top, bottom) = (drawn.pixel(0, 0).unwrap(), drawn.pixel(0, 47).unwrap());
+        assert_eq!((top.red(), top.blue(), top.alpha()), (255, 0, 255));
+        assert_eq!((bottom.red(), bottom.blue(), bottom.alpha()), (0, 255, 255));
     }
 
     #[test]

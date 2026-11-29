@@ -1,8 +1,8 @@
 //! Apple Contacts, as the app reads them with the Contacts framework and hands them over:
 //! the engine never asks the system itself, and none of it touches the network. Used for
 //! address suggestions in the composer (`contacts::rank_with`), the people a search offers
-//! (`contacts::people`), the `apple` source of sender pictures (`avatars`), only on mail
-//! that passed DMARC, and the photo on the user's own card as their account's picture
+//! (`contacts::people`), the `apple` source of sender pictures (`avatars`), on mail that
+//! did not fail DMARC, and the photo on the user's own card as their account's picture
 //! (`accounts::shown_photo`).
 //!
 //! The app hands it over only while the user has Apple Contacts on in Settings, and calls
