@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,14 @@ const WINDOW: usize = 300;
 const MORE: usize = 300;
 /// The most folders indexed for their labels (beyond the special ones).
 const MAX_LABEL_FOLDERS: usize = 60;
+/// The newest matches of a search taken from each folder.
+const SEARCH_MATCHES: usize = 200;
+/// The connections a search uses side by side: the account's own, and spare ones kept
+/// for searches (servers allow ten or more per account; IDLE has one more).
+const SEARCH_CONNECTIONS: usize = 3;
+/// A spare connection unused this long is opened anew: servers end idle ones (after 30
+/// minutes at the least, RFC 3501 5.4).
+const SPARE_IDLE: Duration = Duration::from_secs(10 * 60);
 /// Changes kept in the feed: older positions answer `HistoryExpired`.
 const LOG_KEEP: usize = 5000;
 /// Folders other than the inbox, Sent and Drafts are looked at this often by the feed.
@@ -256,6 +264,10 @@ struct Connection {
     abilities: Abilities,
     /// The folder selected, so the same one is not selected again.
     selected: Option<String>,
+    /// The UIDVALIDITY its SELECT said.
+    validity: u32,
+    /// The server refused `CHARSET UTF-8` in a search: later searches go without it.
+    no_charset: bool,
 }
 
 /// How an account signs in to its servers.
@@ -304,6 +316,9 @@ pub struct Client {
     servers: Servers,
     credential: Credential,
     connection: Mutex<Option<Connection>>,
+    /// Spare connections a search keeps, to search folders side by side, and when each
+    /// was last used.
+    spares: Mutex<Vec<(Connection, Instant)>>,
     /// The folders, found once per connection.
     folders: Mutex<Option<Vec<Folder>>>,
     state: Mutex<State>,
@@ -390,6 +405,7 @@ impl Client {
             servers,
             credential,
             connection: Mutex::new(None),
+            spares: Mutex::new(Vec::new()),
             folders: Mutex::new(None),
             state: Mutex::new(State::default()),
             store: Mutex::new(None),
@@ -483,6 +499,8 @@ impl Client {
             session,
             abilities,
             selected: None,
+            validity: 0,
+            no_charset: false,
         })
     }
 
@@ -546,6 +564,7 @@ impl Client {
     fn select(connection: &mut Connection, folder: &str) -> Result<::imap::types::Mailbox> {
         let mailbox = connection.session.select(folder)?;
         connection.selected = Some(folder.to_string());
+        connection.validity = mailbox.uid_validity.unwrap_or(0);
         // What the server said unasked (EXISTS, FETCH) about the folder before: SELECT has
         // the news, and the library would keep it all for as long as the connection lasts.
         connection.session.take_all_unsolicited().for_each(drop);
@@ -704,21 +723,21 @@ impl Client {
         Ok(!uids.is_empty())
     }
 
-    /// Fetches the list-row data of these messages, in batches.
+    /// Fetches the list-row data of these messages, in batches. The folder is selected
+    /// first unless it is already (its UIDVALIDITY is then the one its SELECT said).
     fn fetch_rows(
         &self,
         connection: &mut Connection,
         folder: &str,
         uids: &[u32],
     ) -> Result<Vec<(u32, Entry)>> {
-        let validity = connection
-            .session
-            .examine(folder)
-            .ok()
-            .and_then(|m| m.uid_validity)
-            .unwrap_or(0);
-        // EXAMINE deselected the folder that was selected for changes.
-        Self::select(connection, folder)?;
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if connection.selected.as_deref() != Some(folder) {
+            Self::select(connection, folder)?;
+        }
+        let validity = connection.validity;
         let mut rows = Vec::new();
         for batch in uids.chunks(100) {
             let set = uid_set(batch);
@@ -976,41 +995,151 @@ impl Client {
         let folders = self.view_folders(connection, View::Search, None)?;
         let all = self.label_folders(connection)?;
         self.ensure_indexed(connection, &all)?;
-        let mut threads = HashSet::new();
-        for folder in &folders {
-            Self::select(connection, &folder.name)?;
-            let found = connection
-                .session
-                .uid_search(format!("CHARSET UTF-8 {criteria}"))
-                .or_else(|_| connection.session.uid_search(&criteria))?;
-            let mut found: Vec<u32> = found.into_iter().collect();
-            found.sort_unstable();
-            let found = &found[found.len().saturating_sub(200)..];
-            let missing: Vec<u32> = {
-                let state = self.state.lock().unwrap();
-                let known = state.folders.get(&folder.name);
-                found
-                    .iter()
-                    .filter(|uid| known.is_none_or(|k| !k.messages.contains_key(uid)))
-                    .copied()
-                    .collect()
-            };
-            let rows = self.fetch_rows(connection, &folder.name, &missing)?;
-            let mut state = self.state.lock().unwrap();
-            let known = state.folders.entry(folder.name.clone()).or_default();
-            for (uid, entry) in rows {
-                known.messages.insert(uid, entry);
-            }
-            for uid in found {
-                if let Some(entry) = known.messages.get(uid) {
-                    threads.insert(entry.thread.clone());
-                }
-            }
-        }
+        let threads = self.search_folders(connection, &folders, &criteria)?;
         Ok(self
             .rows(&all, false)
             .into_iter()
             .filter(|row| threads.contains(&row.id))
+            .collect())
+    }
+
+    /// The threads that match `criteria` in these folders, searched side by side on up to
+    /// `SEARCH_CONNECTIONS` connections: each takes the next folder not yet searched. A
+    /// folder a spare connection could not search is searched again on `connection`, so
+    /// what is found, and any error, is as if one connection had searched them all.
+    fn search_folders(
+        &self,
+        connection: &mut Connection,
+        folders: &[Folder],
+        criteria: &str,
+    ) -> Result<HashSet<String>> {
+        let helpers = folders.len().min(SEARCH_CONNECTIONS).saturating_sub(1);
+        let mut threads = HashSet::new();
+        if helpers == 0 {
+            for folder in folders {
+                threads.extend(self.search_folder(connection, folder, criteria)?);
+            }
+            return Ok(threads);
+        }
+        let mut spares: Vec<Option<Connection>> = {
+            let mut kept = self.spares.lock().unwrap();
+            kept.retain(|(_, used)| used.elapsed() < SPARE_IDLE);
+            let mut spares: Vec<Option<Connection>> = Vec::new();
+            while spares.len() < helpers {
+                spares.push(kept.pop().map(|(spare, _)| spare));
+            }
+            spares
+        };
+        let next = AtomicUsize::new(0);
+        // Each connection's work: the folders it took, until none are left. On an error
+        // the folder it was on is handed back (with the error, for `connection`'s own).
+        let work = |connection: &mut Connection, found: &mut HashSet<String>| {
+            loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some(folder) = folders.get(at) else {
+                    return Ok(());
+                };
+                match self.search_folder(connection, folder, criteria) {
+                    Ok(threads) => found.extend(threads),
+                    Err(error) => return Err((at, error)),
+                }
+            }
+        };
+        let mut again = Vec::new();
+        let mine = std::thread::scope(|scope| {
+            let helping: Vec<_> = spares
+                .iter_mut()
+                .map(|spare| {
+                    scope.spawn(|| {
+                        let mut found = HashSet::new();
+                        if spare.is_none() {
+                            // A spare that cannot be opened leaves the folders to the rest.
+                            *spare = self.open().ok();
+                        }
+                        let Some(connection) = spare.as_mut() else {
+                            return (found, None);
+                        };
+                        let failed = work(connection, &mut found).err().map(|(at, _)| at);
+                        if failed.is_some() {
+                            *spare = None;
+                        }
+                        (found, failed)
+                    })
+                })
+                .collect();
+            let mine = work(connection, &mut threads);
+            for helper in helping {
+                let (found, failed) = helper.join().expect("a search thread panicked");
+                threads.extend(found);
+                again.extend(failed);
+            }
+            mine
+        });
+        let now = Instant::now();
+        self.spares
+            .lock()
+            .unwrap()
+            .extend(spares.into_iter().flatten().map(|spare| (spare, now)));
+        if let Err((_, error)) = mine {
+            return Err(error);
+        }
+        again.sort_unstable();
+        for at in again {
+            threads.extend(self.search_folder(connection, &folders[at], criteria)?);
+        }
+        Ok(threads)
+    }
+
+    /// The threads of a folder's messages that match `criteria`: its newest 200 matches,
+    /// fetched for the index when it does not have them yet. A SELECT and a SEARCH, and a
+    /// FETCH only for matches the index has not seen; an empty folder is not searched.
+    fn search_folder(
+        &self,
+        connection: &mut Connection,
+        folder: &Folder,
+        criteria: &str,
+    ) -> Result<Vec<String>> {
+        let mailbox = Self::select(connection, &folder.name)?;
+        if mailbox.exists == 0 {
+            return Ok(Vec::new());
+        }
+        let found = if connection.no_charset {
+            connection.session.uid_search(criteria)?
+        } else {
+            match connection
+                .session
+                .uid_search(format!("CHARSET UTF-8 {criteria}"))
+            {
+                Ok(found) => found,
+                Err(_) => {
+                    let found = connection.session.uid_search(criteria)?;
+                    connection.no_charset = true;
+                    found
+                }
+            }
+        };
+        let mut found: Vec<u32> = found.into_iter().collect();
+        found.sort_unstable();
+        let found = &found[found.len().saturating_sub(SEARCH_MATCHES)..];
+        let missing: Vec<u32> = {
+            let state = self.state.lock().unwrap();
+            let known = state.folders.get(&folder.name);
+            found
+                .iter()
+                .filter(|uid| known.is_none_or(|k| !k.messages.contains_key(uid)))
+                .copied()
+                .collect()
+        };
+        let rows = self.fetch_rows(connection, &folder.name, &missing)?;
+        let mut state = self.state.lock().unwrap();
+        let known = state.folders.entry(folder.name.clone()).or_default();
+        for (uid, entry) in rows {
+            known.messages.insert(uid, entry);
+        }
+        Ok(found
+            .iter()
+            .filter_map(|uid| known.messages.get(uid))
+            .map(|entry| entry.thread.clone())
             .collect())
     }
 
@@ -3969,5 +4098,133 @@ mod live {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(Arc::strong_count(&watch), 1, "the IDLE thread stopped");
+    }
+
+    /// The tag of a NOOP on this connection: the commands it has sent, the NOOP with them.
+    fn tag(c: &mut Connection) -> Result<u32> {
+        let (data, done) = c.session.run("NOOP")?;
+        let line = String::from_utf8_lossy(&data[done..]).to_string();
+        line.split_whitespace()
+            .next()
+            .and_then(|t| t.trim_start_matches('a').parse().ok())
+            .ok_or_else(|| anyhow!("no tag in {line:?}"))
+    }
+
+    /// The commands a client's connections have sent (its spare ones' sign-ins with them),
+    /// and how many connections it has: each asking NOOP is counted by the next look.
+    fn commands_sent(client: &Client) -> (u32, u32) {
+        let main = client.with(false, |c| Ok(tag(c)? - 1)).unwrap();
+        let mut spares = client.spares.lock().unwrap();
+        let sent: u32 = spares.iter_mut().map(|(c, _)| tag(c).unwrap() - 1).sum();
+        (main + sent, 1 + spares.len() as u32)
+    }
+
+    /// The commands sent since `before`, a look of `commands_sent`.
+    fn commands_since(client: &Client, before: (u32, u32)) -> u32 {
+        commands_sent(client).0 - before.0 - before.1
+    }
+
+    /// The IMAP commands one search costs, with the index warm and cold: a SELECT and a
+    /// SEARCH for each folder searched that has mail, and a FETCH only for what is new.
+    #[test]
+    #[ignore]
+    fn live_search_round_trips() {
+        let user = format!("s{}@example.org", std::process::id());
+        let c = client(&user);
+        c.with(false, |c| {
+            c.session.create("Work")?;
+            c.session.create("Empty")?;
+            Ok(())
+        })
+        .unwrap();
+        put(
+            &c,
+            "INBOX",
+            &mail("<b1@x>", "Budget", "", "The budget."),
+            true,
+        );
+        put(&c, "INBOX", &mail("<b2@x>", "Lunch", "", "Nothing."), true);
+        put(
+            &c,
+            "Work",
+            &mail("<b3@x>", "Plan", "", "A budget plan."),
+            true,
+        );
+        put(
+            &c,
+            "Sent",
+            &mail(
+                "<b4@x>",
+                "Re: Budget",
+                "In-Reply-To: <b1@x>\r\nReferences: <b1@x>\r\n",
+                "Fine.",
+            ),
+            true,
+        );
+        put(
+            &c,
+            "Archive",
+            &mail("<b5@x>", "Old", "", "Old budget."),
+            true,
+        );
+
+        // Cold: the folders are indexed first.
+        let before = commands_sent(&c);
+        let began = Instant::now();
+        let (found, _) = c
+            .threads_page(View::Search, Some("budget"), 10, None)
+            .unwrap();
+        let cold = commands_since(&c, before);
+        let cold_took = began.elapsed();
+        let mut subjects: Vec<_> = found.iter().map(|r| r.subject.clone()).collect();
+        subjects.sort();
+        assert_eq!(subjects, ["Old", "Plan", "Re: Budget"]);
+
+        // Warm: the same search again.
+        let before = commands_sent(&c);
+        let began = Instant::now();
+        let (again, _) = c
+            .threads_page(View::Search, Some("budget"), 10, None)
+            .unwrap();
+        let warm = commands_since(&c, before);
+        let warm_took = began.elapsed();
+        let ids = |rows: &[Summary]| {
+            let mut ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(&again), ids(&found));
+
+        // A message the index has not seen: fetched once, in the search.
+        put(&c, "Work", &mail("<b6@x>", "New", "", "New budget."), true);
+        let before = commands_sent(&c);
+        let (fresh, _) = c
+            .threads_page(View::Search, Some("budget"), 10, None)
+            .unwrap();
+        let new = commands_since(&c, before);
+        assert_eq!(fresh.len(), 4);
+        // Four folders with mail (INBOX, Sent, Archive, Work): a SELECT and a SEARCH each;
+        // Empty only its SELECT. The new message is one FETCH more.
+        assert_eq!(warm, 9);
+        assert_eq!(new, warm + 1);
+
+        // Spare connections the server has ended: their folders are searched on the
+        // account's own, with the same result, and the next search opens new ones.
+        for (spare, _) in c.spares.lock().unwrap().iter_mut() {
+            spare.session.logout().unwrap();
+        }
+        let (after, _) = c
+            .threads_page(View::Search, Some("budget"), 10, None)
+            .unwrap();
+        assert_eq!(ids(&after), ids(&fresh));
+        assert!(c.spares.lock().unwrap().is_empty());
+        let (later, _) = c
+            .threads_page(View::Search, Some("budget"), 10, None)
+            .unwrap();
+        assert_eq!(ids(&later), ids(&fresh));
+        assert_eq!(c.spares.lock().unwrap().len(), SEARCH_CONNECTIONS - 1);
+        eprintln!(
+            "search commands: cold {cold} ({cold_took:?}), warm {warm} ({warm_took:?}), one new {new}"
+        );
     }
 }
