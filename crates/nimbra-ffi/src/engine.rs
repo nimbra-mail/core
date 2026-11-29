@@ -1034,7 +1034,8 @@ impl Engine {
 
     /// Sets the order of the sources of sender pictures and which are on, and saves it. A
     /// source repeated counts once, at its first place; one left out keeps its default
-    /// place, on. Pictures kept stay kept, as they are kept per source. Disk.
+    /// place and switch (only `business` is on by default). Pictures kept stay kept, as
+    /// they are kept per source. Disk.
     pub fn set_avatar_sources(&self, sources: Vec<AvatarSource>) -> Result<()> {
         let settings: Vec<_> = sources.iter().map(AvatarSource::setting).collect();
         self.change_settings(|kept| {
@@ -2149,7 +2150,7 @@ mod tests {
             engine.avatar_sources(),
             [
                 source(AvatarSourceId::Business, true),
-                source(AvatarSourceId::Gravatar, true),
+                source(AvatarSourceId::Gravatar, false),
                 source(AvatarSourceId::Website, false),
             ]
         );

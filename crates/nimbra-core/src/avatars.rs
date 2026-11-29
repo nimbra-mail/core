@@ -4,9 +4,14 @@
 //!
 //! - `Business`: the BIMI logo of the sender's domain (`bimi`), only when the message passed
 //!   DMARC for it (`Authenticity::Pass`).
-//! - `Gravatar`: the picture the person keeps at Gravatar for their address.
+//! - `Gravatar`: the picture the person keeps at Gravatar for their address. Gravatar is
+//!   sent a SHA-256 hash of the address (easy to reverse for an address someone already
+//!   knows or guesses) and the reader's IP address, so it learns who writes to whom.
 //! - `Website`: the icon of the sender's organisation's site, for a company domain (never a
 //!   personal mail provider's, whose icon says nothing about the person).
+//!
+//! Only `Business` is on for a new user (`Source::on_by_default`): the other two tell a
+//! third party about the mail, so they wait until the user turns them on.
 //!
 //! Each source says how far the sender must be vouched for (`Source::needs_pass`): these
 //! three are asked only when the message passed DMARC (`Authenticity::Pass`). No source is
@@ -62,9 +67,11 @@ impl Source {
         Source::ALL.into_iter().find(|source| source.id() == id)
     }
 
-    /// Whether a user who never saw the source has it on.
+    /// Whether a user who never saw the source has it on: the brand logo alone. Gravatar
+    /// learns a hash of the sender's address and the reader's IP address, a site icon tells
+    /// the sender's site that its mail is read: both wait until the user turns them on.
     fn on_by_default(self) -> bool {
-        !matches!(self, Source::Website)
+        matches!(self, Source::Business)
     }
 
     /// Whether the source is asked only for a sender whose provider vouched for them
@@ -569,7 +576,8 @@ fn download(
 }
 
 /// Gravatar's picture of an address (its SHA-256, as Gravatar now hashes them), at `size`,
-/// rated for everyone, and a 404 rather than a made-up picture when it has none.
+/// rated for everyone, and a 404 rather than a made-up picture when it has none. The hash
+/// stands for the address: anyone who has a list of addresses can tell whose it is.
 fn gravatar_url(address: &str, size: u32) -> String {
     let hash: String = Sha256::digest(address.trim().to_lowercase().as_bytes())
         .iter()
@@ -790,14 +798,14 @@ mod tests {
     // ---------------------------------------------------------- the order
 
     #[test]
-    fn a_new_user_has_every_source_but_website_icons_on_in_the_default_order() {
+    fn a_new_user_has_only_brand_logos_on_in_the_default_order() {
         assert_eq!(
             ids(&normalize(&[])),
-            [("business", true), ("gravatar", true), ("website", false)]
+            [("business", true), ("gravatar", false), ("website", false)]
         );
         assert_eq!(
             crate::settings::Settings::default().avatar_order(),
-            [Source::Business, Source::Gravatar]
+            [Source::Business]
         );
     }
 
@@ -825,7 +833,7 @@ mod tests {
                 setting("website", true),
                 setting("business", false)
             ])),
-            [("website", true), ("business", false), ("gravatar", true)]
+            [("website", true), ("business", false), ("gravatar", false)]
         );
         assert_eq!(
             ids(&normalize(&[
@@ -847,17 +855,14 @@ mod tests {
             [("business", true), ("gravatar", false), ("website", false)]
         );
         let old: crate::settings::Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(old.avatar_order(), [Source::Business, Source::Gravatar]);
+        assert_eq!(old.avatar_order(), [Source::Business]);
         let mut set = crate::settings::Settings::default();
         set.set_avatar_sources(&[
             setting("website", true),
             setting("business", true),
             setting("website", false),
         ]);
-        assert_eq!(
-            set.avatar_order(),
-            [Source::Website, Source::Business, Source::Gravatar]
-        );
+        assert_eq!(set.avatar_order(), [Source::Website, Source::Business]);
     }
 
     // ---------------------------------------------------------- domains

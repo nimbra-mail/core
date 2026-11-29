@@ -634,11 +634,14 @@ pub enum Authenticity {
 /// source a later version adds keeps its place for users who reordered the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum AvatarSourceId {
-    /// The BIMI logo of the sender's domain, for mail that passed DMARC.
+    /// The BIMI logo of the sender's domain, for mail that passed DMARC. On by default.
     Business,
-    /// The picture the person keeps at Gravatar.
+    /// The picture the person keeps at Gravatar. Gravatar is sent a SHA-256 hash of the
+    /// sender's address (easy to reverse for a known address) and the reader's IP address.
+    /// Off by default.
     Gravatar,
     /// The icon of the sender's organisation's website (not a personal mail provider's).
+    /// The site sees the reader's IP address. Off by default.
     Website,
 }
 
