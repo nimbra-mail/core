@@ -80,7 +80,7 @@ file of the folder while a database may be open. Clearing kept mail
 
 ## Schema
 
-`schema_version` in `PRAGMA user_version`. Version 1:
+`schema_version` in `PRAGMA user_version`. Version 2 (1 had no `authenticity`):
 
 ```sql
 -- One row per thread the account has, as last fetched. `rowid` names the thread in the
@@ -91,6 +91,7 @@ CREATE TABLE threads (
   sender         TEXT NOT NULL,            -- Summary: the latest message's sender
   sender_address TEXT NOT NULL,
   brand_domain   TEXT,
+  authenticity   TEXT,                     -- 'pass' or 'fail'; NULL is unknown
   recipient      TEXT,                     -- the same for Sent and Drafts: the first
   recipient_address TEXT,                  --   recipient (NULL until fetched that way)
   subject        TEXT NOT NULL,
@@ -163,10 +164,19 @@ they are), and a thread's messages are always fetched and replaced together
 (`Provider::thread`). Message-level state the providers need (IMAP UIDs, Message-ID to
 UID, flags per folder) stays in the IMAP index (below).
 
+Moving from version 1 to 2 adds the `authenticity` column (NULL, so `unknown`), empties
+`brand_domain` (read by code that believed whichever `Authentication-Results` came first,
+which a sender can write) and removes the "history" point. Nothing kept is dropped: the
+next sync finds no point and lists every kept mailbox's first page afresh, marking it
+stale so the rest is checked as it is paged, as when the feed expires. A row gains its
+`authenticity` and brand domain again when it is listed or changes.
+
 The IMAP index (`imap-index`: per folder UIDVALIDITY, UIDNEXT, HIGHESTMODSEQ, EXISTS and
 the indexed messages) stays its own record for now: it is the IMAP provider's own state,
 behind `Provider`, and moving it is a separate change ("move, don't rewrite"). It feeds
-this store through the same change feed Gmail's does.
+this store through the same change feed Gmail's does. It has a format of its own
+(`INDEX_FORMAT`): one kept in an older format is indexed afresh, and its feed moves past
+every point it gave, so the store lists each mailbox afresh rather than following it.
 
 ## Paging: the store first, then the network
 

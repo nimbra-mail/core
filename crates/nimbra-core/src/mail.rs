@@ -1442,6 +1442,13 @@ struct ProviderIds {
     organisations: &'static [&'static str],
     /// Results with no authserv-id at all, which is how Microsoft writes them
     /// (`spf=pass ...; dmarc=pass ...; compauth=pass`).
+    ///
+    /// The limit: with no id, nothing in the header itself tells Microsoft's from one the
+    /// sender wrote. It is believed only as the topmost `Authentication-Results`, which
+    /// Microsoft adds above anything the sender wrote as it takes mail in; a message it
+    /// added none to (as may be mail inside one organisation) would be judged by the
+    /// sender's own. No header Microsoft adds beside it marks its
+    /// results in a way IMAP clients reliably see, so this is not narrowed further.
     without_id: bool,
 }
 
