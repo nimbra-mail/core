@@ -3,9 +3,11 @@
 //! `settings.accounts`.
 //!
 //! An account's picture is, in turn: one the user chose for it (`choose_photo`), the
-//! provider's photo (`keep_photo`: Gmail's profile, Microsoft Graph's), or the Gravatar of
-//! its address while the user has the Gravatar source on (`refresh_photo`). All three are
-//! kept in the account's encrypted store and shown with no network (`shown_photo`), also
+//! provider's photo (`keep_photo`: Gmail's profile, Microsoft Graph's), the photo on the
+//! user's own card in Apple Contacts when it lists the account's address (handed in by the
+//! caller, from `system_contacts`), or the Gravatar of its address while the user has the
+//! Gravatar source on (`refresh_photo`; not asked while the card has one). They are kept
+//! encrypted on the device and shown with no network (`shown_photo`), also
 //! on the user's own copies of their mail, and on received mail from their address that
 //! passed DMARC (`own_account`).
 
@@ -173,16 +175,29 @@ pub fn chosen_photo(store: &store::Store) -> Option<(ImageKind, Vec<u8>)> {
     load_picture(store, CHOSEN_PHOTO)
 }
 
+/// The photo on the user's own card in Apple Contacts (`system_contacts::SystemBook::my_photo`
+/// for the account's address), when it is one the apps show.
+fn card_photo(card: Option<Vec<u8>>) -> Option<(ImageKind, Vec<u8>)> {
+    let bytes = card?;
+    Some((crate::avatars::showable(&bytes)?, bytes))
+}
+
 /// The account's picture as it is shown, from what is kept alone: the one the user chose,
-/// else the provider's photo, else the Gravatar of its address while `gravatar_on` (the
-/// user's Gravatar source). `None` when there is none: its initials show. No network:
-/// blocking (disk).
-pub fn shown_photo(store: &store::Store, gravatar_on: bool) -> Option<(ImageKind, Vec<u8>)> {
+/// else the provider's photo, else the photo on the user's own card in Apple Contacts that
+/// lists the account's address (`card`, as the caller read it: `None` while Apple Contacts
+/// is off), else the Gravatar of its address while `gravatar_on` (the user's Gravatar
+/// source). `None` when there is none: its initials show. No network: blocking (disk).
+pub fn shown_photo(
+    store: &store::Store,
+    card: Option<Vec<u8>>,
+    gravatar_on: bool,
+) -> Option<(ImageKind, Vec<u8>)> {
     chosen_photo(store)
         .or_else(|| {
             let bytes = kept_photo(store)?;
             Some((crate::rich::sniff(&bytes)?, bytes))
         })
+        .or_else(|| card_photo(card))
         .or_else(|| {
             gravatar_on
                 .then(|| load_picture(store, GRAVATAR_PHOTO))
@@ -191,23 +206,31 @@ pub fn shown_photo(store: &store::Store, gravatar_on: bool) -> Option<(ImageKind
 }
 
 /// Asks the provider for the account's photo (`mail::Provider::profile_photo`) and keeps
-/// its answer (`keep_photo`). When it has none and `gravatar_on` (the user has the Gravatar
-/// source on), asks Gravatar for `email`'s picture and keeps that apart; with the source
-/// off, a Gravatar kept before is forgotten. The answer is what is shown now: the chosen
-/// picture as an `Image` when there is one, else the provider's, else Gravatar's as an
-/// `Image`. Errors when the provider could not be asked now. Blocking (network).
+/// its answer (`keep_photo`). When it has none, the photo on the user's own card (`card`,
+/// as for `shown_photo`) is shown, read on the device; only without one, and while
+/// `gravatar_on` (the user has the Gravatar source on), is Gravatar asked for `email`'s
+/// picture, kept apart. With the source off, a Gravatar kept before is forgotten. The
+/// answer is what is shown now: the chosen picture as an `Image` when there is one, else
+/// the provider's, else the card's, else Gravatar's as an `Image`. Errors when the provider
+/// could not be asked now. Blocking (network: the provider, and Gravatar).
 pub fn refresh_photo(
     store: &store::Store,
     client: &mail::Client,
     email: &str,
+    card: Option<Vec<u8>>,
     gravatar_on: bool,
 ) -> Result<mail::Photo> {
     let photo = client.profile_photo()?;
     keep_photo(store, &photo)?;
     let mut shown = photo;
+    let none = matches!(shown, mail::Photo::NoPhoto | mail::Photo::NotAllowed);
     if !gravatar_on {
         store.remove(GRAVATAR_PHOTO);
-    } else if matches!(shown, mail::Photo::NoPhoto | mail::Photo::NotAllowed) {
+    }
+    if let Some((_, bytes)) = card_photo(card).filter(|_| none) {
+        // On the device: Gravatar is not asked while the card has one.
+        shown = mail::Photo::Image(bytes);
+    } else if gravatar_on && none {
         match crate::avatars::own_gravatar(email, GRAVATAR_SIZE) {
             Ok(Some((_, bytes))) => {
                 save_picture(store, GRAVATAR_PHOTO, &bytes)?;
@@ -389,16 +412,28 @@ mod tests {
     #[test]
     fn the_chosen_picture_comes_before_the_providers_and_gravatar_only_while_on() {
         let store = store::Store::temp();
-        assert_eq!(shown_photo(&store, true), None);
+        assert_eq!(shown_photo(&store, None, true), None);
         save_picture(&store, GRAVATAR_PHOTO, &png(40)).unwrap();
-        assert_eq!(shown_photo(&store, false), None);
-        assert_eq!(shown_photo(&store, true), Some((ImageKind::Png, png(40))));
+        assert_eq!(shown_photo(&store, None, false), None);
+        assert_eq!(
+            shown_photo(&store, None, true),
+            Some((ImageKind::Png, png(40)))
+        );
         keep_photo(&store, &mail::Photo::Image(png(50))).unwrap();
-        assert_eq!(shown_photo(&store, true), Some((ImageKind::Png, png(50))));
+        assert_eq!(
+            shown_photo(&store, None, true),
+            Some((ImageKind::Png, png(50)))
+        );
         choose_photo(&store, &png(60)).unwrap();
-        assert_eq!(shown_photo(&store, false), Some((ImageKind::Png, png(60))));
+        assert_eq!(
+            shown_photo(&store, None, false),
+            Some((ImageKind::Png, png(60)))
+        );
         clear_chosen_photo(&store);
-        assert_eq!(shown_photo(&store, false), Some((ImageKind::Png, png(50))));
+        assert_eq!(
+            shown_photo(&store, None, false),
+            Some((ImageKind::Png, png(50)))
+        );
     }
 
     #[test]
@@ -407,7 +442,7 @@ mod tests {
         let server = Server::start(&["gravatar.com"]);
         let fake = crate::testing::Fake::new("me@example.com");
         let store = store::Store::temp();
-        let off = refresh_photo(&store, &*fake, "me@example.com", false).unwrap();
+        let off = refresh_photo(&store, &*fake, "me@example.com", None, false).unwrap();
         assert!(matches!(off, mail::Photo::NoPhoto));
         assert_eq!(server.requests(), 0);
 
@@ -420,21 +455,63 @@ mod tests {
             &format!("/avatar/{hash}?s={GRAVATAR_SIZE}&d=404&r=g"),
             Reply::ok(png(64)),
         );
-        let on = refresh_photo(&store, &*fake, "me@example.com", true).unwrap();
+        let on = refresh_photo(&store, &*fake, "me@example.com", None, true).unwrap();
         assert!(matches!(on, mail::Photo::Image(ref b) if *b == png(64)));
         assert_eq!(server.requests(), 1);
         assert!(server.asked()[0].starts_with("gravatar.com/avatar/"));
-        assert_eq!(shown_photo(&store, true), Some((ImageKind::Png, png(64))));
+        assert_eq!(
+            shown_photo(&store, None, true),
+            Some((ImageKind::Png, png(64)))
+        );
 
         // Turned off: forgotten, and nothing asked.
-        refresh_photo(&store, &*fake, "me@example.com", false).unwrap();
+        refresh_photo(&store, &*fake, "me@example.com", None, false).unwrap();
         assert_eq!(server.requests(), 1);
-        assert_eq!(shown_photo(&store, true), None);
+        assert_eq!(shown_photo(&store, None, true), None);
 
         // A chosen picture is what shows.
         choose_photo(&store, &png(70)).unwrap();
-        let chosen = refresh_photo(&store, &*fake, "me@example.com", false).unwrap();
+        let chosen = refresh_photo(&store, &*fake, "me@example.com", None, false).unwrap();
         assert!(matches!(chosen, mail::Photo::Image(ref b) if *b == png(70)));
+    }
+
+    #[test]
+    fn the_own_contact_card_comes_after_the_providers_photo_and_before_gravatar() {
+        let store = store::Store::temp();
+        save_picture(&store, GRAVATAR_PHOTO, &png(40)).unwrap();
+        let card = || Some(png(48));
+        assert_eq!(
+            shown_photo(&store, card(), true),
+            Some((ImageKind::Png, png(48)))
+        );
+        // A card photo the apps cannot show is passed over.
+        assert_eq!(
+            shown_photo(&store, Some(b"not a picture".to_vec()), true),
+            Some((ImageKind::Png, png(40)))
+        );
+        keep_photo(&store, &mail::Photo::Image(png(50))).unwrap();
+        assert_eq!(
+            shown_photo(&store, card(), true),
+            Some((ImageKind::Png, png(50)))
+        );
+        choose_photo(&store, &png(60)).unwrap();
+        assert_eq!(
+            shown_photo(&store, card(), true),
+            Some((ImageKind::Png, png(60)))
+        );
+    }
+
+    #[test]
+    fn gravatar_is_not_asked_while_the_own_contact_card_has_a_photo() {
+        use crate::fetching::serve::Server;
+        let server = Server::start(&["gravatar.com"]);
+        let fake = crate::testing::Fake::new("card@example.com");
+        let store = store::Store::temp();
+        let shown = refresh_photo(&store, &*fake, "card@example.com", Some(png(48)), true).unwrap();
+        assert!(matches!(shown, mail::Photo::Image(ref b) if *b == png(48)));
+        assert_eq!(server.requests(), 0);
+        // Without the card (Apple Contacts turned off), nothing of it is left.
+        assert_eq!(shown_photo(&store, None, false), None);
     }
 
     #[test]
