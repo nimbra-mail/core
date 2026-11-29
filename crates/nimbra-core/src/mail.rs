@@ -87,6 +87,7 @@ impl View {
             View::Starred => 5,
             View::Snoozed => 6,
             View::Reminders => 15,
+            View::Scheduled => 16,
             View::Drafts => 7,
             View::Sent => 8,
             View::Done => 9,
@@ -117,6 +118,7 @@ impl View {
             13 => View::Spam,
             14 => View::Trash,
             15 => View::Reminders,
+            16 => View::Scheduled,
             100..10_000 => View::Label(number - 100),
             _ => View::Inbox,
         }
@@ -151,7 +153,12 @@ impl View {
             View::Important => has("IMPORTANT"),
             View::Spam => has("SPAM"),
             View::Trash => has("TRASH"),
-            View::Snoozed | View::Reminders | View::Done | View::Search | View::AllMail => {
+            View::Snoozed
+            | View::Reminders
+            | View::Scheduled
+            | View::Done
+            | View::Search
+            | View::AllMail => {
                 return None;
             }
         })
@@ -1112,6 +1119,8 @@ pub enum View {
     Snoozed,
     /// Threads put away until later unless someone replies (kept on this Mac).
     Reminders,
+    /// Messages waiting to be sent later (kept on this Mac, by the app that sends them).
+    Scheduled,
     Drafts,
     Sent,
     Done,

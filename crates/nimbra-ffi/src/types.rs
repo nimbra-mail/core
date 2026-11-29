@@ -963,7 +963,11 @@ impl Mailbox {
             mail::View::AllMail => Mailbox::AllMail,
             mail::View::Spam => Mailbox::Spam,
             mail::View::Trash => Mailbox::Trash,
-            mail::View::Every(_) | mail::View::Search | mail::View::Label(_) => return None,
+            // Sent later from the Mac only: iOS has no Scheduled.
+            mail::View::Every(_)
+            | mail::View::Search
+            | mail::View::Label(_)
+            | mail::View::Scheduled => return None,
         })
     }
 

@@ -2015,7 +2015,7 @@ impl Scope {
             View::Drafts => (labels(&["DRAFT"]), None, false),
             View::Sent => (labels(&["SENT"]), None, false),
             View::Snoozed => (Vec::new(), Some("in:snoozed".to_string()), false),
-            View::Reminders => return Ok(None),
+            View::Reminders | View::Scheduled => return Ok(None),
             // "Done" is Gmail's archive: everything that is not somewhere else.
             View::Done => (
                 Vec::new(),
