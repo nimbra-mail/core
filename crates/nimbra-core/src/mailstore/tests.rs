@@ -251,6 +251,21 @@ fn the_accounts_own_copy_is_kept_with_its_thread() {
 }
 
 #[test]
+fn a_draft_saved_again_with_the_same_snippet_and_count_is_read_again() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("d", &["DRAFT"], 1_000)]);
+    page(&*fake, &db, View::Drafts, None, None, 10).unwrap();
+    db.keep_thread("d", fake.thread("d").unwrap()).unwrap();
+    assert!(db.thread("d").unwrap().unwrap().loaded);
+    // Saved again: only its date moves.
+    fake.threads.lock().unwrap()[0].timestamp_ms = 61_000;
+    changed(&fake, &["d"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert!(!db.thread("d").unwrap().unwrap().loaded);
+    remove_db(&db);
+}
+
+#[test]
 fn a_thread_kept_with_its_messages_opens_from_the_store_until_it_changes() {
     let db = MailStore::temp();
     let fake = fake_with(&[("a", &["INBOX"], 1_000)]);

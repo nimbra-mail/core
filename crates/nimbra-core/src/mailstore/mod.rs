@@ -1203,8 +1203,14 @@ fn stored_thread(db: &Connection, id: &str) -> Result<Option<Kept>> {
 
 /// Keeps a thread's row (and, from Sent or Drafts, its recipient's name), and its search
 /// entry. A kept content made for another snippet or message count goes: the thread
-/// changed. Its rowid.
+/// changed. So does one of a thread whose date moved with neither (a draft saved again,
+/// or sent). Its rowid.
 fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str)>) -> Result<i64> {
+    tx.execute(
+        "DELETE FROM contents WHERE thread =
+           (SELECT rowid FROM threads WHERE id = ?1 AND timestamp_ms <> ?2)",
+        params![summary.id, summary.timestamp_ms],
+    )?;
     let rowid: i64 = tx.query_row(
         "INSERT INTO threads (id, sender, sender_address, brand_domain, recipient,
            recipient_address, subject, snippet, timestamp_ms, message_count, unread, starred,

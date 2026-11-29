@@ -335,9 +335,13 @@ pub fn merge<T: Listed>(cached: &[T], fresh: Vec<T>) -> Vec<T> {
         .map(|mut fresh| {
             let mail = fresh.as_mut();
             let key = mail.id.as_deref().map(|id| (id, mail.account.as_deref()));
+            // A draft saved again (or sent) keeps its count and often its snippet: its
+            // date moved.
+            let draft = |row: &Row| row.labels.iter().any(|l| l == "DRAFT");
             if let Some(old) = key.and_then(|key| loaded.get(&key))
                 && old.snippet == mail.snippet
                 && old.thread == mail.thread
+                && (old.timestamp_ms == mail.timestamp_ms || !(draft(old) || draft(mail)))
             {
                 mail.body = old.body.clone();
                 mail.earlier = old.earlier.clone();
@@ -1156,6 +1160,30 @@ mod tests {
         assert_eq!(merged[1].body[0].text, "Downloaded body");
         assert!(!merged[0].loaded && merged[0].body.is_empty());
         assert!(!merged[2].loaded && merged[2].body.is_empty());
+    }
+
+    #[test]
+    fn merge_reads_a_draft_saved_again_though_its_snippet_and_count_are_the_same() {
+        let row = |at: i64, labels: &[&str]| {
+            let mut row = thread("d", "1x PLA");
+            row.timestamp_ms = at;
+            row.labels = labels.iter().map(|l| l.to_string()).collect();
+            row
+        };
+        let mut kept = row(1_000, &["DRAFT"]);
+        kept.body = rich::from_text(vec!["Before".into()]).into();
+        kept.loaded = true;
+        let cached = vec![kept];
+        assert!(!merge(&cached, vec![row(61_000, &["DRAFT"])])[0].loaded);
+        assert!(
+            !merge(&cached, vec![row(61_000, &["SENT"])])[0].loaded,
+            "sent since"
+        );
+        assert!(merge(&cached, vec![row(1_000, &["DRAFT"])])[0].loaded);
+        // Not a draft: the date alone changes nothing.
+        let mut other = row(1_000, &["INBOX"]);
+        other.loaded = true;
+        assert!(merge(&[other], vec![row(61_000, &["INBOX"])])[0].loaded);
     }
 
     #[test]
