@@ -1314,6 +1314,12 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func downloadAttachment(accountId: String, messageId: String, attachmentId: String) throws  -> Data
     
     /**
+     * A draft by its id, which stays the same across saves (its thread may not: see
+     * `SavedDraft`). `NotFound` when Drafts no longer has it. Network.
+     */
+    func draft(accountId: String, draftId: String) throws  -> DraftMessage
+    
+    /**
      * The draft in a thread (Drafts lists threads). Network.
      */
     func draftForThread(accountId: String, threadId: String) throws  -> DraftMessage
@@ -1421,9 +1427,10 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func renameLabel(accountId: String, labelId: String, name: String) throws 
     
     /**
-     * Saves a draft, new or over `draft_id`. Its id. Network.
+     * Saves a draft, new or over `draft_id`. Where it is now: its id, and the thread
+     * Drafts lists it in. Network.
      */
-    func saveDraft(accountId: String, draftId: String?, message: OutgoingMessage) throws  -> String
+    func saveDraft(accountId: String, draftId: String?, message: OutgoingMessage) throws  -> SavedDraft
     
     /**
      * Searches the account's mail (Gmail's search words, or text for IMAP). Network.
@@ -2238,6 +2245,21 @@ open func downloadAttachment(accountId: String, messageId: String, attachmentId:
 }
     
     /**
+     * A draft by its id, which stays the same across saves (its thread may not: see
+     * `SavedDraft`). `NotFound` when Drafts no longer has it. Network.
+     */
+open func draft(accountId: String, draftId: String)throws  -> DraftMessage  {
+    return try  FfiConverterTypeDraftMessage_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_draft(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(draftId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The draft in a thread (Drafts lists threads). Network.
      */
 open func draftForThread(accountId: String, threadId: String)throws  -> DraftMessage  {
@@ -2480,10 +2502,11 @@ open func renameLabel(accountId: String, labelId: String, name: String)throws   
 }
     
     /**
-     * Saves a draft, new or over `draft_id`. Its id. Network.
+     * Saves a draft, new or over `draft_id`. Where it is now: its id, and the thread
+     * Drafts lists it in. Network.
      */
-open func saveDraft(accountId: String, draftId: String?, message: OutgoingMessage)throws  -> String  {
-    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+open func saveDraft(accountId: String, draftId: String?, message: OutgoingMessage)throws  -> SavedDraft  {
+    return try  FfiConverterTypeSavedDraft_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
         uniffiCallStatus in
     uniffi_nimbra_ffi_fn_method_engine_save_draft(
             self.uniffiCloneHandle(),
@@ -4201,7 +4224,14 @@ public func FfiConverterTypeContactEmail_lift(_ buf: RustBuffer) throws -> Conta
 
 
 public struct DraftMessage: Equatable, Hashable {
+    /**
+     * Stays the same across saves: open it again with `draft(draft_id:)`.
+     */
     public var id: String
+    /**
+     * The thread Drafts lists it in; empty where it is not known.
+     */
+    public var threadId: String
     public var to: String
     public var cc: String
     public var bcc: String
@@ -4220,7 +4250,13 @@ public struct DraftMessage: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, to: String, cc: String, bcc: String, subject: String, 
+    public init(
+        /**
+         * Stays the same across saves: open it again with `draft(draft_id:)`.
+         */id: String, 
+        /**
+         * The thread Drafts lists it in; empty where it is not known.
+         */threadId: String, to: String, cc: String, bcc: String, subject: String, 
         /**
          * What the user wrote, signature included.
          */body: String, 
@@ -4228,6 +4264,7 @@ public struct DraftMessage: Equatable, Hashable {
          * The earlier message it quotes or forwards.
          */quoted: String?, html: String?, attachments: [AttachmentInfo], reply: ReplyRef?) {
         self.id = id
+        self.threadId = threadId
         self.to = to
         self.cc = cc
         self.bcc = bcc
@@ -4256,6 +4293,7 @@ public struct FfiConverterTypeDraftMessage: FfiConverterRustBuffer {
         return
             try DraftMessage(
                 id: FfiConverterString.read(from: &buf), 
+                threadId: FfiConverterString.read(from: &buf), 
                 to: FfiConverterString.read(from: &buf), 
                 cc: FfiConverterString.read(from: &buf), 
                 bcc: FfiConverterString.read(from: &buf), 
@@ -4270,6 +4308,7 @@ public struct FfiConverterTypeDraftMessage: FfiConverterRustBuffer {
 
     public static func write(_ value: DraftMessage, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.threadId, into: &buf)
         FfiConverterString.write(value.to, into: &buf)
         FfiConverterString.write(value.cc, into: &buf)
         FfiConverterString.write(value.bcc, into: &buf)
@@ -5992,6 +6031,69 @@ public func FfiConverterTypeReplyRef_lift(_ buf: RustBuffer) throws -> ReplyRef 
 #endif
 @Sendable public func FfiConverterTypeReplyRef_lower(_ value: ReplyRef) -> RustBuffer {
     return FfiConverterTypeReplyRef.lower(value)
+}
+
+
+/**
+ * Where a draft is once saved (`save_draft`). Gmail gives a draft a new message at every
+ * save and, for one that is not a reply, often a new thread: Drafts lists it under
+ * `thread_id` from then on (empty where the provider did not say), and `id` stays.
+ */
+public struct SavedDraft: Equatable, Hashable {
+    public var id: String
+    public var messageId: String
+    public var threadId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, messageId: String, threadId: String) {
+        self.id = id
+        self.messageId = messageId
+        self.threadId = threadId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SavedDraft: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSavedDraft: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SavedDraft {
+        return
+            try SavedDraft(
+                id: FfiConverterString.read(from: &buf), 
+                messageId: FfiConverterString.read(from: &buf), 
+                threadId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SavedDraft, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.messageId, into: &buf)
+        FfiConverterString.write(value.threadId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSavedDraft_lift(_ buf: RustBuffer) throws -> SavedDraft {
+    return try FfiConverterTypeSavedDraft.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSavedDraft_lower(_ value: SavedDraft) -> RustBuffer {
+    return FfiConverterTypeSavedDraft.lower(value)
 }
 
 
@@ -8667,7 +8769,8 @@ enum NimbraError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
     case Offline
     /**
      * The thread, message, draft or label is gone. Also a thread whose draft is no longer
-     * in the account's Drafts (`draft_for_thread`: sent, discarded or trashed elsewhere).
+     * in the account's Drafts (`draft_for_thread`, or `draft` by its id: sent, discarded
+     * or trashed elsewhere).
      */
     case NotFound
     /**
@@ -11339,6 +11442,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_download_attachment() != 23628) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_draft() != 61053) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_draft_for_thread() != 46900) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -11387,7 +11493,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_rename_label() != 44613) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_save_draft() != 10526) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_save_draft() != 13909) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_search() != 49027) {

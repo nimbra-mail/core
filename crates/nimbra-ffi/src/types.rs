@@ -446,7 +446,10 @@ pub struct DraftQuote {
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DraftMessage {
+    /// Stays the same across saves: open it again with `draft(draft_id:)`.
     pub id: String,
+    /// The thread Drafts lists it in; empty where it is not known.
+    pub thread_id: String,
     pub to: String,
     pub cc: String,
     pub bcc: String,
@@ -458,6 +461,26 @@ pub struct DraftMessage {
     pub html: Option<String>,
     pub attachments: Vec<AttachmentInfo>,
     pub reply: Option<ReplyRef>,
+}
+
+/// Where a draft is once saved (`save_draft`). Gmail gives a draft a new message at every
+/// save and, for one that is not a reply, often a new thread: Drafts lists it under
+/// `thread_id` from then on (empty where the provider did not say), and `id` stays.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SavedDraft {
+    pub id: String,
+    pub message_id: String,
+    pub thread_id: String,
+}
+
+impl From<mail::SavedDraft> for SavedDraft {
+    fn from(saved: mail::SavedDraft) -> Self {
+        SavedDraft {
+            id: saved.id,
+            message_id: saved.message_id,
+            thread_id: saved.thread_id,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -1305,6 +1328,7 @@ impl From<mail::Draft> for DraftMessage {
     fn from(draft: mail::Draft) -> Self {
         DraftMessage {
             id: draft.id,
+            thread_id: draft.thread_id,
             to: draft.to,
             cc: draft.cc,
             bcc: draft.bcc,

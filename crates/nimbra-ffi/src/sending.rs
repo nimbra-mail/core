@@ -282,7 +282,7 @@ impl Engine {
         let outgoing = mail::Outgoing::from(&message);
         outbox::ready(&outgoing).map_err(not_ready)?;
         let open = self.connect(&account_id)?;
-        let draft_id = open.client.save_draft(draft_id.as_deref(), &outgoing)?;
+        let draft_id = open.client.save_draft(draft_id.as_deref(), &outgoing)?.id;
         let item = scheduled::Scheduled {
             draft_id,
             at_ms,

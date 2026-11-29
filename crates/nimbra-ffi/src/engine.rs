@@ -946,17 +946,26 @@ impl Engine {
         Ok(open.client.draft_for_thread(&thread_id)?.into())
     }
 
-    /// Saves a draft, new or over `draft_id`. Its id. Network.
+    /// A draft by its id, which stays the same across saves (its thread may not: see
+    /// `SavedDraft`). `NotFound` when Drafts no longer has it. Network.
+    pub fn draft(&self, account_id: String, draft_id: String) -> Result<DraftMessage> {
+        let open = self.connect(&account_id)?;
+        Ok(open.client.draft(&draft_id)?.into())
+    }
+
+    /// Saves a draft, new or over `draft_id`. Where it is now: its id, and the thread
+    /// Drafts lists it in. Network.
     pub fn save_draft(
         &self,
         account_id: String,
         draft_id: Option<String>,
         message: OutgoingMessage,
-    ) -> Result<String> {
+    ) -> Result<SavedDraft> {
         let open = self.connect(&account_id)?;
         Ok(open
             .client
-            .save_draft(draft_id.as_deref(), &mail::Outgoing::from(&message))?)
+            .save_draft(draft_id.as_deref(), &mail::Outgoing::from(&message))?
+            .into())
     }
 
     /// Network.

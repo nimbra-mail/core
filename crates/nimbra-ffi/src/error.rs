@@ -18,7 +18,8 @@ pub enum NimbraError {
     /// No connection to the server.
     Offline,
     /// The thread, message, draft or label is gone. Also a thread whose draft is no longer
-    /// in the account's Drafts (`draft_for_thread`: sent, discarded or trashed elsewhere).
+    /// in the account's Drafts (`draft_for_thread`, or `draft` by its id: sent, discarded
+    /// or trashed elsewhere).
     NotFound,
     /// The change feed is too old: list the mailbox afresh.
     HistoryExpired,
