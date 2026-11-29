@@ -6,6 +6,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Fixed
 - Edit draft finds a thread's draft past the first 100 in Drafts: `draft_for_thread` reads Drafts page by page (500 a page, at most 20 pages, each through the rate limiter) until it finds it.
+- A draft moved to Trash no longer stays in the kept Drafts: like Gmail, every kept mailbox but Spam and Trash leaves out a thread that only a message in Spam or Trash would bring (`mail::View::takes`), so Sent, Starred, Important and labels too. On opening, threads the store kept in a mailbox only by such a message are taken out of it, once (their rows stay, for Trash); the schema stays 2, so the database still opens in earlier versions.
+
+### Added
+- In the crate: `mailstore::recheck` brings one thread's kept row up to date from the server now, or takes it out when the server no longer has it (network). `mail::DraftGone` is the error `Provider::draft_for_thread` fails with when the account's Drafts has no draft for the thread.
 
 ## [0.1.12] - 2026-11-29
 

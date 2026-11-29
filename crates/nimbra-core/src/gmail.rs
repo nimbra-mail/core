@@ -2959,6 +2959,49 @@ mod tests {
     }
 
     #[test]
+    fn mailboxes_leave_out_trash_and_spam_as_gmail_lists_them() {
+        let thread = |messages: &[&[&str]]| Summary {
+            id: "t".into(),
+            sender: String::new(),
+            sender_address: String::new(),
+            brand_domain: None,
+            authenticity: Default::default(),
+            subject: String::new(),
+            snippet: String::new(),
+            timestamp_ms: 0,
+            message_count: messages.len(),
+            unread: false,
+            starred: false,
+            labels: messages
+                .iter()
+                .flat_map(|m| m.iter().map(|l| l.to_string()))
+                .collect(),
+            message_labels: messages
+                .iter()
+                .map(|m| m.iter().map(|l| l.to_string()).collect())
+                .collect(),
+            senders: Vec::new(),
+            people: Vec::new(),
+        };
+        let takes = |view: View, messages: &[&[&str]]| view.takes(&thread(messages), None);
+        // A draft moved to Trash keeps its DRAFT label: Gmail's Drafts no longer lists it.
+        assert!(takes(View::Drafts, &[&["DRAFT"]]));
+        assert!(!takes(View::Drafts, &[&["DRAFT", "TRASH"]]));
+        assert!(takes(View::Trash, &[&["DRAFT", "TRASH"]]));
+        assert!(!takes(View::Sent, &[&["SENT", "TRASH"]]));
+        assert!(!takes(View::Starred, &[&["STARRED", "SPAM"]]));
+        assert!(takes(View::Spam, &[&["STARRED", "SPAM"]]));
+        // Message by message: a reply's trashed draft leaves Drafts, not its thread's Inbox.
+        let reply: &[&[&str]] = &[&["INBOX"], &["DRAFT", "TRASH"]];
+        assert!(takes(View::Inbox, reply) && !takes(View::Drafts, reply));
+        assert!(takes(View::Drafts, &[&["INBOX"], &["DRAFT"], &["TRASH"]]));
+        // Categories stay as the thread's labels say, but not from Trash.
+        assert!(takes(View::Primary, &[&["CATEGORY_PERSONAL"], &["INBOX"]]));
+        let label = |messages: &[&[&str]]| View::Label(0).takes(&thread(messages), Some("Label_1"));
+        assert!(label(&[&["Label_1"]]) && !label(&[&["Label_1", "TRASH"]]));
+    }
+
+    #[test]
     fn a_failing_gmail_may_have_sent_it_and_a_refusing_one_has_not() {
         let unclear = |code| while_sending(api_error(code, "{}")).is::<MayHaveArrived>();
         assert!(unclear(500) && unclear(502) && unclear(503) && unclear(408));

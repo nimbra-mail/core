@@ -520,6 +520,129 @@ fn drafts_are_never_pruned_by_the_window_or_the_budget() {
 }
 
 #[test]
+fn a_draft_moved_to_trash_leaves_drafts_here_and_elsewhere() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("here", &["DRAFT"], 3_000),
+        ("there", &["DRAFT"], 2_000),
+        ("kept", &["DRAFT"], 1_000),
+    ]);
+    page(&*fake, &db, View::Drafts, None, None, 10).unwrap();
+    page(&*fake, &db, View::Trash, None, None, 10).unwrap();
+    let list = |view| ids(&db.page(view, None, None, 10).unwrap().rows);
+    assert_eq!(list(View::Drafts), ["here", "there", "kept"]);
+    // Trashed here: the draft keeps its DRAFT label, as in Gmail.
+    fake.change("here", Change::Trash).unwrap();
+    db.relabel("here", &["TRASH"], &["INBOX"]).unwrap();
+    assert_eq!(list(View::Drafts), ["there", "kept"]);
+    assert_eq!(list(View::Trash), ["here"]);
+    // Trashed elsewhere: the change feed says.
+    fake.change("there", Change::Trash).unwrap();
+    changed(&fake, &["here", "there"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(list(View::Drafts), ["kept"]);
+    assert_eq!(list(View::Trash), ["here", "there"]);
+    // Restored: back in Drafts.
+    fake.change("there", Change::Untrash).unwrap();
+    changed(&fake, &["there"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(list(View::Drafts), ["there", "kept"]);
+    remove_db(&db);
+}
+
+#[test]
+fn drafts_listed_afresh_drop_those_the_server_no_longer_has() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("a", &["DRAFT"], 3_000),
+        ("b", &["DRAFT"], 2_000),
+        ("c", &["DRAFT"], 1_000),
+    ]);
+    page(&*fake, &db, View::Drafts, None, None, 10).unwrap();
+    // Gone while the feed could not say: one discarded, one sent.
+    fake.threads.lock().unwrap().retain(|t| t.id != "a");
+    fake.relabel("c", &["SENT"], &["DRAFT"]).unwrap();
+    db.write(|tx| set_value(tx, HISTORY, &EXPIRED)).unwrap();
+    assert!(sync(&*fake, &db, &[]).unwrap().relisted);
+    assert_eq!(
+        ids(&db.page(View::Drafts, None, None, 10).unwrap().rows),
+        ["b"]
+    );
+    remove_db(&db);
+}
+
+#[test]
+fn a_thread_checked_again_is_kept_as_the_server_has_it_now() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("trashed", &["DRAFT"], 3_000),
+        ("discarded", &["DRAFT"], 2_000),
+        ("kept", &["DRAFT"], 1_000),
+    ]);
+    page(&*fake, &db, View::Drafts, None, None, 10).unwrap();
+    // Changed where the feed did not say (or before the store kept it).
+    fake.change("trashed", Change::Trash).unwrap();
+    fake.threads.lock().unwrap().retain(|t| t.id != "discarded");
+    let gone = fake.draft_for_thread("trashed").err().unwrap();
+    assert!(gone.is::<mail::DraftGone>());
+    assert!(recheck(&*fake, &db, "trashed").unwrap().is_some());
+    assert!(recheck(&*fake, &db, "discarded").unwrap().is_none());
+    assert!(recheck(&*fake, &db, "kept").unwrap().is_some());
+    assert_eq!(
+        ids(&db.page(View::Drafts, None, None, 10).unwrap().rows),
+        ["kept"]
+    );
+    assert!(db.thread("trashed").unwrap().is_some());
+    assert!(db.thread("discarded").unwrap().is_none());
+    remove_db(&db);
+}
+
+#[test]
+fn a_database_with_trashed_drafts_in_drafts_takes_them_out_once_and_still_opens_in_older_versions()
+{
+    let db = MailStore::temp();
+    let fake = fake_with(&[("trashed", &["DRAFT"], 2_000), ("kept", &["DRAFT"], 1_000)]);
+    page(&*fake, &db, View::Drafts, None, None, 10).unwrap();
+    // As versions before kept a draft trashed: still listed in Drafts.
+    fake.change("trashed", Change::Trash).unwrap();
+    let summary = fake.threads.lock().unwrap()[0].clone();
+    assert_eq!(summary.id, "trashed");
+    db.write(move |tx| {
+        put_thread(tx, &summary, None)?;
+        Ok(())
+    })
+    .unwrap();
+    let path = db.path().to_path_buf();
+    let key = DbKey::from_bytes([3; 32]);
+    db.close();
+    drop(db);
+    {
+        let old = connect(&path, &key, true).unwrap();
+        old.execute(
+            "DELETE FROM state WHERE key = ?1",
+            params![LEFT_SPAM_AND_TRASH],
+        )
+        .unwrap();
+        let listed: i64 = old
+            .query_row(
+                "SELECT count(*) FROM members WHERE mailbox = ?1",
+                params![listing::record(View::Drafts, None)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(listed, 2);
+    }
+    let db = MailStore::open_at(&path, key).unwrap();
+    let list = |view| ids(&db.page(view, None, None, 10).unwrap().rows);
+    assert_eq!(list(View::Drafts), ["kept"]);
+    assert!(
+        db.thread("trashed").unwrap().is_some(),
+        "its row stays, for Trash"
+    );
+    remove_db(&db);
+}
+
+#[test]
 fn changes_handed_over_without_waiting_land_in_order() {
     let db = MailStore::temp();
     let fake = fake_with(&[("a", &["INBOX"], 1_000)]);

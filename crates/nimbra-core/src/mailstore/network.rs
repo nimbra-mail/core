@@ -528,15 +528,8 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
         let all = mailboxes(tx)?;
         let cutoff = cutoff_of(tx)?;
         for (id, row) in rows {
-            match row {
-                Some(summary) if in_window(&summary, cutoff) => {
-                    let named = recipients.get(&id).map(|(n, a)| (n.as_str(), a.as_str()));
-                    let rowid = put_thread(tx, &summary, named)?;
-                    place(tx, rowid, &summary, &all)?;
-                }
-                // Gone, or older than what is kept.
-                _ => delete_thread(tx, &id)?,
-            }
+            let named = recipients.get(&id).map(|(n, a)| (n.as_str(), a.as_str()));
+            apply(tx, &id, row.as_ref(), named, &all, cutoff)?;
         }
         move_point(tx, &latest)
     })?;
@@ -544,6 +537,62 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
         synced.counts = Some(client.counts(count_ids));
     }
     Ok(synced)
+}
+
+/// Keeps a changed thread's row as the server has it now, listed in every kept mailbox it
+/// belongs in and in none it does not; or takes it out when it is gone (`None`) or older
+/// than what is kept.
+fn apply(
+    tx: &Transaction,
+    id: &str,
+    row: Option<&Summary>,
+    named: Option<(&str, &str)>,
+    all: &[Mailbox],
+    cutoff: Option<i64>,
+) -> Result<()> {
+    match row {
+        Some(summary) if in_window(summary, cutoff) => {
+            let rowid = put_thread(tx, summary, named)?;
+            place(tx, rowid, summary, all)
+        }
+        _ => delete_thread(tx, id),
+    }
+}
+
+/// Brings one thread's row up to date from the server now, as `sync` would when the feed
+/// names it: kept anew in every kept mailbox it belongs in (and taken out of the others),
+/// or taken out of the store when the server no longer has it. For when the server just
+/// said a row is out of date (Edit draft on a draft that is gone). Its row now, `None` when
+/// gone. Blocking (network).
+pub fn recheck(client: &mail::Client, db: &MailStore, thread_id: &str) -> Result<Option<Summary>> {
+    let ids = [thread_id.to_string()];
+    let row = summaries(client, &ids, false)?.pop().flatten();
+    let kept = db.read(mailboxes)?;
+    let named = match &row {
+        Some(row)
+            if kept.iter().any(|m| names_recipient(m.view))
+                && row.labels.iter().any(|l| l == "SENT" || l == "DRAFT") =>
+        {
+            summaries(client, &ids, true)?
+                .pop()
+                .flatten()
+                .map(|r| (r.sender, r.sender_address))
+        }
+        _ => None,
+    };
+    let (id, kept_row) = (thread_id.to_string(), row.clone());
+    db.write(move |tx| {
+        let named = named.as_ref().map(|(n, a)| (n.as_str(), a.as_str()));
+        apply(
+            tx,
+            &id,
+            kept_row.as_ref(),
+            named,
+            &mailboxes(tx)?,
+            cutoff_of(tx)?,
+        )
+    })?;
+    Ok(row)
 }
 
 /// The feed's point moves on, never back (two syncs at once land in any order).

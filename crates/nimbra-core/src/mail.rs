@@ -174,9 +174,45 @@ impl View {
         match self {
             View::Done => none_of(&["INBOX", "SENT", "DRAFT", "CHAT", "SPAM", "TRASH"]),
             View::AllMail => none_of(&["SPAM", "TRASH"]),
-            view => view.holds(&thread.labels, label_id) == Some(true),
+            view => {
+                view.holds(&thread.labels, label_id) == Some(true)
+                    && view
+                        .own_label(label_id)
+                        .is_none_or(|own| outside_spam_and_trash(thread, own))
+            }
         }
     }
+
+    /// The label a message needs to be in this mailbox (`None` for Spam and Trash, and
+    /// mailboxes that are searches).
+    fn own_label<'a>(&self, label_id: Option<&'a str>) -> Option<&'a str> {
+        match self {
+            View::Inbox | View::Primary | View::Updates | View::Promotions | View::Social => {
+                Some("INBOX")
+            }
+            View::Starred => Some("STARRED"),
+            View::Drafts => Some("DRAFT"),
+            View::Sent => Some("SENT"),
+            View::Important => Some("IMPORTANT"),
+            View::Label(_) => label_id,
+            _ => None,
+        }
+    }
+}
+
+/// Whether a message of the thread has `label` and is in neither Spam nor Trash. Gmail
+/// lists a mailbox without what is in those two: a draft moved to Trash keeps its DRAFT
+/// label, but it is no longer in Drafts (nor counted there).
+fn outside_spam_and_trash(thread: &Summary, label: &str) -> bool {
+    let whole = [thread.labels.clone()];
+    let messages = if thread.message_labels.is_empty() {
+        &whole[..]
+    } else {
+        &thread.message_labels[..]
+    };
+    messages.iter().any(|labels| {
+        labels.iter().any(|l| l == label) && !labels.iter().any(|l| l == "SPAM" || l == "TRASH")
+    })
 }
 
 /// Returned when Google no longer accepts the stored sign-in (revoked, or the weekly
