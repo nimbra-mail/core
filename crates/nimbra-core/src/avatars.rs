@@ -2,6 +2,9 @@
 //! initials. Each source is asked in the order the user chose (`Settings::avatar_sources`)
 //! and the first picture found is shown:
 //!
+//! - `Apple`: the thumbnail of the card with the address in Apple Contacts, which the app
+//!   hands over only while the user has them on (`system_contacts`), handed in by the
+//!   caller (`ContactPhotos`). Read from there each time, never kept in this store.
 //! - `Business`: the BIMI logo of the sender's domain (`bimi`), only when the message passed
 //!   DMARC for it (`Authenticity::Pass`).
 //! - `Gravatar`: the picture the person keeps at Gravatar for their address. Gravatar is
@@ -10,11 +13,12 @@
 //! - `Website`: the icon of the sender's organisation's site, for a company domain (never a
 //!   personal mail provider's, whose icon says nothing about the person).
 //!
-//! Only `Business` is on for a new user (`Source::on_by_default`): the other two tell a
-//! third party about the mail, so they wait until the user turns them on.
+//! `Apple` and `Business` are on for a new user (`Source::on_by_default`; `Apple` gives
+//! nothing until the user turns Apple Contacts on): the other two tell a third party about
+//! the mail, so they wait until the user turns them on.
 //!
-//! Each source says how far the sender must be vouched for (`Source::needs_pass`): these
-//! three are asked only when the message passed DMARC (`Authenticity::Pass`). No source is
+//! Each source says how far the sender must be vouched for (`Source::needs_pass`): every
+//! one is asked only when the message passed DMARC (`Authenticity::Pass`). No source is
 //! asked for a message whose authentication failed (`Authenticity::Fail`), so a forged
 //! message never wears the real sender's face.
 //!
@@ -45,18 +49,25 @@ use crate::store::Store;
 /// Where a picture can come from. Ids (`id`) are what settings keep, so they never change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
+    Apple,
     Business,
     Gravatar,
     Website,
 }
 
 impl Source {
-    /// Every source, in the order a new user has them: a picture someone chose for
-    /// themselves before a guess from their domain.
-    pub const ALL: [Source; 3] = [Source::Business, Source::Gravatar, Source::Website];
+    /// Every source, in the order a new user has them: the photo the user gave a contact,
+    /// then a picture someone chose for themselves, before a guess from their domain.
+    pub const ALL: [Source; 4] = [
+        Source::Apple,
+        Source::Business,
+        Source::Gravatar,
+        Source::Website,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
+            Source::Apple => "apple",
             Source::Business => "business",
             Source::Gravatar => "gravatar",
             Source::Website => "website",
@@ -67,11 +78,13 @@ impl Source {
         Source::ALL.into_iter().find(|source| source.id() == id)
     }
 
-    /// Whether a user who never saw the source has it on: the brand logo alone. Gravatar
-    /// learns a hash of the sender's address and the reader's IP address, a site icon tells
-    /// the sender's site that its mail is read: both wait until the user turns them on.
+    /// Whether a user who never saw the source has it on: Apple Contacts (nothing leaves
+    /// the device, and it gives nothing until the user turns Apple Contacts on) and the brand
+    /// logo. Gravatar learns a hash of the sender's address and the reader's IP address, a
+    /// site icon tells the sender's site that its mail is read: both wait until the user
+    /// turns them on.
     fn on_by_default(self) -> bool {
-        matches!(self, Source::Business)
+        matches!(self, Source::Apple | Source::Business)
     }
 
     /// Whether the source is asked only for a sender whose provider vouched for them
@@ -81,7 +94,7 @@ impl Source {
     /// sender's.
     fn needs_pass(self) -> bool {
         match self {
-            Source::Business | Source::Gravatar | Source::Website => true,
+            Source::Apple | Source::Business | Source::Gravatar | Source::Website => true,
         }
     }
 }
@@ -168,15 +181,35 @@ const EVICT_EVERY: u32 = 32;
 /// How long a request waits for another thread fetching the same picture.
 const WAIT_FOR_OTHER: Duration = Duration::from_secs(25);
 
+/// The photos of the user's contacts in Apple Contacts (`Source::Apple`), as the caller
+/// has them (`system_contacts::SystemBook`).
+pub trait ContactPhotos {
+    /// The photo a contact has for `address` (lowercase, its domain in ASCII): `None` when
+    /// no contact has one. Disk or memory only, never the network.
+    fn photo(&self, address: &str) -> Option<Vec<u8>>;
+}
+
 /// The picture for `request` from the first of `sources` (in order) that has one, from the
 /// store or else downloaded and kept. `None` when none has one, or the sender failed
 /// authentication. A picture kept past its week is shown when asking again fails. Errors
 /// only when nothing was found and some source could not be asked now (offline, a server
-/// error): ask again later. Blocking (DNS and network on a miss).
+/// error): ask again later. `Source::Apple` is passed over: see `picture_with`. Blocking
+/// (DNS and network on a miss).
 pub fn picture(
     store: &Store,
     sources: &[Source],
     request: &AvatarRequest,
+) -> Result<Option<Picture>> {
+    picture_with(store, sources, request, None)
+}
+
+/// As `picture`, with the photos of the user's Apple Contacts for `Source::Apple` (read
+/// from `contacts` each time, never kept in `store`).
+pub fn picture_with(
+    store: &Store,
+    sources: &[Source],
+    request: &AvatarRequest,
+    contacts: Option<&dyn ContactPhotos>,
 ) -> Result<Option<Picture>> {
     let Some(asked) = Asked::new(request) else {
         return Ok(None);
@@ -186,6 +219,12 @@ pub fn picture(
         let Some(subject) = asked.subject(source) else {
             continue;
         };
+        if source == Source::Apple {
+            match contact_photo(contacts, &subject) {
+                Some(found) => return Ok(Some(found)),
+                None => continue,
+            }
+        }
         let key = Key::new(source, &subject, asked.size);
         let _busy = Busy::claim(&key.picture);
         let stale = match look(store, &key) {
@@ -208,13 +247,29 @@ pub fn picture(
 
 /// What `picture` would give from the store alone, without the network: `None` also when
 /// a source before the one with a picture is not known yet, so the app asks `picture`.
-/// Blocking (disk).
+/// `Source::Apple` is passed over: see `cached_with`. Blocking (disk).
 pub fn cached(store: &Store, sources: &[Source], request: &AvatarRequest) -> Option<Picture> {
+    cached_with(store, sources, request, None)
+}
+
+/// As `cached`, with the photos of the user's Apple Contacts for `Source::Apple`.
+pub fn cached_with(
+    store: &Store,
+    sources: &[Source],
+    request: &AvatarRequest,
+    contacts: Option<&dyn ContactPhotos>,
+) -> Option<Picture> {
     let asked = Asked::new(request)?;
     for &source in sources {
         let Some(subject) = asked.subject(source) else {
             continue;
         };
+        if source == Source::Apple {
+            match contact_photo(contacts, &subject) {
+                Some(found) => return Some(found),
+                None => continue,
+            }
+        }
         match look(store, &Key::new(source, &subject, asked.size)) {
             Look::Fresh(Some(found)) => return Some(picture_of(found, source)),
             Look::Fresh(None) => continue,
@@ -222,6 +277,17 @@ pub fn cached(store: &Store, sources: &[Source], request: &AvatarRequest) -> Opt
         }
     }
     None
+}
+
+/// The photo of a contact with `address`, when it is one the apps may show.
+fn contact_photo(contacts: Option<&dyn ContactPhotos>, address: &str) -> Option<Picture> {
+    let bytes = contacts?.photo(address)?;
+    let kind = showable(&bytes)?;
+    Some(Picture {
+        bytes,
+        kind,
+        source: Source::Apple,
+    })
 }
 
 /// Forgets every kept picture and miss. Blocking (disk).
@@ -383,7 +449,7 @@ impl Asked {
             return None;
         }
         match source {
-            Source::Gravatar => Some(self.address.clone()),
+            Source::Apple | Source::Gravatar => Some(self.address.clone()),
             // `bimi::logo` looks up the organisation's alone: one record for all its domains.
             Source::Business => crate::mail::organisation(&self.domain)
                 .filter(|organisation| !is_personal(organisation) && under_icann(organisation)),
@@ -567,6 +633,8 @@ fn download(
     size: u32,
 ) -> Result<Option<(ImageKind, Vec<u8>)>> {
     match source {
+        // Never kept here: `picture_with` reads it from the caller's contacts.
+        Source::Apple => Ok(None),
         Source::Business => Ok(crate::bimi::logo(store, subject)?
             .and_then(|svg| crate::svg::to_png(&svg, size))
             .map(|png| (ImageKind::Png, png))),
@@ -811,31 +879,71 @@ mod tests {
     // ---------------------------------------------------------- the order
 
     #[test]
-    fn a_new_user_has_only_brand_logos_on_in_the_default_order() {
+    fn a_new_user_has_only_apple_contacts_and_brand_logos_on_in_the_default_order() {
         assert_eq!(
             ids(&normalize(&[])),
-            [("business", true), ("gravatar", false), ("website", false)]
+            [
+                ("apple", true),
+                ("business", true),
+                ("gravatar", false),
+                ("website", false)
+            ]
         );
         assert_eq!(
             crate::settings::Settings::default().avatar_order(),
-            [Source::Business]
+            [Source::Apple, Source::Business]
         );
+    }
+
+    #[test]
+    fn apple_contacts_come_first_for_a_user_who_ordered_the_sources_before_them() {
+        // Saved by a version without `apple`: the user's order and switches stay.
+        let before = [
+            setting("gravatar", true),
+            setting("website", true),
+            setting("business", false),
+        ];
+        assert_eq!(
+            ids(&normalize(&before)),
+            [
+                ("apple", true),
+                ("gravatar", true),
+                ("website", true),
+                ("business", false)
+            ]
+        );
+        let turned_off = [setting("business", true), setting("apple", false)];
+        assert_eq!(
+            ids(&normalize(&turned_off)),
+            [
+                ("business", true),
+                ("gravatar", false),
+                ("website", false),
+                ("apple", false)
+            ]
+        );
+        assert_eq!(enabled(&turned_off), [Source::Business]);
     }
 
     #[test]
     fn the_users_order_and_switches_stay_and_unknown_or_repeated_ids_go() {
         let chosen = [
             setting("website", false),
-            setting("apple-of-the-future", true),
+            setting("pear-of-the-future", true),
             setting("gravatar", true),
             setting("website", true),
             setting("business", false),
         ];
         assert_eq!(
             ids(&normalize(&chosen)),
-            [("website", false), ("gravatar", true), ("business", false)]
+            [
+                ("apple", true),
+                ("website", false),
+                ("gravatar", true),
+                ("business", false)
+            ]
         );
-        assert_eq!(enabled(&chosen), [Source::Gravatar]);
+        assert_eq!(enabled(&chosen), [Source::Apple, Source::Gravatar]);
     }
 
     #[test]
@@ -846,14 +954,24 @@ mod tests {
                 setting("website", true),
                 setting("business", false)
             ])),
-            [("website", true), ("business", false), ("gravatar", false)]
+            [
+                ("apple", true),
+                ("website", true),
+                ("business", false),
+                ("gravatar", false)
+            ]
         );
         assert_eq!(
             ids(&normalize(&[
                 setting("gravatar", false),
                 setting("website", true)
             ])),
-            [("business", true), ("gravatar", false), ("website", true)]
+            [
+                ("apple", true),
+                ("business", true),
+                ("gravatar", false),
+                ("website", true)
+            ]
         );
     }
 
@@ -865,17 +983,25 @@ mod tests {
         settings.migrate();
         assert_eq!(
             ids(&settings.avatar_sources),
-            [("business", true), ("gravatar", false), ("website", false)]
+            [
+                ("apple", true),
+                ("business", true),
+                ("gravatar", false),
+                ("website", false)
+            ]
         );
         let old: crate::settings::Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(old.avatar_order(), [Source::Business]);
+        assert_eq!(old.avatar_order(), [Source::Apple, Source::Business]);
         let mut set = crate::settings::Settings::default();
         set.set_avatar_sources(&[
             setting("website", true),
             setting("business", true),
             setting("website", false),
         ]);
-        assert_eq!(set.avatar_order(), [Source::Website, Source::Business]);
+        assert_eq!(
+            set.avatar_order(),
+            [Source::Apple, Source::Website, Source::Business]
+        );
     }
 
     // ---------------------------------------------------------- domains
@@ -951,6 +1077,73 @@ mod tests {
         ] {
             assert_eq!(asked(bad, 64), None, "{bad}");
         }
+    }
+
+    // ---------------------------------------------------------- apple contacts
+
+    /// The user's contacts' photos: by address, counting the times asked.
+    struct Photos {
+        by_address: Vec<(&'static str, Vec<u8>)>,
+        asked: std::cell::Cell<usize>,
+    }
+
+    impl ContactPhotos for Photos {
+        fn photo(&self, address: &str) -> Option<Vec<u8>> {
+            self.asked.set(self.asked.get() + 1);
+            self.by_address
+                .iter()
+                .find(|(a, _)| *a == address)
+                .map(|(_, bytes)| bytes.clone())
+        }
+    }
+
+    #[test]
+    fn an_apple_contacts_photo_comes_first_only_for_mail_that_passed_and_is_never_kept() {
+        let store = Store::temp();
+        let photos = Photos {
+            by_address: vec![
+                ("ana@example.com", png(64)),
+                ("bad@example.com", b"not a picture".to_vec()),
+            ],
+            asked: Default::default(),
+        };
+        let order = [Source::Apple, Source::Gravatar];
+        let passed = ask("Ana@EXAMPLE.com", Authenticity::Pass);
+        let found = picture_with(&store, &order, &passed, Some(&photos))
+            .unwrap()
+            .unwrap();
+        assert_eq!((found.source, found.bytes), (Source::Apple, png(64)));
+        assert_eq!(
+            cached_with(&store, &order, &passed, Some(&photos)).map(|p| p.source),
+            Some(Source::Apple)
+        );
+        assert!(
+            store.names("").is_empty(),
+            "read from the contacts each time"
+        );
+        // Not for mail its provider said nothing of, nor for a forged sender.
+        let asked = photos.asked.get();
+        for authenticity in [Authenticity::Unknown, Authenticity::Fail] {
+            let request = ask("ana@example.com", authenticity);
+            assert_eq!(
+                picture_with(&store, &[Source::Apple], &request, Some(&photos)).unwrap(),
+                None
+            );
+            assert_eq!(
+                cached_with(&store, &[Source::Apple], &request, Some(&photos)),
+                None
+            );
+        }
+        assert_eq!(photos.asked.get(), asked);
+        // A photo that cannot be shown, or no contacts at all, falls through.
+        let bad = ask("bad@example.com", Authenticity::Pass);
+        assert_eq!(
+            cached_with(&store, &[Source::Apple], &bad, Some(&photos)),
+            None
+        );
+        assert_eq!(picture(&store, &[Source::Apple], &passed).unwrap(), None);
+        assert_eq!(cached(&store, &[Source::Apple], &passed), None);
+        assert!(store.names("").is_empty());
     }
 
     // ---------------------------------------------------------- authenticity
