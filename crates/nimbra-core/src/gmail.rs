@@ -3128,6 +3128,31 @@ mod tests {
     }
 
     #[test]
+    fn an_attribution_gmail_wrapped_goes_with_the_quote() {
+        let (own, quoted) = split_quote(
+            "1x PLA\n16kg\n\nOn Fri, 27 Nov 2026 at 11:54, Kristina Gjokaj <kristina@example.com>\n\
+             wrote:\n\n> 1x C-01\n>\n> On 27 Nov 2026 at 10:48 +0100, Kristina <k@example.com>,\n\
+             > wrote:\n> > older\n",
+        );
+        assert_eq!(own, "1x PLA\n16kg");
+        let quoted = quoted.unwrap();
+        assert!(quoted.starts_with("On Fri, 27 Nov 2026 at 11:54, Kristina Gjokaj"));
+        assert!(quoted.ends_with("> > older"));
+        // Without a date: "Ana wrote:" alone.
+        let (own, quoted) = split_quote("Yes.\n\nAna wrote:\n> Lunch?");
+        assert_eq!(
+            (own.as_str(), quoted.as_deref()),
+            ("Yes.", Some("Ana wrote:\n> Lunch?"))
+        );
+        // Saved here again (the attribution on one line): unchanged.
+        let (own, quoted) = split_quote("Yes.\n\nOn Tue, Ana wrote:\n> Lunch?");
+        assert_eq!(
+            (own.as_str(), quoted.as_deref()),
+            ("Yes.", Some("On Tue, Ana wrote:\n> Lunch?"))
+        );
+    }
+
+    #[test]
     fn a_draft_may_lack_a_recipient_but_a_sent_message_may_not() {
         let draft = outgoing("", "Idea");
         assert!(draft.to_rfc822(false, &[]).is_err());

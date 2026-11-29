@@ -23,9 +23,27 @@ pub fn message_html(written: &str, signature: Option<&str>, quoted: Option<&str>
     if let Some(quoted) = quoted.filter(|q| !q.trim().is_empty()) {
         let mut lines = quoted.lines().peekable();
         html.push_str("<br><div class=\"nimbra-quote\">");
-        // A reply: "On …, … wrote:" then the quoted lines (without their "> ").
-        if let Some(intro) = lines.next_if(|l| l.trim_end().ends_with("wrote:")) {
-            html.push_str(&format!("<div>{}</div>", escape(intro)));
+        // A reply: "On …, … wrote:" (on one line, or two as Gmail's plain text wraps it),
+        // then the quoted lines (without their "> ").
+        let all: Vec<&str> = quoted.lines().collect();
+        let wrapped = all.len() > 1
+            && all[0].trim_start().starts_with("On ")
+            && !all[0].trim_end().ends_with("wrote:")
+            && all[1].trim_end().ends_with("wrote:");
+        let intro = if wrapped {
+            lines.next();
+            lines
+                .next()
+                .map(|end| format!("{} {}", all[0].trim_end(), end.trim()))
+        } else {
+            lines
+                .next_if(|l| l.trim_end().ends_with("wrote:"))
+                .map(str::to_string)
+        };
+        if let Some(intro) = intro {
+            // Gmail leaves an empty line under it.
+            lines.next_if(|l| l.trim().is_empty() && wrapped);
+            html.push_str(&format!("<div>{}</div>", escape(&intro)));
             html.push_str(
                 "<blockquote style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\">",
             );
@@ -61,6 +79,60 @@ pub fn own_html(html: &str) -> Option<String> {
     .min()?;
     let start = html[..marker].rfind('<')?;
     Some(html[..start].to_string())
+}
+
+/// A saved draft's HTML split at its quote block (`own_html`): what was written, as an
+/// editor loads it, and the quote block itself, kept as it was. What was written loses the
+/// trailing line breaks and the one `<div dir="ltr">` that `message_html` (and Gmail) put
+/// around it, so saving it again with `message_html_quoting` adds them once, not once more
+/// each time. `None` when the HTML has no quote block.
+pub fn draft_parts(html: &str) -> Option<(String, String)> {
+    let own = own_html(html)?;
+    let quote = html[own.len()..].to_string();
+    Some((unwrapped(&own), quote))
+}
+
+/// What was written, without the line breaks at its end and the one `<div dir="ltr">`
+/// (with no other attribute) around all of it.
+fn unwrapped(own: &str) -> String {
+    let mut own = own.trim_end();
+    loop {
+        let lower = own.to_ascii_lowercase();
+        let Some(cut) = ["<br>", "<br/>", "<br />"]
+            .iter()
+            .find(|br| lower.ends_with(**br))
+            .map(|br| own.len() - br.len())
+        else {
+            break;
+        };
+        own = own[..cut].trim_end();
+    }
+    let fragment = scraper::Html::parse_fragment(own);
+    let root = fragment.root_element();
+    let mut children = root
+        .children()
+        .filter(|n| n.value().as_text().is_none_or(|t| !t.trim().is_empty()));
+    if let (Some(only), None) = (children.next(), children.next())
+        && let Some(div) = scraper::ElementRef::wrap(only)
+        && div.value().name() == "div"
+        && div.value().attr("dir") == Some("ltr")
+        && div.value().attrs().count() == 1
+    {
+        return div.inner_html();
+    }
+    own.to_string()
+}
+
+/// The HTML part of a draft edited again: what was written and the signature as
+/// `message_html` puts them, then the draft's own quote block (`draft_parts`) exactly as
+/// it was, so the quote is never rebuilt from text, lost or repeated.
+pub fn message_html_quoting(written: &str, signature: Option<&str>, quote: &str) -> String {
+    let mut html = message_html(written, signature, None);
+    if !quote.trim().is_empty() {
+        html.push_str("<br>");
+        html.push_str(quote);
+    }
+    html
 }
 
 /// A draft's own part split into what was written and the signature it was saved with
@@ -306,6 +378,107 @@ pub fn answer(
 mod tests {
     use super::*;
     use crate::mail::Person;
+
+    /// Edit draft, type a line at the end, close, for each line: what is saved.
+    fn edited(mut html: String, typed: &[&str]) -> String {
+        for line in typed {
+            let (own, quote) = draft_parts(&html).expect("a quote");
+            html = message_html_quoting(&format!("{own}<div>{line}</div>"), None, &quote);
+        }
+        html
+    }
+
+    #[test]
+    fn a_draft_edited_again_keeps_one_copy_of_its_quote_as_it_was() {
+        let quote = "<div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" \
+                     class=\"gmail_attr\">On Fri, 27 Nov 2026 at 11:54, Kristina \
+                     &lt;kristina@example.com&gt; wrote:<br></div><blockquote class=\"gmail_quote\">\
+                     <div>1x C-01</div><div>On 27 Nov 2026 at 10:48 +0100, Kristina wrote:</div>\
+                     <blockquote>older</blockquote></blockquote></div>";
+        let gmail = format!("<div dir=\"ltr\"><div>1x PLA</div><div>16kg</div></div><br>{quote}");
+        let saved = edited(gmail, &["test", "test 123", "again"]);
+        let (own, kept) = draft_parts(&saved).unwrap();
+        assert_eq!(
+            own,
+            "<div>1x PLA</div><div>16kg</div><div>test</div><div>test 123</div><div>again</div>"
+        );
+        assert_eq!(kept, quote);
+        assert_eq!(
+            saved.matches("wrote:").count(),
+            2,
+            "the quote and the one inside it"
+        );
+        assert_eq!(saved.matches("gmail_quote_container").count(), 1);
+        assert_eq!(saved, format!("<div dir=\"ltr\">{own}</div><br>{quote}"));
+    }
+
+    #[test]
+    fn a_draft_saved_here_edited_again_is_saved_the_same_way() {
+        let first = message_html(
+            "<div>Sounds good.</div>",
+            Some("<b>Luan</b>"),
+            Some("On Fri, 27 Nov 2026 at 11:54, Kristina wrote:\n> Lunch?\n> > older"),
+        );
+        let (own, quote) = draft_parts(&first).unwrap();
+        let (written, signature) = split_signature(&own);
+        assert_eq!(written, "<div>Sounds good.</div>");
+        // Saved again without a change: the very same HTML.
+        assert_eq!(
+            message_html_quoting(&written, signature.as_deref(), &quote),
+            first
+        );
+        let saved = edited(
+            message_html("<div>Hi</div>", None, Some("Ana wrote:\n> x")),
+            &["a", "b"],
+        );
+        assert_eq!(saved.matches("nimbra-quote").count(), 1);
+        assert_eq!(saved.matches("Ana wrote:").count(), 1);
+        assert_eq!(
+            draft_parts(&saved).unwrap().0,
+            "<div>Hi</div><div>a</div><div>b</div>"
+        );
+        assert!(draft_parts("<div>No quote</div>").is_none());
+        assert_eq!(
+            message_html_quoting("<div>x</div>", None, " "),
+            message_html("<div>x</div>", None, None)
+        );
+    }
+
+    #[test]
+    fn what_was_written_keeps_its_own_wrappers_and_breaks() {
+        assert_eq!(
+            unwrapped("<div dir=\"ltr\">Hi<br><br></div><br> <br/>"),
+            "Hi<br><br>"
+        );
+        assert_eq!(
+            unwrapped("<div dir=\"rtl\">Hi</div><br>"),
+            "<div dir=\"rtl\">Hi</div>"
+        );
+        assert_eq!(
+            unwrapped("<div dir=\"ltr\" class=\"x\">Hi</div>"),
+            "<div dir=\"ltr\" class=\"x\">Hi</div>"
+        );
+        assert_eq!(
+            unwrapped("<div>a</div><div>b</div><br>"),
+            "<div>a</div><div>b</div>"
+        );
+        assert_eq!(unwrapped("Hi<br>"), "Hi");
+        // A quote inside the wrapper (some mail apps): the wrapper is left unclosed.
+        assert_eq!(unwrapped("<div dir=\"ltr\">Hi<br>"), "Hi");
+    }
+
+    #[test]
+    fn a_quote_whose_attribution_gmail_wrapped_is_quoted_as_one() {
+        let html = message_html(
+            "Yes.",
+            None,
+            Some("On Fri, 27 Nov 2026 at 11:54, Ana <a@x.co>\nwrote:\n\n> Lunch?\n> > older"),
+        );
+        assert!(html.contains(
+            "<div>On Fri, 27 Nov 2026 at 11:54, Ana &lt;a@x.co&gt; wrote:</div><blockquote"
+        ));
+        assert!(html.contains(">Lunch?<br>&gt; older<br></blockquote>"));
+    }
 
     #[test]
     fn outgoing_html_escapes_and_quotes() {

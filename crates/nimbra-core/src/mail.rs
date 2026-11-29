@@ -372,6 +372,25 @@ pub(crate) fn split_quote(text: &str) -> (String, Option<String>) {
             || line.contains("Forwarded message")
             || line.starts_with("-----Original Message")
     });
+    // The attribution above the first quoted line goes with the quote, also when it has no
+    // "On " ("Ana wrote:") or Gmail's plain text wrapped it: "On …, Ana <ana@example.com>"
+    // then "wrote:" on a line of its own.
+    let start = start.map(|start| {
+        let mut above = start;
+        while above > 0 && lines[above - 1].trim().is_empty() {
+            above -= 1;
+        }
+        let Some(last) = above.checked_sub(1) else {
+            return start;
+        };
+        if !lines[last].trim_end().ends_with("wrote:") {
+            return start;
+        }
+        match last.checked_sub(1) {
+            Some(first) if lines[first].trim_start().starts_with("On ") => first,
+            _ => last,
+        }
+    });
     let join = |part: &[&str]| part.join("\n").trim_end().to_string();
     match start {
         Some(start) => (
