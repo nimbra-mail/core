@@ -217,7 +217,6 @@ pub fn automated(address: &str) -> bool {
     .any(|word| local.contains(word))
 }
 
-/// Whether what is being typed (`token`, lowercase) starts the person's address, a word of
 /// The people whose name, address or domain starts with `token`, best first, across
 /// accounts: what each account's `Contacts` learnt (`books`, by account id; the account the
 /// message is written `from` counts double), and the people of the mail on screen (`seen`,
@@ -262,6 +261,7 @@ pub fn rank<'a>(
     found.into_iter().take(SHOWN).map(|(p, _)| p).collect()
 }
 
+/// Whether what is being typed (`token`, lowercase) starts the person's address, a word of
 /// their name, or the address's domain.
 pub fn matches(person: &Person, token: &str) -> bool {
     if token.is_empty() {
