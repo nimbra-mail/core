@@ -99,8 +99,17 @@ pub struct MailStore {
     key: DbKey,
     jobs: Mutex<Option<mpsc::Sender<Job>>>,
     tickets: Arc<Tickets>,
+    /// The writer thread, joined on `close` and on drop: its connection closes before
+    /// they return, never while the process exits (SQLCipher frees its memory at exit).
+    writer: Mutex<Option<std::thread::JoinHandle<()>>>,
     readers: Mutex<Vec<Connection>>,
     closed: AtomicBool,
+}
+
+impl Drop for MailStore {
+    fn drop(&mut self) {
+        self.stop_writer();
+    }
 }
 
 impl std::fmt::Debug for MailStore {
@@ -155,7 +164,7 @@ impl MailStore {
         let tickets = Arc::new(Tickets::default());
         let (sender, jobs) = mpsc::channel::<Job>();
         let done = tickets.clone();
-        std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name("nimbra-mail-db".into())
             .spawn(move || {
                 ON_WRITER.set(true);
@@ -174,6 +183,7 @@ impl MailStore {
             key,
             jobs: Mutex::new(Some(sender)),
             tickets,
+            writer: Mutex::new(Some(writer)),
             readers: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
         })
@@ -276,13 +286,28 @@ impl MailStore {
             .wait_for(asked, deadline.saturating_duration_since(Instant::now()))
     }
 
-    /// Closes it: nothing more is written or read, and the connections go once the writes
-    /// handed over are done. Signing out closes it before the files are removed.
+    /// Closes it: nothing more is written or read, and it returns once the writes handed
+    /// over are done and the connections are closed. Signing out closes it before the
+    /// files are removed. Blocking (disk).
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        locked(&self.jobs).take();
         locked(&self.readers).clear();
         locked(&OPEN).remove(&self.path);
+        self.stop_writer();
+    }
+
+    /// Ends the writer's queue and waits for the writer to finish it and close its
+    /// connection (not from the writer itself, which cannot wait for itself).
+    fn stop_writer(&self) {
+        locked(&self.jobs).take();
+        let writer = locked(&self.writer).take();
+        if let Some(writer) = writer
+            && writer.thread().id() != std::thread::current().id()
+        {
+            // A write that panicked was caught on the writer, so this only fails if the
+            // connection's close did; there is nothing left to do about it here.
+            let _ = writer.join();
+        }
     }
 
     /// Forgets every thread kept (Settings › clear kept mail), after the writes handed over
