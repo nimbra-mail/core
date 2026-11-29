@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow};
 
 use crate::mail::{
     Change, Changes, Draft, DraftGone, HistoryExpired, Label, Message, Offline, Outgoing, Person,
-    Provider, SearchCount, Summary, View,
+    Provider, SavedDraft, SearchCount, Summary, View,
 };
 use crate::store::Store;
 
@@ -38,6 +38,9 @@ pub struct Fake {
     pub sent: Mutex<Vec<Outgoing>>,
     /// Drafts by id.
     pub drafts: Mutex<HashMap<String, Outgoing>>,
+    /// The thread each draft is in now, by draft id. As on Gmail, a save puts a draft that
+    /// is not a reply in a new thread.
+    pub draft_threads: Mutex<HashMap<String, String>>,
     /// Everything fails as offline.
     pub offline: AtomicBool,
     /// `wait_for_change` says there was one.
@@ -56,6 +59,7 @@ impl Fake {
             asked: Mutex::new(Vec::new()),
             sent: Mutex::new(Vec::new()),
             drafts: Mutex::new(HashMap::new()),
+            draft_threads: Mutex::new(HashMap::new()),
             offline: AtomicBool::new(false),
             changed: AtomicBool::new(false),
             serial: AtomicU64::new(0),
@@ -266,30 +270,70 @@ impl Provider for Fake {
         };
         self.edit(id, add, remove)
     }
-    /// Drafts here are kept by id, not by thread: none is found from its thread.
-    fn draft_for_thread(&self, _thread_id: &str) -> Result<Draft> {
+    /// The draft in the thread a save last put it in; [`DraftGone`] when none is.
+    fn draft_for_thread(&self, thread_id: &str) -> Result<Draft> {
         self.online()?;
-        Err(DraftGone.into())
+        let id = locked(&self.draft_threads)
+            .iter()
+            .find(|(_, thread)| *thread == thread_id)
+            .map(|(id, _)| id.clone())
+            .ok_or(DraftGone)?;
+        self.draft(&id)
     }
-    fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String> {
+    fn draft(&self, id: &str) -> Result<Draft> {
         self.online()?;
+        let out = locked(&self.drafts).get(id).cloned().ok_or(DraftGone)?;
+        let thread_id = locked(&self.draft_threads)
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        Ok(Draft {
+            id: id.to_string(),
+            thread_id,
+            to: out.to,
+            cc: out.cc,
+            bcc: out.bcc,
+            attachments: out.kept,
+            subject: out.subject,
+            body: out.body,
+            quoted: None,
+            html: out.html,
+            reply: out.reply,
+        })
+    }
+    /// Over a draft that is gone it fails as Gmail does (404). Each save is a new message;
+    /// one that is not a reply is in a new thread too.
+    fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
+        self.online()?;
+        let serial = self.serial.fetch_add(1, Ordering::SeqCst);
         let id = id
             .map(String::from)
-            .unwrap_or_else(|| format!("draft-{}", self.serial.fetch_add(1, Ordering::SeqCst)));
+            .unwrap_or_else(|| format!("draft-{serial}"));
+        let thread_id = match &outgoing.reply {
+            Some(reply) if !reply.thread_id.is_empty() => reply.thread_id.clone(),
+            _ => format!("draft-thread-{serial}"),
+        };
         locked(&self.drafts).insert(id.clone(), outgoing.clone());
-        Ok(id)
+        locked(&self.draft_threads).insert(id.clone(), thread_id.clone());
+        Ok(SavedDraft {
+            id,
+            message_id: format!("draft-message-{serial}"),
+            thread_id,
+        })
     }
     fn send_draft(&self, id: &str, outgoing: &Outgoing) -> Result<()> {
         self.online()?;
         locked(&self.drafts).remove(id);
+        locked(&self.draft_threads).remove(id);
         locked(&self.sent).push(outgoing.clone());
         Ok(())
     }
-    fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String> {
+    fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         self.save_draft(id, outgoing)
     }
     fn send_saved_draft(&self, id: &str) -> Result<()> {
         self.online()?;
+        locked(&self.draft_threads).remove(id);
         let draft = locked(&self.drafts)
             .remove(id)
             .ok_or_else(|| anyhow!("Gmail error 404: no such draft"))?;
@@ -299,6 +343,7 @@ impl Provider for Fake {
     fn delete_draft(&self, id: &str) -> Result<()> {
         self.online()?;
         locked(&self.drafts).remove(id);
+        locked(&self.draft_threads).remove(id);
         Ok(())
     }
     fn send_message(&self, outgoing: &Outgoing) -> Result<()> {

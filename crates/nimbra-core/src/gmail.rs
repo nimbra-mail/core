@@ -1482,7 +1482,9 @@ impl Client {
         self.draft(&id, thread_id)
     }
 
-    /// One draft, read in full.
+    /// One draft, read in full: by its id, which stays the same across saves. Its thread is
+    /// the one Gmail answers (`thread_id` where it does not say). [`DraftGone`] when Drafts
+    /// no longer has it.
     pub fn draft(&self, id: &str, thread_id: &str) -> Result<Draft> {
         #[derive(Deserialize)]
         struct Full {
@@ -1492,18 +1494,32 @@ impl Client {
             bail!("unexpected draft id");
         }
         let id = id.to_string();
-        let full: Full = self.send(
-            http()
-                .get(&format!("{API}/drafts/{id}"))
-                .query("format", "full"),
-            None,
-        )?;
+        let full: Full = self
+            .send(
+                http()
+                    .get(&format!("{API}/drafts/{id}"))
+                    .query("format", "full"),
+                None,
+            )
+            .map_err(|error| {
+                if is_gone(&error) {
+                    DraftGone.into()
+                } else {
+                    error
+                }
+            })?;
         let message = &full.message;
+        let thread_id = if is_id(&message.thread_id) {
+            message.thread_id.as_str()
+        } else {
+            thread_id
+        };
         let text = message.payload.as_ref().map(body_text).unwrap_or_default();
         let (body, quoted) = split_quote(&text);
         let in_reply_to = message.header("In-Reply-To").trim().to_string();
         Ok(Draft {
             id,
+            thread_id: thread_id.to_string(),
             to: message.header("To").trim().to_string(),
             cc: message.header("Cc").trim().to_string(),
             bcc: message.header("Bcc").trim().to_string(),
@@ -1530,12 +1546,10 @@ impl Client {
     }
 
     /// Saves what is in the composer as a Gmail draft: a new one, or over an existing one.
-    /// Returns the draft's id.
-    pub fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String> {
-        #[derive(Deserialize)]
-        struct Saved {
-            id: String,
-        }
+    /// Where it is now, from Gmail's answer: a new message each time, and for a draft that
+    /// is not a reply often a new thread (Gmail threads a message only with the reply
+    /// headers that such a draft has none of).
+    pub fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         let extra = self.kept_files(outgoing)?;
         let raw = outgoing.to_rfc822(true, &extra)?;
         let thread_id = thread_of(outgoing)?;
@@ -1565,7 +1579,7 @@ impl Client {
             };
             self.send(request, Some(serde_json::json!({ "message": message })))?
         };
-        Ok(saved.id)
+        saved_draft(saved)
     }
 
     /// Downloads the attachments a draft already had, to put them back when it is saved.
@@ -1587,15 +1601,15 @@ impl Client {
     /// which also removes it from Drafts. Runs only when the user presses Send.
     pub fn send_draft(&self, id: &str, outgoing: &Outgoing) -> Result<()> {
         outgoing.recipients()?;
-        let id = self
+        let saved = self
             .save_draft(Some(id), outgoing)
             .map_err(before_sending)?;
-        self.send_saved_draft(&id)
+        self.send_saved_draft(&saved.id)
     }
 
     /// Keeps a message that was not sent as a draft: over the one it had or, if that is
     /// gone, as a new one.
-    pub fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String> {
+    pub fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         match self.save_draft(id, outgoing) {
             Err(error) if id.is_some() && !error.is::<Offline>() => self.save_draft(None, outgoing),
             result => result,
@@ -1904,13 +1918,16 @@ impl Provider for Client {
     fn draft_for_thread(&self, thread_id: &str) -> Result<Draft> {
         Client::draft_for_thread(self, thread_id)
     }
-    fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String> {
+    fn draft(&self, id: &str) -> Result<Draft> {
+        Client::draft(self, id, "")
+    }
+    fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         Client::save_draft(self, id, outgoing)
     }
     fn send_draft(&self, id: &str, outgoing: &Outgoing) -> Result<()> {
         Client::send_draft(self, id, outgoing)
     }
-    fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String> {
+    fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         Client::keep_as_draft(self, id, outgoing)
     }
     fn send_saved_draft(&self, id: &str) -> Result<()> {
@@ -1953,6 +1970,37 @@ impl Provider for Client {
 
 fn category(request: ureq::Request, label: &str) -> ureq::Request {
     request.query("labelIds", "INBOX").query("labelIds", label)
+}
+
+/// Gmail's answer to drafts.create and drafts.update: the draft and its message now.
+#[derive(Deserialize)]
+struct Saved {
+    id: String,
+    #[serde(default)]
+    message: SavedMessage,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct SavedMessage {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    thread_id: String,
+}
+
+/// Where a saved draft is, from Gmail's answer. Its message and thread are left empty when
+/// they are not ids (the draft is still saved, and found again by its id).
+fn saved_draft(saved: Saved) -> Result<SavedDraft> {
+    if !is_draft_id(&saved.id) {
+        bail!("unexpected draft id");
+    }
+    let id_or_empty = |id: String| if is_id(&id) { id } else { String::new() };
+    Ok(SavedDraft {
+        id: saved.id,
+        message_id: id_or_empty(saved.message.id),
+        thread_id: id_or_empty(saved.message.thread_id),
+    })
 }
 
 /// Draft ids go into request paths. Gmail's look like `r-1234…` or `r:1234…`, so they need
@@ -2431,6 +2479,8 @@ struct RawMessage {
     /// Gmail's own id for the message (not the Message-ID header).
     #[serde(default)]
     id: String,
+    #[serde(default)]
+    thread_id: String,
     #[serde(default)]
     snippet: String,
     #[serde(default)]
@@ -2993,6 +3043,32 @@ mod tests {
         let all = |messages: &[&[&str]]| View::AllMail.takes(&thread(messages), None);
         assert!(all(&[&["INBOX"]]) && all(&[&["SPAM"], &["SENT"]]) && !all(&[&["SPAM"]]));
         assert!(View::Done.syncs(None) && !View::Search.syncs(None));
+    }
+
+    #[test]
+    fn a_saved_draft_is_where_gmails_answer_says() {
+        // drafts.update over a draft that is not a reply: a new message, in a new thread.
+        let answer = r#"{"id":"r-5","message":{"id":"m2","threadId":"t2","labelIds":["DRAFT"]}}"#;
+        let saved = saved_draft(serde_json::from_str(answer).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            SavedDraft {
+                id: "r-5".into(),
+                message_id: "m2".into(),
+                thread_id: "t2".into(),
+            }
+        );
+        // An answer without its message still has the draft; one with odd ids says none.
+        let bare = saved_draft(serde_json::from_str(r#"{"id":"r-5"}"#).unwrap()).unwrap();
+        assert_eq!(
+            (bare.message_id.as_str(), bare.thread_id.as_str()),
+            ("", "")
+        );
+        let odd = r#"{"id":"r-5","message":{"id":"m/2","threadId":"../t"}}"#;
+        let odd = saved_draft(serde_json::from_str(odd).unwrap()).unwrap();
+        assert_eq!((odd.message_id.as_str(), odd.thread_id.as_str()), ("", ""));
+        // A draft id that is not one is refused.
+        assert!(saved_draft(serde_json::from_str(r#"{"id":"r 5/.."}"#).unwrap()).is_err());
     }
 
     #[test]

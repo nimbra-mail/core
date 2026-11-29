@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mail::{
     self, Change, Changes, Client, Draft, Label, Message, Met, Outgoing, Person, Photo, Provider,
-    SearchCount, Summary, View,
+    SavedDraft, SearchCount, Summary, View,
 };
 use crate::store::Store;
 
@@ -689,7 +689,10 @@ impl<P: Provider> Provider for Learning<P> {
     fn draft_for_thread(&self, thread_id: &str) -> Result<Draft> {
         self.inner.draft_for_thread(thread_id)
     }
-    fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String> {
+    fn draft(&self, id: &str) -> Result<Draft> {
+        self.inner.draft(id)
+    }
+    fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         self.inner.save_draft(id, outgoing)
     }
     fn send_draft(&self, id: &str, outgoing: &Outgoing) -> Result<()> {
@@ -697,7 +700,7 @@ impl<P: Provider> Provider for Learning<P> {
         self.contacts.learn(&[sent_met(outgoing)]);
         Ok(())
     }
-    fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String> {
+    fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         self.inner.keep_as_draft(id, outgoing)
     }
     fn send_saved_draft(&self, id: &str) -> Result<()> {
@@ -752,6 +755,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const DAY: i64 = 86_400_000;
+
+    fn a_saved_draft() -> SavedDraft {
+        SavedDraft {
+            id: "d".into(),
+            message_id: String::new(),
+            thread_id: String::new(),
+        }
+    }
 
     fn person(name: &str, address: &str) -> Person {
         Person {
@@ -845,14 +856,17 @@ mod tests {
         fn draft_for_thread(&self, _: &str) -> Result<Draft> {
             unimplemented!()
         }
-        fn save_draft(&self, _: Option<&str>, _: &Outgoing) -> Result<String> {
-            Ok("d".into())
+        fn draft(&self, _: &str) -> Result<Draft> {
+            unimplemented!()
+        }
+        fn save_draft(&self, _: Option<&str>, _: &Outgoing) -> Result<SavedDraft> {
+            Ok(a_saved_draft())
         }
         fn send_draft(&self, _: &str, _: &Outgoing) -> Result<()> {
             Ok(())
         }
-        fn keep_as_draft(&self, _: Option<&str>, _: &Outgoing) -> Result<String> {
-            Ok("d".into())
+        fn keep_as_draft(&self, _: Option<&str>, _: &Outgoing) -> Result<SavedDraft> {
+            Ok(a_saved_draft())
         }
         fn send_saved_draft(&self, _: &str) -> Result<()> {
             Ok(())

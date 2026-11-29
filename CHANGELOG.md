@@ -4,7 +4,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- Swift: `saveDraft` answers a `SavedDraft` (`id`, `messageId`, `threadId`) rather than the draft's id alone, and `DraftMessage` has a new field `threadId`: code that builds it with its initializer passes it too (`""` where it is not known). In the crate, `Provider::save_draft` and `keep_as_draft` return a `mail::SavedDraft`, `mail::Draft` has a new field `thread_id`, and `Provider` a new method `draft`, which every provider implements.
+
 ### Fixed
+- A draft that is not a reply opens again after it was saved: Gmail gives such a draft a new message and a new thread at every save, so asking Drafts for it by the thread it was listed under answered `DraftGone`. A save now answers where the draft is (`SavedDraft`, from Gmail's own answer to `drafts.create` and `drafts.update`; on IMAP the message's key and thread), and `Provider::draft` reads a draft by its id, which stays the same across saves (`drafts.get`; `DraftGone` when Drafts no longer has it). Swift: `draft(accountId:draftId:)`, network.
 - Swift: a thread whose draft is no longer in the account's Drafts (`draftForThread`, `DraftGone` in the crate) fails with `NotFound`, as anything gone does, rather than `Failed` with its words, so the app can tell it apart without reading the message.
 
 ## [0.1.13] - 2026-11-29

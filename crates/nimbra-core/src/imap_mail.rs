@@ -40,8 +40,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::mail::{
-    Change, Changes, Draft, HistoryExpired, Label, MayHaveArrived, Message, Met, Offline, Outgoing,
-    OutgoingFile, Person, Provider, SearchCount, SignedOut, Summary, View,
+    Change, Changes, Draft, DraftGone, HistoryExpired, Label, MayHaveArrived, Message, Met,
+    Offline, Outgoing, OutgoingFile, Person, Provider, SavedDraft, SearchCount, SignedOut, Summary,
+    View,
 };
 use crate::servers::{Secret, Security, Servers};
 use crate::store::Store;
@@ -994,6 +995,17 @@ impl Client {
             .collect();
         rows.sort_by_key(|row| std::cmp::Reverse(row.timestamp_ms));
         rows
+    }
+
+    /// The thread a message in the index is in.
+    fn thread_of(&self, folder: &str, uid: u32) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .folders
+            .get(folder)?
+            .messages
+            .get(&uid)
+            .map(|entry| entry.thread.clone())
     }
 
     /// All the copies of a thread's messages: folder, UID and entry.
@@ -2039,7 +2051,27 @@ impl Provider for Client {
             .ok_or_else(|| anyhow!("That draft could not be read."))
     }
 
-    fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String> {
+    fn draft(&self, id: &str) -> Result<Draft> {
+        let (folder, _, uid) = parse_key(id)?;
+        let thread = self.with(true, |connection| {
+            let drafts = self.folder(connection, Role::Drafts)?;
+            if drafts.as_ref().is_none_or(|d| d.name != folder) {
+                bail!("unexpected draft id");
+            }
+            Ok(self.thread_of(&folder, uid))
+        })?;
+        let raw = self.raw(id).map_err(|error| {
+            if crate::mail::is_gone(&error) {
+                DraftGone.into()
+            } else {
+                error
+            }
+        })?;
+        crate::mime::draft(&raw, id, id, thread.as_deref().unwrap_or_default())
+            .ok_or_else(|| anyhow!("That draft could not be read."))
+    }
+
+    fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         let extra = self.kept_files(outgoing)?;
         let message_id = crate::mail::new_message_id(&self.email)?;
         let raw = outgoing.to_rfc822_from(&self.email, &message_id, true, &extra)?;
@@ -2062,7 +2094,15 @@ impl Provider for Client {
             Ok(())
         });
         self.save();
-        Ok(key)
+        let thread_id = parse_key(&key)
+            .ok()
+            .and_then(|(folder, _, uid)| self.thread_of(&folder, uid))
+            .unwrap_or_default();
+        Ok(SavedDraft {
+            id: key,
+            message_id,
+            thread_id,
+        })
     }
 
     fn send_draft(&self, id: &str, outgoing: &Outgoing) -> Result<()> {
@@ -2075,7 +2115,7 @@ impl Provider for Client {
         Ok(())
     }
 
-    fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String> {
+    fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         self.save_draft(id, outgoing)
     }
 
@@ -4263,7 +4303,7 @@ mod live {
         let first = c.save_draft(None, &draft).unwrap();
         let second = c
             .save_draft(
-                Some(&first),
+                Some(&first.id),
                 &Outgoing {
                     body: "Second go".into(),
                     ..draft.clone()
@@ -4272,11 +4312,18 @@ mod live {
             .unwrap();
         let (drafts, _) = c.threads_page(View::Drafts, None, 30, None).unwrap();
         assert_eq!(drafts.len(), 1);
+        // Where the save said it is: Drafts lists it in that thread, and its id reads it.
+        assert_eq!(second.thread_id, drafts[0].id);
         let read = c.draft_for_thread(&drafts[0].id).unwrap();
-        assert_eq!(read.id, second);
+        assert_eq!(read.id, second.id);
+        assert_eq!(read.thread_id, drafts[0].id);
         assert!(read.body.contains("Second go"));
         assert!(read.bcc.contains("hidden@example.com"));
-        c.delete_draft(&second).unwrap();
+        let by_id = c.draft(&second.id).unwrap();
+        assert_eq!(by_id.thread_id, second.thread_id);
+        assert!(by_id.body.contains("Second go"));
+        assert!(c.draft(&first.id).err().unwrap().is::<DraftGone>());
+        c.delete_draft(&second.id).unwrap();
         let (drafts, _) = c.threads_page(View::Drafts, None, 30, None).unwrap();
         assert!(drafts.is_empty());
 

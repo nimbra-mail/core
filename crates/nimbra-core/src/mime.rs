@@ -109,6 +109,7 @@ pub fn draft(raw: &[u8], draft_id: &str, message_key: &str, thread_id: &str) -> 
     let in_reply_to = ids(parsed.header("In-Reply-To")).into_iter().next();
     Some(Draft {
         id: draft_id.to_string(),
+        thread_id: thread_id.to_string(),
         to: address_text(parsed.all_to()),
         cc: address_text(parsed.all_cc()),
         bcc: address_text(parsed.all_bcc()),

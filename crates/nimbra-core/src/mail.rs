@@ -23,8 +23,9 @@ impl std::fmt::Display for HistoryExpired {
 
 impl std::error::Error for HistoryExpired {}
 
-/// The thread has no draft in the account's Drafts (`Provider::draft_for_thread`): it was
-/// sent, discarded or moved to Trash.
+/// The thread has no draft in the account's Drafts (`Provider::draft_for_thread`), or the
+/// draft asked for by its id is not there (`Provider::draft`): it was sent, discarded or
+/// moved to Trash.
 #[derive(Debug)]
 pub struct DraftGone;
 
@@ -344,9 +345,22 @@ pub fn new_account_id() -> Result<String> {
     random_hex(6)
 }
 
+/// Where a draft is once saved, from the save's answer. Gmail gives a draft a new message
+/// at every save and, for one that is not a reply, often a new thread too: Drafts lists it
+/// under `thread_id` from then on, and the draft keeps its `id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedDraft {
+    pub id: String,
+    pub message_id: String,
+    /// The thread Drafts lists it in; empty where the provider did not say.
+    pub thread_id: String,
+}
+
 /// A saved draft, opened for editing.
 pub struct Draft {
     pub id: String,
+    /// The thread Drafts lists it in; empty where it is not known.
+    pub thread_id: String,
     pub to: String,
     pub cc: String,
     pub bcc: String,
@@ -1469,12 +1483,15 @@ pub trait Provider: Send + Sync {
     /// The draft in a thread (Drafts lists threads). Fails with [`DraftGone`] when the
     /// account's Drafts has none for it.
     fn draft_for_thread(&self, thread_id: &str) -> Result<Draft>;
-    /// Saves a draft, new or over `id`; returns its id.
-    fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String>;
+    /// A draft by its id, which a save keeps (its message and thread may change: see
+    /// [`SavedDraft`]). Fails with [`DraftGone`] when the account's Drafts no longer has it.
+    fn draft(&self, id: &str) -> Result<Draft>;
+    /// Saves a draft, new or over `id`; where it is now.
+    fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft>;
     /// Saves the edits over a draft and sends it.
     fn send_draft(&self, id: &str, outgoing: &Outgoing) -> Result<()>;
     /// Keeps a message that was not sent as a draft (over `id`, or new if that is gone).
-    fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<String>;
+    fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft>;
     /// Sends a draft as it is saved.
     fn send_saved_draft(&self, id: &str) -> Result<()>;
     fn delete_draft(&self, id: &str) -> Result<()>;

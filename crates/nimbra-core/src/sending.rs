@@ -332,7 +332,8 @@ impl Job {
         let id = self
             .client
             .keep_as_draft(draft_id.as_deref(), &outgoing)
-            .ok()?;
+            .ok()?
+            .id;
         self.forget();
         Some(id)
     }
