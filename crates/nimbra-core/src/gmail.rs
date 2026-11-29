@@ -1756,15 +1756,10 @@ impl Client {
 
     /// Sidebar counts per label id, as (unread, total) threads. Unread counts only threads
     /// still in the inbox: Gmail's own label counts include archived ("Done") threads, which
-    /// the mailboxes here do not list. Total is read for Drafts only (0 elsewhere). A label
-    /// that cannot be read is simply left out.
+    /// the mailboxes here do not list. Total is read for Drafts only (0 elsewhere), from the
+    /// Drafts list itself: the label's own `threadsTotal` still counts a draft moved to Trash.
+    /// A label that cannot be read is simply left out.
     pub fn counts(&self, label_ids: &[String]) -> std::collections::HashMap<String, (u32, u32)> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Detail {
-            #[serde(default)]
-            threads_total: u32,
-        }
         let ids: Vec<&String> = label_ids.iter().filter(|id| is_label_id(id)).collect();
         if ids.is_empty() || self.access_token().is_err() {
             return Default::default();
@@ -1777,13 +1772,14 @@ impl Client {
                 scope.spawn(move || {
                     let _priority = crate::quota::enter(priority);
                     for (id, slot) in ids.iter().zip(out) {
-                        *slot = if id.as_str() == "DRAFT" {
-                            self.send::<Detail>(http().get(&format!("{API}/labels/{id}")), None)
-                                .ok()
-                                .map(|d| (0, d.threads_total))
-                        } else {
-                            self.inbox_unread(id).ok().map(|unread| (unread, 0))
-                        };
+                        let count = self.thread_count(id).ok();
+                        *slot = count.map(|n| {
+                            if id.as_str() == "DRAFT" {
+                                (0, n)
+                            } else {
+                                (n, 0)
+                            }
+                        });
                     }
                 });
             }
@@ -1794,9 +1790,10 @@ impl Client {
             .collect()
     }
 
-    /// Unread threads in the inbox that carry this label, counted from thread ids (Gmail has
-    /// no count for two labels together). Stops at COUNT_CAP.
-    fn inbox_unread(&self, label_id: &str) -> Result<u32> {
+    /// A label's sidebar count, from thread ids (`count_page_request`): every thread in Drafts,
+    /// or the unread ones in the inbox that carry the label (Gmail has no count for two labels
+    /// together). Neither counts Spam or Trash, as their lists do not. Stops at COUNT_CAP.
+    fn thread_count(&self, label_id: &str) -> Result<u32> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Page {
@@ -1807,18 +1804,7 @@ impl Client {
         let mut count = 0u32;
         let mut token: Option<String> = None;
         loop {
-            let mut request = http()
-                .get(&format!("{API}/threads"))
-                .query("maxResults", "500")
-                .query("fields", "threads/id,nextPageToken")
-                .query("labelIds", "INBOX")
-                .query("labelIds", "UNREAD");
-            if label_id != "INBOX" {
-                request = request.query("labelIds", label_id);
-            }
-            if let Some(token) = &token {
-                request = request.query("pageToken", token);
-            }
+            let request = count_page_request(label_id, token.as_deref())?;
             let page: Page = self.send(request, None)?;
             count += page.threads.len() as u32;
             match page.next_page_token {
@@ -2377,6 +2363,37 @@ fn count_request(query: &str) -> Result<ureq::Request> {
         .query("q", &search_query(Some(query))?))
 }
 
+/// A page of the thread ids a label's sidebar count is counted from (`Client::thread_count`).
+/// Drafts is the Drafts list's own request (`Client::list`), so a draft in Trash, which keeps
+/// its DRAFT label, is no more counted than listed; any other label counts its unread threads
+/// in the inbox. Without `includeSpamTrash`, Gmail leaves Spam and Trash out of both.
+fn count_page_request(label_id: &str, page: Option<&str>) -> Result<ureq::Request> {
+    if !is_label_id(label_id) {
+        bail!("unexpected label id");
+    }
+    let mut request = http()
+        .get(&format!("{API}/threads"))
+        .query("maxResults", "500")
+        .query("fields", "threads/id,nextPageToken");
+    if label_id == "DRAFT" {
+        request = request.query("labelIds", "DRAFT");
+    } else {
+        request = request
+            .query("labelIds", "INBOX")
+            .query("labelIds", "UNREAD");
+        if label_id != "INBOX" {
+            request = request.query("labelIds", label_id);
+        }
+    }
+    if let Some(page) = page {
+        if page.len() > 512 || !page.chars().all(|c| c.is_ascii_graphic()) {
+            bail!("unexpected page token");
+        }
+        request = request.query("pageToken", page);
+    }
+    Ok(request)
+}
+
 /// The answer to `count_request`.
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -2576,6 +2593,66 @@ fn body_blocks(payload: &Part) -> Vec<crate::rich::Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_drafts_count_is_counted_from_the_drafts_list_not_the_label() {
+        let pairs = |label: &str, page: Option<&str>| {
+            let request = count_page_request(label, page).unwrap();
+            assert_eq!(request.method(), "GET");
+            let url = request.request_url().unwrap();
+            // Never `labels/DRAFT`: its threadsTotal still counts a draft moved to Trash.
+            assert!(url.as_url().path().ends_with("/gmail/v1/users/me/threads"));
+            assert_eq!(crate::quota::cost_of("GET", request.url()), 10);
+            url.query_pairs()
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let own = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let head = [
+            ("maxResults", "500"),
+            ("fields", "threads/id,nextPageToken"),
+        ];
+        // The Drafts list's own label, every thread, without Spam and Trash.
+        assert_eq!(
+            pairs("DRAFT", Some("next")),
+            own(&[
+                head[0],
+                head[1],
+                ("labelIds", "DRAFT"),
+                ("pageToken", "next")
+            ])
+        );
+        assert_eq!(
+            pairs("INBOX", None),
+            own(&[
+                head[0],
+                head[1],
+                ("labelIds", "INBOX"),
+                ("labelIds", "UNREAD")
+            ])
+        );
+        assert_eq!(
+            pairs("Label_1", None),
+            own(&[
+                head[0],
+                head[1],
+                ("labelIds", "INBOX"),
+                ("labelIds", "UNREAD"),
+                ("labelIds", "Label_1"),
+            ])
+        );
+        for (label, page) in [("DRAFT", "a b"), ("../x", "p")] {
+            assert!(count_page_request(label, Some(page)).is_err());
+        }
+        let url = count_page_request("DRAFT", None).unwrap().url().to_string();
+        assert!(!url.contains("includeSpamTrash"));
+    }
 
     #[test]
     fn a_search_count_asks_for_the_estimate_of_the_searchs_own_query() {
