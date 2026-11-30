@@ -5894,10 +5894,6 @@ public struct Preferences: Equatable, Hashable {
      */
     public var textSize: TextSize
     /**
-     * Sender pictures download through Cloudflare WARP, so sites see a Cloudflare address.
-     */
-    public var warp: Bool
-    /**
      * Picture lookups ask 1.1.1.1 over HTTPS.
      */
     public var secureDns: Bool
@@ -5940,9 +5936,6 @@ public struct Preferences: Equatable, Hashable {
          * The size of mail text in the reader.
          */textSize: TextSize, 
         /**
-         * Sender pictures download through Cloudflare WARP, so sites see a Cloudflare address.
-         */warp: Bool, 
-        /**
          * Picture lookups ask 1.1.1.1 over HTTPS.
          */secureDns: Bool) {
         self.notifications = notifications
@@ -5958,7 +5951,6 @@ public struct Preferences: Equatable, Hashable {
         self.newestFirst = newestFirst
         self.subjectOwnLine = subjectOwnLine
         self.textSize = textSize
-        self.warp = warp
         self.secureDns = secureDns
     }
 
@@ -5991,7 +5983,6 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
                 newestFirst: FfiConverterBool.read(from: &buf), 
                 subjectOwnLine: FfiConverterBool.read(from: &buf), 
                 textSize: FfiConverterTypeTextSize.read(from: &buf), 
-                warp: FfiConverterBool.read(from: &buf), 
                 secureDns: FfiConverterBool.read(from: &buf)
         )
     }
@@ -6010,7 +6001,6 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
         FfiConverterBool.write(value.newestFirst, into: &buf)
         FfiConverterBool.write(value.subjectOwnLine, into: &buf)
         FfiConverterTypeTextSize.write(value.textSize, into: &buf)
-        FfiConverterBool.write(value.warp, into: &buf)
         FfiConverterBool.write(value.secureDns, into: &buf)
     }
 }

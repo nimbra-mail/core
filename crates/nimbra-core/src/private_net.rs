@@ -1,9 +1,6 @@
 //! How the engine's own requests for sender pictures leave the device (`fetching::get`,
 //! `dns::txt`), as the user set them (`Settings::picture_route`):
 //!
-//! - Through Cloudflare WARP (`Route::warp`, `warp`), so sites see a Cloudflare address
-//!   rather than the user's. Off unless turned on. When WARP fails, the picture is asked
-//!   again later, never fetched directly instead.
 //! - With names looked up at 1.1.1.1 over HTTPS (`Route::secure_dns`), so the network's
 //!   resolver and the sender's DNS server see Cloudflare rather than the user. On unless
 //!   turned off.
@@ -24,24 +21,16 @@ const ONE_ONE: &str = "https://1.1.1.1/dns-query";
 /// Where picture requests go.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Route {
-    /// Downloads and lookups go through Cloudflare WARP.
-    pub warp: bool,
-    /// Names are looked up at 1.1.1.1 over HTTPS (always so through WARP).
+    /// Names are looked up at 1.1.1.1 over HTTPS.
     pub secure_dns: bool,
 }
 
 static ROUTE: RwLock<Option<Route>> = RwLock::new(None);
 
 /// From now on, picture requests take `route`. The apps call it at launch and whenever the
-/// settings behind it change; WARP turned off is forgotten (`warp::forget`).
+/// settings behind it change.
 pub fn set_route(route: Route) {
-    let was = ROUTE
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .replace(route);
-    if was.is_some_and(|was| was.warp) && !route.warp {
-        std::thread::spawn(crate::warp::forget);
-    }
+    *ROUTE.write().unwrap_or_else(PoisonError::into_inner) = Some(route);
 }
 
 /// The route set, or direct through the system's resolver before any was.
@@ -52,18 +41,15 @@ pub(crate) fn route() -> Route {
         .unwrap_or_default()
 }
 
-/// An agent for the engine's own requests, through WARP when it is on.
-pub(crate) fn agent() -> Result<ureq::Agent> {
-    let mut builder = ureq::AgentBuilder::new()
+/// An agent for the engine's own requests to 1.1.1.1.
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
         .redirects(0)
         .https_only(true)
         .timeout_connect(CONNECT_TIMEOUT)
         .timeout(TIMEOUT)
-        .user_agent("Nimbra");
-    if route().warp {
-        builder = builder.proxy(crate::warp::proxy()?);
-    }
-    Ok(builder.build())
+        .user_agent("Nimbra")
+        .build()
 }
 
 // ---------------------------------------------------------------- DNS over HTTPS
@@ -106,37 +92,9 @@ pub(crate) fn doh_addresses(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
 }
 
 /// The `data` of each answer of `kind` (1 A, 16 TXT, 28 AAAA) for `name`, from 1.1.1.1's
-/// JSON API, through WARP when it is on. None for a name that does not exist.
+/// JSON API. None for a name that does not exist.
 fn doh(name: &str, kind: u16) -> Result<Vec<String>> {
-    doh_with(&agent()?, name, kind)
-}
-
-/// The addresses of `netloc` from 1.1.1.1 asked directly, never through WARP: for finding
-/// WARP's own endpoint.
-pub(crate) fn doh_addresses_direct(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
-    let (host, port) = netloc
-        .rsplit_once(':')
-        .and_then(|(host, port)| Some((host, port.parse::<u16>().ok()?)))
-        .ok_or_else(|| std::io::Error::other("not a host and port"))?;
-    let direct = ureq::AgentBuilder::new()
-        .https_only(true)
-        .timeout_connect(CONNECT_TIMEOUT)
-        .timeout(TIMEOUT)
-        .user_agent("Nimbra")
-        .build();
-    let lookup =
-        |kind| doh_with(&direct, host, kind).map_err(|e| std::io::Error::other(format!("{e:#}")));
-    let addresses: Vec<SocketAddr> = lookup(1)?
-        .into_iter()
-        .chain(lookup(28)?)
-        .filter_map(|data| data.parse::<IpAddr>().ok())
-        .filter(|ip| crate::rich::is_public(*ip))
-        .map(|ip| SocketAddr::new(ip, port))
-        .collect();
-    if addresses.is_empty() {
-        return Err(std::io::Error::other("no address"));
-    }
-    Ok(addresses)
+    doh_with(&agent(), name, kind)
 }
 
 fn doh_with(agent: &ureq::Agent, name: &str, kind: u16) -> Result<Vec<String>> {

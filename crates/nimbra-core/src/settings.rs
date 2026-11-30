@@ -99,9 +99,6 @@ pub struct Settings {
     pub avatar_sources: Vec<AvatarSourceSetting>,
     /// New-mail notifications show the sender's picture. On unless turned off.
     pub notification_pictures: bool,
-    /// Picture downloads go through Cloudflare WARP, so sites see a Cloudflare address
-    /// (`warp`). Off unless turned on.
-    pub warp: bool,
     /// Picture lookups ask 1.1.1.1 over HTTPS rather than the network's resolver. On
     /// unless turned off.
     pub secure_dns: bool,
@@ -238,7 +235,6 @@ impl Default for Settings {
             keep_mail: crate::mailstore::Window::default(),
             avatar_sources: crate::avatars::normalize(&[]),
             notification_pictures: true,
-            warp: false,
             secure_dns: true,
         }
     }
@@ -269,7 +265,6 @@ impl Settings {
     /// Where picture requests go, as these settings say (`private_net::set_route`).
     pub fn picture_route(&self) -> crate::private_net::Route {
         crate::private_net::Route {
-            warp: self.warp,
             secure_dns: self.secure_dns,
         }
     }

@@ -4,6 +4,19 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- Swift: `Preferences` has new fields `notificationPictures` and `secureDns` (`Bool`): code that builds it with its initializer passes them too. In the crate, `Settings` has new fields `notification_pictures` and `secure_dns`, both on by default. Thanks, [slukedev](https://github.com/slukedev).
+
+### Added
+- Encrypted DNS for sender pictures (`Settings::secure_dns`, on by default): BIMI records and the addresses of picture downloads are looked up at 1.1.1.1 over HTTPS rather than the network's resolver (`private_net`, applied by `settings::load` and `settings::save`). Thanks, [slukedev](https://github.com/slukedev).
+- `Settings::notification_pictures` (on by default): whether new-mail notifications carry the sender's picture. Thanks, [slukedev](https://github.com/slukedev).
+
+### Fixed
+- Sender pictures show for iCloud and Yahoo mail: iCloud's DMARC result, which it writes in its own `Authentication-Results` header, is now read (`mail::provider_results`; only the topmost result per method counts, so a header the sender wrote below cannot override the provider's), and Yahoo's `dmarc=pass(p=REJECT)` reads as a pass. `INDEX_FORMAT` goes to 2, so IMAP folders are indexed again once. Thanks, [slukedev](https://github.com/slukedev).
+- Contact photos, Gravatar and site icons show unless authentication failed, rather than only on a DMARC pass; only Business Logos still need one, as BIMI asks. Thanks, [slukedev](https://github.com/slukedev).
+- Business Logos are found for brands that publish BIMI only on their sending subdomain: the sender's own domain is checked first, then the organisation's, cached per domain for a week. Thanks, [slukedev](https://github.com/slukedev).
+- Site icons made only of BMP images (as Google's and Stripe's are) give a picture. Thanks, [slukedev](https://github.com/slukedev).
+
 ## [0.1.15] - 2026-11-29
 
 ### Breaking

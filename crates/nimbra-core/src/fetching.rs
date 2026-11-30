@@ -182,9 +182,8 @@ fn refused(transport: &ureq::Transport) -> bool {
     false
 }
 
-/// Through WARP when it is on (`private_net::Route`), whose proxy connects only to public
-/// addresses it looked up at 1.1.1.1; else with names looked up at 1.1.1.1 or the system's
-/// resolver, as set.
+/// With names looked up at 1.1.1.1 or the system's resolver, as set (`private_net::Route`),
+/// and only public addresses connected to.
 #[cfg(not(test))]
 fn agent() -> Result<ureq::Agent> {
     let route = crate::private_net::route();
@@ -194,9 +193,7 @@ fn agent() -> Result<ureq::Agent> {
         .timeout_connect(CONNECT_TIMEOUT)
         .timeout(TIMEOUT)
         .user_agent("Nimbra");
-    let builder = if route.warp {
-        builder.proxy(crate::warp::proxy()?)
-    } else if route.secure_dns {
+    let builder = if route.secure_dns {
         builder.resolver(crate::private_net::doh_addresses)
     } else {
         builder.resolver(crate::rich::public_addresses)

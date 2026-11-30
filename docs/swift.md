@@ -111,9 +111,7 @@ bitmaps (`SenderPicture.kind`, an SVG already drawn into a PNG of the size asked
 every account, so ask by the size drawn in pixels.
 
 How they are asked is in `Preferences`: with `secureDns` (on by default) the DNS behind pictures is asked of
-1.1.1.1 over HTTPS, and with `warp` (off by default) picture downloads go through Cloudflare WARP, run inside
-the engine (WireGuard in user space; a device is registered with Cloudflare the first time and forgotten when
-`warp` is turned off), so sites see a Cloudflare address rather than the user's.
+1.1.1.1 over HTTPS, so the network's resolver does not see which senders are looked up.
 
 To fill a list without waiting: show initials, call `cachedSenderPictures` for the visible rows (no network),
 then `senderPicture` for the misses, a few at a time (at most 4 at once) and once per address. A `nil` from

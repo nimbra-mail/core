@@ -117,7 +117,7 @@ pub fn txt(domain: &str) -> Result<Vec<String>> {
         return answer;
     }
     let route = crate::private_net::route();
-    if route.warp || route.secure_dns {
+    if route.secure_dns {
         return crate::private_net::doh_txt(domain.trim_end_matches('.'));
     }
     if let Some(resolver) = RESOLVER.get() {
