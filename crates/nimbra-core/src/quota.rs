@@ -29,6 +29,14 @@ pub(crate) const CAPACITY: f64 = 200.0;
 pub(crate) const BACKGROUND_FLOOR: f64 = 100.0;
 /// How long the background stays out after Gmail said to slow down.
 pub(crate) const COOL_DOWN: Duration = Duration::from_secs(10);
+/// The longest it stays out when Gmail said how long to wait (`Retry-After`).
+pub(crate) const LONGEST_COOL_DOWN: Duration = Duration::from_secs(60);
+/// For this long after an account's first request in a session (a new sign-in, or Nimbra
+/// starting, when the list, sync and the fill all begin at once), the background goes
+/// gently: at most `WARM_UP_RATE` units a second, so the start never runs into Gmail's
+/// per-minute limit.
+pub(crate) const WARM_UP: Duration = Duration::from_secs(60);
+pub(crate) const WARM_UP_RATE: f64 = 60.0;
 /// How often a background request waiting behind the foreground looks again.
 const RECHECK: Duration = Duration::from_millis(100);
 
@@ -137,6 +145,10 @@ pub(crate) struct Bucket {
     at_ms: u64,
     /// The background stays out until then (Gmail said to slow down).
     quiet_until_ms: u64,
+    /// The warm-up ends then (`WARM_UP`); none for a bucket made without one.
+    warm_until_ms: u64,
+    /// In the warm-up, the background's next request may go then.
+    background_next_ms: u64,
 }
 
 impl Bucket {
@@ -145,6 +157,16 @@ impl Bucket {
             tokens: CAPACITY,
             at_ms: now_ms,
             quiet_until_ms: 0,
+            warm_until_ms: 0,
+            background_next_ms: 0,
+        }
+    }
+
+    /// A bucket whose background goes gently for `WARM_UP` from `now_ms`.
+    pub(crate) fn warming(now_ms: u64) -> Self {
+        Bucket {
+            warm_until_ms: now_ms + WARM_UP.as_millis() as u64,
+            ..Bucket::new(now_ms)
         }
     }
 
@@ -175,11 +197,17 @@ impl Bucket {
                 if now_ms < self.quiet_until_ms {
                     return Some(Duration::from_millis(self.quiet_until_ms - now_ms));
                 }
+                if now_ms < self.background_next_ms {
+                    return Some(Duration::from_millis(self.background_next_ms - now_ms));
+                }
                 cost + BACKGROUND_FLOOR
             }
         };
         if self.tokens >= needed {
             self.tokens -= cost;
+            if priority == Priority::Background && now_ms < self.warm_until_ms {
+                self.background_next_ms = now_ms + (cost * 1000.0 / WARM_UP_RATE).ceil() as u64;
+            }
             return None;
         }
         let ms = ((needed - self.tokens) * 1000.0 / RATE).ceil() as u64;
@@ -187,11 +215,15 @@ impl Bucket {
     }
 
     /// Gmail said to slow down: the bucket is emptied, and the background stays out for
-    /// `COOL_DOWN`.
-    pub(crate) fn slow_down(&mut self, now_ms: u64) {
+    /// `COOL_DOWN`, or as long as Gmail said to wait (`retry_after`, up to
+    /// `LONGEST_COOL_DOWN`).
+    pub(crate) fn slow_down(&mut self, now_ms: u64, retry_after: Option<Duration>) {
         self.refill(now_ms);
         self.tokens = 0.0;
-        self.quiet_until_ms = now_ms + COOL_DOWN.as_millis() as u64;
+        let quiet = retry_after
+            .map_or(COOL_DOWN, |wait| wait.max(COOL_DOWN))
+            .min(LONGEST_COOL_DOWN);
+        self.quiet_until_ms = self.quiet_until_ms.max(now_ms + quiet.as_millis() as u64);
     }
 
     #[cfg(test)]
@@ -221,7 +253,7 @@ impl Quota {
     fn new() -> Self {
         Quota {
             state: Mutex::new(State {
-                bucket: Bucket::new(0),
+                bucket: Bucket::warming(0),
                 foreground_waiting: 0,
             }),
             wake: Condvar::new(),
@@ -278,10 +310,11 @@ impl Quota {
         taken
     }
 
-    /// Gmail answered that it is too busy (429, or a rate limit reason).
-    pub(crate) fn slow_down(&self) {
+    /// Gmail answered that it is too busy (429, or a rate limit reason), and maybe how
+    /// long to wait.
+    pub(crate) fn slow_down(&self, retry_after: Option<Duration>) {
         let now = self.now_ms();
-        locked(&self.state).bucket.slow_down(now);
+        locked(&self.state).bucket.slow_down(now, retry_after);
     }
 }
 
@@ -371,7 +404,7 @@ mod tests {
     #[test]
     fn after_a_slow_down_the_background_stays_out_and_the_foreground_waits_its_turn() {
         let mut bucket = Bucket::new(0);
-        bucket.slow_down(1_000);
+        bucket.slow_down(1_000, None);
         assert_eq!(
             bucket.try_take(1_000, ROW, Priority::Background, false),
             Some(COOL_DOWN)
@@ -392,6 +425,72 @@ mod tests {
         );
         assert_eq!(
             bucket.try_take(11_000, ROW, Priority::Background, false),
+            None
+        );
+    }
+
+    #[test]
+    fn gmails_retry_after_keeps_the_background_out_longer_up_to_a_minute() {
+        let mut bucket = Bucket::new(0);
+        bucket.slow_down(0, Some(Duration::from_secs(30)));
+        assert_eq!(
+            bucket.try_take(0, ROW, Priority::Background, false),
+            Some(Duration::from_secs(30))
+        );
+        // A shorter wait than the cool-down is the cool-down; a longer one is capped.
+        let mut short = Bucket::new(0);
+        short.slow_down(0, Some(Duration::from_secs(1)));
+        assert_eq!(
+            short.try_take(0, ROW, Priority::Background, false),
+            Some(COOL_DOWN)
+        );
+        let mut long = Bucket::new(0);
+        long.slow_down(0, Some(Duration::from_secs(3_600)));
+        assert_eq!(
+            long.try_take(0, ROW, Priority::Background, false),
+            Some(LONGEST_COOL_DOWN)
+        );
+    }
+
+    #[test]
+    fn in_the_warm_up_the_background_goes_gently_and_the_foreground_does_not() {
+        let mut bucket = Bucket::warming(0);
+        // A batch of 10 rows (100 units), then the next only after 100 / 60 s.
+        assert_eq!(bucket.try_take(0, 100, Priority::Background, false), None);
+        assert_eq!(
+            bucket.try_take(1_000, 100, Priority::Background, false),
+            Some(Duration::from_millis(667))
+        );
+        // The foreground is not held back.
+        assert_eq!(
+            bucket.try_take(1_000, 100, Priority::Foreground, false),
+            None
+        );
+        // Over the warm-up minute, the background takes about 60 a second at most.
+        let mut taken = 100.0;
+        for now in 1_001..60_000u64 {
+            if bucket
+                .try_take(now, 100, Priority::Background, false)
+                .is_none()
+            {
+                taken += 100.0;
+            }
+        }
+        assert!(taken <= WARM_UP_RATE * 60.0 + 100.0, "{taken} units");
+        // After it, the background is back to full pace: two batches in a row once the
+        // bucket is full again.
+        bucket.try_take(70_000, 0, Priority::Foreground, false);
+        assert_eq!(
+            bucket.try_take(70_000, 100, Priority::Background, false),
+            None
+        );
+        assert!(
+            bucket
+                .try_take(70_000, 100, Priority::Background, false)
+                .is_some()
+        );
+        assert_eq!(
+            bucket.try_take(70_500, 100, Priority::Background, false),
             None
         );
     }

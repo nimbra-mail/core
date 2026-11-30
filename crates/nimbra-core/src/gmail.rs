@@ -684,12 +684,15 @@ impl Client {
                 body.as_ref().map_or(Payload::None, Payload::Json),
             )?;
             if let Err(ureq::Error::Status(code @ (403 | 429), response)) = result {
+                let asked = retry_after(response.header("Retry-After"));
                 let text = response.into_string().unwrap_or_default();
                 if is_rate_limited(code, &text) {
-                    self.quota.slow_down();
+                    self.quota.slow_down(asked);
                 }
                 if attempt < 3 && is_rate_limited(code, &text) {
-                    std::thread::sleep(wait);
+                    // As long as Gmail asked, when it said (up to a point), else longer
+                    // each time.
+                    std::thread::sleep(asked.map_or(wait, |asked| asked.max(wait)).min(MOST_WAIT));
                     wait *= 2;
                     attempt += 1;
                     continue;
@@ -1035,7 +1038,7 @@ impl Client {
             |paths| self.batch(paths),
             |wait| {
                 // Some of it was too busy for Gmail.
-                self.quota.slow_down();
+                self.quota.slow_down(None);
                 std::thread::sleep(wait)
             },
         )?;
@@ -1122,15 +1125,16 @@ impl Client {
                     return Ok(gmail_batch::parse(&content_type, &text, paths.len()).ok());
                 }
                 Err(ureq::Error::Status(code @ (403 | 429), response)) => {
+                    let asked = retry_after(response.header("Retry-After"));
                     let text = response.into_string().unwrap_or_default();
                     if !is_rate_limited(code, &text) {
                         return Ok(None);
                     }
-                    self.quota.slow_down();
+                    self.quota.slow_down(asked);
                     if attempt == 3 {
                         return Err(api_error(code, &text));
                     }
-                    std::thread::sleep(wait);
+                    std::thread::sleep(asked.map_or(wait, |asked| asked.max(wait)).min(MOST_WAIT));
                     wait *= 2;
                     attempt += 1;
                 }
@@ -2151,6 +2155,16 @@ fn is_label_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// The longest one retry waits, whatever Gmail asked: past it, the error goes to the app,
+/// which keeps trying in its own time.
+const MOST_WAIT: Duration = Duration::from_secs(20);
+
+/// How long Gmail asked to wait (`Retry-After`, in seconds; an HTTP date is not used).
+fn retry_after(header: Option<&str>) -> Option<Duration> {
+    let seconds: u64 = header?.trim().parse().ok()?;
+    Some(Duration::from_secs(seconds.min(3_600)))
 }
 
 /// Gmail's "slow down" answers: too many requests, or the per-minute quota used up.
@@ -3666,6 +3680,10 @@ mod tests {
     #[test]
     fn rate_limits_are_recognised() {
         assert!(is_rate_limited(429, ""));
+        assert_eq!(retry_after(Some("30")), Some(Duration::from_secs(30)));
+        assert_eq!(retry_after(Some(" 5 ")), Some(Duration::from_secs(5)));
+        assert_eq!(retry_after(Some("Wed, 21 Oct 2015 07:28:00 GMT")), None);
+        assert_eq!(retry_after(None), None);
         assert!(is_rate_limited(
             403,
             r#"{"error":{"message":"Quota exceeded for quota metric"}}"#
