@@ -136,10 +136,15 @@ impl Settings {
 pub struct Signature {
     /// Random, and never reused.
     pub id: String,
-    /// The account it belongs to (its id; the first account's is "").
+    /// The account it belongs to (its id; the first account's is ""). A shared one keeps
+    /// the account it was made in, and is every account's as well.
     pub account: String,
     pub name: String,
     pub html: String,
+    /// Every account's: it is among each account's signatures, and a change to it shows
+    /// in all of them.
+    #[serde(default)]
+    pub shared: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -303,9 +308,11 @@ pub const SIGNATURE_LIMIT: usize = 2000;
 pub const SIGNATURES_PER_ACCOUNT: usize = 20;
 
 impl Settings {
-    /// An account's signatures, in order.
+    /// An account's signatures, in order: its own and the shared ones.
     pub fn signatures_of<'a>(&'a self, account: &'a str) -> impl Iterator<Item = &'a Signature> {
-        self.signatures.iter().filter(move |s| s.account == account)
+        self.signatures
+            .iter()
+            .filter(move |s| s.shared || s.account == account)
     }
 
     pub fn signature(&self, id: &str) -> Option<&Signature> {
@@ -319,7 +326,7 @@ impl Settings {
             Some("") => None,
             Some(id) => self
                 .signature(id)
-                .filter(|s| s.account == account)
+                .filter(|s| s.shared || s.account == account)
                 .or_else(|| self.signatures_of(account).next()),
             None => self.signatures_of(account).next(),
         }
@@ -350,8 +357,24 @@ impl Settings {
             account: account.to_string(),
             name,
             html: String::new(),
+            shared: false,
         });
         Some(id)
+    }
+
+    /// Shares a signature with every account, or makes it `account`'s alone again (the
+    /// account it is unshared from keeps it; the others lose it, and those that had it as
+    /// their default fall back to their first).
+    pub fn set_signature_shared(&mut self, id: &str, shared: bool, account: &str) {
+        let Some(signature) = self.signatures.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        signature.shared = shared;
+        if !shared {
+            signature.account = account.to_string();
+            self.default_signature
+                .retain(|owner, chosen| chosen != id || owner == account);
+        }
     }
 
     /// Deletes a signature. When it was its account's default, the account falls back to
@@ -361,9 +384,10 @@ impl Settings {
         self.default_signature.retain(|_, chosen| chosen != id);
     }
 
-    /// Forgets the signatures of an account that was removed.
+    /// Forgets the signatures of an account that was removed (shared ones stay: they are
+    /// the other accounts' too).
     pub fn forget_signatures(&mut self, account: &str) {
-        self.signatures.retain(|s| s.account != account);
+        self.signatures.retain(|s| s.shared || s.account != account);
         self.default_signature.remove(account);
     }
 
@@ -400,6 +424,7 @@ impl Settings {
                 account: account.clone(),
                 name: "Signature".into(),
                 html: html.clone(),
+                shared: false,
             });
             self.set_default_signature(&account, Some(&id));
         }
@@ -907,6 +932,36 @@ mod tests {
         assert!(settings.default_signature("bbbbbbbbbbbb").is_none());
         while settings.add_signature("").is_some() {}
         assert_eq!(settings.signatures_of("").count(), SIGNATURES_PER_ACCOUNT);
+    }
+
+    #[test]
+    fn a_shared_signature_is_every_accounts_until_unshared() {
+        let mut settings = two();
+        let work = "bbbbbbbbbbbb";
+        let shared = settings.add_signature("").unwrap();
+        let own = settings.add_signature(work).unwrap();
+        settings.set_signature_shared(&shared, true, "");
+        // In both accounts, after the other's own.
+        let ids =
+            |s: &Settings, a: &str| s.signatures_of(a).map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&settings, ""), std::slice::from_ref(&shared));
+        assert_eq!(ids(&settings, work), [shared.clone(), own.clone()]);
+        // It can be the other account's default.
+        settings.set_default_signature(work, Some(&shared));
+        assert_eq!(settings.default_signature(work).unwrap().id, shared);
+        // Removing the account it was made in keeps it for the others.
+        let mut removed = settings.clone();
+        removed.forget_signatures("");
+        assert_eq!(ids(&removed, work), [shared.clone(), own.clone()]);
+        // Unshared from the work account: that account keeps it, the first one loses it.
+        settings.set_signature_shared(&shared, false, work);
+        assert_eq!(ids(&settings, ""), Vec::<String>::new());
+        assert_eq!(ids(&settings, work), [shared.clone(), own.clone()]);
+        assert_eq!(settings.default_signature(work).unwrap().id, shared);
+        // Kept settings from before have no flag: not shared.
+        let old: Signature =
+            serde_json::from_str(r#"{"id":"a","account":"","name":"S","html":""}"#).unwrap();
+        assert!(!old.shared);
     }
 
     #[test]

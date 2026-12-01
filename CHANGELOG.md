@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Shared signatures.** `Signature` has a `shared` flag (kept settings without it read as not shared): a shared signature is in every account's `signatures_of`, can be any account's default, and stays when the account it was made in is removed. `Settings::set_signature_shared(id, shared, account)` shares one, or makes it `account`'s alone again (the others lose it, falling back to their first). The Swift API is unchanged: shared signatures come with each account's.
+
 ## [0.1.17] - 2026-11-30
 
 ### Changed
