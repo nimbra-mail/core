@@ -25,6 +25,10 @@ pub enum NimbraError {
     HistoryExpired,
     /// Deleting for good needs one more permission from Google.
     NeedsFullAccess,
+    /// The mail service asked to slow down (Gmail's rate limit), still after the engine's
+    /// own retries. Nothing was changed: try the same call again a little later, without
+    /// telling the user anything is wrong.
+    Busy,
     /// The Keychain (or the store's key in it) could not be read. Never "signed out".
     Keychain { message: String },
     /// What was asked is not valid (an address, a server, an unknown account).
@@ -46,6 +50,7 @@ impl std::fmt::Display for NimbraError {
             NimbraError::NeedsFullAccess => {
                 f.write_str("Deleting permanently needs one more permission from Google.")
             }
+            NimbraError::Busy => f.write_str(&mail::RateLimited.to_string()),
             NimbraError::Keychain { message }
             | NimbraError::Invalid { message }
             | NimbraError::Failed { message } => f.write_str(message),
@@ -105,6 +110,9 @@ impl From<anyhow::Error> for NimbraError {
         if mail::is_gone(&error) || error.is::<mail::DraftGone>() {
             return NimbraError::NotFound;
         }
+        if error.chain().any(|cause| cause.is::<mail::RateLimited>()) {
+            return NimbraError::Busy;
+        }
         let message = format!("{error:#}");
         if error.chain().any(|cause| cause.is::<keyring::Error>()) {
             return NimbraError::Keychain { message };
@@ -118,6 +126,21 @@ pub type Result<T> = std::result::Result<T, NimbraError>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rate_limit_is_busy_also_with_context() {
+        assert!(matches!(
+            NimbraError::from(anyhow::Error::from(mail::RateLimited)),
+            NimbraError::Busy
+        ));
+        let reading = anyhow::Error::from(mail::RateLimited).context("reading the thread");
+        assert!(matches!(NimbraError::from(reading), NimbraError::Busy));
+        // Anything else stays as it was.
+        assert!(matches!(
+            NimbraError::from(anyhow::anyhow!("something else")),
+            NimbraError::Failed { .. }
+        ));
+    }
 
     #[test]
     fn a_draft_that_is_gone_is_not_found() {

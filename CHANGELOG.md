@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Busy is its own error.** `NimbraError::Busy` is Gmail's rate limit, still after the engine's own retries: nothing was changed, so the app can wait a little and try the same call again instead of showing a failure. **Breaking** (Swift): a new case of `NimbraError`.
+
 ## [0.1.18] - 2026-12-01
 
 ### Added

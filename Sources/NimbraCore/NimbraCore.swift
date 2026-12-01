@@ -8843,6 +8843,12 @@ enum NimbraError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
      */
     case NeedsFullAccess
     /**
+     * The mail service asked to slow down (Gmail's rate limit), still after the engine's
+     * own retries. Nothing was changed: try the same call again a little later, without
+     * telling the user anything is wrong.
+     */
+    case Busy
+    /**
      * The Keychain (or the store's key in it) could not be read. Never "signed out".
      */
     case Keychain(message: String
@@ -8896,13 +8902,14 @@ public struct FfiConverterTypeNimbraError: FfiConverterRustBuffer {
         case 4: return .NotFound
         case 5: return .HistoryExpired
         case 6: return .NeedsFullAccess
-        case 7: return .Keychain(
+        case 7: return .Busy
+        case 8: return .Keychain(
             message: try FfiConverterString.read(from: &buf)
             )
-        case 8: return .Invalid(
+        case 9: return .Invalid(
             message: try FfiConverterString.read(from: &buf)
             )
-        case 9: return .Failed(
+        case 10: return .Failed(
             message: try FfiConverterString.read(from: &buf)
             )
 
@@ -8943,18 +8950,22 @@ public struct FfiConverterTypeNimbraError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(6))
         
         
-        case let .Keychain(message):
+        case .Busy:
             writeInt(&buf, Int32(7))
-            FfiConverterString.write(message, into: &buf)
-            
         
-        case let .Invalid(message):
+        
+        case let .Keychain(message):
             writeInt(&buf, Int32(8))
             FfiConverterString.write(message, into: &buf)
             
         
-        case let .Failed(message):
+        case let .Invalid(message):
             writeInt(&buf, Int32(9))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Failed(message):
+            writeInt(&buf, Int32(10))
             FfiConverterString.write(message, into: &buf)
             
         }
