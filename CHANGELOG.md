@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+
+- A request after a quiet spell (the iOS app woken by a push, or opened after a while) no longer fails as "offline": connections kept open are dropped after 30 seconds unused, instead of being reused after the server has closed them.
+
 ## [0.1.21] - 2026-12-01
 
 ### Added
