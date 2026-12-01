@@ -961,11 +961,6 @@ impl Client {
                     Some(headers.timestamp_ms),
                     fetch.internal_date().map_or(0, |d| d.timestamp_millis()),
                 );
-                let root = headers
-                    .references
-                    .first()
-                    .or(headers.in_reply_to.as_ref())
-                    .unwrap_or(&message_id);
                 let receiver = self.receiver();
                 let results = crate::mail::provider_results(&headers.authentication, &receiver);
                 let dmarc_domain =
@@ -975,7 +970,11 @@ impl Client {
                 rows.push((
                     uid,
                     Entry {
-                        thread: thread_id(root),
+                        thread: thread_id_for(
+                            &headers.references,
+                            headers.in_reply_to.as_deref(),
+                            &message_id,
+                        ),
                         message_id,
                         dmarc_domain,
                         authenticity,
@@ -3057,6 +3056,19 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
         has_attachments,
         people,
     }
+}
+
+/// The id of the thread a message is in, as the listing names it: its first References,
+/// else its In-Reply-To, else its own Message-ID (each as `mime::headers` reads them) is the
+/// thread's root (`thread_id`). For a message read elsewhere than over IMAP (Microsoft
+/// Graph, for push) to name the same thread. Memory only.
+pub fn thread_id_for(references: &[String], in_reply_to: Option<&str>, message_id: &str) -> String {
+    let root = references
+        .first()
+        .map(String::as_str)
+        .or(in_reply_to)
+        .unwrap_or(message_id);
+    thread_id(root)
 }
 
 /// A thread's id: a hash of its first message's Message-ID (hex, so it is a safe id).

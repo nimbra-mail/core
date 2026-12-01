@@ -44,6 +44,9 @@ const SCOPE: &str =
     "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/userinfo.profile";
 /// Asked for only when the user first deletes something permanently: full mail access.
 const FULL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/userinfo.profile https://mail.google.com/";
+/// The account's address, for a client that asks for push (`Config::with_push`): the push
+/// server checks with Google that a token is this address's before it forwards its mail.
+const EMAIL_SCOPE: &str = "https://www.googleapis.com/auth/userinfo.email";
 /// The signed-in user's basic profile (name and photo address).
 const USERINFO: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 /// The same person in the People API, which also says whether a photo is their own or the
@@ -102,6 +105,9 @@ pub struct Config {
     client_id: String,
     /// A desktop client's secret. An iOS client has none.
     client_secret: Option<String>,
+    /// The sign-in also asks for the account's address (`EMAIL_SCOPE`), which push needs.
+    /// Off unless the app asks (`with_push`): the Mac app asks for what it always has.
+    push: bool,
 }
 
 impl Config {
@@ -114,6 +120,7 @@ impl Config {
         Some(Self {
             client_id,
             client_secret: Some(client_secret),
+            push: false,
         })
     }
 
@@ -130,7 +137,25 @@ impl Config {
                 .map(str::trim)
                 .filter(|secret| !secret.is_empty())
                 .map(String::from),
+            push: false,
         })
+    }
+
+    /// The same client, whose sign-ins also ask for the account's address, so that its
+    /// mail can be pushed (`push.rs`). Only the iOS app asks for it.
+    pub fn with_push(mut self) -> Self {
+        self.push = true;
+        self
+    }
+
+    /// What a sign-in asks for: `full` adds permanent deletion.
+    fn scope(&self, full: bool) -> String {
+        let scope = if full { FULL_SCOPE } else { SCOPE };
+        if self.push {
+            format!("{scope} {EMAIL_SCOPE}")
+        } else {
+            scope.to_string()
+        }
     }
 
     /// The form fields that say which client this is.
@@ -231,10 +256,13 @@ struct TokenResponse {
     access_token: String,
     expires_in: u64,
     refresh_token: Option<String>,
+    /// What the token is good for, space-separated.
+    #[serde(default)]
+    scope: Option<String>,
 }
 
-fn token_request(form: &[(&str, &str)]) -> Result<TokenResponse> {
-    match http().post(TOKEN_URL).timeout(HTTP_TIMEOUT).send_form(form) {
+fn token_request(form: &[(&str, &str)], timeout: Duration) -> Result<TokenResponse> {
+    match http().post(TOKEN_URL).timeout(timeout).send_form(form) {
         Ok(response) => response.into_json().context("reading Google's token reply"),
         Err(ureq::Error::Status(code, response)) => {
             #[derive(Deserialize, Default)]
@@ -302,7 +330,7 @@ impl Authorization {
                 ("client_id", config.client_id.as_str()),
                 ("redirect_uri", redirect_uri.as_str()),
                 ("response_type", "code"),
-                ("scope", if full { FULL_SCOPE } else { SCOPE }),
+                ("scope", config.scope(full).as_str()),
                 ("include_granted_scopes", "true"),
                 ("code_challenge", pkce_challenge(&verifier).as_str()),
                 ("code_challenge_method", "S256"),
@@ -341,12 +369,12 @@ impl Authorization {
         ];
         form.extend(config.fields());
         form.push(("redirect_uri", &self.redirect_uri));
-        let tokens = token_request(&form)?;
+        let tokens = token_request(&form, HTTP_TIMEOUT)?;
         let refresh = tokens
             .refresh_token
             .ok_or_else(|| anyhow!("Google did not return a long-lived sign-in"))?;
         let client = Client::new(config.clone(), refresh.clone(), account.to_string());
-        client.remember(tokens.access_token, tokens.expires_in);
+        client.remember(tokens.access_token, tokens.expires_in, tokens.scope);
         // The browser lets any Google account be picked. Another one's sign-in saved as this
         // account's would send from it, and delete this one's mail kept here as someone
         // else's. So it is asked whose it is before anything is saved.
@@ -513,10 +541,16 @@ fn find_draft(
 
 pub struct Client {
     config: Config,
-    refresh_token: String,
+    /// The long-lived sign-in. Held while renewing; replaced when another process saved a
+    /// newer one (`oauth::renew`).
+    refresh_token: Mutex<String>,
     /// The access token and when it is over, by the wall clock: an `Instant` stands still
     /// while the Mac sleeps, and the token does not.
     access: Mutex<Option<(String, SystemTime)>>,
+    /// What the access token was granted, as Google said (space-separated scopes).
+    granted: Mutex<Option<String>>,
+    /// No request goes on past this (`with_deadline`): the notification extension's time.
+    deadline: Option<Instant>,
     /// Which account's keychain entry holds the refresh token.
     account: String,
     /// Changes asked of Gmail, so that what was listed before one is known to be old.
@@ -537,8 +571,10 @@ impl Client {
         Self {
             quota,
             config,
-            refresh_token,
+            refresh_token: Mutex::new(refresh_token),
             access: Mutex::new(None),
+            granted: Mutex::new(None),
+            deadline: None,
             account,
             writes: AtomicU64::new(0),
             rows: Mutex::new(HashMap::new()),
@@ -546,10 +582,25 @@ impl Client {
         }
     }
 
-    fn remember(&self, access_token: String, expires_in: u64) {
+    /// The same connection, whose requests (token renewals too) end by `deadline`: each
+    /// waits at most until then, and none starts after. Memory only.
+    pub fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    /// How long the next request may take (`http::within`).
+    fn timeout(&self, most: Duration) -> Result<Duration> {
+        crate::http::within(self.deadline, most)
+    }
+
+    fn remember(&self, access_token: String, expires_in: u64, scope: Option<String>) {
         // Refresh a minute early so a token never expires mid-request.
         let expiry = SystemTime::now() + Duration::from_secs(expires_in.saturating_sub(60));
         *self.access.lock().unwrap() = Some((access_token, expiry));
+        if let Some(scope) = scope {
+            *self.granted.lock().unwrap() = Some(scope);
+        }
     }
 
     /// The account's Google profile photo, downloaded (about 128 px). It is only ever
@@ -593,26 +644,87 @@ impl Client {
         .into()
     }
 
+    fn cached_access(&self) -> Option<String> {
+        let access = self.access.lock().unwrap();
+        let (token, expiry) = access.as_ref()?;
+        (SystemTime::now() < *expiry).then(|| token.clone())
+    }
+
+    /// An access token that is good for at least a minute. `SignedOut` (for this account)
+    /// when Google has ended the sign-in: its refresh token is forgotten then, unless another
+    /// process saved a newer one meanwhile, which is used instead (`oauth::renew`).
     fn access_token(&self) -> Result<String> {
-        if let Some((token, expiry)) = self.access.lock().unwrap().as_ref()
-            && SystemTime::now() < *expiry
-        {
-            return Ok(token.clone());
+        if let Some(token) = self.cached_access() {
+            return Ok(token);
         }
+        let mut refresh = self.refresh_token.lock().unwrap();
+        // Renewed by another thread while this one waited.
+        if let Some(token) = self.cached_access() {
+            return Ok(token);
+        }
+        let (tokens, changed) = crate::oauth::renew(
+            &refresh,
+            || stored_refresh_token(&self.account),
+            || forget_refresh_token(&self.account),
+            |token| {
+                let mut form = vec![("grant_type", "refresh_token"), ("refresh_token", token)];
+                form.extend(self.config.fields());
+                // Counted before each try: a second one gets only what the first left.
+                token_request(&form, self.timeout(HTTP_TIMEOUT)?)
+            },
+        )
+        .map_err(|e| {
+            if e.is::<SignedOut>() {
+                self.signed_out()
+            } else {
+                e
+            }
+        })?;
+        if let Some(changed) = changed {
+            *refresh = changed;
+        }
+        self.remember(tokens.access_token.clone(), tokens.expires_in, tokens.scope);
+        Ok(tokens.access_token)
+    }
+
+    /// Whether the sign-in may prove the account's address to the push server: `NeedsSignIn`
+    /// when it was made without it (before the app asked for push). Blocking (network when
+    /// the token is renewed).
+    pub(crate) fn check_push(&self) -> Result<()> {
+        self.access_token()?;
+        let granted = self.granted.lock().unwrap().clone();
+        let has_email = granted.is_some_and(|scope| has_email_scope(&scope));
+        if !has_email {
+            return Err(crate::push::NeedsSignIn.into());
+        }
+        Ok(())
+    }
+
+    /// An access token for the push server's proof (`push.rs`), which asks Google whose it
+    /// is: a separate token good only for the account's address (`userinfo.email`), asked
+    /// for by a refresh grant with that one scope, so the push server never holds one that
+    /// can read mail. RFC 6749 section 6 lets a refresh ask for a subset of what was granted;
+    /// Google's own pages do not list `scope` for a refresh, so when Google refuses it (or
+    /// answers without the address's scope) the sign-in's own token is sent instead, as
+    /// before. Offline is not a refusal: it fails. Neither token is kept, logged or handed to
+    /// the app. `NeedsSignIn` as `check_push`. Blocking (network).
+    pub(crate) fn push_token(&self) -> Result<String> {
+        self.check_push()?;
+        let refresh = self.refresh_token.lock().unwrap().clone();
         let mut form = vec![
             ("grant_type", "refresh_token"),
-            ("refresh_token", self.refresh_token.as_str()),
+            ("refresh_token", refresh.as_str()),
+            ("scope", EMAIL_SCOPE),
         ];
         form.extend(self.config.fields());
-        let tokens = token_request(&form).map_err(|e| {
-            if !e.is::<SignedOut>() {
-                return e;
+        match token_request(&form, self.timeout(HTTP_TIMEOUT)?) {
+            Ok(reply) if reply.scope.as_deref().is_some_and(has_email_scope) => {
+                Ok(reply.access_token)
             }
-            forget_refresh_token(&self.account);
-            self.signed_out()
-        })?;
-        self.remember(tokens.access_token.clone(), tokens.expires_in);
-        Ok(tokens.access_token)
+            Err(error) if error.is::<Offline>() => Err(error),
+            // Refused (or not the address's): the sign-in's own token, renewed if need be.
+            _ => self.access_token(),
+        }
     }
 
     /// Makes a request with the access token. A refused token is renewed and the request
@@ -639,11 +751,17 @@ impl Client {
     ) -> Result<Result<ureq::Response, ureq::Error>> {
         let mut renewed = false;
         loop {
-            self.quota.take(cost)?;
+            self.quota.take_by(cost, self.deadline)?;
             let token = self.access_token()?;
-            let call = request
+            let mut call = request
                 .clone()
                 .set("Authorization", &format!("Bearer {token}"));
+            if self.deadline.is_some() {
+                // Waiting for units and renewing the token took some of the time: what is
+                // left is counted now, right before the request (the extension's requests
+                // are all plain API calls, so `HTTP_TIMEOUT` is their own limit too).
+                call = call.timeout(self.timeout(HTTP_TIMEOUT)?);
+            }
             let result = match payload {
                 Payload::None => call.call(),
                 Payload::Json(value) => call.send_json(value),
@@ -680,7 +798,7 @@ impl Client {
         let mut attempt = 0;
         loop {
             let result = self.authorized(
-                &request.clone().timeout(HTTP_TIMEOUT),
+                &request.clone().timeout(self.timeout(HTTP_TIMEOUT)?),
                 body.as_ref().map_or(Payload::None, Payload::Json),
             )?;
             if let Err(ureq::Error::Status(code @ (403 | 429), response)) = result {
@@ -689,10 +807,14 @@ impl Client {
                 if is_rate_limited(code, &text) {
                     self.quota.slow_down(asked);
                 }
-                if attempt < 3 && is_rate_limited(code, &text) {
+                let pause = asked.map_or(wait, |asked| asked.max(wait)).min(MOST_WAIT);
+                let in_time = self
+                    .deadline
+                    .is_none_or(|deadline| Instant::now() + pause < deadline);
+                if attempt < 3 && in_time && is_rate_limited(code, &text) {
                     // As long as Gmail asked, when it said (up to a point), else longer
                     // each time.
-                    std::thread::sleep(asked.map_or(wait, |asked| asked.max(wait)).min(MOST_WAIT));
+                    std::thread::sleep(pause);
                     wait *= 2;
                     attempt += 1;
                     continue;
@@ -858,6 +980,47 @@ impl Client {
         Ok((profile.email_address, profile.history_id))
     }
 
+    /// Asks Gmail to tell `topic` (a Pub/Sub topic, `projects/<id>/topics/<name>`) about
+    /// every change to the inbox (`users.watch`, labels INBOX, include), for push. Calling
+    /// it again renews it. The history id it starts from and when it ends (Unix ms: within
+    /// a week, so it is renewed before then). 100 quota units. Blocking (network).
+    pub fn watch(&self, topic: &str) -> Result<(String, i64)> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Watching {
+            history_id: String,
+            expiration: String,
+        }
+        if !is_topic(topic) {
+            bail!("That is not a Pub/Sub topic.");
+        }
+        let body = serde_json::json!({
+            "topicName": topic,
+            "labelIds": ["INBOX"],
+            "labelFilterBehavior": "include",
+        });
+        let watching: Watching = self.send(http().post(&format!("{API}/watch")), Some(body))?;
+        let expiration = watching
+            .expiration
+            .trim()
+            .parse::<i64>()
+            .context("reading Gmail's reply")?;
+        if !is_history_id(&watching.history_id) {
+            bail!("Gmail answered the watch with an unexpected history id");
+        }
+        Ok((watching.history_id, expiration))
+    }
+
+    /// Stops every watch of the mailbox (`users.stop`): no more changes go to the push
+    /// topic. 50 quota units. Blocking (network).
+    pub fn stop_watch(&self) -> Result<()> {
+        let _: serde_json::Value = self.send(
+            http().post(&format!("{API}/stop")),
+            Some(serde_json::json!({})),
+        )?;
+        Ok(())
+    }
+
     /// Everything that changed in the mailbox since `start` (a history id), in Gmail's own
     /// change feed. Fails with [`HistoryExpired`] when that point is too old to sync from
     /// (Gmail keeps about a week) or too much has changed, so the caller fetches afresh.
@@ -952,7 +1115,11 @@ impl Client {
             match page.next_page_token {
                 Some(next) => token = Some(next),
                 None => {
-                    changes.new_unread_inbox.dedup();
+                    // A thread with several new messages is named once, at its first.
+                    let mut seen = std::collections::HashSet::new();
+                    changes
+                        .new_unread_inbox
+                        .retain(|thread| seen.insert(thread.clone()));
                     if changes.latest.is_empty() {
                         changes.latest = start.to_string();
                     }
@@ -2522,6 +2689,33 @@ fn is_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
+/// Whether `scope` (space-separated, as Google answers it) has the account's address.
+fn has_email_scope(scope: &str) -> bool {
+    scope
+        .split_whitespace()
+        .any(|s| s == EMAIL_SCOPE || s == "email")
+}
+
+/// A point in the change feed: Gmail's history ids are decimal numbers.
+pub(crate) fn is_history_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A Pub/Sub topic's full name: `projects/<project>/topics/<topic>`, as Google names them.
+fn is_topic(topic: &str) -> bool {
+    let part = |text: &str, most: usize| {
+        !text.is_empty()
+            && text.len() <= most
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.~+%".contains(&b))
+    };
+    match topic.split('/').collect::<Vec<_>>().as_slice() {
+        ["projects", project, "topics", name] => part(project, 64) && part(name, 255),
+        _ => false,
+    }
+}
+
 // ------------------------------------------------------------------ data
 
 /// The store record of the list rows.
@@ -3020,6 +3214,7 @@ mod tests {
     fn an_empty_search_counts_nothing_without_a_request() {
         // No token and no server: any request would fail.
         let config = Config {
+            push: false,
             client_id: "id.apps.googleusercontent.com".into(),
             client_secret: None,
         };
@@ -3861,6 +4056,7 @@ mod tests {
     #[test]
     fn sign_in_url_has_pkce_and_loopback_redirect() {
         let config = Config {
+            push: false,
             client_id: "id.apps.googleusercontent.com".into(),
             client_secret: Some("secret".into()),
         };
@@ -3896,6 +4092,7 @@ mod tests {
     #[test]
     fn redirect_with_wrong_state_is_ignored() {
         let config = Config {
+            push: false,
             client_id: "id".into(),
             client_secret: Some("secret".into()),
         };
@@ -3945,5 +4142,155 @@ mod tests {
         let two = r#"{"photos":[{"url":"a"},{"url":"b","metadata":{"primary":true}}]}"#;
         assert_eq!(pick(two).as_deref(), Some("b"));
         assert_eq!(pick("{}"), None);
+    }
+
+    fn scope_of(url: &str) -> String {
+        url::Url::parse(url)
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "scope")
+            .unwrap()
+            .1
+            .into_owned()
+    }
+
+    #[test]
+    fn only_a_client_that_asks_for_push_asks_for_the_address() {
+        let config = Config::new("id.apps.googleusercontent.com", Some("s")).unwrap();
+        for (full, scope) in [(false, SCOPE), (true, FULL_SCOPE)] {
+            let (_, url) = Authorization::start(&config, "http://127.0.0.1:1", full, None).unwrap();
+            assert_eq!(
+                scope_of(&url),
+                scope,
+                "the Mac app asks for what it always has"
+            );
+            let push = config.clone().with_push();
+            let (_, url) = Authorization::start(&push, "http://127.0.0.1:1", full, None).unwrap();
+            assert_eq!(scope_of(&url), format!("{scope} {EMAIL_SCOPE}"));
+        }
+    }
+
+    #[test]
+    fn a_watch_is_read_and_a_topic_that_is_not_one_is_refused_before_asking() {
+        assert!(is_topic("projects/777813382709/topics/gmail-push"));
+        for bad in [
+            "",
+            "gmail-push",
+            "projects//topics/x",
+            "projects/p/topics/a/b",
+            "projects/p/subscriptions/x",
+            "projects/p/topics/x?y",
+        ] {
+            assert!(!is_topic(bad), "{bad}");
+        }
+        assert!(is_history_id("123") && !is_history_id("") && !is_history_id("12a"));
+    }
+
+    /// Google's token endpoint, which takes only the refresh token `good`.
+    fn token_server(good: &'static str) -> crate::fetching::serve::Server {
+        use crate::fetching::serve::{Reply, Server};
+        crate::oauth::memory_keychain::install();
+        let server = Server::start(&["oauth2.googleapis.com"]);
+        server.handle(move |asked| {
+            Some(if asked.form("refresh_token").as_deref() == Some(good) {
+                Reply::json(
+                    200,
+                    &serde_json::json!({"access_token": "fresh", "expires_in": 3600}),
+                )
+            } else {
+                Reply::json(400, &serde_json::json!({"error": "invalid_grant"}))
+            })
+        });
+        server
+    }
+
+    #[test]
+    fn a_refresh_token_another_process_replaced_is_used_and_kept() {
+        let server = token_server("new");
+        store_refresh_token("e1", "new").unwrap();
+        let client = Client::new(Config::new("id", None).unwrap(), "old".into(), "e1".into());
+        assert_eq!(client.access_token().unwrap(), "fresh");
+        assert_eq!(stored_refresh_token("e1").unwrap().as_deref(), Some("new"));
+        assert_eq!(*client.refresh_token.lock().unwrap(), "new");
+        let tried: Vec<_> = server
+            .log()
+            .iter()
+            .map(|a| a.form("refresh_token"))
+            .collect();
+        assert_eq!(tried, [Some("old".into()), Some("new".into())]);
+    }
+
+    #[test]
+    fn a_refused_refresh_token_still_saved_signs_out_and_is_forgotten() {
+        let _server = token_server("never");
+        store_refresh_token("e2", "old").unwrap();
+        let client = Client::new(Config::new("id", None).unwrap(), "old".into(), "e2".into());
+        let error = client.access_token().unwrap_err();
+        assert!(matches!(error.downcast_ref::<SignedOut>(), Some(out) if out.account == "e2"));
+        assert_eq!(stored_refresh_token("e2").unwrap(), None);
+    }
+
+    #[test]
+    fn a_deadline_counts_the_token_renewal_before_the_request() {
+        use crate::fetching::serve::{Reply, Server};
+        crate::oauth::memory_keychain::install();
+        let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
+        server.handle(|asked| {
+            if asked.path == "/token" {
+                std::thread::sleep(Duration::from_millis(800));
+                return Some(Reply::json(
+                    200,
+                    &serde_json::json!({"access_token": "fresh", "expires_in": 3600}),
+                ));
+            }
+            asked
+                .path
+                .starts_with("/gmail/v1/users/me/profile")
+                .then(|| {
+                    std::thread::sleep(Duration::from_secs(3));
+                    Reply::status(500)
+                })
+        });
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "e3".into())
+            .with_deadline(Instant::now() + Duration::from_millis(1500));
+        let started = Instant::now();
+        assert!(client.profile().is_err());
+        // The renewal's 0.8 s came out of the request's time: it ends by the deadline,
+        // not 1.5 s after the renewal.
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(2000), "{took:?}");
+        assert_eq!(server.requests(), 2);
+    }
+
+    #[test]
+    fn the_change_feed_names_a_new_thread_once() {
+        use crate::fetching::serve::{Reply, Server};
+        crate::oauth::memory_keychain::install();
+        let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
+        server.reply(
+            "/token",
+            Reply::json(
+                200,
+                &serde_json::json!({"access_token": "fresh", "expires_in": 3600}),
+            ),
+        );
+        let added = |id: &str| {
+            serde_json::json!({"messagesAdded": [{"message": {"threadId": id,
+                "labelIds": ["INBOX", "UNREAD"]}}]})
+        };
+        let page = serde_json::json!({
+            "history": [added("t1"), added("t2"), added("t1"), added("t3"), added("t2")],
+            "historyId": "9",
+        });
+        server.handle(move |asked| {
+            asked
+                .path
+                .starts_with("/gmail/v1/users/me/history?")
+                .then(|| Reply::json(200, &page))
+        });
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "e4".into());
+        let changes = client.history("5").unwrap();
+        assert_eq!(changes.new_unread_inbox, ["t1", "t2", "t3"]);
+        assert_eq!(changes.latest, "9");
     }
 }

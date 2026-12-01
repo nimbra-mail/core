@@ -48,6 +48,10 @@ const GRAPH_SCOPE: &str = "https://graph.microsoft.com/User.Read";
 const PAGE_SCOPE: &str = "https://outlook.office.com/IMAP.AccessAsUser.All \
                           https://outlook.office.com/SMTP.Send offline_access openid email \
                           profile https://graph.microsoft.com/User.Read";
+/// Reading mail in Microsoft Graph, for push only (`Config::with_push`): Graph tells the push
+/// server about new mail in the inbox, and the notification shows its sender, subject and
+/// first words (`graph::message_preview`). The mail itself is still read over IMAP.
+const MAIL_SCOPE: &str = "https://graph.microsoft.com/Mail.Read";
 /// What `AccountRef.oauth` says for an account that signs in here.
 pub const PROVIDER: &str = "microsoft";
 
@@ -70,6 +74,9 @@ pub fn servers(email: &str) -> Servers {
 #[derive(Clone)]
 pub struct Config {
     client_id: String,
+    /// The sign-in page also asks for `MAIL_SCOPE`, which push needs. Off unless the app
+    /// asks (`with_push`): the Mac app asks for what it always has.
+    push: bool,
 }
 
 impl Config {
@@ -94,7 +101,24 @@ impl Config {
         }
         Some(Self {
             client_id: client_id.to_ascii_lowercase(),
+            push: false,
         })
+    }
+
+    /// The same client, whose sign-ins also ask to read mail in Microsoft Graph, so that
+    /// new mail can be pushed (`push.rs`). Only the iOS app asks for it.
+    pub fn with_push(mut self) -> Self {
+        self.push = true;
+        self
+    }
+
+    /// What the sign-in page asks the user to allow.
+    fn page_scope(&self) -> String {
+        if self.push {
+            format!("{PAGE_SCOPE} {MAIL_SCOPE}")
+        } else {
+            PAGE_SCOPE.to_string()
+        }
     }
 }
 
@@ -233,15 +257,26 @@ impl std::fmt::Display for NeedsConsent {
 
 impl std::error::Error for NeedsConsent {}
 
-fn token_request(form: &[(&str, &str)]) -> Result<TokenResponse> {
-    token_request_with(form, token_error)
+fn token_request(form: &[(&str, &str)], timeout: Duration) -> Result<TokenResponse> {
+    token_request_with(form, token_error, timeout)
+}
+
+/// A refused token request for Graph, as `graph_token_error`, but `invalid_grant` is
+/// `SignedOut`, so `oauth::renew` can tell it: the caller turns it into `NeedsConsent`.
+fn graph_refusal(status: u16, body: &str) -> anyhow::Error {
+    match token_error(status, body) {
+        error if error.is::<SignedOut>() => error,
+        _ => graph_token_error(status, body),
+    }
 }
 
 fn token_request_with(
     form: &[(&str, &str)],
     refused: fn(u16, &str) -> anyhow::Error,
+    timeout: Duration,
 ) -> Result<TokenResponse> {
-    match ureq::post(TOKEN_URL).timeout(HTTP_TIMEOUT).send_form(form) {
+    let request = crate::http::agent().post(TOKEN_URL).timeout(timeout);
+    match request.send_form(form) {
         Ok(response) => {
             let body = response
                 .into_string()
@@ -304,6 +339,10 @@ pub struct Tokens {
     access: Mutex<Option<(String, SystemTime)>>,
     /// The same for Microsoft Graph (`GRAPH_SCOPE`): the account's own photo.
     graph: Mutex<Option<(String, SystemTime)>>,
+    /// The same for reading mail in Graph (`MAIL_SCOPE`): push.
+    mail: Mutex<Option<(String, SystemTime)>>,
+    /// No renewal goes on past this (`with_deadline`): the notification extension's time.
+    deadline: Option<Instant>,
 }
 
 impl Tokens {
@@ -314,7 +353,72 @@ impl Tokens {
             refresh: Mutex::new(refresh_token),
             access: Mutex::new(None),
             graph: Mutex::new(None),
+            mail: Mutex::new(None),
+            deadline: None,
         }
+    }
+
+    /// The same sign-in, whose renewals end by `deadline` (none starts after it). Memory
+    /// only.
+    pub fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    /// The deadline renewals and Graph requests keep to (`with_deadline`).
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    /// Renews with the refresh token in `refresh` (held), for `scope`, as `oauth::renew`
+    /// does: a token another process saved meanwhile is used, and the saved one is forgotten
+    /// only when `forget` and the refused one is still saved. A new refresh token Microsoft
+    /// hands back replaces the old in `refresh` and in the Keychain.
+    fn renew(
+        &self,
+        refresh: &mut String,
+        scope: &str,
+        refused: fn(u16, &str) -> anyhow::Error,
+        forget: bool,
+    ) -> Result<TokenResponse> {
+        let (reply, changed) = crate::oauth::renew(
+            refresh,
+            || {
+                if self.account.is_empty() {
+                    return Ok(None);
+                }
+                stored_refresh_token(&self.account)
+            },
+            || {
+                if forget {
+                    forget_refresh_token(&self.account);
+                }
+            },
+            |token| {
+                token_request_with(
+                    &[
+                        ("client_id", &self.config.client_id),
+                        ("grant_type", "refresh_token"),
+                        ("refresh_token", token),
+                        ("scope", scope),
+                    ],
+                    refused,
+                    // Counted before each try: a second one gets only what the first left.
+                    crate::http::within(self.deadline, HTTP_TIMEOUT)?,
+                )
+            },
+        )?;
+        if let Some(changed) = changed {
+            *refresh = changed;
+        }
+        if let Some(new) = Self::rotate(refresh, &reply)
+            && !self.account.is_empty()
+            && store_refresh_token(&self.account, &new).is_err()
+        {
+            // The old one still works for a while; this one is kept in memory meanwhile.
+            eprintln!("nimbra: could not save the renewed Microsoft sign-in");
+        }
+        Ok(reply)
     }
 
     fn remember(&self, access_token: &str, expires_in: u64) {
@@ -327,10 +431,9 @@ impl Tokens {
         unexpired(&self.access)
     }
 
-    /// Takes a renewal's answer: the access token, and the new refresh token when it is
-    /// another one (which is then returned, to be saved).
-    fn take(&self, refresh: &mut String, reply: &TokenResponse) -> Option<String> {
-        self.remember(&reply.access_token, reply.expires_in);
+    /// Takes a renewal's new refresh token when it is another one: it replaces `refresh`
+    /// and is returned, to be saved.
+    fn rotate(refresh: &mut String, reply: &TokenResponse) -> Option<String> {
         let new = reply
             .refresh_token
             .as_ref()
@@ -340,7 +443,8 @@ impl Tokens {
     }
 
     /// An access token that is good for at least a minute. `SignedOut` (for this account)
-    /// when Microsoft has ended the sign-in; its refresh token is forgotten then.
+    /// when Microsoft has ended the sign-in; its refresh token is forgotten then, unless
+    /// another process saved a newer one meanwhile, which is used instead.
     pub fn access_token(&self) -> Result<String> {
         if let Some(token) = self.cached() {
             return Ok(token);
@@ -350,29 +454,18 @@ impl Tokens {
         if let Some(token) = self.cached() {
             return Ok(token);
         }
-        let reply = token_request(&[
-            ("client_id", &self.config.client_id),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh.as_str()),
-            ("scope", SCOPE),
-        ])
-        .map_err(|error| {
-            if !error.is::<SignedOut>() {
-                return error;
-            }
-            forget_refresh_token(&self.account);
-            SignedOut {
-                account: self.account.clone(),
-            }
-            .into()
-        })?;
-        if let Some(new) = self.take(&mut refresh, &reply)
-            && !self.account.is_empty()
-            && store_refresh_token(&self.account, &new).is_err()
-        {
-            // The old one still works for a while; this one is kept in memory meanwhile.
-            eprintln!("nimbra: could not save the renewed Microsoft sign-in");
-        }
+        let reply = self
+            .renew(&mut refresh, SCOPE, token_error, true)
+            .map_err(|error| {
+                if !error.is::<SignedOut>() {
+                    return error;
+                }
+                SignedOut {
+                    account: self.account.clone(),
+                }
+                .into()
+            })?;
+        self.remember(&reply.access_token, reply.expires_in);
         Ok(reply.access_token)
     }
 
@@ -381,42 +474,49 @@ impl Tokens {
     /// Nimbra asked for it); the sign-in itself stays, and so does the mail. Blocking
     /// (network when it is renewed).
     pub fn graph_token(&self) -> Result<String> {
-        if let Some(token) = unexpired(&self.graph) {
+        self.graph_token_for(&self.graph, GRAPH_SCOPE)
+    }
+
+    /// An access token for reading mail in Microsoft Graph (`MAIL_SCOPE`), for push: its
+    /// subscription and the new message's preview. `NeedsConsent` when the sign-in does not
+    /// allow it (made before the app asked for push); the sign-in and the mail stay.
+    /// Blocking (network when it is renewed).
+    pub fn mail_token(&self) -> Result<String> {
+        self.graph_token_for(&self.mail, MAIL_SCOPE)
+    }
+
+    /// A Graph token for `scope`, kept in `slot`. A refusal is never a sign-out (the mail's
+    /// own tokens say that): `NeedsConsent`.
+    fn graph_token_for(
+        &self,
+        slot: &Mutex<Option<(String, SystemTime)>>,
+        scope: &str,
+    ) -> Result<String> {
+        if let Some(token) = unexpired(slot) {
             return Ok(token);
         }
         let mut refresh = self.refresh.lock().unwrap();
-        if let Some(token) = unexpired(&self.graph) {
+        if let Some(token) = unexpired(slot) {
             return Ok(token);
         }
-        let reply = token_request_with(
-            &[
-                ("client_id", &self.config.client_id),
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh.as_str()),
-                ("scope", GRAPH_SCOPE),
-            ],
-            graph_token_error,
-        )?;
+        let reply = self
+            .renew(&mut refresh, scope, graph_refusal, false)
+            .map_err(|error| {
+                if error.is::<SignedOut>() {
+                    NeedsConsent.into()
+                } else {
+                    error
+                }
+            })?;
         let expiry = SystemTime::now() + Duration::from_secs(reply.expires_in.saturating_sub(60));
-        *self.graph.lock().unwrap() = Some((reply.access_token.clone(), expiry));
-        let new = reply
-            .refresh_token
-            .as_ref()
-            .filter(|new| !new.is_empty() && new.as_str() != refresh.as_str())
-            .cloned();
-        if let Some(new) = new {
-            refresh.clone_from(&new);
-            if !self.account.is_empty() && store_refresh_token(&self.account, &new).is_err() {
-                eprintln!("nimbra: could not save the renewed Microsoft sign-in");
-            }
-        }
+        *slot.lock().unwrap() = Some((reply.access_token.clone(), expiry));
         Ok(reply.access_token)
     }
 
     /// Drops an access token a server refused, unless another thread has put a newer one in
     /// its place, so the next one asked for is new.
     pub fn forget_access(&self, refused: &str) {
-        for slot in [&self.access, &self.graph] {
+        for slot in [&self.access, &self.graph, &self.mail] {
             let mut access = slot.lock().unwrap();
             if access.as_ref().is_some_and(|(token, _)| token == refused) {
                 *access = None;
@@ -434,6 +534,8 @@ impl Tokens {
             refresh: Mutex::new(refresh),
             access: Mutex::new(self.access.lock().unwrap().clone()),
             graph: Mutex::new(self.graph.lock().unwrap().clone()),
+            mail: Mutex::new(self.mail.lock().unwrap().clone()),
+            deadline: self.deadline,
         })
     }
 }
@@ -455,7 +557,7 @@ fn authorize_url(
             ("response_type", "code"),
             ("redirect_uri", redirect_uri),
             ("response_mode", "query"),
-            ("scope", PAGE_SCOPE),
+            ("scope", config.page_scope().as_str()),
             ("state", state),
             ("code_challenge", pkce_challenge(verifier).as_str()),
             ("code_challenge_method", "S256"),
@@ -560,14 +662,17 @@ impl Authorization {
     /// Exchanges the code. Returns the address that signed in and its sign-in, which is not
     /// saved anywhere yet (see `Tokens::saved_as`). Blocking.
     pub fn exchange(self, config: &Config, code: &str) -> Result<(String, Tokens)> {
-        let reply = token_request(&[
-            ("client_id", &config.client_id),
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", &self.redirect_uri),
-            ("code_verifier", &self.verifier),
-            ("scope", SCOPE),
-        ])?;
+        let reply = token_request(
+            &[
+                ("client_id", &config.client_id),
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", &self.redirect_uri),
+                ("code_verifier", &self.verifier),
+                ("scope", SCOPE),
+            ],
+            HTTP_TIMEOUT,
+        )?;
         let email = address_from_id_token(reply.id_token.as_deref().unwrap_or_default())?;
         let refresh = reply
             .refresh_token
@@ -843,13 +948,18 @@ mod tests {
         let tokens = Tokens::new(config(), "M.R1".into(), String::new());
         let mut refresh = tokens.refresh.lock().unwrap();
         // Rotated: the new one is handed back to be saved, and used from now on.
-        assert_eq!(tokens.take(&mut refresh, &reply).as_deref(), Some("M.R2"));
+        assert_eq!(
+            Tokens::rotate(&mut refresh, &reply).as_deref(),
+            Some("M.R2")
+        );
         assert_eq!(*refresh, "M.R2");
         // The same one again, or none: nothing to save.
-        assert_eq!(tokens.take(&mut refresh, &reply), None);
-        assert_eq!(tokens.take(&mut refresh, &quoted), None);
+        assert_eq!(Tokens::rotate(&mut refresh, &reply), None);
+        assert_eq!(Tokens::rotate(&mut refresh, &quoted), None);
         assert_eq!(*refresh, "M.R2");
         drop(refresh);
+        tokens.remember(&reply.access_token, reply.expires_in);
+        tokens.remember(&quoted.access_token, quoted.expires_in);
         assert_eq!(tokens.cached().as_deref(), Some("EwA2"));
         // A refused token is dropped; a newer one is not.
         tokens.forget_access("EwA1");
@@ -952,5 +1062,104 @@ mod tests {
     fn another_account_than_the_one_asked_for_is_refused() {
         assert!(check_same_account("Ana@Outlook.com", "ana@outlook.com").is_ok());
         assert!(check_same_account("ana@outlook.com", "bob@outlook.com").is_err());
+    }
+
+    #[test]
+    fn only_a_client_that_asks_for_push_asks_to_read_mail_in_graph() {
+        let scope = |config: &Config| {
+            let url = authorize_url(config, "http://localhost:1", "v", "s", None).unwrap();
+            url::Url::parse(&url)
+                .unwrap()
+                .query_pairs()
+                .find(|(k, _)| k == "scope")
+                .unwrap()
+                .1
+                .into_owned()
+        };
+        assert_eq!(
+            scope(&config()),
+            PAGE_SCOPE,
+            "the Mac app asks for what it always has"
+        );
+        assert_eq!(
+            scope(&config().with_push()),
+            format!("{PAGE_SCOPE} {MAIL_SCOPE}")
+        );
+    }
+
+    /// Microsoft's token endpoint, which takes only the refresh token `good`.
+    fn token_server(good: &'static str) -> crate::fetching::serve::Server {
+        use crate::fetching::serve::{Reply, Server};
+        crate::oauth::memory_keychain::install();
+        let server = Server::start(&["login.microsoftonline.com"]);
+        server.handle(move |asked| {
+            Some(if asked.form("refresh_token").as_deref() == Some(good) {
+                Reply::json(
+                    200,
+                    &serde_json::json!({"access_token": "fresh", "expires_in": 3600}),
+                )
+            } else {
+                Reply::json(400, &serde_json::json!({"error": "invalid_grant"}))
+            })
+        });
+        server
+    }
+
+    #[test]
+    fn a_refresh_token_another_process_replaced_is_used_and_kept() {
+        let server = token_server("new");
+        store_refresh_token("f1", "new").unwrap();
+        let tokens = Tokens::new(config(), "old".into(), "f1".into());
+        assert_eq!(tokens.access_token().unwrap(), "fresh");
+        assert_eq!(stored_refresh_token("f1").unwrap().as_deref(), Some("new"));
+        assert_eq!(*tokens.refresh.lock().unwrap(), "new");
+        // Graph's tokens too, and they never sign out or forget.
+        let tokens = Tokens::new(config(), "old".into(), "f1".into());
+        assert_eq!(tokens.mail_token().unwrap(), "fresh");
+        assert_eq!(stored_refresh_token("f1").unwrap().as_deref(), Some("new"));
+        assert_eq!(server.requests(), 4);
+    }
+
+    #[test]
+    fn a_refused_refresh_token_still_saved_signs_out_and_is_forgotten() {
+        let _server = token_server("never");
+        store_refresh_token("f2", "old").unwrap();
+        let tokens = Tokens::new(config(), "old".into(), "f2".into());
+        // For Graph it is only a missing consent: nothing is forgotten.
+        assert!(tokens.mail_token().unwrap_err().is::<NeedsConsent>());
+        assert_eq!(stored_refresh_token("f2").unwrap().as_deref(), Some("old"));
+        let error = tokens.access_token().unwrap_err();
+        assert!(matches!(error.downcast_ref::<SignedOut>(), Some(out) if out.account == "f2"));
+        assert_eq!(stored_refresh_token("f2").unwrap(), None);
+    }
+
+    #[test]
+    fn a_deadline_counts_each_renewal_try() {
+        use crate::fetching::serve::{Reply, Server};
+        crate::oauth::memory_keychain::install();
+        let server = Server::start(&["login.microsoftonline.com"]);
+        server.handle(|asked| {
+            Some(if asked.form("refresh_token").as_deref() == Some("old") {
+                std::thread::sleep(Duration::from_millis(800));
+                Reply::json(400, &serde_json::json!({"error": "invalid_grant"}))
+            } else {
+                std::thread::sleep(Duration::from_secs(3));
+                Reply::json(
+                    200,
+                    &serde_json::json!({"access_token": "late", "expires_in": 3600}),
+                )
+            })
+        });
+        // Another process saved a new sign-in: the second try has what the first left.
+        store_refresh_token("f3", "new").unwrap();
+        let tokens = Tokens::new(config(), "old".into(), "f3".into())
+            .with_deadline(Instant::now() + Duration::from_millis(1500));
+        let started = Instant::now();
+        assert!(tokens.access_token().is_err());
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(2000), "{took:?}");
+        assert_eq!(server.requests(), 2);
+        // Out of time is not signed out: the new sign-in is still there.
+        assert_eq!(stored_refresh_token("f3").unwrap().as_deref(), Some("new"));
     }
 }

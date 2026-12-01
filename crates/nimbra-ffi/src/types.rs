@@ -10,11 +10,15 @@ use nimbra_core::{
 
 /// The OAuth clients the app was built with. Passed in, never built into the engine.
 /// `google_client_secret` is for a desktop client only: an iOS client has none.
+/// `push` (off by default) makes sign-ins also ask for what push needs: the Google
+/// account's address (`userinfo.email`) and reading mail in Microsoft Graph (`Mail.Read`).
 #[derive(uniffi::Record)]
 pub struct EngineConfig {
     pub google_client_id: Option<String>,
     pub google_client_secret: Option<String>,
     pub microsoft_client_id: Option<String>,
+    #[uniffi(default = false)]
+    pub push: bool,
 }
 
 // ------------------------------------------------------------------ accounts

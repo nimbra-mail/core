@@ -5,6 +5,9 @@
 //!   blocking, drafts, sending, contacts, signatures and preferences; Apple Contacts in
 //!   `system_contacts.rs`. Every method blocks: call them off the main actor.
 //! - `SecretStore`: the app's Keychain, which the engine keeps every secret in.
+//! - Push (`push.rs`): `Engine` registers the device and its accounts with Nimbra's push
+//!   server; `PushPeek` is what the Notification Service Extension reads, without the
+//!   store or the settings.
 //! - The free functions below need no account and do not touch the network.
 
 uniffi::setup_scaffolding!();
@@ -15,6 +18,7 @@ mod engine;
 mod error;
 mod links;
 mod mailboxes;
+mod push;
 mod secrets;
 mod sending;
 mod system_contacts;
@@ -28,6 +32,10 @@ pub use dns::{DnsError, DnsResolver, MxRecord, use_dns_resolver};
 pub use engine::Engine;
 pub use error::{AppPasswordProvider, NimbraError};
 pub use links::{MailtoDraft, Unsubscribe, fetch_remote_image, parse_mailto, unsubscribe_action};
+pub use push::{
+    GmailPushMode, PushEnvironment, PushItem, PushNews, PushPeek, PushProvider, PushRegistration,
+    PushServer, PushTarget,
+};
 pub use secrets::{SecretError, SecretStore};
 pub use sending::{OutgoingSend, send_later_times};
 pub use system_contacts::{ContactEmail, FoundPerson, SystemContact};

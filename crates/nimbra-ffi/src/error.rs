@@ -1,7 +1,7 @@
 //! The one error Swift sees. Core errors are made to be shown: they never carry a token,
 //! a password or a secret, and this keeps it that way (nothing is added to them).
 
-use nimbra_core::{gmail, mail, smtp};
+use nimbra_core::{gmail, mail, push, smtp};
 
 #[derive(Debug, uniffi::Error)]
 pub enum NimbraError {
@@ -36,6 +36,18 @@ pub enum NimbraError {
     /// own retries. Nothing was changed: try the same call again a little later, without
     /// telling the user anything is wrong.
     Busy,
+    /// Push needs one more permission from this account's sign-in (made before the app
+    /// asked for push): sign in to `account_id` again. The account itself still works.
+    NeedsConsent { account_id: Option<String> },
+    /// This kind of account cannot do it (push for an account with its own IMAP servers).
+    Unsupported,
+    /// The push server does not know this device: register it again
+    /// (`register_push_device`), then try again.
+    UnknownDevice,
+    /// The push server refused this device's key (its id and secret no longer go together
+    /// there): make a new device id and secret, register them (`register_push_device`),
+    /// and enable each account's push again. Trying the same again does not help.
+    DeviceRejected,
     /// The Keychain (or the store's key in it) could not be read. Never "signed out".
     Keychain { message: String },
     /// What was asked is not valid (an address, a server, an unknown account).
@@ -87,6 +99,10 @@ impl std::fmt::Display for NimbraError {
                 f.write_str("Deleting permanently needs one more permission from Google.")
             }
             NimbraError::Busy => f.write_str(&mail::RateLimited.to_string()),
+            NimbraError::NeedsConsent { .. } => f.write_str(&push::NeedsSignIn.to_string()),
+            NimbraError::Unsupported => f.write_str("This account cannot do that."),
+            NimbraError::UnknownDevice => f.write_str(&push::UnknownDevice.to_string()),
+            NimbraError::DeviceRejected => f.write_str(&push::DeviceRejected.to_string()),
             NimbraError::Keychain { message }
             | NimbraError::Invalid { message }
             | NimbraError::Failed { message } => f.write_str(message),
@@ -116,6 +132,9 @@ impl NimbraError {
             } => NimbraError::NeedsAppPassword {
                 account_id: Some(account_id.to_string()),
                 provider,
+            },
+            NimbraError::NeedsConsent { account_id: None } => NimbraError::NeedsConsent {
+                account_id: Some(account_id.to_string()),
             },
             other => other,
         }
@@ -148,6 +167,21 @@ impl From<anyhow::Error> for NimbraError {
         }
         if error.is::<gmail::NeedsFullAccess>() {
             return NimbraError::NeedsFullAccess;
+        }
+        if error.is::<push::NeedsSignIn>() {
+            return NimbraError::NeedsConsent { account_id: None };
+        }
+        if error.is::<push::UnknownDevice>() {
+            return NimbraError::UnknownDevice;
+        }
+        if error.is::<push::DeviceRejected>() {
+            return NimbraError::DeviceRejected;
+        }
+        // The push server's proof failed: permanent, and said as it is (no "try again").
+        if error.is::<push::ProofFailed>() {
+            return NimbraError::Failed {
+                message: push::ProofFailed.to_string(),
+            };
         }
         if mail::is_gone(&error) || error.is::<mail::DraftGone>() {
             return NimbraError::NotFound;

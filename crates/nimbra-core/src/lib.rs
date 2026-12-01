@@ -8,7 +8,8 @@
 //!   the HTTP connection the Gmail calls share, and Gmail's batch requests.
 //! - `accounts`: each account's kind, its sign-in from the Keychain, its connection, its
 //!   picture (the provider's, Gravatar's or one the user chose), and what removing it
-//!   deletes. `graph`: the account's own photo in Microsoft Graph.
+//!   deletes. `graph`: the account's own photo in Microsoft Graph, and its push
+//!   subscription.
 //! - `servers`, `discover`, `dns`: an account's servers, found from its address (`dns` can
 //!   be answered by the app: iOS).
 //! - `mime`, `rich`: raw mail into the model, and HTML or text as styled blocks.
@@ -30,6 +31,9 @@
 //!   links and the page a desktop sign-in ends on.
 //! - `system_contacts`: Apple Contacts as the app hands them over, for suggestions, people
 //!   search and sender pictures.
+//! - `push` (iOS only): new mail pushed the moment it arrives, through Nimbra's push server
+//!   (a Gmail watch, a Microsoft Graph subscription), and what a push is about, read for the
+//!   notification without the store.
 //! - `paths`: where the files go, for a front end other than the Mac app.
 //! - `testing` (with `test-support`): a mail server in memory, for tests.
 
@@ -59,6 +63,7 @@ pub mod oauth;
 pub mod outbox;
 pub mod paths;
 pub mod private_net;
+pub mod push;
 pub mod quota;
 pub mod rich;
 pub mod scheduled;

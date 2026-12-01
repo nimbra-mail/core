@@ -34,6 +34,7 @@ The generated types are `Sendable`. Sign-in runs in `ASWebAuthenticationSession`
 `beginMicrosoftSignIn`) gives the authorize URL (PKCE) for the app's custom-scheme redirect, and
 `finishGoogleSignIn` takes the address the session came back to. An iOS Google client has no secret, and client
 ids are passed in, never built in.
+`EngineConfig.push` (off by default) makes sign-ins also ask for what push needs ([Push](push.md)).
 
 ## The calls
 
@@ -53,6 +54,7 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 | Signatures | `signatures`, `addSignature`, `updateSignature`, `deleteSignature`, `setDefaultSignature` |
 | Preferences | `preferences`, `setPreferences` (the shared `Settings`), `clearKeptMail` |
 | Staying current | `checkForChanges` (what to notify about), `watch` (`ChangeWatch`), `checkIntervalSeconds`, `pendingWork` (the next deadline for a timer or background task), `badgeCount`, `markReadAfterMs` |
+| Push | `registerPushDevice`, `forgetPushDevice`, `enablePush(accountId:target:existing:)`, `renewPush`, `disablePush` (a `PushRegistration` to keep; errors `NeedsConsent`, `Unsupported`, `UnknownDevice`, `DeviceRejected`); `PushPeek(config:secrets:)` with `peekGmail` and `peekGraph` (a `PushNews`) in the Notification Service Extension. See [Push](push.md) |
 
 ## Attachments in a list
 

@@ -86,12 +86,13 @@ pub fn gmail_connection(
     )
 }
 
-/// Deletes what the device keeps of an account: its sign-ins and password in the Keychain
-/// and its encrypted store. Nothing on the server changes. Blocking (Keychain, disk).
+/// Deletes what the device keeps of an account: its sign-ins, password and push key in the
+/// Keychain and its encrypted store. Nothing on the server changes. Blocking (Keychain, disk).
 pub fn forget_secrets_and_mail(id: &str) {
     gmail::forget_refresh_token(id);
     servers::forget_password(id);
     microsoft::forget_refresh_token(id);
+    crate::push::forget_secrets(id);
     store::wipe(id);
 }
 

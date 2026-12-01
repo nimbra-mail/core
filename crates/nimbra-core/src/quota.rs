@@ -122,6 +122,13 @@ impl std::fmt::Display for Held {
 
 impl std::error::Error for Held {}
 
+/// Why `take_until` took nothing.
+enum Stop {
+    Held,
+    /// The units would come after the deadline.
+    Late,
+}
+
 /// The most units one request at `priority` takes: a larger one is split
 /// (`batch_size`) or, when it cannot be, charged this much.
 fn most(priority: Priority) -> f64 {
@@ -267,14 +274,28 @@ impl Quota {
 
     /// Waits until a request of `cost` units may go, at the calling thread's priority,
     /// and takes them. Blocking.
+    #[cfg(test)]
     pub(crate) fn take(&self, cost: u32) -> Result<(), Held> {
+        self.take_until(cost, None).map_err(|_| Held)
+    }
+
+    /// `take`, giving up (`Offline`, out of time) instead of waiting past `deadline`: the
+    /// notification extension's time. Blocking.
+    pub(crate) fn take_by(&self, cost: u32, deadline: Option<Instant>) -> anyhow::Result<()> {
+        self.take_until(cost, deadline).map_err(|stop| match stop {
+            Stop::Held => anyhow::Error::new(Held),
+            Stop::Late => anyhow::Error::new(crate::mail::Offline).context("out of time"),
+        })
+    }
+
+    fn take_until(&self, cost: u32, deadline: Option<Instant>) -> Result<(), Stop> {
         if cost == 0 {
             return Ok(());
         }
         let Context { priority, hold } = context();
         let held = || hold.as_ref().is_some_and(|h| h.load(Ordering::SeqCst));
         if held() {
-            return Err(Held);
+            return Err(Stop::Held);
         }
         let mut state = locked(&self.state);
         if priority == Priority::Foreground {
@@ -285,7 +306,11 @@ impl Quota {
             let now = self.now_ms();
             match state.bucket.try_take(now, cost, priority, waiting) {
                 None => break Ok(()),
-                Some(_) if held() => break Err(Held),
+                Some(_) if held() => break Err(Stop::Held),
+                // The units would come too late: nothing is taken.
+                Some(wait) if deadline.is_some_and(|d| Instant::now() + wait >= d) => {
+                    break Err(Stop::Late);
+                }
                 Some(wait) => {
                     // One that can be held looks at its flag often.
                     let wait = if hold.is_some() {
@@ -340,6 +365,8 @@ pub(crate) fn cost_of(method: &str, url: &str) -> u32 {
     let read = method == "GET";
     match parts.as_slice() {
         ["profile"] => 1,
+        ["watch"] => 100,
+        ["stop"] => 50,
         ["history"] => 2,
         ["labels", ..] => {
             if read {
@@ -636,6 +663,25 @@ mod tests {
     }
 
     #[test]
+    fn waiting_for_units_gives_up_at_the_deadline() {
+        let quota = Quota::new();
+        quota.take(200).unwrap();
+        // The 150 units would take over a second to come back: no waiting past the deadline.
+        let asked = Instant::now();
+        let error = quota
+            .take_by(150, Some(Instant::now() + Duration::from_millis(200)))
+            .unwrap_err();
+        assert!(error.is::<crate::mail::Offline>());
+        assert!(
+            asked.elapsed() < Duration::from_millis(100),
+            "it did not wait"
+        );
+        // Units that are there need no waiting: taken whatever the deadline.
+        let fresh = Quota::new();
+        assert!(fresh.take_by(10, Some(Instant::now())).is_ok());
+    }
+
+    #[test]
     fn requests_cost_what_gmail_charges() {
         let api = "https://gmail.googleapis.com/gmail/v1/users/me";
         assert_eq!(cost_of("GET", &format!("{api}/threads?maxResults=30")), 10);
@@ -656,6 +702,8 @@ mod tests {
         assert_eq!(cost_of("DELETE", &format!("{api}/threads/abc")), 20);
         assert_eq!(cost_of("GET", &format!("{api}/labels")), 1);
         assert_eq!(cost_of("GET", &format!("{api}/profile")), 1);
+        assert_eq!(cost_of("POST", &format!("{api}/watch")), 100);
+        assert_eq!(cost_of("POST", &format!("{api}/stop")), 50);
         assert_eq!(cost_of("POST", "https://oauth2.googleapis.com/token"), 0);
     }
 }

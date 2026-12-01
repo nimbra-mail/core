@@ -222,7 +222,7 @@ pub(crate) fn route(host: &str, port: u16) {
 }
 
 #[cfg(test)]
-fn port_of(host: &str) -> Option<u16> {
+pub(crate) fn port_of(host: &str) -> Option<u16> {
     ROUTES.with(|routes| routes.borrow().get(host).copied())
 }
 
@@ -256,11 +256,12 @@ fn routed(url: &url::Url) -> std::borrow::Cow<'_, url::Url> {
     std::borrow::Cow::Owned(local)
 }
 
-/// A local HTTP server for tests: answers each path from a fixed table and counts requests.
+/// A local HTTP server for tests: answers each path from a fixed table (or a handler) and
+/// keeps what was asked.
 #[cfg(test)]
 pub(crate) mod serve {
     use std::collections::HashMap;
-    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -277,6 +278,14 @@ pub(crate) mod serve {
                 status: 200,
                 headers: Vec::new(),
                 body: body.into(),
+            }
+        }
+
+        pub fn json(status: u16, body: &serde_json::Value) -> Self {
+            Reply {
+                status,
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: body.to_string().into_bytes(),
             }
         }
 
@@ -297,10 +306,42 @@ pub(crate) mod serve {
         }
     }
 
+    /// One request as the server read it.
+    #[derive(Clone, Debug)]
+    pub(crate) struct Asked {
+        pub method: String,
+        pub host: String,
+        /// With its query.
+        pub path: String,
+        pub headers: Vec<(String, String)>,
+        pub body: Vec<u8>,
+    }
+
+    impl Asked {
+        pub fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        }
+
+        pub fn json(&self) -> serde_json::Value {
+            serde_json::from_slice(&self.body).unwrap_or(serde_json::Value::Null)
+        }
+
+        pub fn form(&self, name: &str) -> Option<String> {
+            url::form_urlencoded::parse(&self.body)
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+        }
+    }
+
+    type Handler = Box<dyn Fn(&Asked) -> Option<Reply> + Send>;
+
     pub(crate) struct Server {
         replies: Arc<Mutex<HashMap<String, Reply>>>,
-        asked: Arc<Mutex<Vec<String>>>,
-        signed_in: Arc<Mutex<Vec<Option<String>>>>,
+        handler: Arc<Mutex<Option<Handler>>>,
+        log: Arc<Mutex<Vec<Asked>>>,
         count: Arc<AtomicUsize>,
     }
 
@@ -310,11 +351,10 @@ pub(crate) mod serve {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let replies: Arc<Mutex<HashMap<String, Reply>>> = Default::default();
-            let asked: Arc<Mutex<Vec<String>>> = Default::default();
-            let signed_in: Arc<Mutex<Vec<Option<String>>>> = Default::default();
+            let handler: Arc<Mutex<Option<Handler>>> = Default::default();
+            let log: Arc<Mutex<Vec<Asked>>> = Default::default();
             let count = Arc::new(AtomicUsize::new(0));
-            let (r, a, c) = (replies.clone(), asked.clone(), count.clone());
-            let s = signed_in.clone();
+            let (r, h, l, c) = (replies.clone(), handler.clone(), log.clone(), count.clone());
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
@@ -323,35 +363,54 @@ pub(crate) mod serve {
                     if reader.read_line(&mut line).is_err() {
                         continue;
                     }
-                    let mut host = String::new();
-                    let mut authorization = None;
+                    let mut headers = Vec::new();
                     loop {
                         let mut header = String::new();
                         if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
                             break;
                         }
-                        if let Some((name, value)) = header.split_once(':')
-                            && name.eq_ignore_ascii_case("host")
-                        {
-                            host = value.trim().split(':').next().unwrap_or("").to_string();
-                        }
-                        if let Some((name, value)) = header.split_once(':')
-                            && name.eq_ignore_ascii_case("authorization")
-                        {
-                            authorization = Some(value.trim().to_string());
+                        if let Some((name, value)) = header.split_once(':') {
+                            headers.push((name.trim().to_string(), value.trim().to_string()));
                         }
                     }
-                    let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
-                    let key = format!("{host}{path}");
+                    let find = |name: &str| {
+                        headers
+                            .iter()
+                            .find(|(n, _): &&(String, String)| n.eq_ignore_ascii_case(name))
+                            .map(|(_, v)| v.clone())
+                    };
+                    let host = find("host")
+                        .map(|h| h.split(':').next().unwrap_or("").to_string())
+                        .unwrap_or_default();
+                    let length = find("content-length")
+                        .and_then(|l| l.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut body = vec![0u8; length];
+                    if reader.read_exact(&mut body).is_err() {
+                        continue;
+                    }
+                    let mut parts = line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET").to_string();
+                    let path = parts.next().unwrap_or("/").to_string();
+                    let asked = Asked {
+                        method,
+                        host: host.clone(),
+                        path: path.clone(),
+                        headers,
+                        body,
+                    };
                     c.fetch_add(1, Ordering::SeqCst);
-                    a.lock().unwrap().push(key.clone());
-                    s.lock().unwrap().push(authorization);
+                    l.lock().unwrap().push(asked.clone());
+                    let handled = h.lock().unwrap().as_ref().and_then(|handle| handle(&asked));
                     let replies = r.lock().unwrap();
                     let fallback = Reply::status(404);
-                    let reply = replies
-                        .get(&key)
-                        .or_else(|| replies.get(&path))
-                        .unwrap_or(&fallback);
+                    let key = format!("{host}{path}");
+                    let reply = handled.as_ref().unwrap_or_else(|| {
+                        replies
+                            .get(&key)
+                            .or_else(|| replies.get(&path))
+                            .unwrap_or(&fallback)
+                    });
                     let mut head = format!(
                         "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
                         reply.status,
@@ -370,8 +429,8 @@ pub(crate) mod serve {
             }
             Server {
                 replies,
-                asked,
-                signed_in,
+                handler,
+                log,
                 count,
             }
         }
@@ -381,18 +440,38 @@ pub(crate) mod serve {
             self.replies.lock().unwrap().insert(path.to_string(), reply);
         }
 
+        /// Answers every request `handle` gives a reply for, before the table.
+        pub fn handle(&self, handle: impl Fn(&Asked) -> Option<Reply> + Send + 'static) {
+            *self.handler.lock().unwrap() = Some(Box::new(handle));
+        }
+
         pub fn requests(&self) -> usize {
             self.count.load(Ordering::SeqCst)
         }
 
         /// What was asked for, as `host/path?query`, in order.
         pub fn asked(&self) -> Vec<String> {
-            self.asked.lock().unwrap().clone()
+            self.log
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|a| format!("{}{}", a.host, a.path))
+                .collect()
+        }
+
+        /// Every request, in order.
+        pub fn log(&self) -> Vec<Asked> {
+            self.log.lock().unwrap().clone()
         }
 
         /// The Authorization header of each request, in order (`None` when it had none).
         pub fn signed_in(&self) -> Vec<Option<String>> {
-            self.signed_in.lock().unwrap().clone()
+            self.log
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|a| a.header("authorization").map(String::from))
+                .collect()
         }
     }
 }

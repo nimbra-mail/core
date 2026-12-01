@@ -1661,6 +1661,54 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func refreshMailbox(accountId: String, mailbox: Mailbox) throws  -> ThreadPage
     
     /**
+     * Stops pushing the account to this device: call it before `remove_account` and when
+     * the user turns its notifications off. The server forgets it first (that needs no
+     * sign-in); then Gmail stops watching when no device is left for the address, or the
+     * Graph subscription is ended, when the account can still be reached. Network (the
+     * push server, then Google or Microsoft).
+     */
+    func disablePush(accountId: String, server: PushServer, registration: PushRegistration) throws 
+    
+    /**
+     * Pushes the account's new inbox mail to this device: Gmail watches the inbox for the
+     * target's topic, or Microsoft Graph is subscribed to it, and the push server is told
+     * which device to push to (proving the account with an access token, which it drops:
+     * for Gmail one good only for the address, for Microsoft the `Mail.Read` one). Pass the
+     * registration kept for the account as `existing`, if there is one: it is ended first
+     * (at the server, and a Graph subscription at Graph, best effort), so no old one stays
+     * alive. Keep what it answers. `NeedsConsent` when the sign-in was made before the app
+     * asked for push (sign in again), `Unsupported` for an account with its own IMAP
+     * servers, `UnknownDevice` when the device is not registered (`register_push_device`),
+     * `DeviceRejected` when its key was refused (make a new device id and secret).
+     * Network (Google or Microsoft, then the push server).
+     */
+    func enablePush(accountId: String, target: PushTarget, existing: PushRegistration?) throws  -> PushRegistration
+    
+    /**
+     * Forgets the device at the push server, with every account pushed to it (turning push
+     * off). The providers' own watches end by themselves within a week. Network (the push
+     * server only).
+     */
+    func forgetPushDevice(server: PushServer) throws 
+    
+    /**
+     * Tells the push server where to push (`apns_token`, the device token in hex, for
+     * `environment`) and how Gmail changes reach the device (`gmail_mode`). The server
+     * allows 30 registrations a day per device (this and `enable_push`/`renew_push`
+     * together): call it only when the token, the environment or the mode changed, or
+     * about once a day, never at every launch. Network (the push server only).
+     */
+    func registerPushDevice(server: PushServer, apnsToken: String, environment: PushEnvironment, gmailMode: GmailPushMode) throws 
+    
+    /**
+     * Renews an account's push before it ends (`registration.expires_at_ms`, or when a
+     * renew push comes in): the Gmail watch is made again, the Graph subscription made to
+     * last longer (or anew when it is gone), and the server told. Keep what it answers.
+     * Network (Google or Microsoft, then the push server).
+     */
+    func renewPush(accountId: String, target: PushTarget, registration: PushRegistration) throws  -> PushRegistration
+    
+    /**
      * Takes a message off the send-later list. Its draft stays in Drafts. Disk.
      */
     func cancelScheduled(accountId: String, draftId: String) throws 
@@ -3026,6 +3074,100 @@ open func refreshMailbox(accountId: String, mailbox: Mailbox)throws  -> ThreadPa
 }
     
     /**
+     * Stops pushing the account to this device: call it before `remove_account` and when
+     * the user turns its notifications off. The server forgets it first (that needs no
+     * sign-in); then Gmail stops watching when no device is left for the address, or the
+     * Graph subscription is ended, when the account can still be reached. Network (the
+     * push server, then Google or Microsoft).
+     */
+open func disablePush(accountId: String, server: PushServer, registration: PushRegistration)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_disable_push(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterTypePushServer_lower(server),
+        FfiConverterTypePushRegistration_lower(registration),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Pushes the account's new inbox mail to this device: Gmail watches the inbox for the
+     * target's topic, or Microsoft Graph is subscribed to it, and the push server is told
+     * which device to push to (proving the account with an access token, which it drops:
+     * for Gmail one good only for the address, for Microsoft the `Mail.Read` one). Pass the
+     * registration kept for the account as `existing`, if there is one: it is ended first
+     * (at the server, and a Graph subscription at Graph, best effort), so no old one stays
+     * alive. Keep what it answers. `NeedsConsent` when the sign-in was made before the app
+     * asked for push (sign in again), `Unsupported` for an account with its own IMAP
+     * servers, `UnknownDevice` when the device is not registered (`register_push_device`),
+     * `DeviceRejected` when its key was refused (make a new device id and secret).
+     * Network (Google or Microsoft, then the push server).
+     */
+open func enablePush(accountId: String, target: PushTarget, existing: PushRegistration?)throws  -> PushRegistration  {
+    return try  FfiConverterTypePushRegistration_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_enable_push(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterTypePushTarget_lower(target),
+        FfiConverterOptionTypePushRegistration.lower(existing),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Forgets the device at the push server, with every account pushed to it (turning push
+     * off). The providers' own watches end by themselves within a week. Network (the push
+     * server only).
+     */
+open func forgetPushDevice(server: PushServer)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_forget_push_device(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePushServer_lower(server),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Tells the push server where to push (`apns_token`, the device token in hex, for
+     * `environment`) and how Gmail changes reach the device (`gmail_mode`). The server
+     * allows 30 registrations a day per device (this and `enable_push`/`renew_push`
+     * together): call it only when the token, the environment or the mode changed, or
+     * about once a day, never at every launch. Network (the push server only).
+     */
+open func registerPushDevice(server: PushServer, apnsToken: String, environment: PushEnvironment, gmailMode: GmailPushMode)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_register_push_device(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePushServer_lower(server),
+        FfiConverterString.lower(apnsToken),
+        FfiConverterTypePushEnvironment_lower(environment),
+        FfiConverterTypeGmailPushMode_lower(gmailMode),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Renews an account's push before it ends (`registration.expires_at_ms`, or when a
+     * renew push comes in): the Gmail watch is made again, the Graph subscription made to
+     * last longer (or anew when it is gone), and the server told. Keep what it answers.
+     * Network (Google or Microsoft, then the push server).
+     */
+open func renewPush(accountId: String, target: PushTarget, registration: PushRegistration)throws  -> PushRegistration  {
+    return try  FfiConverterTypePushRegistration_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_renew_push(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterTypePushTarget_lower(target),
+        FfiConverterTypePushRegistration_lower(registration),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Takes a message off the send-later list. Its draft stays in Drafts. Disk.
      */
 open func cancelScheduled(accountId: String, draftId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3582,6 +3724,195 @@ public func FfiConverterTypeOutgoingSend_lift(_ handle: UInt64) throws -> Outgoi
 #endif
 @Sendable public func FfiConverterTypeOutgoingSend_lower(_ value: OutgoingSend) -> UInt64 {
     return FfiConverterTypeOutgoingSend.lower(value)
+}
+
+
+
+
+
+
+/**
+ * What the Notification Service Extension reads when a push comes in: the new mail, for
+ * the notification. It opens no settings, store or folder of the app's, only the sign-ins
+ * in the Keychain (the app's `SecretStore`, shared with the extension) and the network.
+ */
+public protocol PushPeekProtocol: AnyObject, Sendable {
+    
+    /**
+     * What changed in the Gmail account's inbox since `cursor` (the history id the app or
+     * the last peek kept), named as notifications name it, skipping `blocked` senders
+     * (addresses, as `blocked_senders` gives them). Every request ends by `deadline_ms`
+     * (Unix ms): after it, `offline`. Network (Google: the change feed, then up to 6
+     * threads; also a token renewal).
+     */
+    func peekGmail(accountId: String, cursor: String, blocked: [String], deadlineMs: Int64) throws  -> PushNews
+    
+    /**
+     * The new message a Microsoft push named (`message_id`, the push's `m`), for the
+     * account `account_id` whose address is `address`: nothing when it is gone, read, no
+     * longer in the inbox, the account's own, or from a `blocked` sender. Every request
+     * ends by `deadline_ms` (Unix ms). Network (Microsoft Graph: the message and the
+     * inbox's id; also a token renewal).
+     */
+    func peekGraph(accountId: String, address: String, messageId: String, blocked: [String], deadlineMs: Int64) throws  -> PushNews
+    
+}
+/**
+ * What the Notification Service Extension reads when a push comes in: the new mail, for
+ * the notification. It opens no settings, store or folder of the app's, only the sign-ins
+ * in the Keychain (the app's `SecretStore`, shared with the extension) and the network.
+ */
+open class PushPeek: PushPeekProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_nimbra_ffi_fn_clone_pushpeek(self.handle, $0) }
+    }
+    /**
+     * With the app's sign-in clients (as `Engine` takes them) and its Keychain, which the
+     * engine then uses for every secret in this process. Memory only.
+     */
+public convenience init(config: EngineConfig, secrets: SecretStore)throws  {
+    let handle =
+        try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_constructor_pushpeek_new(
+        FfiConverterTypeEngineConfig_lower(config),
+        FfiConverterTypeSecretStore_lower(secrets),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_nimbra_ffi_fn_free_pushpeek(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * What changed in the Gmail account's inbox since `cursor` (the history id the app or
+     * the last peek kept), named as notifications name it, skipping `blocked` senders
+     * (addresses, as `blocked_senders` gives them). Every request ends by `deadline_ms`
+     * (Unix ms): after it, `offline`. Network (Google: the change feed, then up to 6
+     * threads; also a token renewal).
+     */
+open func peekGmail(accountId: String, cursor: String, blocked: [String], deadlineMs: Int64)throws  -> PushNews  {
+    return try  FfiConverterTypePushNews_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_pushpeek_peek_gmail(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(cursor),
+        FfiConverterSequenceString.lower(blocked),
+        FfiConverterInt64.lower(deadlineMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The new message a Microsoft push named (`message_id`, the push's `m`), for the
+     * account `account_id` whose address is `address`: nothing when it is gone, read, no
+     * longer in the inbox, the account's own, or from a `blocked` sender. Every request
+     * ends by `deadline_ms` (Unix ms). Network (Microsoft Graph: the message and the
+     * inbox's id; also a token renewal).
+     */
+open func peekGraph(accountId: String, address: String, messageId: String, blocked: [String], deadlineMs: Int64)throws  -> PushNews  {
+    return try  FfiConverterTypePushNews_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_pushpeek_peek_graph(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),
+        FfiConverterString.lower(messageId),
+        FfiConverterSequenceString.lower(blocked),
+        FfiConverterInt64.lower(deadlineMs),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePushPeek: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = PushPeek
+
+    public static func lift(_ handle: UInt64) throws -> PushPeek {
+        return PushPeek(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: PushPeek) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PushPeek {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: PushPeek, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePushPeek_lift(_ handle: UInt64) throws -> PushPeek {
+    return try FfiConverterTypePushPeek.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePushPeek_lower(_ value: PushPeek) -> UInt64 {
+    return FfiConverterTypePushPeek.lower(value)
 }
 
 
@@ -4642,18 +4973,22 @@ public func FfiConverterTypeDraftStart_lift(_ buf: RustBuffer) throws -> DraftSt
 /**
  * The OAuth clients the app was built with. Passed in, never built into the engine.
  * `google_client_secret` is for a desktop client only: an iOS client has none.
+ * `push` (off by default) makes sign-ins also ask for what push needs: the Google
+ * account's address (`userinfo.email`) and reading mail in Microsoft Graph (`Mail.Read`).
  */
 public struct EngineConfig: Equatable, Hashable {
     public var googleClientId: String?
     public var googleClientSecret: String?
     public var microsoftClientId: String?
+    public var push: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(googleClientId: String?, googleClientSecret: String?, microsoftClientId: String?) {
+    public init(googleClientId: String?, googleClientSecret: String?, microsoftClientId: String?, push: Bool = false) {
         self.googleClientId = googleClientId
         self.googleClientSecret = googleClientSecret
         self.microsoftClientId = microsoftClientId
+        self.push = push
     }
 
     
@@ -4674,7 +5009,8 @@ public struct FfiConverterTypeEngineConfig: FfiConverterRustBuffer {
             try EngineConfig(
                 googleClientId: FfiConverterOptionString.read(from: &buf), 
                 googleClientSecret: FfiConverterOptionString.read(from: &buf), 
-                microsoftClientId: FfiConverterOptionString.read(from: &buf)
+                microsoftClientId: FfiConverterOptionString.read(from: &buf), 
+                push: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4682,6 +5018,7 @@ public struct FfiConverterTypeEngineConfig: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.googleClientId, into: &buf)
         FfiConverterOptionString.write(value.googleClientSecret, into: &buf)
         FfiConverterOptionString.write(value.microsoftClientId, into: &buf)
+        FfiConverterBool.write(value.push, into: &buf)
     }
 }
 
@@ -6048,6 +6385,410 @@ public func FfiConverterTypePreferences_lift(_ buf: RustBuffer) throws -> Prefer
 #endif
 @Sendable public func FfiConverterTypePreferences_lower(_ value: Preferences) -> RustBuffer {
     return FfiConverterTypePreferences.lower(value)
+}
+
+
+/**
+ * One new thread, for a notification.
+ */
+public struct PushItem: Equatable, Hashable {
+    /**
+     * The thread's id as the app lists it (for Microsoft, the IMAP listing's), for the
+     * notification's thread and to open it.
+     */
+    public var threadId: String
+    public var sender: String
+    public var senderAddress: String
+    public var subject: String
+    public var snippet: String
+    public var timestampMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The thread's id as the app lists it (for Microsoft, the IMAP listing's), for the
+         * notification's thread and to open it.
+         */threadId: String, sender: String, senderAddress: String, subject: String, snippet: String, timestampMs: Int64) {
+        self.threadId = threadId
+        self.sender = sender
+        self.senderAddress = senderAddress
+        self.subject = subject
+        self.snippet = snippet
+        self.timestampMs = timestampMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PushItem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePushItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PushItem {
+        return
+            try PushItem(
+                threadId: FfiConverterString.read(from: &buf), 
+                sender: FfiConverterString.read(from: &buf), 
+                senderAddress: FfiConverterString.read(from: &buf), 
+                subject: FfiConverterString.read(from: &buf), 
+                snippet: FfiConverterString.read(from: &buf), 
+                timestampMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PushItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.threadId, into: &buf)
+        FfiConverterString.write(value.sender, into: &buf)
+        FfiConverterString.write(value.senderAddress, into: &buf)
+        FfiConverterString.write(value.subject, into: &buf)
+        FfiConverterString.write(value.snippet, into: &buf)
+        FfiConverterInt64.write(value.timestampMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePushItem_lift(_ buf: RustBuffer) throws -> PushItem {
+    return try FfiConverterTypePushItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePushItem_lower(_ value: PushItem) -> RustBuffer {
+    return FfiConverterTypePushItem.lower(value)
+}
+
+
+/**
+ * What a push was about.
+ */
+public struct PushNews: Equatable, Hashable {
+    /**
+     * Gmail: the history id now, to peek from next time (keep the larger of it and the
+     * app's own). `None` for Microsoft.
+     */
+    public var cursor: String?
+    /**
+     * At most 3, without blocked senders', read ones and ones no longer in the inbox.
+     * Empty: post nothing for this push.
+     */
+    public var items: [PushItem]
+    /**
+     * How many more new threads arrived ("N more new messages").
+     */
+    public var more: UInt32
+    /**
+     * Gmail: the cursor was too old to read from; `cursor` is now's and nothing is named.
+     */
+    public var expired: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Gmail: the history id now, to peek from next time (keep the larger of it and the
+         * app's own). `None` for Microsoft.
+         */cursor: String?, 
+        /**
+         * At most 3, without blocked senders', read ones and ones no longer in the inbox.
+         * Empty: post nothing for this push.
+         */items: [PushItem], 
+        /**
+         * How many more new threads arrived ("N more new messages").
+         */more: UInt32, 
+        /**
+         * Gmail: the cursor was too old to read from; `cursor` is now's and nothing is named.
+         */expired: Bool) {
+        self.cursor = cursor
+        self.items = items
+        self.more = more
+        self.expired = expired
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PushNews: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePushNews: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PushNews {
+        return
+            try PushNews(
+                cursor: FfiConverterOptionString.read(from: &buf), 
+                items: FfiConverterSequenceTypePushItem.read(from: &buf), 
+                more: FfiConverterUInt32.read(from: &buf), 
+                expired: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PushNews, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.cursor, into: &buf)
+        FfiConverterSequenceTypePushItem.write(value.items, into: &buf)
+        FfiConverterUInt32.write(value.more, into: &buf)
+        FfiConverterBool.write(value.expired, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePushNews_lift(_ buf: RustBuffer) throws -> PushNews {
+    return try FfiConverterTypePushNews.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePushNews_lower(_ value: PushNews) -> RustBuffer {
+    return FfiConverterTypePushNews.lower(value)
+}
+
+
+/**
+ * An account's push, as the app keeps it: renew it (`renew_push`) before
+ * `expires_at_ms`, and hand it to `disable_push`.
+ */
+public struct PushRegistration: Equatable, Hashable {
+    public var provider: PushProvider
+    /**
+     * When the provider stops telling the server (Unix ms): within a week.
+     */
+    public var expiresAtMs: Int64
+    /**
+     * Gmail: the history id the watch started at (a cursor for `check_for_changes`).
+     */
+    public var cursor: String?
+    /**
+     * Microsoft: Graph's subscription id.
+     */
+    public var subscriptionId: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(provider: PushProvider, 
+        /**
+         * When the provider stops telling the server (Unix ms): within a week.
+         */expiresAtMs: Int64, 
+        /**
+         * Gmail: the history id the watch started at (a cursor for `check_for_changes`).
+         */cursor: String?, 
+        /**
+         * Microsoft: Graph's subscription id.
+         */subscriptionId: String?) {
+        self.provider = provider
+        self.expiresAtMs = expiresAtMs
+        self.cursor = cursor
+        self.subscriptionId = subscriptionId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PushRegistration: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePushRegistration: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PushRegistration {
+        return
+            try PushRegistration(
+                provider: FfiConverterTypePushProvider.read(from: &buf), 
+                expiresAtMs: FfiConverterInt64.read(from: &buf), 
+                cursor: FfiConverterOptionString.read(from: &buf), 
+                subscriptionId: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PushRegistration, into buf: inout [UInt8]) {
+        FfiConverterTypePushProvider.write(value.provider, into: &buf)
+        FfiConverterInt64.write(value.expiresAtMs, into: &buf)
+        FfiConverterOptionString.write(value.cursor, into: &buf)
+        FfiConverterOptionString.write(value.subscriptionId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePushRegistration_lift(_ buf: RustBuffer) throws -> PushRegistration {
+    return try FfiConverterTypePushRegistration.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePushRegistration_lower(_ value: PushRegistration) -> RustBuffer {
+    return FfiConverterTypePushRegistration.lower(value)
+}
+
+
+/**
+ * This device at the push server, as the app keeps it.
+ */
+public struct PushServer: Equatable, Hashable {
+    /**
+     * The server's base address: `https://push.nimbra.me` (no other is taken).
+     */
+    public var url: String
+    /**
+     * A UUID v4, made once by the app.
+     */
+    public var deviceId: String
+    /**
+     * 32 random bytes in base64url without padding (exactly 43 characters), made once by
+     * the app. Never shown or logged. When a call fails with `DeviceRejected`, make a new
+     * id and secret.
+     */
+    public var deviceSecret: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The server's base address: `https://push.nimbra.me` (no other is taken).
+         */url: String, 
+        /**
+         * A UUID v4, made once by the app.
+         */deviceId: String, 
+        /**
+         * 32 random bytes in base64url without padding (exactly 43 characters), made once by
+         * the app. Never shown or logged. When a call fails with `DeviceRejected`, make a new
+         * id and secret.
+         */deviceSecret: String) {
+        self.url = url
+        self.deviceId = deviceId
+        self.deviceSecret = deviceSecret
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PushServer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePushServer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PushServer {
+        return
+            try PushServer(
+                url: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                deviceSecret: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PushServer, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterString.write(value.deviceSecret, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePushServer_lift(_ buf: RustBuffer) throws -> PushServer {
+    return try FfiConverterTypePushServer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePushServer_lower(_ value: PushServer) -> RustBuffer {
+    return FfiConverterTypePushServer.lower(value)
+}
+
+
+/**
+ * Where an account's mail is pushed to: this device, Nimbra's Pub/Sub topic for Gmail
+ * (`projects/<id>/topics/gmail-push`), and the `hint` a push names the account with (1 to
+ * 128 printable ASCII characters, `!` to `~`: no space and no `@`, so never an address).
+ */
+public struct PushTarget: Equatable, Hashable {
+    public var server: PushServer
+    public var gmailTopic: String
+    public var hint: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(server: PushServer, gmailTopic: String, hint: String) {
+        self.server = server
+        self.gmailTopic = gmailTopic
+        self.hint = hint
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PushTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePushTarget: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PushTarget {
+        return
+            try PushTarget(
+                server: FfiConverterTypePushServer.read(from: &buf), 
+                gmailTopic: FfiConverterString.read(from: &buf), 
+                hint: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PushTarget, into buf: inout [UInt8]) {
+        FfiConverterTypePushServer.write(value.server, into: &buf)
+        FfiConverterString.write(value.gmailTopic, into: &buf)
+        FfiConverterString.write(value.hint, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePushTarget_lift(_ buf: RustBuffer) throws -> PushTarget {
+    return try FfiConverterTypePushTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePushTarget_lower(_ value: PushTarget) -> RustBuffer {
+    return FfiConverterTypePushTarget.lower(value)
 }
 
 
@@ -8330,6 +9071,77 @@ public func FfiConverterTypeDnsError_lift(_ buf: RustBuffer) throws -> DnsError 
 
 
 /**
+ * How a Gmail change reaches the device: a silent push the app refreshes on
+ * (`background`), or an alert the extension fills in (`alert`: needs Apple's notification
+ * filtering entitlement, as Gmail tells every inbox change, reads and archives too).
+ */
+
+public enum GmailPushMode: Equatable, Hashable {
+    
+    case background
+    case alert
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension GmailPushMode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGmailPushMode: FfiConverterRustBuffer {
+    typealias SwiftType = GmailPushMode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GmailPushMode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .background
+        
+        case 2: return .alert
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GmailPushMode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .background:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .alert:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGmailPushMode_lift(_ buf: RustBuffer) throws -> GmailPushMode {
+    return try FfiConverterTypeGmailPushMode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeGmailPushMode_lower(_ value: GmailPushMode) -> RustBuffer {
+    return FfiConverterTypeGmailPushMode.lower(value)
+}
+
+
+
+/**
  * An image's format, read from its bytes.
  */
 
@@ -8962,6 +9774,27 @@ enum NimbraError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
      */
     case Busy
     /**
+     * Push needs one more permission from this account's sign-in (made before the app
+     * asked for push): sign in to `account_id` again. The account itself still works.
+     */
+    case NeedsConsent(accountId: String?
+    )
+    /**
+     * This kind of account cannot do it (push for an account with its own IMAP servers).
+     */
+    case Unsupported
+    /**
+     * The push server does not know this device: register it again
+     * (`register_push_device`), then try again.
+     */
+    case UnknownDevice
+    /**
+     * The push server refused this device's key (its id and secret no longer go together
+     * there): make a new device id and secret, register them (`register_push_device`),
+     * and enable each account's push again. Trying the same again does not help.
+     */
+    case DeviceRejected
+    /**
      * The Keychain (or the store's key in it) could not be read. Never "signed out".
      */
     case Keychain(message: String
@@ -9017,13 +9850,19 @@ public struct FfiConverterTypeNimbraError: FfiConverterRustBuffer {
         case 5: return .HistoryExpired
         case 6: return .NeedsFullAccess
         case 7: return .Busy
-        case 8: return .Keychain(
+        case 8: return .NeedsConsent(
+            accountId: try FfiConverterOptionString.read(from: &buf)
+            )
+        case 9: return .Unsupported
+        case 10: return .UnknownDevice
+        case 11: return .DeviceRejected
+        case 12: return .Keychain(
             message: try FfiConverterString.read(from: &buf)
             )
-        case 9: return .Invalid(
+        case 13: return .Invalid(
             message: try FfiConverterString.read(from: &buf)
             )
-        case 10: return .Failed(
+        case 14: return .Failed(
             message: try FfiConverterString.read(from: &buf)
             )
 
@@ -9069,18 +9908,35 @@ public struct FfiConverterTypeNimbraError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(7))
         
         
-        case let .Keychain(message):
+        case let .NeedsConsent(accountId):
             writeInt(&buf, Int32(8))
+            FfiConverterOptionString.write(accountId, into: &buf)
+            
+        
+        case .Unsupported:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .UnknownDevice:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .DeviceRejected:
+            writeInt(&buf, Int32(11))
+        
+        
+        case let .Keychain(message):
+            writeInt(&buf, Int32(12))
             FfiConverterString.write(message, into: &buf)
             
         
         case let .Invalid(message):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(13))
             FfiConverterString.write(message, into: &buf)
             
         
         case let .Failed(message):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(14))
             FfiConverterString.write(message, into: &buf)
             
         }
@@ -9101,6 +9957,141 @@ public func FfiConverterTypeNimbraError_lift(_ buf: RustBuffer) throws -> Nimbra
 @Sendable public func FfiConverterTypeNimbraError_lower(_ value: NimbraError) -> RustBuffer {
     return FfiConverterTypeNimbraError.lower(value)
 }
+
+
+/**
+ * Which APNs environment the device token is for (the app's provisioning profile says).
+ */
+
+public enum PushEnvironment: Equatable, Hashable {
+    
+    case sandbox
+    case production
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PushEnvironment: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePushEnvironment: FfiConverterRustBuffer {
+    typealias SwiftType = PushEnvironment
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PushEnvironment {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .sandbox
+        
+        case 2: return .production
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PushEnvironment, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .sandbox:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .production:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePushEnvironment_lift(_ buf: RustBuffer) throws -> PushEnvironment {
+    return try FfiConverterTypePushEnvironment.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePushEnvironment_lower(_ value: PushEnvironment) -> RustBuffer {
+    return FfiConverterTypePushEnvironment.lower(value)
+}
+
+
+
+
+public enum PushProvider: Equatable, Hashable {
+    
+    case gmail
+    case graph
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PushProvider: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePushProvider: FfiConverterRustBuffer {
+    typealias SwiftType = PushProvider
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PushProvider {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .gmail
+        
+        case 2: return .graph
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PushProvider, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .gmail:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .graph:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePushProvider_lift(_ buf: RustBuffer) throws -> PushProvider {
+    return try FfiConverterTypePushProvider.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePushProvider_lower(_ value: PushProvider) -> RustBuffer {
+    return FfiConverterTypePushProvider.lower(value)
+}
+
 
 
 /**
@@ -10423,6 +11414,30 @@ fileprivate struct FfiConverterOptionTypePerson: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypePushRegistration: FfiConverterRustBuffer {
+    typealias SwiftType = PushRegistration?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePushRegistration.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePushRegistration.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeReplyRef: FfiConverterRustBuffer {
     typealias SwiftType = ReplyRef?
 
@@ -10958,6 +11973,31 @@ fileprivate struct FfiConverterSequenceTypePerson: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePerson.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePushItem: FfiConverterRustBuffer {
+    typealias SwiftType = [PushItem]
+
+    public static func write(_ value: [PushItem], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePushItem.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PushItem] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PushItem]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePushItem.read(from: &buf))
         }
         return seq
     }
@@ -11819,6 +12859,21 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() != 61458) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_disable_push() != 41438) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_enable_push() != 62771) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_forget_push_device() != 59654) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_register_push_device() != 27910) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_renew_push() != 14550) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_cancel_scheduled() != 22653) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -11862,6 +12917,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_watch() != 41545) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_pushpeek_peek_gmail() != 11798) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_pushpeek_peek_graph() != 283) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_secretstore_get() != 9776) {
@@ -11910,6 +12971,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_constructor_engine_new() != 64115) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_constructor_pushpeek_new() != 35778) {
         return InitializationResult.apiChecksumMismatch
     }
 

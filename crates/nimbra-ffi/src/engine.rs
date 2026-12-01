@@ -101,20 +101,7 @@ impl Engine {
         if let Some(store) = secrets {
             secrets::install(store);
         }
-        let google = match config.google_client_id.as_deref() {
-            Some(id) => Some(
-                gmail::Config::new(id, config.google_client_secret.as_deref())
-                    .ok_or_else(|| NimbraError::invalid("The Google client id is empty."))?,
-            ),
-            None => None,
-        };
-        let microsoft =
-            match config.microsoft_client_id.as_deref() {
-                Some(id) => Some(microsoft::Config::new(id).ok_or_else(|| {
-                    NimbraError::invalid("The Microsoft client id is not a GUID.")
-                })?),
-                None => None,
-            };
+        let (google, microsoft) = clients(&config)?;
         let mut settings = settings::load();
         settings.migrate();
         Ok(Arc::new(Engine {
@@ -1243,6 +1230,33 @@ impl Engine {
     }
 }
 
+/// The sign-in clients `config` names, asking for push when it says so.
+pub(crate) fn clients(
+    config: &EngineConfig,
+) -> Result<(Option<gmail::Config>, Option<microsoft::Config>)> {
+    let google = match config.google_client_id.as_deref() {
+        Some(id) => Some(
+            gmail::Config::new(id, config.google_client_secret.as_deref())
+                .ok_or_else(|| NimbraError::invalid("The Google client id is empty."))?,
+        ),
+        None => None,
+    };
+    let microsoft = match config.microsoft_client_id.as_deref() {
+        Some(id) => Some(
+            microsoft::Config::new(id)
+                .ok_or_else(|| NimbraError::invalid("The Microsoft client id is not a GUID."))?,
+        ),
+        None => None,
+    };
+    if config.push {
+        return Ok((
+            google.map(gmail::Config::with_push),
+            microsoft.map(microsoft::Config::with_push),
+        ));
+    }
+    Ok((google, microsoft))
+}
+
 fn already_here(email: &str) -> NimbraError {
     NimbraError::invalid(format!("{email} is already here."))
 }
@@ -1288,13 +1302,13 @@ impl Engine {
         Ok(store)
     }
 
-    fn google(&self) -> Result<&gmail::Config> {
+    pub(crate) fn google(&self) -> Result<&gmail::Config> {
         self.google
             .as_ref()
             .ok_or_else(|| NimbraError::invalid("Google sign-in is not set up in this app."))
     }
 
-    fn microsoft(&self) -> Result<&microsoft::Config> {
+    pub(crate) fn microsoft(&self) -> Result<&microsoft::Config> {
         self.microsoft
             .as_ref()
             .ok_or_else(|| NimbraError::invalid("Microsoft sign-in is not set up in this app."))
@@ -1438,6 +1452,7 @@ pub(crate) mod tests {
                         google_client_id: Some("test.apps.googleusercontent.com".into()),
                         google_client_secret: None,
                         microsoft_client_id: None,
+                        push: false,
                     },
                     dir.join("data").to_string_lossy().into_owned(),
                     dir.join("cache").to_string_lossy().into_owned(),
@@ -1469,6 +1484,7 @@ pub(crate) mod tests {
             google_client_id: None,
             google_client_secret: None,
             microsoft_client_id: None,
+            push: false,
         };
         assert!(Engine::new(config(), String::new(), "/tmp".into(), None).is_err());
         assert!(Engine::new(config(), "/elsewhere".into(), "/elsewhere/c".into(), None).is_err());
@@ -1550,6 +1566,31 @@ pub(crate) mod tests {
             }),
         );
         (id, fake)
+    }
+
+    /// An account with its own IMAP servers, kept in the settings only (never connected).
+    pub(crate) fn fake_imap_account(engine: &Engine, email: &str) -> String {
+        let id = mail::new_account_id().unwrap();
+        engine
+            .change_settings(|settings| {
+                settings.accounts.push(AccountRef {
+                    id: id.clone(),
+                    email: email.to_string(),
+                    servers: Some(servers::Servers {
+                        username: email.to_string(),
+                        imap: servers::Server::new("imap.example.com", 993, servers::Security::Tls),
+                        smtp: servers::Server::new(
+                            "smtp.example.com",
+                            587,
+                            servers::Security::StartTls,
+                        ),
+                    }),
+                    oauth: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+        id
     }
 
     #[test]

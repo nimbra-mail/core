@@ -37,12 +37,30 @@ pub fn set(data: &Path, cache: &Path) -> Result<()> {
 
 /// The folder for settings and stores, when a front end set one.
 pub fn data_dir() -> Option<&'static Path> {
+    #[cfg(test)]
+    LOOKED_UP.with(|n| n.set(n.get() + 1));
     DIRS.get().map(|dirs| dirs.data.as_path())
 }
 
 /// The folder for caches, when a front end set one.
 pub fn cache_dir() -> Option<&'static Path> {
+    #[cfg(test)]
+    LOOKED_UP.with(|n| n.set(n.get() + 1));
     DIRS.get().map(|dirs| dirs.cache.as_path())
+}
+
+// Every file the engine reads or writes is found through `data_dir` or `cache_dir` (the
+// Mac's folders are the fallback when they are `None`): tests count the lookups on their
+// thread to show that something (a push peek) never reaches for a file.
+#[cfg(test)]
+thread_local! {
+    static LOOKED_UP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has asked where the files are.
+#[cfg(test)]
+pub(crate) fn looked_up() -> usize {
+    LOOKED_UP.with(|n| n.get())
 }
 
 #[cfg(test)]

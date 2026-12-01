@@ -24,6 +24,7 @@ with a key kept there, and nothing secret is logged or put into an error.
 | `scripts/release` | Releases a version: checks, the XCFramework zip, `Package.swift`, the tag and the GitHub Release. |
 | `docs/testing.md` | The live IMAP and SMTP tests against local servers. |
 | `docs/swift.md` | The engine in Swift: setting it up in the app, and every call by area. |
+| `docs/push.md` | Push for new mail on iOS: the push server's client, the Gmail watch and Graph subscription, and what the notification extension reads. |
 | `CHANGELOG.md`, `docs/releasing.md` | What changed in each version, and how a release is made. |
 
 ## Checking a change
