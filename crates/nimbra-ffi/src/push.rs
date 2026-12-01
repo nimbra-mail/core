@@ -111,7 +111,8 @@ pub struct PushNews {
     /// Gmail: the history id now, to peek from next time (keep the larger of it and the
     /// app's own). `None` for Microsoft.
     pub cursor: Option<String>,
-    /// At most 3, without blocked senders', read ones and ones no longer in the inbox.
+    /// At most 3, without blocked ones (in the Blocked label or from a blocked sender),
+    /// read ones and ones no longer in the inbox.
     /// Empty: post nothing for this push.
     pub items: Vec<PushItem>,
     /// How many more new threads arrived ("N more new messages").
@@ -369,10 +370,11 @@ impl PushPeek {
     }
 
     /// What changed in the Gmail account's inbox since `cursor` (the history id the app or
-    /// the last peek kept), named as notifications name it, skipping `blocked` senders
-    /// (addresses, as `blocked_senders` gives them). Every request ends by `deadline_ms`
-    /// (Unix ms): after it, `offline`. Network (Google: the change feed, then up to 6
-    /// threads; also a token renewal).
+    /// the last peek kept), named as notifications name it, skipping blocked threads: those
+    /// in the Blocked label, or from a `blocked` sender (addresses, as `blocked_senders`
+    /// gives them). Every request ends by `deadline_ms` (Unix ms): after it, `offline`.
+    /// Network (Google: the change feed, then when there is new mail the label list and up
+    /// to 6 threads; also a token renewal).
     pub fn peek_gmail(
         &self,
         account_id: String,

@@ -3740,10 +3740,11 @@ public protocol PushPeekProtocol: AnyObject, Sendable {
     
     /**
      * What changed in the Gmail account's inbox since `cursor` (the history id the app or
-     * the last peek kept), named as notifications name it, skipping `blocked` senders
-     * (addresses, as `blocked_senders` gives them). Every request ends by `deadline_ms`
-     * (Unix ms): after it, `offline`. Network (Google: the change feed, then up to 6
-     * threads; also a token renewal).
+     * the last peek kept), named as notifications name it, skipping blocked threads: those
+     * in the Blocked label, or from a `blocked` sender (addresses, as `blocked_senders`
+     * gives them). Every request ends by `deadline_ms` (Unix ms): after it, `offline`.
+     * Network (Google: the change feed, then when there is new mail the label list and up
+     * to 6 threads; also a token renewal).
      */
     func peekGmail(accountId: String, cursor: String, blocked: [String], deadlineMs: Int64) throws  -> PushNews
     
@@ -3831,10 +3832,11 @@ public convenience init(config: EngineConfig, secrets: SecretStore)throws  {
     
     /**
      * What changed in the Gmail account's inbox since `cursor` (the history id the app or
-     * the last peek kept), named as notifications name it, skipping `blocked` senders
-     * (addresses, as `blocked_senders` gives them). Every request ends by `deadline_ms`
-     * (Unix ms): after it, `offline`. Network (Google: the change feed, then up to 6
-     * threads; also a token renewal).
+     * the last peek kept), named as notifications name it, skipping blocked threads: those
+     * in the Blocked label, or from a `blocked` sender (addresses, as `blocked_senders`
+     * gives them). Every request ends by `deadline_ms` (Unix ms): after it, `offline`.
+     * Network (Google: the change feed, then when there is new mail the label list and up
+     * to 6 threads; also a token renewal).
      */
 open func peekGmail(accountId: String, cursor: String, blocked: [String], deadlineMs: Int64)throws  -> PushNews  {
     return try  FfiConverterTypePushNews_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -6479,7 +6481,8 @@ public struct PushNews: Equatable, Hashable {
      */
     public var cursor: String?
     /**
-     * At most 3, without blocked senders', read ones and ones no longer in the inbox.
+     * At most 3, without blocked ones (in the Blocked label or from a blocked sender),
+     * read ones and ones no longer in the inbox.
      * Empty: post nothing for this push.
      */
     public var items: [PushItem]
@@ -6500,7 +6503,8 @@ public struct PushNews: Equatable, Hashable {
          * app's own). `None` for Microsoft.
          */cursor: String?, 
         /**
-         * At most 3, without blocked senders', read ones and ones no longer in the inbox.
+         * At most 3, without blocked ones (in the Blocked label or from a blocked sender),
+         * read ones and ones no longer in the inbox.
          * Empty: post nothing for this push.
          */items: [PushItem], 
         /**
@@ -12919,7 +12923,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_watch() != 41545) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_pushpeek_peek_gmail() != 11798) {
+    if (uniffi_nimbra_ffi_checksum_method_pushpeek_peek_gmail() != 23684) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_pushpeek_peek_graph() != 283) {

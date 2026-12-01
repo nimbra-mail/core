@@ -727,8 +727,8 @@ pub struct Item {
 pub struct News {
     /// Gmail: the change feed's point now, to peek from next time. `None` for Graph.
     pub cursor: Option<String>,
-    /// The new threads to name (at most `NAMED`), without blocked senders', read ones and
-    /// ones no longer in the inbox.
+    /// The new threads to name (at most `NAMED`), without blocked ones (in the Blocked
+    /// label or from a blocked sender), read ones and ones no longer in the inbox.
     pub items: Vec<Item>,
     /// How many more new threads arrived that are not named.
     pub more: usize,
@@ -736,13 +736,23 @@ pub struct News {
     pub expired: bool,
 }
 
-/// The addresses blocked, as `blocking` compares them.
+/// The addresses blocked, as `blocking` compares them: bare and lowercase.
 fn blocklist(blocked: &[String]) -> Vec<String> {
     blocked
         .iter()
-        .map(|address| address.trim().to_lowercase())
+        .map(|address| mail::address_of(address).to_lowercase())
         .filter(|address| !address.is_empty())
         .collect()
+}
+
+/// The Gmail account's Blocked label id, if it has one (never made here). Blocking
+/// (network: Gmail's label list, 1 quota unit).
+fn blocked_label(client: &gmail::Client) -> Result<Option<String>> {
+    Ok(client
+        .labels()?
+        .into_iter()
+        .find(|l| crate::blocking::is_label(&l.name))
+        .map(|l| l.id))
 }
 
 fn snippet(text: &str) -> String {
@@ -754,10 +764,12 @@ fn snippet(text: &str) -> String {
 }
 
 /// What changed in the Gmail inbox since `cursor` (the last history id the app or this
-/// read): its new unread threads, the first `NAMED` named, skipping blocked senders'
-/// (`blocked`, addresses) and threads read or out of the inbox since. Nothing else is read
-/// and nothing is written: no store, no settings, no file. A cursor too old gives now's
-/// with `expired`. Blocking (network: Google, 2 quota units and 10 a thread looked at).
+/// read): its new unread threads, the first `NAMED` named, skipping blocked ones (in the
+/// Blocked label, or from a `blocked` sender: addresses, as `blocking::is_blocked` says)
+/// and threads read or out of the inbox since. Nothing else is read and nothing is
+/// written: no store, no settings, no file. A cursor too old gives now's with `expired`.
+/// Blocking (network: Google, 2 quota units, 1 for the label list when there is new mail,
+/// and 10 a thread looked at).
 pub fn peek_gmail(client: &gmail::Client, cursor: &str, blocked: &[String]) -> Result<News> {
     let changes = if gmail::is_history_id(cursor) {
         client.history(cursor)
@@ -784,6 +796,11 @@ pub fn peek_gmail(client: &gmail::Client, cursor: &str, blocked: &[String]) -> R
         .into_iter()
         .filter(|thread| seen.insert(thread.clone()))
         .collect();
+    let label = if fresh.is_empty() {
+        None
+    } else {
+        blocked_label(client)?
+    };
     let mut items = Vec::new();
     let mut looked = 0;
     for id in &fresh {
@@ -799,7 +816,10 @@ pub fn peek_gmail(client: &gmail::Client, cursor: &str, blocked: &[String]) -> R
             Err(error) => return Err(error),
         };
         let has = |label: &str| row.labels.iter().any(|l| l == label);
-        if !row.unread || !has("INBOX") || crate::blocking::blocks(&blocked, &row) {
+        if !row.unread
+            || !has("INBOX")
+            || crate::blocking::is_blocked(&row, &blocked, label.as_deref())
+        {
             continue;
         }
         items.push(Item {
@@ -1763,6 +1783,9 @@ mod tests {
                             "historyId": "120"}),
                 ));
             }
+            if path.starts_with("/gmail/v1/users/me/labels") {
+                return Some(Reply::json(200, &json!({"labels": []})));
+            }
             let thread = path.strip_prefix("/gmail/v1/users/me/threads/")?;
             let id = thread.split('?').next()?;
             Some(Reply::json(
@@ -1800,6 +1823,58 @@ mod tests {
         // A long snippet is cut, and says so.
         let long = snippet(&"word ".repeat(100));
         assert!(long.chars().count() <= SNIPPET + 1 && long.ends_with('…'));
+    }
+
+    #[test]
+    fn a_gmail_peek_names_no_thread_in_the_blocked_label_nor_from_a_blocked_sender() {
+        let server = server();
+        server.reply(GOOGLE_TOKEN, google_token(EMAIL_GRANTED));
+        let added = |id: &str| {
+            json!({"messagesAdded": [{"message": {"threadId": id,
+                "labelIds": ["INBOX", "UNREAD"]}}]})
+        };
+        server.handle(move |asked| {
+            let path = asked.path.as_str();
+            if path.starts_with("/gmail/v1/users/me/history?") {
+                return Some(Reply::json(
+                    200,
+                    &json!({"history": [added("t1"), added("t2"), added("t3")],
+                            "historyId": "130"}),
+                ));
+            }
+            if path.starts_with("/gmail/v1/users/me/labels") {
+                return Some(Reply::json(
+                    200,
+                    &json!({"labels": [
+                        {"id": "INBOX", "name": "INBOX", "type": "system"},
+                        {"id": "Label_1", "name": "Work", "type": "user"},
+                        {"id": "Label_9", "name": "Spark/Blocked", "type": "user"},
+                    ]}),
+                ));
+            }
+            let thread = path.strip_prefix("/gmail/v1/users/me/threads/")?;
+            let id = thread.split('?').next()?;
+            Some(Reply::json(
+                200,
+                &match id {
+                    // Labelled Blocked (by a filter, say), from a sender not on the list.
+                    "t1" => metadata(
+                        "t1",
+                        "Dee <dee@example.com>",
+                        &["INBOX", "UNREAD", "Label_9"],
+                    ),
+                    // From a sender on the list (given with a name and in capitals).
+                    "t2" => metadata("t2", "Spam <spam@example.com>", &["INBOX", "UNREAD"]),
+                    _ => metadata(id, "Ana Lima <ana@example.com>", &["INBOX", "UNREAD"]),
+                },
+            ))
+        });
+        let client = gmail_client("c4").with_deadline(Instant::now() + Duration::from_secs(20));
+        let news = peek_gmail(&client, "100", &["Spam <SPAM@Example.com>".into()]).unwrap();
+        let named: Vec<&str> = news.items.iter().map(|i| i.thread_id.as_str()).collect();
+        assert_eq!(named, ["t3"]);
+        assert_eq!(news.cursor.as_deref(), Some("130"));
+        assert_eq!(news.more, 0);
     }
 
     #[test]
