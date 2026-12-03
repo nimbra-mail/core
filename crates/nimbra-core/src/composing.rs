@@ -202,16 +202,24 @@ pub struct Answered {
     pub reply: Option<ReplyTo>,
 }
 
-/// What a reply, reply-all or forward of `source` starts with. `me` is the address it is
-/// sent from (never answered to itself); `when` is the earlier message's date as the app
-/// writes it (empty when unknown); `quote_replies`: a reply quotes the message it answers.
+/// What a reply, reply-all or forward of `source` starts with. `own` is every address of
+/// the account it is sent from, its own and its aliases (`settings::AccountRef::addresses`):
+/// none is ever answered to or copied, and a message from any of them is the user's own.
+/// `when` is the earlier message's date as the app writes it (empty when unknown);
+/// `quote_replies`: a reply quotes the message it answers.
 pub fn answer(
     kind: Answer,
     source: &Source,
-    me: &str,
+    own: &[impl AsRef<str>],
     when: &str,
     quote_replies: bool,
 ) -> Answered {
+    let own: Vec<&str> = own
+        .iter()
+        .map(|a| a.as_ref().trim())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let own = own.as_slice();
     let prefix = if kind == Answer::Forward {
         "Fwd: "
     } else {
@@ -281,7 +289,7 @@ pub fn answer(
     } else {
         Some(header.reply_address().to_string())
     };
-    // Each address once, across the three fields, and never me.
+    // Each address once, across the three fields, and never one of mine.
     #[derive(Default)]
     struct Fields {
         to: Vec<String>,
@@ -289,10 +297,10 @@ pub fn answer(
         bcc: Vec<String>,
     }
     impl Fields {
-        fn add(&mut self, field: usize, address: &str, me: &str) {
+        fn add(&mut self, field: usize, address: &str, own: &[&str]) {
             let known = |list: &[String]| list.iter().any(|a| a.eq_ignore_ascii_case(address));
             if address.is_empty()
-                || address.eq_ignore_ascii_case(me)
+                || is_own(own, address)
                 || known(&self.to)
                 || known(&self.cc)
                 || known(&self.bcc)
@@ -314,42 +322,42 @@ pub fn answer(
     // My own message: answered to whom it went, as mail apps do, not back to me: its To,
     // and for reply-all its Cc and Bcc, each in its own field. Only a note to myself comes
     // back to me.
-    let mine = !header.from.address.is_empty() && header.from.address.eq_ignore_ascii_case(me);
+    let mine = is_own(own, &header.from.address);
     if mine {
         for person in &header.to {
-            fields.add(0, &person.address, me);
+            fields.add(0, &person.address, own);
         }
         if all {
             for person in &header.cc {
-                fields.add(1, &person.address, me);
+                fields.add(1, &person.address, own);
             }
             for person in &header.bcc {
-                fields.add(2, &person.address, me);
+                fields.add(2, &person.address, own);
             }
         }
     }
     if !(mine && !fields.is_empty())
         && let Some(address) = address
     {
-        if address.eq_ignore_ascii_case(me) {
+        if is_own(own, &address) {
             // A note to myself.
             fields.to.push(address);
         } else {
-            fields.add(0, &address, me);
+            fields.add(0, &address, own);
         }
         if all {
             if header.from.address.is_empty() {
                 // Sample mail: who else, with no fields to tell them apart.
                 for other in source.fallback_all {
-                    fields.add(0, other, me);
+                    fields.add(0, other, own);
                 }
             } else {
                 // The sender's To with the sender, and their Cc on Cc.
                 for person in &header.to {
-                    fields.add(0, &person.address, me);
+                    fields.add(0, &person.address, own);
                 }
                 for person in &header.cc {
-                    fields.add(1, &person.address, me);
+                    fields.add(1, &person.address, own);
                 }
             }
         }
@@ -372,6 +380,32 @@ pub fn answer(
         kept: Vec::new(),
         reply: source.reply_to.clone(),
     }
+}
+
+/// Whether `address` is one of `own`, in any case.
+fn is_own(own: &[&str], address: &str) -> bool {
+    let address = address.trim();
+    !address.is_empty() && own.iter().any(|a| a.eq_ignore_ascii_case(address))
+}
+
+/// Which of the account's addresses (`own`, its own first, then its aliases:
+/// `settings::AccountRef::addresses`) a reply to the message with this header goes out
+/// from: on the user's own message, the address it was sent from; else the first of them
+/// in its To, then its Cc, then where it was delivered (`Header::delivered_to`, for mail
+/// that reached an alias by Bcc or a list). Given as `own` spells it. `None` when none of
+/// them is there: the account's own address, or the one the user picked. Memory only.
+pub fn sent_to(header: &Header, own: &[impl AsRef<str>]) -> Option<String> {
+    let find = |address: &str| {
+        let address = address.trim();
+        own.iter()
+            .map(|a| a.as_ref().trim())
+            .find(|a| !a.is_empty() && a.eq_ignore_ascii_case(address))
+            .map(str::to_string)
+    };
+    find(&header.from.address)
+        .or_else(|| header.to.iter().find_map(|p| find(&p.address)))
+        .or_else(|| header.cc.iter().find_map(|p| find(&p.address)))
+        .or_else(|| header.delivered_to.iter().find_map(|a| find(a)))
 }
 
 #[cfg(test)]
@@ -562,7 +596,7 @@ mod tests {
             fallback_to: None,
             fallback_all: &[],
         };
-        let all = answer(Answer::ReplyAll, &source, "Me@example.com", "Tue", true);
+        let all = answer(Answer::ReplyAll, &source, &["Me@example.com"], "Tue", true);
         assert_eq!(all.subject, "Re: Lunch");
         // The sender and their To on To, their Cc on Cc (Ana once, me never).
         assert_eq!(all.to, ["ana@example.com", "ben@example.com"]);
@@ -573,7 +607,7 @@ mod tests {
                 .unwrap()
                 .starts_with("On Tue, Ana <ana@example.com> wrote:\n> Lunch?")
         );
-        let reply = answer(Answer::Reply, &source, "me@example.com", "", false);
+        let reply = answer(Answer::Reply, &source, &["me@example.com"], "", false);
         assert_eq!(reply.to, ["ana@example.com"]);
         // My own message (sent from me): answered to whom it went, not to me.
         let sent = Header {
@@ -592,10 +626,10 @@ mod tests {
             fallback_to: None,
             fallback_all: &[],
         };
-        let reply = answer(Answer::Reply, &mine, "ME@example.com", "", false);
+        let reply = answer(Answer::Reply, &mine, &["ME@example.com"], "", false);
         assert_eq!(reply.to, ["ben@example.com"]);
         assert!(reply.cc.is_empty() && reply.bcc.is_empty());
-        let all = answer(Answer::ReplyAll, &mine, "me@example.com", "", false);
+        let all = answer(Answer::ReplyAll, &mine, &["me@example.com"], "", false);
         assert_eq!(all.to, ["ben@example.com"]);
         assert_eq!(all.cc, ["ANA@example.com", "cy@example.com"]);
         // Who I sent it to unseen stays unseen: on Bcc again, and only for reply-all.
@@ -615,11 +649,11 @@ mod tests {
             fallback_to: None,
             fallback_all: &[],
         };
-        let all = answer(Answer::ReplyAll, &mine_bcc, "me@example.com", "", false);
+        let all = answer(Answer::ReplyAll, &mine_bcc, &["me@example.com"], "", false);
         assert_eq!(all.bcc, ["hidden@example.com"]);
         assert!(!all.to.contains(&"hidden@example.com".to_string()));
         assert!(
-            answer(Answer::Reply, &mine_bcc, "me@example.com", "", false)
+            answer(Answer::Reply, &mine_bcc, &["me@example.com"], "", false)
                 .bcc
                 .is_empty()
         );
@@ -642,7 +676,7 @@ mod tests {
             fallback_all: &[],
         };
         assert_eq!(
-            answer(Answer::Reply, &to_me, "me@example.com", "", false).to,
+            answer(Answer::Reply, &to_me, &["me@example.com"], "", false).to,
             ["me@example.com"]
         );
         assert!(reply.quoted.is_none(), "replies are quoted only when asked");
@@ -651,9 +685,115 @@ mod tests {
             ..source
         };
         assert_eq!(
-            answer(Answer::Reply, &again, "", "", true).subject,
+            answer(Answer::Reply, &again, &[""], "", true).subject,
             "RE: Lunch"
         );
+    }
+
+    fn person(name: &str, address: &str) -> Person {
+        Person {
+            name: name.into(),
+            address: address.into(),
+        }
+    }
+
+    #[test]
+    fn a_reply_never_goes_to_or_copies_my_aliases() {
+        // Ana wrote to my alias and copied my own address.
+        let header = Header {
+            from: person("Ana", "ana@example.com"),
+            to: vec![
+                person("", "Hello@Work.example"),
+                person("Ben", "ben@example.com"),
+            ],
+            cc: vec![person("", "me@example.com"), person("", "cy@example.com")],
+            ..Header::default()
+        };
+        let body = crate::rich::from_text(vec!["Lunch?".into()]);
+        let source = Source {
+            subject: "Lunch",
+            sender: "Ana",
+            header: &header,
+            body: &body,
+            reply_to: None,
+            fallback_to: None,
+            fallback_all: &[],
+        };
+        let own = ["me@example.com", "hello@work.example"];
+        let all = answer(Answer::ReplyAll, &source, &own, "", false);
+        assert_eq!(all.to, ["ana@example.com", "ben@example.com"]);
+        assert_eq!(all.cc, ["cy@example.com"]);
+        // Given as Strings, as the settings keep them, it is the same.
+        let owned: Vec<String> = own.iter().map(|a| a.to_string()).collect();
+        assert_eq!(
+            answer(Answer::ReplyAll, &source, &owned, "", false).cc,
+            all.cc
+        );
+        // My own message sent from the alias is mine: answered to whom it went.
+        let sent = Header {
+            from: person("Luan", "HELLO@work.example"),
+            ..header.clone()
+        };
+        let mine = Source {
+            header: &sent,
+            reply_to: None,
+            fallback_to: None,
+            ..source
+        };
+        let reply = answer(Answer::Reply, &mine, &own, "", false);
+        assert_eq!(reply.to, ["ben@example.com"]);
+        // A note from one of my addresses to another comes back to me.
+        let note = Header {
+            from: person("", "hello@work.example"),
+            to: vec![person("", "me@example.com")],
+            cc: Vec::new(),
+            ..Header::default()
+        };
+        let to_me = Source {
+            header: &note,
+            ..source
+        };
+        assert_eq!(
+            answer(Answer::Reply, &to_me, &own, "", false).to,
+            ["hello@work.example"]
+        );
+    }
+
+    #[test]
+    fn a_reply_is_sent_from_the_address_the_message_reached() {
+        let own = ["me@example.com", "hello@work.example", "news@work.example"];
+        let mut header = Header {
+            from: person("Ana", "ana@example.com"),
+            to: vec![
+                person("", "team@example.com"),
+                person("", "NEWS@work.example"),
+            ],
+            cc: vec![person("", "hello@work.example")],
+            delivered_to: vec!["me@example.com".into()],
+            ..Header::default()
+        };
+        // To before Cc, as `own` spells it.
+        assert_eq!(sent_to(&header, &own).as_deref(), Some("news@work.example"));
+        header.to.pop();
+        assert_eq!(
+            sent_to(&header, &own).as_deref(),
+            Some("hello@work.example")
+        );
+        // Neither To nor Cc: where it was delivered (a Bcc, a list).
+        header.cc.clear();
+        header.delivered_to = vec!["other@example.com".into(), "Hello@Work.example".into()];
+        assert_eq!(
+            sent_to(&header, &own).as_deref(),
+            Some("hello@work.example")
+        );
+        header.delivered_to.clear();
+        assert_eq!(sent_to(&header, &own), None);
+        // My own message: from where I sent it, whoever it went to.
+        header.from = person("Luan", "news@work.example");
+        header.to = vec![person("", "me@example.com")];
+        assert_eq!(sent_to(&header, &own).as_deref(), Some("news@work.example"));
+        let none: [&str; 0] = [];
+        assert_eq!(sent_to(&header, &none), None);
     }
 
     #[test]
@@ -676,7 +816,7 @@ mod tests {
             fallback_to: None,
             fallback_all: &[],
         };
-        let forward = answer(Answer::Forward, &source, "me@example.com", "Tue", true);
+        let forward = answer(Answer::Forward, &source, &["me@example.com"], "Tue", true);
         assert_eq!(forward.subject, "Fwd: Plan");
         assert!(forward.to.is_empty());
         let quoted = forward.quoted.unwrap();

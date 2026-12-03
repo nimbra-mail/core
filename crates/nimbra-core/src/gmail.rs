@@ -27,6 +27,7 @@ use sha2::{Digest, Sha256};
 use crate::gmail_batch;
 use crate::http::agent as http;
 use crate::mail::*;
+use crate::settings::{Alias, AliasSource};
 use crate::store::Store;
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -1696,9 +1697,11 @@ impl Client {
         let text = message.payload.as_ref().map(body_text).unwrap_or_default();
         let (body, quoted) = split_quote(&text);
         let in_reply_to = message.header("In-Reply-To").trim().to_string();
+        let from = person(message.header("From"));
         Ok(Draft {
             id,
             thread_id: thread_id.to_string(),
+            from: is_address(&from.address).then_some(from),
             to: message.header("To").trim().to_string(),
             cc: message.header("Cc").trim().to_string(),
             bcc: message.header("Bcc").trim().to_string(),
@@ -2034,6 +2037,53 @@ impl Client {
         labels.sort_by_key(|l| l.name.to_lowercase());
         Ok(labels)
     }
+
+    /// The other addresses the account may send from: Gmail's "Send mail as" list
+    /// (`settings/sendAs`, allowed by `gmail.modify`), verified ones only, without the
+    /// account's own (`send_as_aliases`). Blocking (network): one request, 1 quota unit.
+    pub fn send_as(&self) -> Result<Vec<Alias>> {
+        let listing: SendAsListing =
+            self.send(http().get(&format!("{API}/settings/sendAs")), None)?;
+        Ok(send_as_aliases(listing))
+    }
+}
+
+/// Gmail's `settings/sendAs` answer.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct SendAsListing {
+    #[serde(default)]
+    send_as: Vec<SendAs>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendAs {
+    send_as_email: String,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    is_primary: bool,
+    /// "accepted" or "pending"; Gmail leaves it out for the primary address.
+    #[serde(default)]
+    verification_status: String,
+}
+
+/// The aliases a `settings/sendAs` answer lists: every verified address but the primary
+/// (the account's own), with its name, in Gmail's order. Pending ones are left out: Gmail
+/// would send from the account's own address instead.
+fn send_as_aliases(listing: SendAsListing) -> Vec<Alias> {
+    listing
+        .send_as
+        .into_iter()
+        .filter(|entry| !entry.is_primary && entry.verification_status == "accepted")
+        .map(|entry| Alias {
+            address: entry.send_as_email.trim().to_string(),
+            name: entry.display_name.trim().to_string(),
+            source: AliasSource::Gmail,
+        })
+        .filter(|alias| is_address(&alias.address))
+        .collect()
 }
 
 /// The app reaches Gmail through the provider interface; each call is the method above.
@@ -2043,6 +2093,9 @@ impl Provider for Client {
     }
     fn profile_photo(&self) -> Result<Photo> {
         Client::profile_photo(self)
+    }
+    fn send_as(&self) -> Result<Vec<Alias>> {
+        Client::send_as(self)
     }
     fn writes(&self) -> u64 {
         Client::writes(self)
@@ -2504,6 +2557,7 @@ const METADATA: &[(&str, &str)] = &[
     ("metadataHeaders", "Subject"),
     ("metadataHeaders", "Date"),
     ("metadataHeaders", "Authentication-Results"),
+    ("metadataHeaders", "Delivered-To"),
     (
         "fields",
         "id,messages(snippet,labelIds,internalDate,payload/headers)",
@@ -2860,6 +2914,10 @@ fn message_of(m: &RawMessage) -> Message {
             &crate::mail::Receiver::Gmail,
         ),
         own_copy: is_own_copy(&m.label_ids),
+        delivered_to: crate::mail::delivered_to(
+            &m.headers("Delivered-To"),
+            &m.headers("X-Original-To"),
+        ),
         sender: sender_name(m.header("From")),
         address: address_of(m.header("From")),
         message_id: m.header("Message-ID").trim().to_string(),
@@ -2890,6 +2948,16 @@ fn is_own_copy(label_ids: &[String]) -> bool {
 }
 
 impl RawMessage {
+    /// Every value of a header, in order (topmost first).
+    fn headers(&self, name: &str) -> Vec<String> {
+        self.payload
+            .iter()
+            .flat_map(|p| &p.headers)
+            .filter(|h| h.name.eq_ignore_ascii_case(name))
+            .map(|h| h.value.clone())
+            .collect()
+    }
+
     fn header(&self, name: &str) -> &str {
         self.payload
             .iter()
@@ -2984,6 +3052,58 @@ fn body_blocks(payload: &Part) -> Vec<crate::rich::Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_as_lists_verified_addresses_other_than_the_accounts_own() {
+        let listing: SendAsListing = serde_json::from_str(
+            r#"{"sendAs":[
+                {"sendAsEmail":"luan@gmail.com","displayName":"","replyToAddress":"",
+                 "signature":"","isPrimary":true,"isDefault":true},
+                {"sendAsEmail":"hello@work.example","displayName":" Luan at Work ",
+                 "isDefault":false,"treatAsAlias":true,"verificationStatus":"accepted",
+                 "smtpMsa":{"host":"smtp.work.example","port":587}},
+                {"sendAsEmail":"waiting@example.com","displayName":"Waiting",
+                 "verificationStatus":"pending"},
+                {"sendAsEmail":"no-name@example.com","verificationStatus":"accepted"},
+                {"sendAsEmail":"not an address","verificationStatus":"accepted"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            send_as_aliases(listing),
+            [
+                Alias {
+                    address: "hello@work.example".into(),
+                    name: "Luan at Work".into(),
+                    source: AliasSource::Gmail,
+                },
+                Alias {
+                    address: "no-name@example.com".into(),
+                    name: String::new(),
+                    source: AliasSource::Gmail,
+                },
+            ]
+        );
+        let empty: SendAsListing = serde_json::from_str("{}").unwrap();
+        assert!(send_as_aliases(empty).is_empty());
+    }
+
+    #[test]
+    fn a_message_says_where_it_was_delivered() {
+        let raw: RawMessage = serde_json::from_str(
+            r#"{"id":"m1","threadId":"t1","payload":{"mimeType":"text/plain","headers":[
+                {"name":"Delivered-To","value":"luan@gmail.com"},
+                {"name":"Delivered-To","value":"hello@work.example"},
+                {"name":"From","value":"Ana <ana@example.com>"},
+                {"name":"To","value":"team@example.com"}
+            ]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            message_of(&raw).delivered_to,
+            ["luan@gmail.com", "hello@work.example"]
+        );
+    }
 
     /// A page of a `has:attachment` list.
     fn listed(ids: &[&str], next: Option<&str>) -> Listing {

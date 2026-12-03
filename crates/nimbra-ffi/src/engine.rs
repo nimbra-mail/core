@@ -140,6 +140,7 @@ impl Engine {
                 email: account.email.clone(),
                 kind: kind_of(account),
                 is_default: default.as_deref() == Some(account.id.as_str()),
+                aliases: account.aliases.iter().map(Alias::from).collect(),
             })
             .collect()
     }
@@ -166,6 +167,65 @@ impl Engine {
             settings.move_account(&account_id, to as usize);
             Ok(())
         })
+    }
+
+    // -------------------------------------------------------------- aliases
+
+    /// Adds an address the account sends from, typed in Settings, with the name it is sent
+    /// with (may be empty). Refused (`invalid`, with a message to show) when it is not a
+    /// plain email address, is the account's own, or is one of its aliases already (any
+    /// case). It goes last. Nothing checks that the server lets the account send from it:
+    /// one that does not may refuse the message or rewrite its From. Disk, no network.
+    pub fn add_alias(&self, account_id: String, address: String, name: String) -> Result<()> {
+        self.change_settings(|settings| {
+            let account = settings
+                .accounts
+                .iter_mut()
+                .find(|a| a.id == account_id)
+                .ok_or_else(|| NimbraError::invalid("There is no such account."))?;
+            account
+                .add_alias(&address, &name)
+                .map_err(|refused| NimbraError::invalid(refused.to_string()))
+        })
+    }
+
+    /// Takes an alias off the account (any case). A Gmail one comes back at the next
+    /// `refresh_aliases` while Gmail lists it: it is removed in Gmail's settings. Disk, no
+    /// network.
+    pub fn remove_alias(&self, account_id: String, address: String) -> Result<()> {
+        self.change_settings(|settings| {
+            let account = settings
+                .accounts
+                .iter_mut()
+                .find(|a| a.id == account_id)
+                .ok_or_else(|| NimbraError::invalid("There is no such account."))?;
+            account.remove_alias(&address);
+            Ok(())
+        })
+    }
+
+    /// Asks the provider which other addresses the account may send from and keeps them as
+    /// its aliases (Gmail: its verified "Send mail as" addresses, one request; typed ones
+    /// stay, and one Gmail lists too becomes Gmail's). Other providers list none, and
+    /// their typed aliases are left as they are. The account's aliases after it. Network
+    /// (Gmail), then disk.
+    pub fn refresh_aliases(&self, account_id: String) -> Result<Vec<Alias>> {
+        let open = self.connect(&account_id)?;
+        let listed = open.client.send_as()?;
+        let mut aliases = Vec::new();
+        self.change_settings(|settings| {
+            let account = settings
+                .accounts
+                .iter_mut()
+                .find(|a| a.id == account_id)
+                .ok_or_else(|| NimbraError::invalid("There is no such account."))?;
+            if account.servers.is_none() {
+                account.set_gmail_aliases(&listed);
+            }
+            aliases = account.aliases.iter().map(Alias::from).collect();
+            Ok(())
+        })?;
+        Ok(aliases)
     }
 
     /// The account's picture as it is shown, from what is kept alone, to show at once: the
@@ -335,6 +395,7 @@ impl Engine {
             email,
             servers: None,
             oauth: None,
+            aliases: Vec::new(),
         })
     }
 
@@ -420,6 +481,7 @@ impl Engine {
             email,
             servers: Some(servers),
             oauth: Some(microsoft::PROVIDER.to_string()),
+            aliases: Vec::new(),
         })
     }
 
@@ -466,6 +528,7 @@ impl Engine {
             email,
             servers: Some(servers),
             oauth: None,
+            aliases: Vec::new(),
         })
     }
 
@@ -1553,6 +1616,7 @@ pub(crate) mod tests {
                     email: email.to_string(),
                     servers: None,
                     oauth: None,
+                    aliases: Vec::new(),
                 });
                 Ok(())
             })
@@ -1586,6 +1650,7 @@ pub(crate) mod tests {
                         ),
                     }),
                     oauth: None,
+                    aliases: Vec::new(),
                 });
                 Ok(())
             })
@@ -1756,6 +1821,7 @@ pub(crate) mod tests {
             files: Vec::new(),
             kept: Vec::new(),
             reply: None,
+            from: None,
         };
         // Undo before it leaves: nothing goes.
         let undone = engine
@@ -1826,6 +1892,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(start.subject, "Re: Subject r");
         assert_eq!(start.to, ["r@example.com"], "never to the account itself");
+        assert_eq!(start.from, "answer@example.com");
         assert_eq!(
             start.reply.as_ref().map(|r| r.thread_id.as_str()),
             Some("r")
@@ -1839,6 +1906,52 @@ pub(crate) mod tests {
                 .unwrap()
                 .starts_with("---------- Forwarded message")
         );
+        engine.remove_account(id).unwrap();
+    }
+
+    #[test]
+    fn aliases_are_added_checked_listed_and_removed() {
+        let engine = engine();
+        let (id, _fake) = fake_account(&engine, "alias@example.com");
+        let aliases = |engine: &Engine| {
+            engine
+                .accounts()
+                .into_iter()
+                .find(|a| a.id == id)
+                .unwrap()
+                .aliases
+        };
+        assert!(aliases(&engine).is_empty());
+        engine
+            .add_alias(
+                id.clone(),
+                " hello@work.example ".into(),
+                "Ana at Work".into(),
+            )
+            .unwrap();
+        for refused in ["HELLO@work.example", "alias@example.com", "not an address"] {
+            assert!(matches!(
+                engine.add_alias(id.clone(), refused.into(), String::new()),
+                Err(NimbraError::Invalid { .. })
+            ));
+        }
+        assert!(
+            engine
+                .add_alias("nobody".into(), "x@example.com".into(), String::new())
+                .is_err()
+        );
+        let typed = vec![Alias {
+            address: "hello@work.example".into(),
+            name: "Ana at Work".into(),
+            from_gmail: false,
+        }];
+        assert_eq!(aliases(&engine), typed);
+        // The fake lists none: the typed one stays.
+        assert_eq!(engine.refresh_aliases(id.clone()).unwrap(), typed);
+        engine
+            .remove_alias(id.clone(), "HELLO@WORK.example".into())
+            .unwrap();
+        assert!(aliases(&engine).is_empty());
         engine.remove_account(id).unwrap();
     }
 
@@ -1927,6 +2040,7 @@ pub(crate) mod tests {
                     email: "pw@example.com".into(),
                     servers: Some(servers),
                     oauth: None,
+                    aliases: Vec::new(),
                 });
                 Ok(())
             })
@@ -1966,6 +2080,7 @@ pub(crate) mod tests {
             email: "race@example.com".into(),
             servers: Some(servers::gmail("race@example.com")),
             oauth: None,
+            aliases: Vec::new(),
         };
         let first = engine
             .keep_account(account(mail::new_account_id().unwrap()))

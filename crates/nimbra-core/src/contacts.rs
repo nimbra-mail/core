@@ -613,6 +613,9 @@ impl<P: Provider> Provider for Learning<P> {
     fn profile_photo(&self) -> Result<Photo> {
         self.inner.profile_photo()
     }
+    fn send_as(&self) -> Result<Vec<crate::settings::Alias>> {
+        self.inner.send_as()
+    }
     fn writes(&self) -> u64 {
         self.inner.writes()
     }

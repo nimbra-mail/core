@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Send as: email aliases.** An account can send from other addresses it owns: typed in for any account (`AccountRef::add_alias`, `remove_alias`), and for Gmail its verified "Send mail as" addresses (`Provider::send_as`, `GET settings/sendAs`, no new scope), which `set_gmail_aliases` keeps apart from the typed ones. `Outgoing.from` puts an alias (with its name, quoted or RFC 2047 encoded as it needs) in the From header on Gmail, IMAP and Microsoft alike; the SMTP envelope stays the account's own address. A reply starts from the address its message was sent to (`composing::sent_to`: To, then Cc, then the new `Delivered-To`, read into `mime::Headers`, `mail::Message` and `listing::Header`), never goes to or copies one of the user's aliases, and mail from an alias wears its account's picture (`accounts::own_account`). Saved drafts keep their From (`Draft.from`). In the Swift API: `Account.aliases`, `addAlias`, `removeAlias`, `refreshAliases` (the one that goes to the network), `OutgoingMessage.from`, `DraftStart.from` and `DraftMessage.from`. **Breaking**: `composing::answer` takes every own address (`&[impl AsRef<str>]`) for `me`; `AccountRef`, `Outgoing`, `Draft`, `mail::Message` and `listing::Header` have new fields; in Swift, `Account`, `DraftStart` and `DraftMessage` do.
+
 ## [0.1.23] - 2026-12-03
 
 ### Added

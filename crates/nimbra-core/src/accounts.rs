@@ -271,7 +271,8 @@ impl Held {
 }
 
 /// The account whose picture shows on mail from `address` (as written in a message), held
-/// as `held` says: the account the address is for, when it is one of the user's, and only
+/// as `held` says: the account the address is for (its own address, else one of its
+/// aliases: that account), when it is one of the user's, and only
 /// for the user's own copies or for received mail that passed DMARC (`Held`). A forged
 /// "From: me" in the Inbox never wears the user's picture. No network.
 pub fn own_account<'a>(
@@ -286,6 +287,11 @@ pub fn own_account<'a>(
     accounts
         .iter()
         .find(|account| account.email.trim().eq_ignore_ascii_case(address))
+        .or_else(|| {
+            accounts
+                .iter()
+                .find(|account| account.alias(address).is_some())
+        })
 }
 
 /// Forgets the mail kept on the device for an account, as Settings › Privacy clears it:
@@ -336,6 +342,7 @@ mod tests {
             email: email.into(),
             servers: None,
             oauth: None,
+            aliases: Vec::new(),
         }
     }
 
@@ -526,6 +533,26 @@ mod tests {
         assert_eq!(own("ANA@example.com"), Some("a1"));
         assert_eq!(own("ana@example.co"), None);
         assert_eq!(own(""), None);
+    }
+
+    #[test]
+    fn mail_from_an_alias_is_its_accounts() {
+        let mut a1 = account("a1", "ana@example.com");
+        a1.add_alias("Hello@Work.example", "Ana at Work").unwrap();
+        a1.add_alias("ben@example.org", "").unwrap();
+        let accounts = [a1, account("b2", "ben@example.org")];
+        let own = |address| own_account(&accounts, address, Held::OwnCopy).map(|a| a.id.as_str());
+        assert_eq!(own(" hello@work.EXAMPLE "), Some("a1"));
+        // An account's own address comes before another's alias of it.
+        assert_eq!(own("ben@example.org"), Some("b2"));
+        assert_eq!(
+            own_account(
+                &accounts,
+                "hello@work.example",
+                Held::Received(Authenticity::Fail)
+            ),
+            None
+        );
     }
 
     #[test]

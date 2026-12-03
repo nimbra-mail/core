@@ -1110,10 +1110,11 @@ public protocol EngineProtocol: AnyObject, Sendable {
     
     /**
      * What a reply, reply-all or forward of a thread's latest message starts with: its
-     * subject, who it goes to (never the account itself, each once; reply-all keeps Cc
-     * and, on the account's own message, Bcc where they were), the earlier message
-     * quoted (a reply only when Quote replies is on), the files a forward carries, and the
-     * account's default signature. `date_text` is that message's date as the app writes
+     * subject, who it goes to (never the account itself nor one of its aliases, each once;
+     * reply-all keeps Cc and, on the account's own message, Bcc where they were), the
+     * earlier message quoted (a reply only when Quote replies is on), the files a forward
+     * carries, the account's default signature, and the address it is from (the alias the
+     * message was sent to, else the account's own). `date_text` is that message's date as the app writes
      * it (it goes into "On …, … wrote:"). From the device when the thread is kept with its
      * messages, else fetched (network) and kept.
      */
@@ -1135,6 +1136,15 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * The accounts on this device, in their order. Memory only.
      */
     func accounts()  -> [Account]
+    
+    /**
+     * Adds an address the account sends from, typed in Settings, with the name it is sent
+     * with (may be empty). Refused (`invalid`, with a message to show) when it is not a
+     * plain email address, is the account's own, or is one of its aliases already (any
+     * case). It goes last. Nothing checks that the server lets the account send from it:
+     * one that does not may refuse the message or rewrite its From. Disk, no network.
+     */
+    func addAlias(accountId: String, address: String, name: String) throws 
     
     /**
      * Adds an account with its own servers (found with `discover_servers`, or typed in),
@@ -1417,6 +1427,15 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func preferences()  -> Preferences
     
     /**
+     * Asks the provider which other addresses the account may send from and keeps them as
+     * its aliases (Gmail: its verified "Send mail as" addresses, one request; typed ones
+     * stay, and one Gmail lists too becomes Gmail's). Other providers list none, and
+     * their typed aliases are left as they are. The account's aliases after it. Network
+     * (Gmail), then disk.
+     */
+    func refreshAliases(accountId: String) throws  -> [Alias]
+    
+    /**
      * Adds and removes labels in one change (a move: add the label, remove "INBOX").
      * Network.
      */
@@ -1428,6 +1447,13 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * (`set_system_contacts`). Nothing on the server changes. Disk and Keychain.
      */
     func removeAccount(accountId: String) throws 
+    
+    /**
+     * Takes an alias off the account (any case). A Gmail one comes back at the next
+     * `refresh_aliases` while Gmail lists it: it is removed in Gmail's settings. Disk, no
+     * network.
+     */
+    func removeAlias(accountId: String, address: String) throws 
     
     /**
      * Network.
@@ -1885,10 +1911,11 @@ public convenience init(config: EngineConfig, dataDir: String, cacheDir: String,
     
     /**
      * What a reply, reply-all or forward of a thread's latest message starts with: its
-     * subject, who it goes to (never the account itself, each once; reply-all keeps Cc
-     * and, on the account's own message, Bcc where they were), the earlier message
-     * quoted (a reply only when Quote replies is on), the files a forward carries, and the
-     * account's default signature. `date_text` is that message's date as the app writes
+     * subject, who it goes to (never the account itself nor one of its aliases, each once;
+     * reply-all keeps Cc and, on the account's own message, Bcc where they were), the
+     * earlier message quoted (a reply only when Quote replies is on), the files a forward
+     * carries, the account's default signature, and the address it is from (the alias the
+     * message was sent to, else the account's own). `date_text` is that message's date as the app writes
      * it (it goes into "On …, … wrote:"). From the device when the thread is kept with its
      * messages, else fetched (network) and kept.
      */
@@ -1935,6 +1962,24 @@ open func accounts() -> [Account]  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Adds an address the account sends from, typed in Settings, with the name it is sent
+     * with (may be empty). Refused (`invalid`, with a message to show) when it is not a
+     * plain email address, is the account's own, or is one of its aliases already (any
+     * case). It goes last. Nothing checks that the server lets the account send from it:
+     * one that does not may refuse the message or rewrite its From. Disk, no network.
+     */
+open func addAlias(accountId: String, address: String, name: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_add_alias(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -2542,6 +2587,23 @@ open func preferences() -> Preferences  {
 }
     
     /**
+     * Asks the provider which other addresses the account may send from and keeps them as
+     * its aliases (Gmail: its verified "Send mail as" addresses, one request; typed ones
+     * stay, and one Gmail lists too becomes Gmail's). Other providers list none, and
+     * their typed aliases are left as they are. The account's aliases after it. Network
+     * (Gmail), then disk.
+     */
+open func refreshAliases(accountId: String)throws  -> [Alias]  {
+    return try  FfiConverterSequenceTypeAlias.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_refresh_aliases(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Adds and removes labels in one change (a move: add the label, remove "INBOX").
      * Network.
      */
@@ -2567,6 +2629,21 @@ open func removeAccount(accountId: String)throws   {try rustCallWithError(FfiCon
     uniffi_nimbra_ffi_fn_method_engine_remove_account(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Takes an alias off the account (any case). A Gmail one comes back at the next
+     * `refresh_aliases` while Gmail lists it: it is removed in Gmail's settings. Disk, no
+     * network.
+     */
+open func removeAlias(accountId: String, address: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_remove_alias(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),uniffiCallStatus
     )
 }
 }
@@ -4230,17 +4307,29 @@ public struct Account: Equatable, Hashable {
      * New messages are from it unless another is picked.
      */
     public var isDefault: Bool
+    /**
+     * The other addresses it sends from, in the order they are offered: typed in
+     * (`add_alias`) or, for Gmail, its verified "Send mail as" ones (`refresh_aliases`).
+     * Its own address is never one of them.
+     */
+    public var aliases: [Alias]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(id: String, email: String, kind: AccountKind, 
         /**
          * New messages are from it unless another is picked.
-         */isDefault: Bool) {
+         */isDefault: Bool, 
+        /**
+         * The other addresses it sends from, in the order they are offered: typed in
+         * (`add_alias`) or, for Gmail, its verified "Send mail as" ones (`refresh_aliases`).
+         * Its own address is never one of them.
+         */aliases: [Alias]) {
         self.id = id
         self.email = email
         self.kind = kind
         self.isDefault = isDefault
+        self.aliases = aliases
     }
 
     
@@ -4262,7 +4351,8 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 email: FfiConverterString.read(from: &buf), 
                 kind: FfiConverterTypeAccountKind.read(from: &buf), 
-                isDefault: FfiConverterBool.read(from: &buf)
+                isDefault: FfiConverterBool.read(from: &buf), 
+                aliases: FfiConverterSequenceTypeAlias.read(from: &buf)
         )
     }
 
@@ -4271,6 +4361,7 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
         FfiConverterString.write(value.email, into: &buf)
         FfiConverterTypeAccountKind.write(value.kind, into: &buf)
         FfiConverterBool.write(value.isDefault, into: &buf)
+        FfiConverterSequenceTypeAlias.write(value.aliases, into: &buf)
     }
 }
 
@@ -4287,6 +4378,82 @@ public func FfiConverterTypeAccount_lift(_ buf: RustBuffer) throws -> Account {
 #endif
 @Sendable public func FfiConverterTypeAccount_lower(_ value: Account) -> RustBuffer {
     return FfiConverterTypeAccount.lower(value)
+}
+
+
+/**
+ * Another address an account sends from. Mail from it carries it (and its name) in From;
+ * it uses its account's signatures.
+ */
+public struct Alias: Equatable, Hashable {
+    public var address: String
+    /**
+     * The name it is sent with; empty for none.
+     */
+    public var name: String
+    /**
+     * Listed by Gmail (replaced at every `refresh_aliases`, and offered to remove only
+     * there), rather than typed in.
+     */
+    public var fromGmail: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(address: String, 
+        /**
+         * The name it is sent with; empty for none.
+         */name: String, 
+        /**
+         * Listed by Gmail (replaced at every `refresh_aliases`, and offered to remove only
+         * there), rather than typed in.
+         */fromGmail: Bool) {
+        self.address = address
+        self.name = name
+        self.fromGmail = fromGmail
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Alias: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAlias: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Alias {
+        return
+            try Alias(
+                address: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                fromGmail: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Alias, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.address, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.fromGmail, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAlias_lift(_ buf: RustBuffer) throws -> Alias {
+    return try FfiConverterTypeAlias.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAlias_lower(_ value: Alias) -> RustBuffer {
+    return FfiConverterTypeAlias.lower(value)
 }
 
 
@@ -4647,6 +4814,11 @@ public struct DraftMessage: Equatable, Hashable {
     public var html: String?
     public var attachments: [AttachmentInfo]
     public var reply: ReplyRef?
+    /**
+     * Who it is from, as saved (the account or one of its aliases); `None` when the
+     * draft names no one.
+     */
+    public var from: Person?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4662,7 +4834,11 @@ public struct DraftMessage: Equatable, Hashable {
          */body: String, 
         /**
          * The earlier message it quotes or forwards.
-         */quoted: String?, html: String?, attachments: [AttachmentInfo], reply: ReplyRef?) {
+         */quoted: String?, html: String?, attachments: [AttachmentInfo], reply: ReplyRef?, 
+        /**
+         * Who it is from, as saved (the account or one of its aliases); `None` when the
+         * draft names no one.
+         */from: Person?) {
         self.id = id
         self.threadId = threadId
         self.to = to
@@ -4674,6 +4850,7 @@ public struct DraftMessage: Equatable, Hashable {
         self.html = html
         self.attachments = attachments
         self.reply = reply
+        self.from = from
     }
 
     
@@ -4702,7 +4879,8 @@ public struct FfiConverterTypeDraftMessage: FfiConverterRustBuffer {
                 quoted: FfiConverterOptionString.read(from: &buf), 
                 html: FfiConverterOptionString.read(from: &buf), 
                 attachments: FfiConverterSequenceTypeAttachmentInfo.read(from: &buf), 
-                reply: FfiConverterOptionTypeReplyRef.read(from: &buf)
+                reply: FfiConverterOptionTypeReplyRef.read(from: &buf), 
+                from: FfiConverterOptionTypePerson.read(from: &buf)
         )
     }
 
@@ -4718,6 +4896,7 @@ public struct FfiConverterTypeDraftMessage: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.html, into: &buf)
         FfiConverterSequenceTypeAttachmentInfo.write(value.attachments, into: &buf)
         FfiConverterOptionTypeReplyRef.write(value.reply, into: &buf)
+        FfiConverterOptionTypePerson.write(value.from, into: &buf)
     }
 }
 
@@ -4889,6 +5068,13 @@ public struct DraftStart: Equatable, Hashable {
      * The account's default signature, shown under what is written.
      */
     public var signature: SignatureInfo?
+    /**
+     * The address it starts out from: the account's own address or one of its aliases
+     * (`Account.aliases`), whichever the answered message was sent to (`To`, then `Cc`,
+     * then where it was delivered) or, on the account's own message, sent from. Put it
+     * in `OutgoingMessage.from` (with the alias's name) when it is an alias.
+     */
+    public var from: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4906,7 +5092,13 @@ public struct DraftStart: Equatable, Hashable {
          */kept: [AttachmentInfo], reply: ReplyRef?, 
         /**
          * The account's default signature, shown under what is written.
-         */signature: SignatureInfo?) {
+         */signature: SignatureInfo?, 
+        /**
+         * The address it starts out from: the account's own address or one of its aliases
+         * (`Account.aliases`), whichever the answered message was sent to (`To`, then `Cc`,
+         * then where it was delivered) or, on the account's own message, sent from. Put it
+         * in `OutgoingMessage.from` (with the alias's name) when it is an alias.
+         */from: String) {
         self.subject = subject
         self.to = to
         self.cc = cc
@@ -4915,6 +5107,7 @@ public struct DraftStart: Equatable, Hashable {
         self.kept = kept
         self.reply = reply
         self.signature = signature
+        self.from = from
     }
 
     
@@ -4940,7 +5133,8 @@ public struct FfiConverterTypeDraftStart: FfiConverterRustBuffer {
                 quoted: FfiConverterOptionString.read(from: &buf), 
                 kept: FfiConverterSequenceTypeAttachmentInfo.read(from: &buf), 
                 reply: FfiConverterOptionTypeReplyRef.read(from: &buf), 
-                signature: FfiConverterOptionTypeSignatureInfo.read(from: &buf)
+                signature: FfiConverterOptionTypeSignatureInfo.read(from: &buf), 
+                from: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -4953,6 +5147,7 @@ public struct FfiConverterTypeDraftStart: FfiConverterRustBuffer {
         FfiConverterSequenceTypeAttachmentInfo.write(value.kept, into: &buf)
         FfiConverterOptionTypeReplyRef.write(value.reply, into: &buf)
         FfiConverterOptionTypeSignatureInfo.write(value.signature, into: &buf)
+        FfiConverterString.write(value.from, into: &buf)
     }
 }
 
@@ -5939,6 +6134,12 @@ public struct OutgoingMessage: Equatable, Hashable {
      */
     public var kept: [AttachmentInfo]
     public var reply: ReplyRef?
+    /**
+     * Who it is from: one of the account's aliases (with its name), or the account's own
+     * address with a name. `None`: the account's own address. Only the From header carries
+     * it; the server is still signed in to as the account.
+     */
+    public var from: Person?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -5948,7 +6149,12 @@ public struct OutgoingMessage: Equatable, Hashable {
          */html: String?, files: [OutgoingFile], 
         /**
          * Attachments already on the draft being edited.
-         */kept: [AttachmentInfo], reply: ReplyRef?) {
+         */kept: [AttachmentInfo], reply: ReplyRef?, 
+        /**
+         * Who it is from: one of the account's aliases (with its name), or the account's own
+         * address with a name. `None`: the account's own address. Only the From header carries
+         * it; the server is still signed in to as the account.
+         */from: Person? = nil) {
         self.to = to
         self.cc = cc
         self.bcc = bcc
@@ -5958,6 +6164,7 @@ public struct OutgoingMessage: Equatable, Hashable {
         self.files = files
         self.kept = kept
         self.reply = reply
+        self.from = from
     }
 
     
@@ -5984,7 +6191,8 @@ public struct FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer {
                 html: FfiConverterOptionString.read(from: &buf), 
                 files: FfiConverterSequenceTypeOutgoingFile.read(from: &buf), 
                 kept: FfiConverterSequenceTypeAttachmentInfo.read(from: &buf), 
-                reply: FfiConverterOptionTypeReplyRef.read(from: &buf)
+                reply: FfiConverterOptionTypeReplyRef.read(from: &buf), 
+                from: FfiConverterOptionTypePerson.read(from: &buf)
         )
     }
 
@@ -5998,6 +6206,7 @@ public struct FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer {
         FfiConverterSequenceTypeOutgoingFile.write(value.files, into: &buf)
         FfiConverterSequenceTypeAttachmentInfo.write(value.kept, into: &buf)
         FfiConverterOptionTypeReplyRef.write(value.reply, into: &buf)
+        FfiConverterOptionTypePerson.write(value.from, into: &buf)
     }
 }
 
@@ -11685,6 +11894,31 @@ fileprivate struct FfiConverterSequenceTypeAccount: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAlias: FfiConverterRustBuffer {
+    typealias SwiftType = [Alias]
+
+    public static func write(_ value: [Alias], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAlias.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Alias] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Alias]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAlias.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeAttachmentInfo: FfiConverterRustBuffer {
     typealias SwiftType = [AttachmentInfo]
 
@@ -12638,13 +12872,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_dnsresolver_txt() != 24438) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_start_answer() != 10278) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_start_answer() != 3383) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_account_photo() != 65432) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_accounts() != 52599) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_add_alias() != 10835) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_add_imap_account() != 59495) {
@@ -12764,10 +13001,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_preferences() != 26919) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_refresh_aliases() != 38328) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_relabel() != 26244) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_remove_account() != 40463) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_remove_alias() != 10695) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_rename_label() != 44613) {

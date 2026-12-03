@@ -1696,8 +1696,19 @@ impl Client {
         })
     }
 
+    /// Who a message is from in its From header: the alias (or name) it was written from,
+    /// else the account's own address. The SMTP envelope is always the account's own
+    /// address (`deliver`): servers check that one against the sign-in.
+    fn sender(&self, outgoing: &Outgoing) -> Person {
+        outgoing.from.clone().unwrap_or_else(|| Person {
+            name: String::new(),
+            address: self.email.clone(),
+        })
+    }
+
     /// Hands a built message to the SMTP server, then files it in Sent unless the server
-    /// did. `raw` has no Bcc header; `recipients` has everyone.
+    /// did. `raw` has no Bcc header; `recipients` has everyone. A saved draft sent as it is
+    /// (`send_saved_draft`) keeps the From it was saved with.
     fn deliver(&self, raw: &[u8], recipients: &[String], message_id: &str) -> Result<()> {
         let send = |secret: &Secret| {
             crate::smtp::send(
@@ -2159,8 +2170,9 @@ impl Provider for Client {
 
     fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         let extra = self.kept_files(outgoing)?;
-        let message_id = crate::mail::new_message_id(&self.email)?;
-        let raw = outgoing.to_rfc822_from(&self.email, &message_id, true, &extra)?;
+        let from = self.sender(outgoing);
+        let message_id = crate::mail::new_message_id(&from.address)?;
+        let raw = outgoing.to_rfc822_from(&from, &message_id, true, &extra)?;
         let key = self
             .append(
                 Role::Drafts,
@@ -2284,9 +2296,10 @@ impl Provider for Client {
         let extra = self
             .kept_files(outgoing)
             .map_err(crate::mail::before_sending)?;
-        let message_id = crate::mail::new_message_id(&self.email)?;
+        let from = self.sender(outgoing);
+        let message_id = crate::mail::new_message_id(&from.address)?;
         let raw = outgoing
-            .to_rfc822_from(&self.email, &message_id, false, &extra)
+            .to_rfc822_from(&from, &message_id, false, &extra)
             .map_err(crate::mail::before_sending)?;
         let recipients: Vec<String> = to.into_iter().chain(cc).chain(bcc).collect();
         self.deliver(&raw, &recipients, &message_id)

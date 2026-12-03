@@ -268,6 +268,7 @@ impl Provider for Fake {
             html: None,
             authenticity: Default::default(),
             own_copy: summary.labels.iter().any(|l| l == "SENT" || l == "DRAFT"),
+            delivered_to: Vec::new(),
         }])
     }
     fn download(&self, _: &str, _: &str) -> Result<Vec<u8>> {
@@ -311,6 +312,7 @@ impl Provider for Fake {
         Ok(Draft {
             id: id.to_string(),
             thread_id,
+            from: out.from,
             to: out.to,
             cc: out.cc,
             bcc: out.bcc,

@@ -410,6 +410,9 @@ pub struct Draft {
     pub id: String,
     /// The thread Drafts lists it in; empty where it is not known.
     pub thread_id: String,
+    /// Who it is from, as saved: the account or one of its aliases. `None` when the draft
+    /// says no one (or nothing that is an address).
+    pub from: Option<Person>,
     pub to: String,
     pub cc: String,
     pub bcc: String,
@@ -479,6 +482,12 @@ pub struct Outgoing {
     /// Attachments already on the draft being edited; downloaded again when it is saved.
     pub kept: Vec<Attachment>,
     pub reply: Option<ReplyTo>,
+    /// Who it is from, when it is not the account's own address alone: one of its aliases
+    /// (`settings::Alias`), or the account's address with a name. `None`: the account's
+    /// address (Gmail fills in its name). Only the From header carries it: the SMTP
+    /// envelope stays the account's address.
+    #[serde(default)]
+    pub from: Option<Person>,
 }
 
 /// A file to attach, read into memory.
@@ -637,10 +646,16 @@ impl Outgoing {
             + self.kept.iter().map(|a| a.size).sum::<u64>()
     }
 
-    /// Builds the RFC 5322 message, with `extra` files (the kept ones, downloaded).
-    /// Gmail fills in From and Date. A draft may still have no (or unfinished)
-    /// recipients; a message being sent may not.
+    /// Builds the RFC 5322 message, with `extra` files (the kept ones, downloaded), as
+    /// Gmail takes it: From only when `from` is set (Gmail fills in the account's own, and
+    /// takes an alias it has verified), and no Date. A draft may still have no (or
+    /// unfinished) recipients; a message being sent may not.
     pub(crate) fn to_rfc822(&self, draft: bool, extra: &[OutgoingFile]) -> Result<Vec<u8>> {
+        self.build(self.from.as_ref(), draft, extra)
+    }
+
+    /// The message, with a From header for `from` when given.
+    fn build(&self, from: Option<&Person>, draft: bool, extra: &[OutgoingFile]) -> Result<Vec<u8>> {
         use base64::engine::general_purpose::STANDARD;
         let (to, cc, bcc) = match self.recipients() {
             Ok(lists) => lists,
@@ -661,6 +676,9 @@ impl Outgoing {
             bail!("Attachments are over Gmail’s 25 MB limit.");
         }
         let mut message = String::new();
+        if let Some(from) = from {
+            message.push_str(&format!("From: {}\r\n", from_header(from)?));
+        }
         for (name, list) in [("To", &to), ("Cc", &cc), ("Bcc", &bcc)] {
             if !list.is_empty() {
                 message.push_str(&format!("{name}: {}\r\n", list.join(", ")));
@@ -744,19 +762,21 @@ impl Outgoing {
 
 impl Outgoing {
     /// The message as it is sent over SMTP or saved over IMAP, where nothing fills in the
-    /// headers Gmail adds: From, Date and Message-ID come first. Bcc stays only in a draft:
-    /// in a sent message it would show every recipient who was meant to be hidden.
+    /// headers Gmail adds: From (`from`, with its name), Date and Message-ID come first.
+    /// Bcc stays only in a draft: in a sent message it would show every recipient who was
+    /// meant to be hidden.
     pub(crate) fn to_rfc822_from(
         &self,
-        from: &str,
+        from: &Person,
         message_id: &str,
         draft: bool,
         extra: &[OutgoingFile],
     ) -> Result<Vec<u8>> {
-        if !is_address(from) || !is_message_id(message_id) {
+        if !is_message_id(message_id) {
             bail!("unexpected sender or message id");
         }
-        let body = self.to_rfc822(draft, extra)?;
+        let from = from_header(from)?;
+        let body = self.build(None, draft, extra)?;
         let mut message = format!(
             "From: {from}\r\nDate: {}\r\nMessage-ID: {message_id}\r\n",
             chrono::Local::now().to_rfc2822()
@@ -769,6 +789,89 @@ impl Outgoing {
         }
         Ok(message)
     }
+}
+
+/// The most delivery addresses read from one message.
+const MAX_DELIVERED_TO: usize = 20;
+
+/// The addresses a message was delivered to, from its Delivered-To headers' values,
+/// topmost (the last hop's) first, else from its X-Original-To ones (Postfix's): only
+/// plain addresses, each once (any case).
+pub(crate) fn delivered_to(delivered: &[String], original: &[String]) -> Vec<String> {
+    let of = |values: &[String]| -> Vec<String> {
+        let mut addresses: Vec<String> = Vec::new();
+        for value in values {
+            let address = address_of(value);
+            if addresses.len() < MAX_DELIVERED_TO
+                && is_address(&address)
+                && !addresses.iter().any(|a| a.eq_ignore_ascii_case(&address))
+            {
+                addresses.push(address);
+            }
+        }
+        addresses
+    };
+    let addresses = of(delivered);
+    if addresses.is_empty() {
+        of(original)
+    } else {
+        addresses
+    }
+}
+
+/// The longest display name written in a From header, in characters.
+const FROM_NAME_CHARS: usize = 100;
+
+/// A From header's value for `from`: the bare address when it has no name, else the name
+/// and the address in angle brackets. A name in plain ASCII is written as it is, or in
+/// quotes (with `\` and `"` escaped) when it holds anything but letters, digits, spaces and
+/// the few marks an atom allows; any other name is RFC 2047 encoded words (UTF-8, base64),
+/// each under 76 characters. The address must be a plain one (`is_address`): nothing typed
+/// can break out of the header.
+pub(crate) fn from_header(from: &Person) -> Result<String> {
+    let address = from.address.trim();
+    if !is_address(address) {
+        bail!("unexpected sender or message id");
+    }
+    let name: String = clean_header(&from.name)
+        .chars()
+        .take(FROM_NAME_CHARS)
+        .collect();
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(address.to_string());
+    }
+    let atext = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-/=?^_`{|}~ ".contains(c);
+    let phrase = if name.chars().all(atext) {
+        name.to_string()
+    } else if name.chars().all(|c| c.is_ascii() && !c.is_ascii_control()) {
+        format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        encoded_words(name)
+    };
+    Ok(format!("{phrase} <{address}>"))
+}
+
+/// Text as RFC 2047 encoded words (UTF-8, base64), split between characters so that each
+/// word stays under the 75 characters it may have.
+fn encoded_words(text: &str) -> String {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    // 45 bytes are 60 in base64: with "=?UTF-8?B?" and "?=", 72 in all.
+    const CHUNK: usize = 45;
+    let mut words = Vec::new();
+    let mut chunk = String::new();
+    for c in text.chars() {
+        if chunk.len() + c.len_utf8() > CHUNK {
+            words.push(format!("=?UTF-8?B?{}?=", STANDARD.encode(&chunk)));
+            chunk.clear();
+        }
+        chunk.push(c);
+    }
+    if !chunk.is_empty() {
+        words.push(format!("=?UTF-8?B?{}?=", STANDARD.encode(&chunk)));
+    }
+    words.join(" ")
 }
 
 /// A new Message-ID for a message sent from `from` (its domain after the random part).
@@ -1280,6 +1383,10 @@ pub struct Message {
     pub message_id: String,
     /// Everyone else the message was addressed to (To and Cc), for reply-all.
     pub others: Vec<String>,
+    /// The addresses it was delivered to, as its Delivered-To headers say (topmost first;
+    /// X-Original-To where there is none): which of the user's addresses it reached when
+    /// that is in neither To nor Cc (`composing::sent_to`).
+    pub delivered_to: Vec<String>,
     pub sender: String,
     pub snippet: String,
     pub timestamp_ms: i64,
@@ -1473,6 +1580,13 @@ pub trait Provider: Send + Sync {
     /// The account's own photo, where the provider has one.
     fn profile_photo(&self) -> Result<Photo> {
         Ok(Photo::NoPhoto)
+    }
+    /// The other addresses the account may send from, as the provider lists them (Gmail's
+    /// verified "Send mail as" addresses, its own address left out), for
+    /// `settings::AccountRef::set_gmail_aliases`. None where the provider cannot say (IMAP
+    /// and Microsoft: their aliases are typed in). Blocking (network, where listed).
+    fn send_as(&self) -> Result<Vec<crate::settings::Alias>> {
+        Ok(Vec::new())
     }
     /// Changes asked for so far, so that what was listed before one is known to be old.
     fn writes(&self) -> u64;
@@ -2389,22 +2503,102 @@ mod tests {
             ..Default::default()
         };
         let id = new_message_id("me@example.org").unwrap();
-        let sent = String::from_utf8(
-            mail.to_rfc822_from("me@example.org", &id, false, &[])
-                .unwrap(),
-        )
-        .unwrap();
+        let me = Person {
+            name: String::new(),
+            address: "me@example.org".into(),
+        };
+        let sent = String::from_utf8(mail.to_rfc822_from(&me, &id, false, &[]).unwrap()).unwrap();
         assert!(sent.starts_with("From: me@example.org\r\nDate: "));
         assert!(sent.contains(&format!("Message-ID: {id}\r\n")));
         assert!(id.ends_with("@example.org>"));
         assert!(sent.contains("To: ana@example.com\r\n"));
         assert!(!sent.contains("hidden@example.com"));
-        let draft = String::from_utf8(
-            mail.to_rfc822_from("me@example.org", &id, true, &[])
-                .unwrap(),
-        )
-        .unwrap();
+        let draft = String::from_utf8(mail.to_rfc822_from(&me, &id, true, &[]).unwrap()).unwrap();
         assert!(draft.contains("Bcc: hidden@example.com\r\n"));
+    }
+
+    fn person(name: &str, address: &str) -> Person {
+        Person {
+            name: name.into(),
+            address: address.into(),
+        }
+    }
+
+    #[test]
+    fn a_from_header_writes_its_name_as_it_must_be() {
+        let from = |name: &str| from_header(&person(name, "hello@example.com")).unwrap();
+        assert_eq!(from(""), "hello@example.com");
+        assert_eq!(from("  \t "), "hello@example.com");
+        assert_eq!(from("Luan Gjokaj"), "Luan Gjokaj <hello@example.com>");
+        assert_eq!(from("O'Brien"), "O'Brien <hello@example.com>");
+        assert_eq!(
+            from("Gjokaj, Luan (Work)"),
+            "\"Gjokaj, Luan (Work)\" <hello@example.com>"
+        );
+        assert_eq!(
+            from(r#"Say "hi" \ bye"#),
+            r#""Say \"hi\" \\ bye" <hello@example.com>"#
+        );
+        assert_eq!(
+            from("Mira Kovač"),
+            "=?UTF-8?B?TWlyYSBLb3ZhxI0=?= <hello@example.com>"
+        );
+        // A line break typed in the name cannot start a header of its own.
+        assert_eq!(
+            from("Ana\r\nBcc: x@example.com"),
+            "\"Ana Bcc: x@example.com\" <hello@example.com>"
+        );
+        // A long name is several encoded words, each short enough, that decode back to it.
+        let long = from(&"ž".repeat(60));
+        let words: Vec<&str> = long
+            .trim_end_matches(" <hello@example.com>")
+            .split(' ')
+            .collect();
+        assert!(words.len() > 1);
+        assert!(
+            words
+                .iter()
+                .all(|w| w.len() <= 75 && w.starts_with("=?UTF-8?B?"))
+        );
+        let parsed = crate::mime::headers(format!("From: {long}\r\n\r\n").as_bytes()).unwrap();
+        assert_eq!(parsed.from.name, "ž".repeat(60));
+        // Only a plain address.
+        for bad in ["", "hello", "a@b.co>\r\nBcc: c@d.co", "Ana <a@b.co>"] {
+            assert!(from_header(&person("Ana", bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_message_is_from_its_alias_on_every_path() {
+        let mail = Outgoing {
+            to: "ana@example.com".into(),
+            subject: "Hi".into(),
+            body: "Hello".into(),
+            from: Some(person("Luan (Work)", "luan@work.example")),
+            ..Default::default()
+        };
+        // Gmail's: From is written only when set.
+        let gmail = String::from_utf8(mail.to_rfc822(false, &[]).unwrap()).unwrap();
+        assert!(gmail.starts_with("From: \"Luan (Work)\" <luan@work.example>\r\nTo: "));
+        let plain = Outgoing {
+            from: None,
+            ..mail.clone()
+        };
+        let gmail = String::from_utf8(plain.to_rfc822(false, &[]).unwrap()).unwrap();
+        assert!(!gmail.contains("From:"));
+        // SMTP's: one From, the alias's, and a Message-ID at its domain.
+        let alias = mail.from.clone().unwrap();
+        let id = new_message_id(&alias.address).unwrap();
+        assert!(id.ends_with("@work.example>"));
+        let sent =
+            String::from_utf8(mail.to_rfc822_from(&alias, &id, false, &[]).unwrap()).unwrap();
+        assert!(sent.starts_with("From: \"Luan (Work)\" <luan@work.example>\r\nDate: "));
+        assert_eq!(sent.matches("From:").count(), 1);
+        let bad = Outgoing {
+            from: Some(person("", "nobody")),
+            ..mail
+        };
+        assert!(bad.to_rfc822(false, &[]).is_err());
     }
 
     #[test]

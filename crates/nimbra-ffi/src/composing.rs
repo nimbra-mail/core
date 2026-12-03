@@ -11,10 +11,11 @@ use crate::types::*;
 #[uniffi::export]
 impl Engine {
     /// What a reply, reply-all or forward of a thread's latest message starts with: its
-    /// subject, who it goes to (never the account itself, each once; reply-all keeps Cc
-    /// and, on the account's own message, Bcc where they were), the earlier message
-    /// quoted (a reply only when Quote replies is on), the files a forward carries, and the
-    /// account's default signature. `date_text` is that message's date as the app writes
+    /// subject, who it goes to (never the account itself nor one of its aliases, each once;
+    /// reply-all keeps Cc and, on the account's own message, Bcc where they were), the
+    /// earlier message quoted (a reply only when Quote replies is on), the files a forward
+    /// carries, the account's default signature, and the address it is from (the alias the
+    /// message was sent to, else the account's own). `date_text` is that message's date as the app writes
     /// it (it goes into "On …, … wrote:"). From the device when the thread is kept with its
     /// messages, else fetched (network) and kept.
     pub fn start_answer(
@@ -37,10 +38,11 @@ impl Engine {
                 row
             }
         };
-        let email = self
+        let account = self
             .account(&account_id)?
-            .map(|a| a.email)
             .ok_or_else(|| NimbraError::invalid("There is no such account."))?;
+        let own = account.addresses();
+        let from = composing::sent_to(&row.header, &own).unwrap_or_else(|| account.email.clone());
         let sender = row.header.from.label().to_string();
         let answered = composing::answer(
             match kind {
@@ -57,7 +59,7 @@ impl Engine {
                 fallback_to: None,
                 fallback_all: &[],
             },
-            &email,
+            &own,
             date_text.trim(),
             self.preferences().quote_replies,
         );
@@ -77,6 +79,7 @@ impl Engine {
                 message_id: reply.message_id,
             }),
             signature,
+            from,
         })
     }
 }

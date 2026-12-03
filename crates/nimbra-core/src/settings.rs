@@ -220,6 +220,168 @@ pub struct AccountRef {
     /// "microsoft" (its sign-in is in the keychain). None for a password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<String>,
+    /// Other addresses the account sends from ("send as"), in the order they are offered.
+    /// The account's own address is never one of them, and each is here once (any case).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<Alias>,
+}
+
+/// Another address an account sends from. Mail sent from it carries it (and its name) in
+/// From; the SMTP envelope stays the account's own address. It uses its account's
+/// signatures.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alias {
+    /// A bare address (`mail::is_address`).
+    pub address: String,
+    /// The name it is sent with; empty for none.
+    #[serde(default)]
+    pub name: String,
+    pub source: AliasSource,
+}
+
+/// Where an alias came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AliasSource {
+    /// Typed in Settings: it changes only there.
+    Typed,
+    /// Listed by Gmail's "Send mail as" (verified): replaced at every refresh
+    /// (`AccountRef::set_gmail_aliases`).
+    Gmail,
+}
+
+/// Why an alias was not added (`AccountRef::add_alias`). Its text is shown as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AliasRefused {
+    /// Not a plain email address.
+    NotAnAddress,
+    /// The account's own address.
+    OwnAddress,
+    /// One of its aliases already, in any case.
+    AlreadyThere,
+}
+
+impl std::fmt::Display for AliasRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            AliasRefused::NotAnAddress => "That is not an email address.",
+            AliasRefused::OwnAddress => "That is the account’s own address.",
+            AliasRefused::AlreadyThere => "That address is already there.",
+        })
+    }
+}
+
+impl std::error::Error for AliasRefused {}
+
+/// The longest name kept for an alias, in characters.
+const ALIAS_NAME_CHARS: usize = 100;
+
+/// A name for an alias as it is kept: one line, no control characters, not too long.
+fn alias_name(name: &str) -> String {
+    crate::mail::clean_header(name)
+        .chars()
+        .take(ALIAS_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+impl AccountRef {
+    /// Every address the account sends from: its own first, then its aliases in order.
+    pub fn addresses(&self) -> Vec<&str> {
+        std::iter::once(self.email.as_str())
+            .chain(self.aliases.iter().map(|a| a.address.as_str()))
+            .collect()
+    }
+
+    /// Whether `address` is the account's own or one of its aliases, in any case.
+    pub fn owns(&self, address: &str) -> bool {
+        let address = address.trim();
+        !address.is_empty()
+            && self
+                .addresses()
+                .iter()
+                .any(|own| own.trim().eq_ignore_ascii_case(address))
+    }
+
+    /// The alias with this address, in any case.
+    pub fn alias(&self, address: &str) -> Option<&Alias> {
+        let address = address.trim();
+        self.aliases
+            .iter()
+            .find(|a| a.address.eq_ignore_ascii_case(address))
+    }
+
+    /// Adds an address typed in Settings, with the name it is sent with (may be empty).
+    /// Both are trimmed; the address must be a plain one, not the account's own and not
+    /// one of its aliases already (any case). It goes last.
+    pub fn add_alias(&mut self, address: &str, name: &str) -> Result<(), AliasRefused> {
+        let address = address.trim();
+        if !crate::mail::is_address(address) {
+            return Err(AliasRefused::NotAnAddress);
+        }
+        if self.email.trim().eq_ignore_ascii_case(address) {
+            return Err(AliasRefused::OwnAddress);
+        }
+        if self.alias(address).is_some() {
+            return Err(AliasRefused::AlreadyThere);
+        }
+        self.aliases.push(Alias {
+            address: address.to_string(),
+            name: alias_name(name),
+            source: AliasSource::Typed,
+        });
+        Ok(())
+    }
+
+    /// Takes an alias away (any case), whichever its source: a Gmail one comes back at the
+    /// next refresh while Gmail still lists it. Whether there was one.
+    pub fn remove_alias(&mut self, address: &str) -> bool {
+        let address = address.trim();
+        let before = self.aliases.len();
+        self.aliases
+            .retain(|a| !a.address.eq_ignore_ascii_case(address));
+        self.aliases.len() != before
+    }
+
+    /// Puts what Gmail lists (`Provider::send_as`) in place of the Gmail aliases there
+    /// were, in Gmail's order and before the typed ones. A typed alias that Gmail lists too
+    /// becomes the Gmail one; the rest stay as they were. What is not a plain address, the
+    /// account's own address and repeats are left out. Whether anything changed.
+    pub fn set_gmail_aliases(&mut self, listed: &[Alias]) -> bool {
+        let mut aliases: Vec<Alias> = Vec::new();
+        for alias in listed {
+            let address = alias.address.trim();
+            if !crate::mail::is_address(address)
+                || self.email.trim().eq_ignore_ascii_case(address)
+                || aliases
+                    .iter()
+                    .any(|a| a.address.eq_ignore_ascii_case(address))
+            {
+                continue;
+            }
+            aliases.push(Alias {
+                address: address.to_string(),
+                name: alias_name(&alias.name),
+                source: AliasSource::Gmail,
+            });
+        }
+        for typed in self
+            .aliases
+            .iter()
+            .filter(|a| a.source == AliasSource::Typed)
+        {
+            if !aliases
+                .iter()
+                .any(|a| a.address.eq_ignore_ascii_case(&typed.address))
+            {
+                aliases.push(typed.clone());
+            }
+        }
+        let changed = aliases != self.aliases;
+        self.aliases = aliases;
+        changed
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -646,6 +808,7 @@ mod tests {
             email: format!("{id}@example.com"),
             servers: None,
             oauth: None,
+            aliases: Vec::new(),
         };
         Settings {
             accounts: vec![account("a"), account("b"), account("c")],
@@ -867,12 +1030,14 @@ mod tests {
                     email: "a@example.com".into(),
                     servers: None,
                     oauth: None,
+                    aliases: Vec::new(),
                 },
                 AccountRef {
                     id: "bbbbbbbbbbbb".into(),
                     email: "b@example.com".into(),
                     servers: None,
                     oauth: None,
+                    aliases: Vec::new(),
                 },
             ],
             ..Settings::default()
@@ -1012,5 +1177,124 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert_eq!(back.accounts[1].oauth.as_deref(), Some("microsoft"));
         assert_eq!(back.accounts[0].oauth, None);
+    }
+
+    fn alias(address: &str, name: &str, source: AliasSource) -> Alias {
+        Alias {
+            address: address.into(),
+            name: name.into(),
+            source,
+        }
+    }
+
+    #[test]
+    fn settings_kept_before_aliases_load_with_none_and_aliases_are_kept() {
+        let old: Settings =
+            serde_json::from_str(r#"{"accounts":[{"id":"","email":"a@example.com"}]}"#).unwrap();
+        assert!(old.accounts[0].aliases.is_empty());
+        let mut settings = two();
+        let plain = serde_json::to_string(&settings).unwrap();
+        assert!(!plain.contains("aliases"));
+        settings.accounts[0]
+            .add_alias("hello@example.com", "Luan at Work")
+            .unwrap();
+        settings.accounts[0].set_gmail_aliases(&[alias("g@example.com", "", AliasSource::Gmail)]);
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(saved.contains(r#""source":"typed""#) && saved.contains(r#""source":"gmail""#));
+        let back: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back, settings);
+        assert_eq!(
+            back.accounts[0].addresses(),
+            ["a@example.com", "g@example.com", "hello@example.com"]
+        );
+    }
+
+    #[test]
+    fn a_typed_alias_must_be_a_new_plain_address() {
+        let mut account = two().accounts.remove(0);
+        assert_eq!(
+            account.add_alias("  Hello@Example.com ", "  Luan \n Work "),
+            Ok(())
+        );
+        assert_eq!(
+            account.aliases,
+            [alias("Hello@Example.com", "Luan Work", AliasSource::Typed)]
+        );
+        assert_eq!(
+            account.add_alias("hello@example.COM", ""),
+            Err(AliasRefused::AlreadyThere)
+        );
+        assert_eq!(
+            account.add_alias("A@EXAMPLE.com", ""),
+            Err(AliasRefused::OwnAddress)
+        );
+        for bad in [
+            "",
+            "hello",
+            "Luan <x@example.com>",
+            "a@b",
+            "x@example.com\r\nBcc: y@z.co",
+        ] {
+            assert_eq!(
+                account.add_alias(bad, ""),
+                Err(AliasRefused::NotAnAddress),
+                "{bad}"
+            );
+        }
+        account
+            .add_alias("two@example.com", "Line\r\nBreak")
+            .unwrap();
+        assert_eq!(account.aliases[1].name, "Line Break");
+        assert!(account.owns("TWO@example.com") && account.owns("a@example.com"));
+        assert!(!account.owns("") && !account.owns("three@example.com"));
+        assert!(account.remove_alias("HELLO@example.com"));
+        assert!(!account.remove_alias("hello@example.com"));
+        assert_eq!(account.addresses(), ["a@example.com", "two@example.com"]);
+    }
+
+    #[test]
+    fn gmail_aliases_are_replaced_and_typed_ones_kept() {
+        let mut account = two().accounts.remove(0);
+        account.add_alias("typed@example.com", "Typed").unwrap();
+        account.add_alias("both@example.com", "Mine").unwrap();
+        let listed = [
+            alias("old@example.com", "Old", AliasSource::Gmail),
+            alias("a@example.com", "Me", AliasSource::Gmail),
+        ];
+        assert!(account.set_gmail_aliases(&listed));
+        assert!(
+            !account.set_gmail_aliases(&listed),
+            "the same list changes nothing"
+        );
+        assert_eq!(
+            account.addresses(),
+            [
+                "a@example.com",
+                "old@example.com",
+                "typed@example.com",
+                "both@example.com"
+            ]
+        );
+        // Gmail now lists another, and one that was typed: that becomes Gmail's.
+        assert!(account.set_gmail_aliases(&[
+            alias("BOTH@example.com", "Gmail's", AliasSource::Gmail),
+            alias("new@example.com", "", AliasSource::Gmail),
+            alias("new@example.com", "again", AliasSource::Gmail),
+            alias("not an address", "", AliasSource::Gmail),
+        ]));
+        assert_eq!(
+            account.aliases,
+            [
+                alias("BOTH@example.com", "Gmail's", AliasSource::Gmail),
+                alias("new@example.com", "", AliasSource::Gmail),
+                alias("typed@example.com", "Typed", AliasSource::Typed),
+            ]
+        );
+        // Gmail lists none: only the typed ones are left.
+        assert!(account.set_gmail_aliases(&[]));
+        assert_eq!(
+            account.aliases,
+            [alias("typed@example.com", "Typed", AliasSource::Typed)]
+        );
     }
 }

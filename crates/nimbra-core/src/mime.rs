@@ -37,6 +37,8 @@ pub struct Headers {
     /// Every Authentication-Results, topmost (the receiving server's) first
     /// (`mail::provider_results`).
     pub authentication: Vec<String>,
+    /// The addresses it was delivered to (`delivered_to`).
+    pub delivered_to: Vec<String>,
 }
 
 /// One whole message. `message_key` is the backend's id for it, carried by its attachments.
@@ -66,6 +68,7 @@ pub fn message(raw: &[u8], message_key: &str, receiver: &mail::Receiver) -> Opti
         address: from.address.clone(),
         from,
         others: to.iter().chain(&cc).map(|p| p.address.clone()).collect(),
+        delivered_to: delivered_to(&parsed),
         to,
         cc,
         bcc,
@@ -108,9 +111,11 @@ pub fn draft(raw: &[u8], draft_id: &str, message_key: &str, thread_id: &str) -> 
     let parsed = parse(raw)?;
     let (body, quoted) = split_quote(&body_text(&parsed));
     let in_reply_to = ids(parsed.header("In-Reply-To")).into_iter().next();
+    let from = Some(from_of(&parsed)).filter(|from| is_address(&from.address));
     Some(Draft {
         id: draft_id.to_string(),
         thread_id: thread_id.to_string(),
+        from,
         to: address_text(parsed.all_to()),
         cc: address_text(parsed.all_cc()),
         bcc: address_text(parsed.all_bcc()),
@@ -152,7 +157,26 @@ pub fn headers(raw_header_bytes: &[u8]) -> Option<Headers> {
         subject: parsed.subject().map(clean_header).unwrap_or_default(),
         timestamp_ms: timestamp_ms(&parsed),
         authentication: authentication_results(&parsed),
+        delivered_to: delivered_to(&parsed),
     })
+}
+
+/// The addresses a message was delivered to (`mail::delivered_to`).
+fn delivered_to(parsed: &Parsed) -> Vec<String> {
+    let values = |name: &str| -> Vec<String> {
+        parsed
+            .headers()
+            .iter()
+            .filter(|h| h.name().eq_ignore_ascii_case(name))
+            .filter_map(|h| {
+                parsed
+                    .raw_message()
+                    .get(h.offset_start as usize..h.offset_end as usize)
+            })
+            .map(|raw| String::from_utf8_lossy(raw).into_owned())
+            .collect()
+    };
+    mail::delivered_to(&values("Delivered-To"), &values("X-Original-To"))
 }
 
 /// Every Authentication-Results in the header block, in order, the topmost first (the
@@ -786,8 +810,40 @@ mod tests {
         );
         assert!(mail::addresses(&d.to).is_ok());
 
+        assert_eq!(d.from.unwrap().address, "me@example.com");
+
         let bad = crlf("To: a@example.com\nIn-Reply-To: not an id\n\nhi\n");
-        assert!(draft(&bad, "d2", "k", "t").unwrap().reply.is_none());
+        let bad = draft(&bad, "d2", "k", "t").unwrap();
+        assert!(bad.reply.is_none() && bad.from.is_none());
+    }
+
+    #[test]
+    fn delivered_to_lists_where_a_message_arrived() {
+        let raw = crlf(
+            "Delivered-To: luan@example.com\n\
+             Received: by mx\n\
+             Delivered-To: <Hello@Work.example>\n\
+             Delivered-To: hello@work.example\n\
+             Delivered-To: not an address\n\
+             X-Original-To: other@example.com\n\
+             From: Ana <ana@example.com>\n\
+             To: team@example.com\n\
+             Subject: Hi\n\
+             \n\
+             Hello\n",
+        );
+        let expected = ["luan@example.com", "Hello@Work.example"];
+        assert_eq!(headers(&raw).unwrap().delivered_to, expected);
+        let m = message(&raw, "k", &crate::mail::Receiver::Nobody).unwrap();
+        assert_eq!(m.delivered_to, expected);
+        // Postfix's X-Original-To where there is no Delivered-To; none at all is empty.
+        let postfix = crlf("X-Original-To: hello@work.example\nFrom: a@b.co\nTo: c@d.co\n\nhi\n");
+        assert_eq!(
+            headers(&postfix).unwrap().delivered_to,
+            ["hello@work.example"]
+        );
+        let none = crlf("From: a@b.co\nTo: c@d.co\n\nhi\n");
+        assert!(headers(&none).unwrap().delivered_to.is_empty());
     }
 
     #[test]

@@ -116,6 +116,11 @@ pub struct Header {
     /// it was read, until its thread is read again.
     #[serde(default)]
     pub own_copy: bool,
+    /// The addresses it was delivered to (`mail::Message::delivered_to`), for the alias a
+    /// reply is sent from (`composing::sent_to`). Empty for a message kept before it was
+    /// read.
+    #[serde(default)]
+    pub delivered_to: Vec<String>,
 }
 
 impl Header {
@@ -132,6 +137,7 @@ impl Header {
             message_id: message.message_id.clone(),
             authenticity: message.authenticity,
             own_copy: message.own_copy,
+            delivered_to: message.delivered_to.clone(),
         }
     }
 
@@ -1305,6 +1311,7 @@ mod tests {
             html: html.map(str::to_string),
             authenticity: Default::default(),
             own_copy: false,
+            delivered_to: Vec::new(),
         };
         let mut row = Row::default();
         row.fill(vec![

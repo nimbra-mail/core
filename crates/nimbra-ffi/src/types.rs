@@ -38,6 +38,32 @@ pub struct Account {
     pub kind: AccountKind,
     /// New messages are from it unless another is picked.
     pub is_default: bool,
+    /// The other addresses it sends from, in the order they are offered: typed in
+    /// (`add_alias`) or, for Gmail, its verified "Send mail as" ones (`refresh_aliases`).
+    /// Its own address is never one of them.
+    pub aliases: Vec<Alias>,
+}
+
+/// Another address an account sends from. Mail from it carries it (and its name) in From;
+/// it uses its account's signatures.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Alias {
+    pub address: String,
+    /// The name it is sent with; empty for none.
+    pub name: String,
+    /// Listed by Gmail (replaced at every `refresh_aliases`, and offered to remove only
+    /// there), rather than typed in.
+    pub from_gmail: bool,
+}
+
+impl From<&nimbra_core::settings::Alias> for Alias {
+    fn from(alias: &nimbra_core::settings::Alias) -> Self {
+        Alias {
+            address: alias.address.clone(),
+            name: alias.name.clone(),
+            from_gmail: alias.source == nimbra_core::settings::AliasSource::Gmail,
+        }
+    }
 }
 
 /// A sign-in started in the browser: open `url` in `ASWebAuthenticationSession`, then
@@ -400,6 +426,11 @@ pub struct OutgoingMessage {
     /// Attachments already on the draft being edited.
     pub kept: Vec<AttachmentInfo>,
     pub reply: Option<ReplyRef>,
+    /// Who it is from: one of the account's aliases (with its name), or the account's own
+    /// address with a name. `None`: the account's own address. Only the From header carries
+    /// it; the server is still signed in to as the account.
+    #[uniffi(default = None)]
+    pub from: Option<Person>,
 }
 
 /// How a wait for changes ended (`ChangeWatch::wait`).
@@ -434,6 +465,11 @@ pub struct DraftStart {
     pub reply: Option<ReplyRef>,
     /// The account's default signature, shown under what is written.
     pub signature: Option<SignatureInfo>,
+    /// The address it starts out from: the account's own address or one of its aliases
+    /// (`Account.aliases`), whichever the answered message was sent to (`To`, then `Cc`,
+    /// then where it was delivered) or, on the account's own message, sent from. Put it
+    /// in `OutgoingMessage.from` (with the alias's name) when it is an alias.
+    pub from: String,
 }
 
 /// A draft's HTML taken apart (`split_draft_html`).
@@ -469,6 +505,9 @@ pub struct DraftMessage {
     pub html: Option<String>,
     pub attachments: Vec<AttachmentInfo>,
     pub reply: Option<ReplyRef>,
+    /// Who it is from, as saved (the account or one of its aliases); `None` when the
+    /// draft names no one.
+    pub from: Option<Person>,
 }
 
 /// Where a draft is once saved (`save_draft`). Gmail gives a draft a new message at every
@@ -1308,6 +1347,10 @@ impl From<&OutgoingMessage> for mail::Outgoing {
                 thread_id: reply.thread_id.clone(),
                 message_id: reply.message_id.clone(),
             }),
+            from: message.from.as_ref().map(|from| mail::Person {
+                name: from.name.clone(),
+                address: from.address.clone(),
+            }),
         }
     }
 }
@@ -1335,6 +1378,7 @@ impl From<&mail::Outgoing> for OutgoingMessage {
                 thread_id: reply.thread_id.clone(),
                 message_id: reply.message_id.clone(),
             }),
+            from: message.from.as_ref().map(Person::from),
         }
     }
 }
@@ -1356,6 +1400,7 @@ impl From<mail::Draft> for DraftMessage {
                 thread_id: reply.thread_id,
                 message_id: reply.message_id,
             }),
+            from: draft.from.as_ref().map(Person::from),
         }
     }
 }
