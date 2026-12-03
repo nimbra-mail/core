@@ -163,20 +163,48 @@ pub enum MarkRead {
 pub enum TextSize {
     Small,
     Default,
+    Medium,
     Large,
     /// Saved as "extralarge".
     ExtraLarge,
+    Huge,
+    Largest,
 }
 
 impl TextSize {
+    /// Every size, smallest first.
+    pub const ALL: [TextSize; 7] = [
+        TextSize::Small,
+        TextSize::Default,
+        TextSize::Medium,
+        TextSize::Large,
+        TextSize::ExtraLarge,
+        TextSize::Huge,
+        TextSize::Largest,
+    ];
+
     /// Body text size and line height in the reader, in points.
     pub fn metrics(self) -> (f32, f32) {
         match self {
             TextSize::Small => (13.5, 23.),
             TextSize::Default => (15., 26.),
+            TextSize::Medium => (16., 27.5),
             TextSize::Large => (17., 29.),
             TextSize::ExtraLarge => (19., 32.),
+            TextSize::Huge => (21., 35.),
+            TextSize::Largest => (24., 39.),
         }
+    }
+
+    /// Where it is in `ALL`.
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|s| *s == self).unwrap_or(1)
+    }
+
+    /// The size `by` steps up (or down, negative), stopping at either end.
+    pub fn step(self, by: isize) -> TextSize {
+        let to = (self.index() as isize + by).clamp(0, Self::ALL.len() as isize - 1);
+        Self::ALL[to as usize]
     }
 }
 
@@ -709,13 +737,7 @@ mod tests {
 
     #[test]
     fn text_sizes_grow_in_order_and_are_saved_by_name() {
-        let sizes = [
-            TextSize::Small,
-            TextSize::Default,
-            TextSize::Large,
-            TextSize::ExtraLarge,
-        ];
-        for pair in sizes.windows(2) {
+        for pair in TextSize::ALL.windows(2) {
             assert!(pair[0].metrics().0 < pair[1].metrics().0);
             assert!(pair[0].metrics().1 < pair[1].metrics().1);
         }
@@ -725,6 +747,22 @@ mod tests {
         );
         let large: TextSize = serde_json::from_str("\"large\"").unwrap();
         assert_eq!(large, TextSize::Large);
+        assert_eq!(
+            serde_json::to_string(&TextSize::Largest).unwrap(),
+            "\"largest\""
+        );
+    }
+
+    #[test]
+    fn text_sizes_step_and_stop_at_either_end() {
+        assert_eq!(TextSize::Default.step(1), TextSize::Medium);
+        assert_eq!(TextSize::Default.step(-1), TextSize::Small);
+        assert_eq!(TextSize::Small.step(-1), TextSize::Small);
+        assert_eq!(TextSize::Largest.step(1), TextSize::Largest);
+        assert_eq!(TextSize::Large.step(3), TextSize::Largest);
+        for (i, size) in TextSize::ALL.iter().enumerate() {
+            assert_eq!(size.index(), i);
+        }
     }
     use std::sync::mpsc;
 

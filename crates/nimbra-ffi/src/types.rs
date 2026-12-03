@@ -1429,9 +1429,12 @@ impl From<settings::TextSize> for TextSize {
     fn from(size: settings::TextSize) -> Self {
         match size {
             settings::TextSize::Small => TextSize::Small,
-            settings::TextSize::Default => TextSize::Default,
+            // The Mac's in-between and larger sizes, as the nearest the iOS app has.
+            settings::TextSize::Default | settings::TextSize::Medium => TextSize::Default,
             settings::TextSize::Large => TextSize::Large,
-            settings::TextSize::ExtraLarge => TextSize::ExtraLarge,
+            settings::TextSize::ExtraLarge
+            | settings::TextSize::Huge
+            | settings::TextSize::Largest => TextSize::ExtraLarge,
         }
     }
 }
