@@ -187,7 +187,7 @@ fn probe(domain: &str, mx: Option<&str>, email: &str) -> Option<Found> {
 /// valid for it. Only the greeting, EHLO and STARTTLS are exchanged.
 fn starttls_ok(host: &str) -> bool {
     use std::io::{BufRead as _, BufReader, Write as _};
-    let check = || -> Result<()> {
+    let open = || -> Result<std::net::TcpStream> {
         let tcp = crate::tls::tcp(host, 587)?;
         let mut reader = BufReader::new(tcp.try_clone()?);
         // A reply: lines until the one with a space after its code ("250 …").
@@ -218,10 +218,9 @@ fn starttls_ok(host: &str) -> bool {
         if !reply(&mut reader)?.starts_with("220") {
             bail!("STARTTLS refused");
         }
-        crate::tls::upgrade(tcp, host)?;
-        Ok(())
+        Ok(tcp)
     };
-    check().is_ok()
+    crate::tls::secure(host, open).is_ok()
 }
 
 /// The provider behind a mail server (MX host) that is known without asking anyone:

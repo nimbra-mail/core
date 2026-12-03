@@ -86,11 +86,11 @@ fn open(
             session.greeting().map_err(mail::before_sending)?;
             session
         }
-        Security::StartTls => {
+        Security::StartTls => Session::new(tls::secure(&server.host, || {
             let mut plain = Session::new(tls::tcp(&server.host, server.port)?);
             start_tls(&mut plain).map_err(mail::before_sending)?;
-            Session::new(tls::upgrade(plain.stream, &server.host)?)
-        }
+            Ok(plain.stream)
+        })?),
     };
     let extensions =
         signed_in(&mut session, server, username, secret).map_err(mail::before_sending)?;

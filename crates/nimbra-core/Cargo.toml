@@ -32,8 +32,9 @@ psl = "2.1.266"
 resvg = { version = "0.50.0", default-features = false }
 # The XML parser resvg uses, to check an SVG is plain drawing before it is drawn.
 roxmltree = "0.21.2"
-# The same TLS stack ureq uses, for IMAP and SMTP.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# IMAP and SMTP TLS, on aws-lc-rs for the post-quantum key exchange (`tls.rs`). ureq keeps
+# its own rustls on ring.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 scraper = "0.29.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

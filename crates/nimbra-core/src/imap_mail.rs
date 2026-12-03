@@ -2726,6 +2726,11 @@ fn idle_session(
 /// IMAP on a plain connection made secure with STARTTLS before anything else. A server
 /// that does not take it is refused.
 fn starttls(host: &str, port: u16) -> Result<TlsStream> {
+    tls::secure(host, || plain_starttls(host, port))
+}
+
+/// A plain connection where the server just agreed to STARTTLS, ready for the handshake.
+fn plain_starttls(host: &str, port: u16) -> Result<std::net::TcpStream> {
     let mut stream = tls::tcp(host, port)?;
     let greeting = read_line(&mut stream)?;
     if !greeting.starts_with("* OK") && !greeting.starts_with("* PREAUTH") {
@@ -2743,7 +2748,7 @@ fn starttls(host: &str, port: u16) -> Result<TlsStream> {
             break;
         }
     }
-    tls::upgrade(stream, host)
+    Ok(stream)
 }
 
 /// One line from a plain connection, read byte by byte so nothing past it is taken (the

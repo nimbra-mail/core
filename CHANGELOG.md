@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+- **Post-quantum key exchange for IMAP and SMTP.** Mail connections now use rustls on aws-lc-rs (it was ring) and offer X25519MLKEM768 first, then X25519, P-256 and P-384. A server that supports ML-KEM (Gmail and Fastmail today) uses it; any other picks the classic exchange it already used. A handshake that fails for any reason but the certificate is tried once more without ML-KEM, for the rare firewall that drops the larger first message, and a host that worked only that way goes without it for as long as the app runs. The handshake now waits at most 15 seconds on the server. Ciphers prefer AES-256-GCM and ChaCha20-Poly1305, with AES-128-GCM last (some servers, Zoho for one, still choose it). `tls::upgrade` is gone: `tls::secure(host, open)` takes a function that opens the connection (or agrees STARTTLS), so it can open it again for the second try. HTTPS (ureq) is unchanged.
+
 ## [0.1.22] - 2026-12-03
 
 ### Fixed
