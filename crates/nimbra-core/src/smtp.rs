@@ -711,11 +711,12 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_password_to_yahoo_or_aol_asks_for_an_app_password() {
+    fn a_refused_password_to_yahoo_aol_or_icloud_asks_for_an_app_password() {
         use crate::mail::{AppPasswordProvider, NeedsAppPassword};
         for (host, provider) in [
             ("smtp.mail.yahoo.com", AppPasswordProvider::Yahoo),
             ("smtp.aol.com", AppPasswordProvider::Aol),
+            ("smtp.mail.me.com", AppPasswordProvider::Apple),
         ] {
             let server = Server::new(host, 465, Security::Tls);
             for code in [
@@ -738,7 +739,7 @@ mod tests {
 
     #[test]
     fn a_refused_password_elsewhere_is_only_auth_failed() {
-        for host in ["smtp.fastmail.com", "smtp.mail.me.com", "smtp.example.com"] {
+        for host in ["smtp.fastmail.com", "smtp.zoho.com", "smtp.example.com"] {
             let server = Server::new(host, 465, Security::Tls);
             let mut session = Fake::new(&format!("{EHLO}535 5.7.8 Authentication failed\r\n"));
             let error = signed_in(&mut session, &server, "me", &pw("pw")).unwrap_err();

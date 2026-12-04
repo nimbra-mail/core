@@ -1,3 +1,9 @@
 [workspace]
 members = ["crates/nimbra-core", "crates/nimbra-ffi"]
+exclude = ["vendor/imap-proto"]
 resolver = "3"
+
+# imap-proto 0.16.7 with the NIL transfer encoding iCloud sends accepted (see
+# vendor/imap-proto/NIMBRA.md). The desktop app patches it the same way.
+[patch.crates-io]
+imap-proto = { path = "vendor/imap-proto" }

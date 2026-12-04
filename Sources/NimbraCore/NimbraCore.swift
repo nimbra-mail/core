@@ -8749,6 +8749,10 @@ public enum AppPasswordProvider: Equatable, Hashable {
     case google
     case yahoo
     case aol
+    /**
+     * iCloud Mail: an app-specific password, from account.apple.com.
+     */
+    case apple
 
 
 
@@ -8776,6 +8780,8 @@ public struct FfiConverterTypeAppPasswordProvider: FfiConverterRustBuffer {
         
         case 3: return .aol
         
+        case 4: return .apple
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -8794,6 +8800,10 @@ public struct FfiConverterTypeAppPasswordProvider: FfiConverterRustBuffer {
         
         case .aol:
             writeInt(&buf, Int32(3))
+        
+        
+        case .apple:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -9958,9 +9968,9 @@ enum NimbraError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
      * As `SignedOut`, and the provider's servers take only an app password, not the
      * account's own password: say so, and where to make one. `provider` is whose:
      * `Google` when Gmail's refusal asks for one (2-Step Verification is on; Continue with
-     * Google works too), `Yahoo` or `Aol` for any refused password to Yahoo's or AOL's
-     * servers (they say no more than "invalid credentials", so it may also be a mistyped
-     * app password).
+     * Google works too), `Yahoo`, `Aol` or `Apple` for any refused password to Yahoo's,
+     * AOL's or iCloud's servers (they say no more than "invalid credentials", so it may also
+     * be a mistyped app password; iCloud calls it an app-specific password).
      */
     case NeedsAppPassword(accountId: String?, provider: AppPasswordProvider
     )

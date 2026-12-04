@@ -4,6 +4,13 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **iCloud's app-specific password.** `AppPasswordProvider::Apple` (in Swift, `.apple`): a refused password to iCloud's servers (any host under me.com) carries `NeedsAppPassword(Apple)`, as Yahoo's and AOL's do, since iCloud Mail takes only an app-specific password and says no more than "Authentication Failed". **Breaking**: `AppPasswordProvider` has a new case.
+
+### Fixed
+- **iCloud accounts could not load their mail, and said "You're offline".** iCloud sends `NIL` for the transfer encoding of a part with no Content-Transfer-Encoding header; imap-proto 0.16 (which `imap` 3.0.0-alpha.15 depends on) rejected it, `imap` reported that as a BYE, and one such message failed every FETCH of its batch. The workspace now patches imap-proto 0.16.7 with 0.17's fix, which reads `NIL` as 7bit (`vendor/imap-proto`, see its `NIMBRA.md`). An app that depends on nimbra-core needs the same `[patch.crates-io]`.
+- **A server that ends the connection is no longer "offline".** A BYE that comes back after reconnecting (or a reply that cannot be read) is now an error naming the server ("imap.mail.me.com ended the connection"), not `Offline`; only a connection that fails (an I/O error, or lost) is.
+
 ### Changed
 - **Signing out ends the Google sign-in at Google.** `accounts::sign_out` revokes the account's refresh token at Google (best effort) before deleting what the device keeps, and `Engine::remove_account` uses it, so a removed Gmail account leaves the Google Account's Third-party apps list. Dropping a duplicate sign-in still only forgets it, since it shares its grant with the account that stays.
 

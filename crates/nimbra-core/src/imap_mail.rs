@@ -626,7 +626,13 @@ impl Client {
                     if attempt == 0 && again {
                         continue;
                     }
-                    return Err(error.context(Offline));
+                    // A BYE that comes back is the server's doing, not the network's
+                    // (the imap crate also reports a reply it cannot read as one).
+                    return Err(if unreachable(&error) {
+                        error.context(Offline)
+                    } else {
+                        error.context(format!("{} ended the connection", self.servers.imap.host))
+                    });
                 }
                 Err(error) => return Err(error),
             }
@@ -2807,6 +2813,17 @@ fn broken(error: &anyhow::Error) -> bool {
     })
 }
 
+/// The connection itself failed (an I/O error, or it was lost): the network, most likely.
+/// A BYE is not: the server answered.
+fn unreachable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<::imap::Error>(),
+            Some(::imap::Error::Io(_) | ::imap::Error::ConnectionLost)
+        ) || cause.downcast_ref::<std::io::Error>().is_some()
+    })
+}
+
 fn flags_of(flags: &[::imap::types::Flag<'_>]) -> (bool, bool) {
     use ::imap::types::Flag;
     (
@@ -3419,6 +3436,57 @@ impl From<SignedOut> for MayHaveArrived {
 mod tests {
     use super::*;
 
+    /// A session signed in over `Scripted`, answering with `after` from then on.
+    fn scripted_session(after: &str) -> ::imap::Session<Scripted> {
+        let servers = Servers {
+            username: "ana@icloud.com".into(),
+            imap: crate::servers::Server::new("imap.mail.me.com", 143, Security::StartTls),
+            smtp: crate::servers::Server::new("smtp.mail.me.com", 587, Security::StartTls),
+        };
+        let answers = format!(
+            "* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\na1 OK done\r\n+ \r\na2 OK done\r\n{after}"
+        );
+        let stream = Scripted {
+            answers: std::io::Cursor::new(answers.into_bytes()),
+            sent: Arc::default(),
+        };
+        sign_in(&servers, &Secret::Password("pw".into()), "acct", stream).unwrap()
+    }
+
+    #[test]
+    fn icloud_parts_without_a_transfer_encoding_are_read() {
+        // iCloud sends NIL for the encoding of a part with no Content-Transfer-Encoding
+        // header; the patched imap-proto reads it as 7bit instead of failing the FETCH.
+        let mut session = scripted_session(
+            "* 14 FETCH (UID 439 BODYSTRUCTURE (\"text\" \"html\" (\"CHARSET\" \"iso-8859-1\") NIL NIL NIL 7139 85 NIL NIL NIL NIL))\r\na3 OK done\r\n",
+        );
+        let fetched = session.uid_fetch("439", "BODYSTRUCTURE").unwrap();
+        assert_eq!(fetched.len(), 1);
+        assert!(fetched.iter().next().unwrap().bodystructure().is_some());
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_read_breaks_the_connection_but_is_not_being_offline() {
+        // The imap crate reports a reply it cannot parse as a BYE.
+        let mut session = scripted_session("* 14 FETCH (UID 1 BODY (((\r\na3 OK done\r\n");
+        let Err(error) = session.uid_fetch("1", "BODY") else {
+            panic!("an unreadable reply was read");
+        };
+        let error = anyhow::Error::new(error);
+        assert!(matches!(
+            error.downcast_ref::<::imap::Error>(),
+            Some(::imap::Error::Bye(_))
+        ));
+        assert!(broken(&error));
+        assert!(!unreachable(&error));
+        for gone in [
+            anyhow::Error::new(::imap::Error::ConnectionLost),
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+        ] {
+            assert!(broken(&gone) && unreachable(&gone));
+        }
+    }
+
     #[test]
     fn a_search_total_stands_for_the_same_search_while_fresh() {
         let at = Instant::now();
@@ -3638,12 +3706,13 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_password_to_yahoo_or_aol_asks_for_an_app_password() {
+    fn a_refused_password_to_yahoo_aol_or_icloud_asks_for_an_app_password() {
         use crate::mail::{AppPasswordProvider, NeedsAppPassword};
         let caps = "* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\na1 OK done\r\n";
         for (host, provider) in [
             ("imap.mail.yahoo.com", AppPasswordProvider::Yahoo),
             ("imap.aol.com", AppPasswordProvider::Aol),
+            ("imap.mail.me.com", AppPasswordProvider::Apple),
         ] {
             let servers = Servers {
                 username: "jo@example.com".into(),
@@ -3676,7 +3745,7 @@ mod tests {
     #[test]
     fn a_refused_password_elsewhere_is_only_signed_out() {
         let caps = "* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\na1 OK done\r\n";
-        for host in ["imap.fastmail.com", "imap.mail.me.com", "imap.example.com"] {
+        for host in ["imap.fastmail.com", "imap.zoho.com", "imap.example.com"] {
             let servers = Servers {
                 username: "jo@example.com".into(),
                 imap: crate::servers::Server::new(host, 143, Security::StartTls),

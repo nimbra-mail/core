@@ -15,9 +15,9 @@ pub enum NimbraError {
     /// As `SignedOut`, and the provider's servers take only an app password, not the
     /// account's own password: say so, and where to make one. `provider` is whose:
     /// `Google` when Gmail's refusal asks for one (2-Step Verification is on; Continue with
-    /// Google works too), `Yahoo` or `Aol` for any refused password to Yahoo's or AOL's
-    /// servers (they say no more than "invalid credentials", so it may also be a mistyped
-    /// app password).
+    /// Google works too), `Yahoo`, `Aol` or `Apple` for any refused password to Yahoo's,
+    /// AOL's or iCloud's servers (they say no more than "invalid credentials", so it may also
+    /// be a mistyped app password; iCloud calls it an app-specific password).
     NeedsAppPassword {
         account_id: Option<String>,
         provider: AppPasswordProvider,
@@ -63,6 +63,8 @@ pub enum AppPasswordProvider {
     Google,
     Yahoo,
     Aol,
+    /// iCloud Mail: an app-specific password, from account.apple.com.
+    Apple,
 }
 
 impl From<mail::AppPasswordProvider> for AppPasswordProvider {
@@ -71,6 +73,7 @@ impl From<mail::AppPasswordProvider> for AppPasswordProvider {
             mail::AppPasswordProvider::Google => AppPasswordProvider::Google,
             mail::AppPasswordProvider::Yahoo => AppPasswordProvider::Yahoo,
             mail::AppPasswordProvider::Aol => AppPasswordProvider::Aol,
+            mail::AppPasswordProvider::Apple => AppPasswordProvider::Apple,
         }
     }
 }
@@ -81,6 +84,7 @@ impl From<AppPasswordProvider> for mail::AppPasswordProvider {
             AppPasswordProvider::Google => mail::AppPasswordProvider::Google,
             AppPasswordProvider::Yahoo => mail::AppPasswordProvider::Yahoo,
             AppPasswordProvider::Aol => mail::AppPasswordProvider::Aol,
+            AppPasswordProvider::Apple => mail::AppPasswordProvider::Apple,
         }
     }
 }
@@ -269,6 +273,7 @@ mod tests {
             (Core::Google, AppPasswordProvider::Google),
             (Core::Yahoo, AppPasswordProvider::Yahoo),
             (Core::Aol, AppPasswordProvider::Aol),
+            (Core::Apple, AppPasswordProvider::Apple),
         ] {
             let needs = mail::NeedsAppPassword(core);
             let imap = anyhow::Error::from(mail::SignedOut {

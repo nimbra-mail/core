@@ -247,6 +247,8 @@ pub enum AppPasswordProvider {
     Google,
     Yahoo,
     Aol,
+    /// iCloud Mail (an app-specific password, from account.apple.com).
+    Apple,
 }
 
 impl AppPasswordProvider {
@@ -256,14 +258,16 @@ impl AppPasswordProvider {
             AppPasswordProvider::Google => "Google",
             AppPasswordProvider::Yahoo => "Yahoo",
             AppPasswordProvider::Aol => "AOL",
+            AppPasswordProvider::Apple => "iCloud",
         }
     }
 }
 
 /// Next to a refused sign-in (`SignedOut`, `smtp::AuthFailed`): the password was most
 /// likely the account's own, where the provider's IMAP and SMTP servers take only an app
-/// password. Google says so in its refusal (with 2-Step Verification on); Yahoo and AOL
-/// only say the credentials are wrong, so any refused password to their servers carries it.
+/// password. Google says so in its refusal (with 2-Step Verification on); Yahoo, AOL and
+/// iCloud only say the credentials are wrong, so any refused password to their servers
+/// carries it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NeedsAppPassword(pub AppPasswordProvider);
 
@@ -286,11 +290,16 @@ impl NeedsAppPassword {
 
 impl std::fmt::Display for NeedsAppPassword {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} needs an app password here, not the account’s own password.",
-            self.0.name()
-        )
+        match self.0 {
+            AppPasswordProvider::Apple => f.write_str(
+                "iCloud needs an app-specific password here, not your Apple Account password.",
+            ),
+            provider => write!(
+                f,
+                "{} needs an app password here, not the account’s own password.",
+                provider.name()
+            ),
+        }
     }
 }
 

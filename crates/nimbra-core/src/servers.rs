@@ -49,9 +49,10 @@ impl Server {
         matches!(self.host.as_str(), "smtp.gmail.com" | "smtp.googlemail.com")
     }
 
-    /// Yahoo's and AOL's own servers (any host under yahoo.com or aol.com, such as
-    /// imap.mail.yahoo.com or smtp.aol.com), which take only an app password and refuse
-    /// the account's own with nothing but "invalid credentials".
+    /// Yahoo's, AOL's and iCloud's own servers (any host under yahoo.com, aol.com or me.com,
+    /// such as imap.mail.yahoo.com, smtp.aol.com or imap.mail.me.com), which take only an app
+    /// password and refuse the account's own with nothing but "invalid credentials" (iCloud:
+    /// "Authentication Failed").
     pub(crate) fn app_password_provider(&self) -> Option<AppPasswordProvider> {
         let under = |domain: &str| {
             self.host == domain
@@ -64,6 +65,8 @@ impl Server {
             Some(AppPasswordProvider::Yahoo)
         } else if under("aol.com") {
             Some(AppPasswordProvider::Aol)
+        } else if under("me.com") {
+            Some(AppPasswordProvider::Apple)
         } else {
             None
         }
@@ -318,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn only_yahoos_and_aols_own_hosts_want_an_app_password() {
+    fn only_yahoos_aols_and_iclouds_own_hosts_want_an_app_password() {
         let provider = |host: &str| Server::new(host, 993, Security::Tls).app_password_provider();
         for host in [
             "imap.mail.yahoo.com",
@@ -330,9 +333,13 @@ mod tests {
         for host in ["imap.aol.com", "smtp.aol.com"] {
             assert_eq!(provider(host), Some(AppPasswordProvider::Aol), "{host}");
         }
+        for host in ["imap.mail.me.com", "smtp.mail.me.com"] {
+            assert_eq!(provider(host), Some(AppPasswordProvider::Apple), "{host}");
+        }
         for host in [
             "imap.fastmail.com",
-            "imap.mail.me.com",
+            "imap.me.com.evil.net",
+            "notme.com",
             "imap.gmail.com",
             "imap.example.com",
             "notyahoo.com",
