@@ -568,7 +568,8 @@ impl Engine {
 
     /// Removes an account from this device: its sign-in, its stored mail and its
     /// signatures, and with the last account Apple Contacts as handed over
-    /// (`set_system_contacts`). Nothing on the server changes. Disk and Keychain.
+    /// (`set_system_contacts`). A Google sign-in is ended at Google first
+    /// (`accounts::sign_out`). Disk and Keychain; network (Google, best effort).
     pub fn remove_account(&self, account_id: String) -> Result<()> {
         if self.account(&account_id)?.is_none() {
             return Err(NimbraError::invalid("There is no such account."));
@@ -581,7 +582,7 @@ impl Engine {
         {
             job.forget();
         }
-        accounts::forget_secrets_and_mail(&account_id);
+        accounts::sign_out(&account_id);
         self.change_settings(|settings| {
             accounts::remove(settings, &account_id);
             Ok(())

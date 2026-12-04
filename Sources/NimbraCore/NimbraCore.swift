@@ -1444,7 +1444,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
     /**
      * Removes an account from this device: its sign-in, its stored mail and its
      * signatures, and with the last account Apple Contacts as handed over
-     * (`set_system_contacts`). Nothing on the server changes. Disk and Keychain.
+     * (`set_system_contacts`). A Google sign-in is ended at Google first
+     * (`accounts::sign_out`). Disk and Keychain; network (Google, best effort).
      */
     func removeAccount(accountId: String) throws 
     
@@ -2622,7 +2623,8 @@ open func relabel(accountId: String, threadId: String, add: [String], remove: [S
     /**
      * Removes an account from this device: its sign-in, its stored mail and its
      * signatures, and with the last account Apple Contacts as handed over
-     * (`set_system_contacts`). Nothing on the server changes. Disk and Keychain.
+     * (`set_system_contacts`). A Google sign-in is ended at Google first
+     * (`accounts::sign_out`). Disk and Keychain; network (Google, best effort).
      */
 open func removeAccount(accountId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
         uniffiCallStatus in
@@ -13007,7 +13009,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_relabel() != 26244) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_remove_account() != 40463) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_remove_account() != 19448) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_remove_alias() != 10695) {

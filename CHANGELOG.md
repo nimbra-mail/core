@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+- **Signing out ends the Google sign-in at Google.** `accounts::sign_out` revokes the account's refresh token at Google (best effort) before deleting what the device keeps, and `Engine::remove_account` uses it, so a removed Gmail account leaves the Google Account's Third-party apps list. Dropping a duplicate sign-in still only forgets it, since it shares its grant with the account that stays.
+
 ## [0.1.24] - 2026-12-03
 
 ### Added
