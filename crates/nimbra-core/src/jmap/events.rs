@@ -12,7 +12,7 @@
 //!   sent again and again; the app's own checks then find the sign-in refused.
 //! - While it is not running (no session yet, a server with no stream, or stopped),
 //!   `wait_for_change` is false at once, and the app checks on its timer as for Gmail.
-//! - The thread holds the stream's URL, the token and what it shares with the client
+//! - The thread holds the stream's URL, the `Authorization` header (token or password) and what it shares with the client
 //!   (`Watch`), never the client: when the client goes, the thread ends at its next event
 //!   or ping.
 
@@ -143,7 +143,7 @@ impl Client {
             // `types` is a list: its commas stay commas.
             .replace("%2C", ",");
             let watch = self.watch.clone();
-            let token = self.token.clone();
+            let authorization = self.authorization.clone();
             let account = session.account_id.clone();
             #[cfg(test)]
             let routes = crate::fetching::routes();
@@ -152,7 +152,7 @@ impl Client {
                 .spawn(move || {
                     #[cfg(test)]
                     crate::fetching::set_routes(routes);
-                    watch_stream(&watch, &url, &token, &account);
+                    watch_stream(&watch, &url, &authorization, &account);
                 });
             if spawned.is_err() {
                 state.off = true;
@@ -178,7 +178,7 @@ impl Client {
 }
 
 /// The stream's thread: opens it, again after it drops, until it is stopped or refused.
-fn watch_stream(watch: &Watch, url: &str, token: &str, account: &str) {
+fn watch_stream(watch: &Watch, url: &str, authorization: &str, account: &str) {
     let mut retry = RETRY_FIRST;
     // The states the last stream said, by type: what the next one's first event is
     // compared with.
@@ -188,7 +188,7 @@ fn watch_stream(watch: &Watch, url: &str, token: &str, account: &str) {
             return;
         }
         let opened = Instant::now();
-        match listen(watch, url, token, account, &mut known) {
+        match listen(watch, url, authorization, account, &mut known) {
             Ended::Refused => {
                 watch.give_up();
                 return;
@@ -210,13 +210,13 @@ fn watch_stream(watch: &Watch, url: &str, token: &str, account: &str) {
 fn listen(
     watch: &Watch,
     url: &str,
-    token: &str,
+    authorization: &str,
     account: &str,
     known: &mut HashMap<String, String>,
 ) -> Ended {
     let answer = crate::http::streaming(QUIET_LIMIT)
         .get(url)
-        .set("Authorization", &format!("Bearer {token}"))
+        .set("Authorization", authorization)
         .set("Accept", "text/event-stream")
         .call();
     let response = match answer {

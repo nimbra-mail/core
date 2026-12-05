@@ -1,12 +1,13 @@
 //! A check against a real JMAP account, run by hand (`--ignored`; an integration test, as
 //! the crate's own test build reaches no network), with its API token in
-//! `NIMBRA_JMAP_TOKEN` (never in a file) and its address in `NIMBRA_JMAP_EMAIL`. It sends one
+//! `NIMBRA_JMAP_TOKEN`, or its password in `NIMBRA_JMAP_PASSWORD` (never in a file), and its
+//! address in `NIMBRA_JMAP_EMAIL`. It sends one
 //! message, to the account itself, with a subject of its own, and changes only that
 //! message and a label it makes for it, then deletes both.
 
 use std::time::{Duration, Instant};
 
-use nimbra_core::jmap::{Client, Server, check_login, discover};
+use nimbra_core::jmap::{Client, Server, check_login, check_password_or_token, discover};
 use nimbra_core::mail::{Change, Outgoing, Provider, View};
 
 const FASTMAIL_SESSION: &str = "https://api.fastmail.com/jmap/session";
@@ -17,11 +18,31 @@ fn step(what: &str) {
     eprintln!("live: {what}");
 }
 
+/// The account's secret from the environment: its password (`NIMBRA_JMAP_PASSWORD`, signed
+/// in with the address, or an API key the server takes in its place) or its API token. `None` when neither is set.
+fn secret() -> Option<(String, bool)> {
+    if let Ok(password) = std::env::var("NIMBRA_JMAP_PASSWORD") {
+        return Some((password, true));
+    }
+    std::env::var("NIMBRA_JMAP_TOKEN")
+        .ok()
+        .map(|token| (token, false))
+}
+
+/// Signs in at `session_url` with the secret.
+fn sign_in(email: &str, session_url: &str, secret: &str, password: bool) -> Server {
+    if password {
+        check_password_or_token(email, session_url, secret).unwrap()
+    } else {
+        check_login(email, session_url, secret).unwrap()
+    }
+}
+
 #[test]
-#[ignore = "needs a real account: NIMBRA_JMAP_TOKEN"]
+#[ignore = "needs a real account: NIMBRA_JMAP_TOKEN or NIMBRA_JMAP_PASSWORD"]
 fn a_real_account_reads_sends_and_changes_its_own_message() {
-    let Ok(token) = std::env::var("NIMBRA_JMAP_TOKEN") else {
-        eprintln!("live: NIMBRA_JMAP_TOKEN is not set; skipped");
+    let Some((token, password)) = secret() else {
+        eprintln!("live: NIMBRA_JMAP_TOKEN or NIMBRA_JMAP_PASSWORD is not set; skipped");
         return;
     };
     let email = std::env::var("NIMBRA_JMAP_EMAIL").unwrap_or_else(|_| DEFAULT_EMAIL.into());
@@ -31,9 +52,11 @@ fn a_real_account_reads_sends_and_changes_its_own_message() {
         "discovered {} (fastmail: {})",
         found.session_url, found.fastmail
     ));
-    assert_eq!(found.session_url, FASTMAIL_SESSION);
-    let server: Server = check_login(&email, &found.session_url, &token).unwrap();
-    step("login checked");
+    if found.fastmail {
+        assert_eq!(found.session_url, FASTMAIL_SESSION);
+    }
+    let server: Server = sign_in(&email, &found.session_url, &token, password);
+    step(&format!("login checked (password: {password})"));
 
     let client = Client::new("live".into(), email.clone(), server, token);
     let (address, point) = client.profile().unwrap();
@@ -146,16 +169,17 @@ fn a_real_account_reads_sends_and_changes_its_own_message() {
 /// store in a temporary folder). It deletes the message at the end.
 #[cfg(feature = "test-support")]
 #[test]
-#[ignore = "needs a real account: NIMBRA_JMAP_TOKEN"]
+#[ignore = "needs a real account: NIMBRA_JMAP_TOKEN or NIMBRA_JMAP_PASSWORD"]
 fn a_draft_sent_to_itself_leaves_no_row_and_reads_as_one_message() {
     use nimbra_core::mailstore::{self, MailStore};
 
-    let Ok(token) = std::env::var("NIMBRA_JMAP_TOKEN") else {
-        eprintln!("live: NIMBRA_JMAP_TOKEN is not set; skipped");
+    let Some((token, password)) = secret() else {
+        eprintln!("live: NIMBRA_JMAP_TOKEN or NIMBRA_JMAP_PASSWORD is not set; skipped");
         return;
     };
     let email = std::env::var("NIMBRA_JMAP_EMAIL").unwrap_or_else(|_| DEFAULT_EMAIL.into());
-    let server: Server = check_login(&email, FASTMAIL_SESSION, &token).unwrap();
+    let found = discover(&email).unwrap().expect("a session");
+    let server: Server = sign_in(&email, &found.session_url, &token, password);
     let client = Client::new("live".into(), email.clone(), server, token);
     client.profile().unwrap();
     let db = MailStore::temp();

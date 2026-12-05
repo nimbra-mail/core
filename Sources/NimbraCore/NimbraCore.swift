@@ -1163,6 +1163,18 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func addJmapAccount(email: String, sessionUrl: String, token: String) throws  -> Account
     
     /**
+     * Adds a JMAP account that signs in with its password (Stalwart's, and most servers'
+     * other than Fastmail; an app password works too), at `session_url` as
+     * `discover_jmap` found it. `login` is the user name; when `None` the address signs in,
+     * and a password refused that looks like an API token is tried as one (Stalwart's API
+     * keys), so one field takes either. Checks
+     * it as `add_jmap_account` does; a refused password is `invalid` with what to do, and
+     * nothing is kept. The password is kept in the Keychain, never in the settings.
+     * Network (the session and two requests), then Keychain and disk.
+     */
+    func addJmapPasswordAccount(email: String, sessionUrl: String, password: String, login: String?) throws  -> Account
+    
+    /**
      * A new, empty signature for the account. Its id. Disk.
      */
     func addSignature(accountId: String) throws  -> String
@@ -1326,10 +1338,12 @@ public protocol EngineProtocol: AnyObject, Sendable {
     
     /**
      * Finds where an address's JMAP session is: Fastmail's for its own domains and for a
-     * domain whose mail Fastmail runs (its MX records), else the domain's own
-     * `.well-known/jmap` when a server answers there (asked without any token). `None`
-     * when there is none to be found: then IMAP is the way in (`discover_servers`).
-     * Network (an MX lookup and one HTTPS request; none for Fastmail's own domains).
+     * domain whose mail Fastmail runs (its MX records), else the first place a server
+     * answers (asked without any token or password): where the domain's `_jmap._tcp` SRV
+     * record points (where the app's DNS resolver answers SRV), the domain's own
+     * `.well-known/jmap`, then `mail.{domain}`'s. `None` when there is none to be found:
+     * then IMAP is the way in (`discover_servers`). Network (MX and SRV lookups and up to
+     * three HTTPS requests; none for Fastmail's own domains).
      */
     func discoverJmap(email: String) throws  -> JmapDiscovery?
     
@@ -1600,9 +1614,10 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func updateImapPassword(accountId: String, password: String) throws  -> Account
     
     /**
-     * Signs in to a JMAP account again with a new API token (the old one was revoked or
-     * expired: `SignedOut`). Checks it as `add_jmap_account` does, then keeps it in the
-     * Keychain in place of the old one; the account keeps its id, its stored mail, its
+     * Signs in to a JMAP account again with a new API token, or its password for an account
+     * that signs in with one (`Account::jmap_password`), after the old one was revoked,
+     * expired or changed (`SignedOut`). Checks it as adding the account does, then keeps
+     * it in the Keychain in place of the old one; the account keeps its id, its stored mail, its
      * signatures and whatever waits to be sent. A refused token is `invalid`, and the old
      * one is kept. Not for other kinds of account. Network, then Keychain and disk.
      */
@@ -2055,6 +2070,29 @@ open func addJmapAccount(email: String, sessionUrl: String, token: String)throws
 }
     
     /**
+     * Adds a JMAP account that signs in with its password (Stalwart's, and most servers'
+     * other than Fastmail; an app password works too), at `session_url` as
+     * `discover_jmap` found it. `login` is the user name; when `None` the address signs in,
+     * and a password refused that looks like an API token is tried as one (Stalwart's API
+     * keys), so one field takes either. Checks
+     * it as `add_jmap_account` does; a refused password is `invalid` with what to do, and
+     * nothing is kept. The password is kept in the Keychain, never in the settings.
+     * Network (the session and two requests), then Keychain and disk.
+     */
+open func addJmapPasswordAccount(email: String, sessionUrl: String, password: String, login: String?)throws  -> Account  {
+    return try  FfiConverterTypeAccount_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_add_jmap_password_account(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(email),
+        FfiConverterString.lower(sessionUrl),
+        FfiConverterString.lower(password),
+        FfiConverterOptionString.lower(login),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * A new, empty signature for the account. Its id. Disk.
      */
 open func addSignature(accountId: String)throws  -> String  {
@@ -2396,10 +2434,12 @@ open func deleteThread(accountId: String, threadId: String)throws   {try rustCal
     
     /**
      * Finds where an address's JMAP session is: Fastmail's for its own domains and for a
-     * domain whose mail Fastmail runs (its MX records), else the domain's own
-     * `.well-known/jmap` when a server answers there (asked without any token). `None`
-     * when there is none to be found: then IMAP is the way in (`discover_servers`).
-     * Network (an MX lookup and one HTTPS request; none for Fastmail's own domains).
+     * domain whose mail Fastmail runs (its MX records), else the first place a server
+     * answers (asked without any token or password): where the domain's `_jmap._tcp` SRV
+     * record points (where the app's DNS resolver answers SRV), the domain's own
+     * `.well-known/jmap`, then `mail.{domain}`'s. `None` when there is none to be found:
+     * then IMAP is the way in (`discover_servers`). Network (MX and SRV lookups and up to
+     * three HTTPS requests; none for Fastmail's own domains).
      */
 open func discoverJmap(email: String)throws  -> JmapDiscovery?  {
     return try  FfiConverterOptionTypeJmapDiscovery.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3004,9 +3044,10 @@ open func updateImapPassword(accountId: String, password: String)throws  -> Acco
 }
     
     /**
-     * Signs in to a JMAP account again with a new API token (the old one was revoked or
-     * expired: `SignedOut`). Checks it as `add_jmap_account` does, then keeps it in the
-     * Keychain in place of the old one; the account keeps its id, its stored mail, its
+     * Signs in to a JMAP account again with a new API token, or its password for an account
+     * that signs in with one (`Account::jmap_password`), after the old one was revoked,
+     * expired or changed (`SignedOut`). Checks it as adding the account does, then keeps
+     * it in the Keychain in place of the old one; the account keeps its id, its stored mail, its
      * signatures and whatever waits to be sent. A refused token is `invalid`, and the old
      * one is kept. Not for other kinds of account. Network, then Keychain and disk.
      */
@@ -4425,6 +4466,11 @@ public struct Account: Equatable, Hashable {
      * any other account).
      */
     public var fastmail: Bool
+    /**
+     * A JMAP account that signs in with its password (most servers other than Fastmail),
+     * not an API token: Sign in again asks for the password.
+     */
+    public var jmapPassword: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4440,13 +4486,18 @@ public struct Account: Equatable, Hashable {
         /**
          * A JMAP account on Fastmail's own server, so it can be named "Fastmail" (false for
          * any other account).
-         */fastmail: Bool = false) {
+         */fastmail: Bool = false, 
+        /**
+         * A JMAP account that signs in with its password (most servers other than Fastmail),
+         * not an API token: Sign in again asks for the password.
+         */jmapPassword: Bool = false) {
         self.id = id
         self.email = email
         self.kind = kind
         self.isDefault = isDefault
         self.aliases = aliases
         self.fastmail = fastmail
+        self.jmapPassword = jmapPassword
     }
 
     
@@ -4470,7 +4521,8 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
                 kind: FfiConverterTypeAccountKind.read(from: &buf), 
                 isDefault: FfiConverterBool.read(from: &buf), 
                 aliases: FfiConverterSequenceTypeAlias.read(from: &buf), 
-                fastmail: FfiConverterBool.read(from: &buf)
+                fastmail: FfiConverterBool.read(from: &buf), 
+                jmapPassword: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4481,6 +4533,7 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
         FfiConverterBool.write(value.isDefault, into: &buf)
         FfiConverterSequenceTypeAlias.write(value.aliases, into: &buf)
         FfiConverterBool.write(value.fastmail, into: &buf)
+        FfiConverterBool.write(value.jmapPassword, into: &buf)
     }
 }
 
@@ -13136,6 +13189,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_add_jmap_account() != 12729) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_add_jmap_password_account() != 2251) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_add_signature() != 16943) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -13202,7 +13258,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_delete_thread() != 47410) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_discover_jmap() != 47404) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_discover_jmap() != 43303) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_discover_servers() != 32236) {
@@ -13319,7 +13375,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_update_imap_password() != 12633) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_update_jmap_token() != 54554) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_update_jmap_token() != 17388) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_update_signature() != 53585) {

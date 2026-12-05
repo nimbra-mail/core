@@ -59,7 +59,10 @@ mod fake;
 #[cfg(test)]
 mod tests;
 
-pub use discover::{Discovered, check_login, discover, is_fastmail_address};
+pub use discover::{
+    Discovered, check_login, check_password_login, check_password_or_token, discover,
+    is_fastmail_address,
+};
 
 const KEYCHAIN_SERVICE: &str = "nimbra";
 const KEYCHAIN_USER: &str = "jmap-token";
@@ -80,10 +83,13 @@ const MAX_ANSWER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_BLOB_BYTES: u64 = 128 * 1024 * 1024;
 /// The longest API token taken.
 const MAX_TOKEN: usize = 4096;
+/// The longest password taken.
+const MAX_PASSWORD: usize = 1024;
 
 /// Where a JMAP account is: its session, and the name it signs in with. Kept in the
-/// settings (`AccountRef::jmap`); its API token is in the keychain (`store_token`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// settings (`AccountRef::jmap`); its API token or password is in the keychain
+/// (`store_token`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Server {
     /// The session resource (RFC 8620 2), HTTPS, as discovery found it
     /// (`https://api.fastmail.com/jmap/session`).
@@ -91,16 +97,37 @@ pub struct Server {
     /// The session's `username`, usually the address.
     #[serde(default)]
     pub username: String,
+    /// The name it signs in with a password (HTTP Basic, as Stalwart and most servers
+    /// other than Fastmail take); `None`: an API token (Bearer), as Fastmail's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
 }
 
 impl Server {
+    /// Whether the account signs in with a password (else an API token).
+    pub fn uses_password(&self) -> bool {
+        self.login.is_some()
+    }
+
+    /// The `Authorization` header for the secret kept for it (its token or password).
+    pub(crate) fn authorization(&self, secret: &str) -> String {
+        use base64::Engine as _;
+        match &self.login {
+            None => format!("Bearer {secret}"),
+            Some(login) => format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode(format!("{login}:{secret}"))
+            ),
+        }
+    }
+
     /// The server is Fastmail's (its session is Fastmail's own), so the apps can name it.
     pub fn is_fastmail(&self) -> bool {
         self.session_url == discover::FASTMAIL_SESSION
     }
 }
 
-// ------------------------------------------------------------------ the token
+// ------------------------------------------------------------------ the token or password
 
 fn keychain(account: &str) -> Result<keyring::Entry> {
     if account.is_empty() || !crate::mail::is_account_id(account) {
@@ -111,7 +138,7 @@ fn keychain(account: &str) -> Result<keyring::Entry> {
         .context("opening the system keychain")
 }
 
-/// The account's saved API token: `None` when there is none. A keychain that cannot be
+/// The account's saved API token or password: `None` when there is none. A keychain that cannot be
 /// read (denied, locked) is an error, which is not the same as having none. Blocking
 /// (Keychain).
 pub fn stored_token(account: &str) -> Result<Option<String>> {
@@ -122,14 +149,15 @@ pub fn stored_token(account: &str) -> Result<Option<String>> {
     }
 }
 
-/// Keeps the account's API token in the keychain. Blocking (Keychain).
+/// Keeps the account's API token or password in the keychain. Blocking (Keychain).
 pub fn store_token(account: &str, token: &str) -> Result<()> {
     keychain(account)?
         .set_password(token)
         .context("saving the token to the system keychain")
 }
 
-/// Deletes the account's API token from the keychain, if there is one. Blocking (Keychain).
+/// Deletes the account's API token or password from the keychain, if there is one.
+/// Blocking (Keychain).
 pub fn forget_token(account: &str) {
     if let Ok(entry) = keychain(account) {
         let _ = entry.delete_credential();
@@ -147,6 +175,32 @@ pub fn clean_token(token: &str) -> Result<String> {
         bail!("That is not an API token.");
     }
     Ok(token.to_string())
+}
+
+/// A password as typed: kept as it is (spaces count), refused when empty, too long, or with
+/// a control character in it.
+pub fn clean_password(password: &str) -> Result<String> {
+    if password.is_empty() {
+        bail!("The password is empty.");
+    }
+    if password.len() > MAX_PASSWORD || password.chars().any(char::is_control) {
+        bail!("That password cannot be used.");
+    }
+    Ok(password.to_string())
+}
+
+/// A login name for a password: trimmed, and refused when empty, too long, or with a colon
+/// or control character (it goes before the password in one header, RFC 7617).
+pub fn clean_login(login: &str) -> Result<String> {
+    let login = login.trim();
+    if login.is_empty()
+        || login.len() > 320
+        || login.contains(':')
+        || login.chars().any(char::is_control)
+    {
+        bail!("That is not a user name the server can take.");
+    }
+    Ok(login.to_string())
 }
 
 // ------------------------------------------------------------------ the session
@@ -345,14 +399,15 @@ fn read_capped(response: ureq::Response, most: u64) -> Result<Vec<u8>> {
     Ok(body)
 }
 
-/// Fetches the session at `url` with `token`, following no redirect. `account` is whose
-/// token it is, for `SignedOut` (empty while one is being added). Blocking (network).
-pub(crate) fn fetch_session(url: &str, token: &str, account: &str) -> Result<Session> {
+/// Fetches the session at `url` with `authorization` (`Server::authorization`), following
+/// no redirect. `account` is whose it is, for `SignedOut` (empty while one is being
+/// added). Blocking (network).
+pub(crate) fn fetch_session(url: &str, authorization: &str, account: &str) -> Result<Session> {
     https_only(url)?;
     let answer = crate::http::direct()
         .get(url)
         .timeout(TIMEOUT)
-        .set("Authorization", &format!("Bearer {token}"))
+        .set("Authorization", authorization)
         .set("Accept", "application/json")
         .call();
     let response = answer.map_err(|error| failed(error, account))?;
@@ -747,8 +802,9 @@ pub struct Client {
     account: String,
     email: String,
     server: Server,
-    /// The API token. Never logged, never in an error.
-    token: String,
+    /// The `Authorization` header, with the API token or password in it. Never logged,
+    /// never in an error.
+    authorization: String,
     session: Mutex<Option<Arc<Session>>>,
     /// The mailboxes, as last fetched (`mapping::Mailboxes`).
     mailboxes: Mutex<Option<Arc<mapping::Mailboxes>>>,
@@ -772,12 +828,13 @@ impl Drop for Client {
 }
 
 impl Client {
-    pub fn new(account: String, email: String, server: Server, token: String) -> Self {
+    /// `secret` is the account's API token, or its password when `server.login` is set.
+    pub fn new(account: String, email: String, server: Server, secret: String) -> Self {
         Client {
             account,
             email,
+            authorization: server.authorization(&secret),
             server,
-            token,
             session: Mutex::new(None),
             mailboxes: Mutex::new(None),
             mailbox_state: Mutex::new(None),
@@ -797,7 +854,7 @@ impl Client {
         }
         let session = Arc::new(fetch_session(
             &self.server.session_url,
-            &self.token,
+            &self.authorization,
             &self.account,
         )?);
         *self.session.lock().unwrap() = Some(session.clone());
@@ -830,7 +887,7 @@ impl Client {
         let answer = crate::http::direct()
             .post(&session.api_url)
             .timeout(TIMEOUT)
-            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Authorization", &self.authorization)
             .set("Content-Type", "application/json")
             .set("Accept", "application/json")
             .send_bytes(&body);
@@ -887,7 +944,7 @@ impl Client {
         let answer = crate::http::direct()
             .get(&url)
             .timeout(UPLOAD_TIMEOUT)
-            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Authorization", &self.authorization)
             .call();
         let response = answer.map_err(|error| failed(error, &self.account))?;
         read_capped(response, MAX_BLOB_BYTES)
@@ -906,7 +963,7 @@ impl Client {
         let answer = crate::http::direct()
             .post(&url)
             .timeout(UPLOAD_TIMEOUT)
-            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Authorization", &self.authorization)
             .set("Content-Type", kind)
             .send_bytes(bytes);
         let response = answer.map_err(|error| failed(error, &self.account))?;

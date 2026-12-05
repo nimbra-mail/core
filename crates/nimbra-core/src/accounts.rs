@@ -675,6 +675,7 @@ mod tests {
             aliases: Vec::new(),
             jmap: jmap.then(|| crate::jmap::Server {
                 session_url: "https://api.fastmail.com/jmap/session".into(),
+                login: None,
                 username: "a@example.com".into(),
             }),
         };

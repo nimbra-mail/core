@@ -38,6 +38,7 @@ const MAX_RESOLVERS: usize = 3;
 const TYPE_CNAME: u16 = 5;
 const TYPE_MX: u16 = 15;
 const TYPE_TXT: u16 = 16;
+const TYPE_SRV: u16 = 33;
 const CLASS_IN: u16 = 1;
 const RCODE_NXDOMAIN: u16 = 3;
 
@@ -50,6 +51,12 @@ pub trait Resolver: Send + Sync {
     /// these: then nothing that needs them (brand logos) is shown.
     fn txt(&self, _domain: &str) -> Result<Vec<String>> {
         bail!("TXT lookups are not available here")
+    }
+    /// The SRV records of `name` (`_jmap._tcp.example.com`): priority, weight, port and
+    /// target. Not every app answers these: then what needs them falls back (JMAP
+    /// discovery asks the domain's usual addresses).
+    fn srv(&self, _name: &str) -> Result<Vec<(u16, u16, u16, String)>> {
+        bail!("SRV lookups are not available here")
     }
 }
 
@@ -95,7 +102,7 @@ fn mx_hosts(answers: Vec<Answer>) -> Vec<String> {
         .into_iter()
         .filter_map(|answer| match answer {
             Answer::Mx(preference, host) => Some((preference, host)),
-            Answer::Txt(_) => None,
+            _ => None,
         })
         .collect();
     found.sort_by_key(|(preference, _)| *preference);
@@ -127,9 +134,59 @@ pub fn txt(domain: &str) -> Result<Vec<String>> {
         .into_iter()
         .filter_map(|answer| match answer {
             Answer::Txt(text) => Some(text),
-            Answer::Mx(..) => None,
+            _ => None,
         })
         .collect())
+}
+
+/// Where a service is, from an SRV record: a host name and a port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Service {
+    pub host: String,
+    pub port: u16,
+}
+
+/// The servers of a service (`_jmap._tcp.example.com`, RFC 2782), as its SRV records give
+/// them: valid host names only, lowercase and without the root dot, lowest priority first
+/// and the heaviest first within one, each once. Empty when there are none, or when the
+/// domain says the service is not offered (a target of `.`). Blocks for up to six seconds.
+pub fn srv(name: &str) -> Result<Vec<Service>> {
+    let name = name.trim_end_matches('.');
+    let found = match RESOLVER.get() {
+        Some(resolver) => resolver.srv(name)?,
+        None => lookup(name, TYPE_SRV)?
+            .into_iter()
+            .filter_map(|answer| match answer {
+                Answer::Srv(priority, weight, port, target) => {
+                    Some((priority, weight, port, target))
+                }
+                _ => None,
+            })
+            .collect(),
+    };
+    Ok(services(found))
+}
+
+/// SRV records as `srv` gives them (see there).
+fn services(mut found: Vec<(u16, u16, u16, String)>) -> Vec<Service> {
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    let mut services: Vec<Service> = Vec::new();
+    for (_, _, port, target) in found {
+        let host = target.trim().trim_end_matches('.').to_ascii_lowercase();
+        // "." alone: the service is decidedly not offered here (RFC 2782).
+        if host.is_empty() {
+            return Vec::new();
+        }
+        let service = Service { host, port };
+        if port != 0
+            && crate::servers::is_host(&service.host)
+            && !services.contains(&service)
+            && services.len() < MOST_HOSTS
+        {
+            services.push(service);
+        }
+    }
+    services
 }
 
 /// TXT answers for this crate's tests, set per thread: once any is set, every other name
@@ -171,6 +228,8 @@ pub(crate) mod answers {
 enum Answer {
     Mx(u16, String),
     Txt(String),
+    /// Priority, weight, port and target.
+    Srv(u16, u16, u16, String),
 }
 
 /// Asks the system's resolvers, in turn, for `domain`'s records of `kind`.
@@ -356,6 +415,13 @@ fn record(
             reader.at = from + size;
         }
         found.push(Answer::Txt(String::from_utf8_lossy(&text).into_owned()));
+    } else if ours && kind == TYPE_SRV && wanted == TYPE_SRV {
+        let priority = reader.u16()?;
+        let weight = reader.u16()?;
+        let port = reader.u16()?;
+        let target = reader.name()?;
+        ensure!(reader.at == end, "a DNS SRV record has the wrong length");
+        found.push(Answer::Srv(priority, weight, port, target));
     } else if ours && kind == TYPE_CNAME {
         let target = reader.name()?;
         ensure!(reader.at == end, "a DNS CNAME record has the wrong length");
@@ -520,6 +586,58 @@ mod tests {
         packet.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
         packet.extend_from_slice(&rdata);
         packet
+    }
+
+    #[test]
+    fn srv_records_are_read_and_ordered() {
+        let name = "_jmap._tcp.example.com";
+        let mut packet = query(0x5a5, name, TYPE_SRV).unwrap();
+        packet[2] = 0x81;
+        packet[3] = 0x80;
+        packet[7] = 2;
+        // 10 5 8443 backup.example.com, then 0 1 443 mail.example.com.
+        for (priority, port, host) in [
+            (10u16, 8443u16, &b"\x06backup\x07example\x03com\x00"[..]),
+            (0, 443, &b"\x04Mail\x07example\x03com\x00"[..]),
+        ] {
+            packet.extend_from_slice(&[0xc0, 12, 0, 33, 0, 1, 0, 0, 1, 0]);
+            let mut rdata = priority.to_be_bytes().to_vec();
+            rdata.extend_from_slice(&[0, 1]);
+            rdata.extend_from_slice(&port.to_be_bytes());
+            rdata.extend_from_slice(host);
+            packet.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+            packet.extend_from_slice(&rdata);
+        }
+        let found: Vec<_> = parse(&packet, 0x5a5, name, TYPE_SRV)
+            .unwrap()
+            .into_iter()
+            .filter_map(|a| match a {
+                Answer::Srv(p, w, port, host) => Some((p, w, port, host)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            services(found),
+            [
+                Service {
+                    host: "mail.example.com".into(),
+                    port: 443
+                },
+                Service {
+                    host: "backup.example.com".into(),
+                    port: 8443
+                }
+            ]
+        );
+        // "." means not offered; bad hosts and port 0 are left out.
+        assert!(services(vec![(0, 0, 443, ".".into())]).is_empty());
+        assert!(
+            services(vec![
+                (0, 0, 443, "bad host".into()),
+                (0, 0, 0, "ok.example.com".into())
+            ])
+            .is_empty()
+        );
     }
 
     #[test]

@@ -1399,6 +1399,7 @@ mod tests {
             aliases: Vec::new(),
             jmap: Some(crate::jmap::Server {
                 session_url: "https://api.fastmail.com/jmap/session".into(),
+                login: None,
                 username: format!("{id}@fastmail.com"),
             }),
         }

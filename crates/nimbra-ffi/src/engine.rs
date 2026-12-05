@@ -142,6 +142,7 @@ impl Engine {
                 is_default: default.as_deref() == Some(account.id.as_str()),
                 aliases: account.aliases.iter().map(Alias::from).collect(),
                 fastmail: account.jmap.as_ref().is_some_and(|s| s.is_fastmail()),
+                jmap_password: account.jmap.as_ref().is_some_and(|s| s.uses_password()),
             })
             .collect()
     }
@@ -543,10 +544,12 @@ impl Engine {
     }
 
     /// Finds where an address's JMAP session is: Fastmail's for its own domains and for a
-    /// domain whose mail Fastmail runs (its MX records), else the domain's own
-    /// `.well-known/jmap` when a server answers there (asked without any token). `None`
-    /// when there is none to be found: then IMAP is the way in (`discover_servers`).
-    /// Network (an MX lookup and one HTTPS request; none for Fastmail's own domains).
+    /// domain whose mail Fastmail runs (its MX records), else the first place a server
+    /// answers (asked without any token or password): where the domain's `_jmap._tcp` SRV
+    /// record points (where the app's DNS resolver answers SRV), the domain's own
+    /// `.well-known/jmap`, then `mail.{domain}`'s. `None` when there is none to be found:
+    /// then IMAP is the way in (`discover_servers`). Network (MX and SRV lookups and up to
+    /// three HTTPS requests; none for Fastmail's own domains).
     pub fn discover_jmap(&self, email: String) -> Result<Option<JmapDiscovery>> {
         Ok(jmap::discover(&email)?.map(JmapDiscovery::from))
     }
@@ -572,21 +575,43 @@ impl Engine {
         }
         let token = jmap::clean_token(&token).map_err(|e| NimbraError::invalid(e.to_string()))?;
         let server = jmap::check_login(&email, &session_url, &token).map_err(jmap_refused)?;
-        let id = mail::new_account_id()?;
-        jmap::store_token(&id, &token)?;
-        self.keep_account(AccountRef {
-            id,
-            email,
-            servers: None,
-            oauth: None,
-            aliases: Vec::new(),
-            jmap: Some(server),
-        })
+        self.keep_jmap_account(email, server, &token)
     }
 
-    /// Signs in to a JMAP account again with a new API token (the old one was revoked or
-    /// expired: `SignedOut`). Checks it as `add_jmap_account` does, then keeps it in the
-    /// Keychain in place of the old one; the account keeps its id, its stored mail, its
+    /// Adds a JMAP account that signs in with its password (Stalwart's, and most servers'
+    /// other than Fastmail; an app password works too), at `session_url` as
+    /// `discover_jmap` found it. `login` is the user name; when `None` the address signs in,
+    /// and a password refused that looks like an API token is tried as one (Stalwart's API
+    /// keys), so one field takes either. Checks
+    /// it as `add_jmap_account` does; a refused password is `invalid` with what to do, and
+    /// nothing is kept. The password is kept in the Keychain, never in the settings.
+    /// Network (the session and two requests), then Keychain and disk.
+    pub fn add_jmap_password_account(
+        &self,
+        email: String,
+        session_url: String,
+        password: String,
+        login: Option<String>,
+    ) -> Result<Account> {
+        let email = email.trim().to_string();
+        if !mail::is_address(&email) {
+            return Err(NimbraError::invalid("That is not an email address."));
+        }
+        if self.has_email(&email) {
+            return Err(already_here(&email));
+        }
+        let server = match login.filter(|login| !login.trim().is_empty()) {
+            Some(login) => jmap::check_password_login(&email, &session_url, &login, &password),
+            None => jmap::check_password_or_token(&email, &session_url, &password),
+        }
+        .map_err(jmap_refused)?;
+        self.keep_jmap_account(email, server, &password)
+    }
+
+    /// Signs in to a JMAP account again with a new API token, or its password for an account
+    /// that signs in with one (`Account::jmap_password`), after the old one was revoked,
+    /// expired or changed (`SignedOut`). Checks it as adding the account does, then keeps
+    /// it in the Keychain in place of the old one; the account keeps its id, its stored mail, its
     /// signatures and whatever waits to be sent. A refused token is `invalid`, and the old
     /// one is kept. Not for other kinds of account. Network, then Keychain and disk.
     pub fn update_jmap_token(&self, account_id: String, token: String) -> Result<Account> {
@@ -598,10 +623,31 @@ impl Engine {
                 "That account does not sign in with an API token.",
             ));
         };
-        let token = jmap::clean_token(&token).map_err(|e| NimbraError::invalid(e.to_string()))?;
-        let server =
-            jmap::check_login(&account.email, &server.session_url, &token).map_err(jmap_refused)?;
-        jmap::store_token(&account_id, &token)?;
+        // A password is kept as typed; a token trimmed (`clean_token`).
+        let (server, secret) = match &server.login {
+            Some(login) if !login.eq_ignore_ascii_case(&account.email) => (
+                jmap::check_password_login(&account.email, &server.session_url, login, &token)
+                    .map_err(jmap_refused)?,
+                token,
+            ),
+            // Another server than Fastmail's takes the password or an API key, whichever
+            // the account was added with.
+            Some(_) | None if !server.is_fastmail() => (
+                jmap::check_password_or_token(&account.email, &server.session_url, &token)
+                    .map_err(jmap_refused)?,
+                token,
+            ),
+            _ => {
+                let token =
+                    jmap::clean_token(&token).map_err(|e| NimbraError::invalid(e.to_string()))?;
+                (
+                    jmap::check_login(&account.email, &server.session_url, &token)
+                        .map_err(jmap_refused)?,
+                    token,
+                )
+            }
+        };
+        jmap::store_token(&account_id, &secret)?;
         self.change_settings(|settings| {
             if let Some(kept) = settings.accounts.iter_mut().find(|a| a.id == account_id) {
                 kept.jmap = Some(server);
@@ -1507,6 +1553,26 @@ impl Engine {
         change(&mut settings)?;
         settings::save(&settings)?;
         Ok(())
+    }
+
+    /// Keeps a checked JMAP account: its secret (token or password) in the Keychain, the
+    /// rest in the settings. Keychain and disk.
+    fn keep_jmap_account(
+        &self,
+        email: String,
+        server: jmap::Server,
+        secret: &str,
+    ) -> Result<Account> {
+        let id = mail::new_account_id()?;
+        jmap::store_token(&id, secret)?;
+        self.keep_account(AccountRef {
+            id,
+            email,
+            servers: None,
+            oauth: None,
+            aliases: Vec::new(),
+            jmap: Some(server),
+        })
     }
 
     /// Keeps a new account, unless its address is here already (two adds of the same

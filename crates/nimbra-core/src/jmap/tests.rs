@@ -1278,22 +1278,25 @@ fn a_refused_event_stream_stops_for_good_and_the_app_polls() {
 #[test]
 fn fastmail_addresses_and_domains_it_runs_find_its_session() {
     let none = |_: &str| Vec::new();
+    let no_srv = |_: &str| Vec::new();
     for address in [
         "ana@fastmail.com",
         "ana@FastMail.FM",
         "ana@messagingengine.com",
     ] {
-        let found = discover::discover_with(address, &none).unwrap().unwrap();
+        let found = discover::discover_with(address, &none, &no_srv)
+            .unwrap()
+            .unwrap();
         assert_eq!(found.session_url, "https://api.fastmail.com/jmap/session");
         assert!(found.fastmail);
     }
     let fastmail_mx = |_: &str| vec!["in1-smtp.messagingengine.com".to_string()];
-    let found = discover::discover_with("team@doccupine.test", &fastmail_mx)
+    let found = discover::discover_with("team@doccupine.test", &fastmail_mx, &no_srv)
         .unwrap()
         .unwrap();
     assert!(found.fastmail);
     assert!(is_fastmail_address("a@fastmail.com") && !is_fastmail_address("a@gmail.com"));
-    assert!(discover::discover_with("not an address", &none).is_err());
+    assert!(discover::discover_with("not an address", &none, &no_srv).is_err());
 }
 
 #[test]
@@ -1302,14 +1305,15 @@ fn another_domain_is_asked_at_its_well_known_address() {
     let port = crate::fetching::port_of(HOST).unwrap();
     crate::fetching::route("example.org", port);
     let none = |_: &str| Vec::new();
-    let found = discover::discover_with("ana@example.org", &none)
+    let no_srv = |_: &str| Vec::new();
+    let found = discover::discover_with("ana@example.org", &none, &no_srv)
         .unwrap()
         .unwrap();
     assert_eq!(found.session_url, "https://example.org/.well-known/jmap");
     assert!(!found.fastmail);
     // No token went with the look.
     // A domain with nothing there: none.
-    let missing = discover::discover_with("ana@nowhere.test", &none).unwrap();
+    let missing = discover::discover_with("ana@nowhere.test", &none, &no_srv).unwrap();
     assert_eq!(missing, None);
 }
 
@@ -1336,7 +1340,121 @@ fn only_fastmails_own_session_is_fastmail() {
     let server = |url: &str| super::Server {
         session_url: url.to_string(),
         username: "me@example.com".to_string(),
+        login: None,
     };
     assert!(server("https://api.fastmail.com/jmap/session").is_fastmail());
     assert!(!server("https://mail.example.com/.well-known/jmap").is_fastmail());
+}
+
+#[test]
+fn a_domain_is_found_through_its_srv_record_then_its_mail_host() {
+    let fake = Fake::start();
+    let port = crate::fetching::port_of(HOST).unwrap();
+    let none = |_: &str| Vec::new();
+    // The SRV record names the server, on its own port: asked there first.
+    crate::fetching::route("jmap.example.net", port);
+    let srv = |name: &str| {
+        assert_eq!(name, "_jmap._tcp.example.net");
+        vec![crate::dns::Service {
+            host: "jmap.example.net".into(),
+            port: 8443,
+        }]
+    };
+    let found = discover::discover_with("ana@example.net", &none, &srv)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        found.session_url,
+        "https://jmap.example.net:8443/.well-known/jmap"
+    );
+    assert!(!found.fastmail);
+    // No SRV record, and nothing at the domain itself: `mail.` is asked.
+    crate::fetching::route("mail.example.com", port);
+    let no_srv = |_: &str| Vec::new();
+    let found = discover::discover_with("ana@example.com", &none, &no_srv)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        found.session_url,
+        "https://mail.example.com/.well-known/jmap"
+    );
+    // Nothing but looks: no API call went with them.
+    assert!(fake.requests().is_empty());
+}
+
+#[test]
+fn a_session_given_without_signing_in_still_says_jmap_is_there() {
+    let fake = Fake::start();
+    fake.model().open_session = true;
+    let port = crate::fetching::port_of(HOST).unwrap();
+    crate::fetching::route("example.org", port);
+    let none = |_: &str| Vec::new();
+    let no_srv = |_: &str| Vec::new();
+    let found = discover::discover_with("ana@example.org", &none, &no_srv)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.session_url, "https://example.org/.well-known/jmap");
+}
+
+#[test]
+fn a_password_signs_in_with_basic_and_is_kept_as_such() {
+    let _fake = Fake::start();
+    let port = crate::fetching::port_of(HOST).unwrap();
+    crate::fetching::route("example.org", port);
+    let server = check_password_login(
+        ME,
+        "https://example.org/.well-known/jmap",
+        ME,
+        fake::PASSWORD,
+    )
+    .unwrap();
+    assert_eq!(server.login.as_deref(), Some(ME));
+    assert!(server.uses_password());
+    assert_eq!(server.session_url, format!("https://{HOST}/jmap/session"));
+    // The client signs in the same way from then on.
+    let client = Client::new(
+        "a1".into(),
+        ME.into(),
+        server.clone(),
+        fake::PASSWORD.into(),
+    );
+    assert!(client.labels().is_ok());
+    // A wrong password is refused in password words, and never shown.
+    let refused = check_password_login(ME, &server.session_url, ME, "wrong").unwrap_err();
+    assert!(refused.is::<Refused>(), "{refused:#}");
+    assert!(format!("{refused:#}").contains("password"));
+    assert!(!format!("{refused:#}").contains("wrong"));
+    // A token is no password: Basic with it is refused.
+    assert!(check_password_login(ME, &server.session_url, ME, TOKEN_FOR_TESTS).is_err());
+    // Logins that cannot go in the header, and empty passwords, are refused before asking.
+    assert!(check_password_login(ME, &server.session_url, "a:b", fake::PASSWORD).is_err());
+    assert!(check_password_login(ME, &server.session_url, ME, "").is_err());
+    // Old settings without `login` read as a token account, and are written back the same.
+    let old: Server =
+        serde_json::from_str(r#"{"session_url":"https://x.test/s","username":"me"}"#).unwrap();
+    assert!(!old.uses_password());
+    assert!(!serde_json::to_string(&old).unwrap().contains("login"));
+}
+
+#[test]
+fn one_field_takes_the_password_or_an_api_token() {
+    let _fake = Fake::start();
+    let port = crate::fetching::port_of(HOST).unwrap();
+    crate::fetching::route("example.org", port);
+    let url = "https://example.org/.well-known/jmap";
+    // The password signs in with Basic, as the address.
+    let server = check_password_or_token(ME, url, fake::PASSWORD).unwrap();
+    assert_eq!(server.login.as_deref(), Some(ME));
+    // An API token, refused as a password, is taken as a token (Bearer).
+    let server = check_password_or_token(ME, url, TOKEN_FOR_TESTS).unwrap();
+    assert_eq!(server.login, None);
+    assert!(!server.uses_password());
+    // Neither: refused in words for both, the secret never shown.
+    let refused =
+        check_password_or_token(ME, url, "nope-0123456789abcdef0123456789abcdef").unwrap_err();
+    assert!(refused.is::<Refused>(), "{refused:#}");
+    assert!(format!("{refused:#}").contains("password or API key"));
+    assert!(!format!("{refused:#}").contains("nope"));
+    // A short or spaced secret is a password only.
+    assert!(check_password_or_token(ME, url, "short").is_err());
 }

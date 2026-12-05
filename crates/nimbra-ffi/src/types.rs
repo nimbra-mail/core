@@ -59,6 +59,10 @@ pub struct Account {
     /// any other account).
     #[uniffi(default = false)]
     pub fastmail: bool,
+    /// A JMAP account that signs in with its password (most servers other than Fastmail),
+    /// not an API token: Sign in again asks for the password.
+    #[uniffi(default = false)]
+    pub jmap_password: bool,
 }
 
 /// Another address an account sends from. Mail from it carries it (and its name) in From;

@@ -4,6 +4,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **JMAP on servers other than Fastmail** (Stalwart and others). Discovery now asks where the domain's `_jmap._tcp` SRV record points (RFC 8620), then the domain's own `.well-known/jmap`, then `mail.{domain}`'s, and takes a session given without signing in (Stalwart's, with no accounts) as a sign that JMAP is there. The app's DNS resolver may answer SRV (`Resolver::srv`); one that does not falls back to the other two places.
+- **JMAP accounts that sign in with a password** (HTTP Basic), as most servers other than Fastmail take: `jmap::check_password_login` and `Server::login` (`uses_password`), and in Swift `addJmapPasswordAccount(email:sessionUrl:password:login:)` and `Account.jmapPassword`. `jmap::check_password_or_token` takes either in one field: the password, or refused, a secret shaped like an API token as one (Stalwart's API keys are Bearer only); `addJmapPasswordAccount` with no login uses it. `updateJmapToken` takes the account's own kind, a new password or a new token. Accounts kept before read as token accounts, as they are.
+- **`dns::srv`**: a domain's SRV records, checked and ordered.
+
 ## [0.1.29] - 2026-12-05
 
 ### Added

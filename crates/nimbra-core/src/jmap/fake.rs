@@ -17,7 +17,9 @@ use super::{Client, Server};
 pub(crate) const HOST: &str = "jmap.test";
 /// Where blobs are downloaded from: another host, as Fastmail's are.
 pub(crate) const CONTENT: &str = "content.test";
-pub(crate) const TOKEN: &str = "test-token";
+pub(crate) const TOKEN: &str = "fmu1-test-token-0123456789abcdef0123";
+/// The account's password, for `Basic` with `ME` as the login.
+pub(crate) const PASSWORD: &str = "fake pass:word";
 pub(crate) const ACCOUNT: &str = "acc1";
 pub(crate) const ME: &str = "me@example.com";
 
@@ -69,6 +71,8 @@ pub(crate) struct Model {
     pub(crate) trouble: Option<Trouble>,
     /// The event stream refuses the token.
     pub(crate) refuse_events: bool,
+    /// The session is given to anyone, without accounts, as Stalwart does.
+    pub(crate) open_session: bool,
     pub(crate) max_get: u64,
     pub(crate) max_mailboxes: Option<u64>,
     /// Every API request's method calls.
@@ -249,6 +253,7 @@ impl Fake {
             Server {
                 session_url: format!("https://{HOST}/jmap/session"),
                 username: ME.into(),
+                login: None,
             },
             token.into(),
         )
@@ -371,7 +376,36 @@ fn serve(mut stream: TcpStream, model: &Arc<Mutex<Model>>, changed: &Arc<Condvar
             &format!("Location: {location}\r\n"),
         );
     }
-    if request.header("authorization") != Some(&format!("Bearer {TOKEN}")) {
+    let basic = {
+        use base64::Engine as _;
+        let pair = format!("{ME}:{PASSWORD}");
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(pair)
+        )
+    };
+    let signed_in = request.header("authorization") == Some(&format!("Bearer {TOKEN}"))
+        || request.header("authorization") == Some(&basic);
+    if !signed_in {
+        if request.path == "/jmap/session" && model.lock().unwrap().open_session {
+            let open = serde_json::json!({
+                "capabilities": { super::CORE: {}, super::MAIL: {} },
+                "accounts": {},
+                "primaryAccounts": {},
+                "username": "",
+                "apiUrl": format!("https://{HOST}/jmap/api/"),
+                "downloadUrl": format!("https://{CONTENT}/jmap/download/{{accountId}}/{{blobId}}/{{name}}?type={{type}}"),
+                "uploadUrl": format!("https://{HOST}/jmap/upload/{{accountId}}/"),
+                "state": "0",
+            });
+            return answer(
+                &mut stream,
+                200,
+                "application/json",
+                open.to_string().as_bytes(),
+                "",
+            );
+        }
         return answer(&mut stream, 401, "text/plain", b"", "");
     }
     let path = request
