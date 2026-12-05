@@ -1707,6 +1707,13 @@ pub trait Provider: Send + Sync {
     /// Deletes a thread for good.
     fn delete_thread(&self, id: &str) -> Result<()>;
     fn labels(&self) -> Result<Vec<Label>>;
+    /// Whether the account keeps each message in one folder (Zoho, or a server seen to move
+    /// a message it was asked to copy): a label is then a folder a conversation moves to,
+    /// not one it is added to, so the app offers Move to rather than labels. Not blocking:
+    /// what is known so far.
+    fn folders_only(&self) -> bool {
+        false
+    }
     fn create_label(&self, name: &str) -> Result<Label>;
     fn rename_label(&self, id: &str, name: &str) -> Result<()>;
     fn delete_label(&self, id: &str) -> Result<()>;

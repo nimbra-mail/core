@@ -1355,6 +1355,13 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func flush()  -> Bool
     
     /**
+     * Whether the account keeps each message in one folder (Zoho, or an IMAP server seen
+     * to move a message it was asked to copy): its labels are folders a thread moves to,
+     * so offer Move to rather than adding labels. Opens the account; no network of its own.
+     */
+    func foldersOnly(accountId: String) throws  -> Bool
+    
+    /**
      * The account's picture as it is shown, from what is kept alone, to show at once: the
      * one the user chose (`set_account_picture`), else the provider's photo as last fetched
      * (`account_photo`), else the photo on the user's own card in Apple Contacts when it
@@ -2436,6 +2443,21 @@ open func flush() -> Bool  {
         uniffiCallStatus in
     uniffi_nimbra_ffi_fn_method_engine_flush(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the account keeps each message in one folder (Zoho, or an IMAP server seen
+     * to move a message it was asked to copy): its labels are folders a thread moves to,
+     * so offer Move to rather than adding labels. Opens the account; no network of its own.
+     */
+open func foldersOnly(accountId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_folders_only(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
     )
 })
 }
@@ -12984,6 +13006,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_flush() != 63158) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_folders_only() != 29709) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() != 12275) {

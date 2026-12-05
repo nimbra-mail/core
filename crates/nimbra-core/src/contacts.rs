@@ -732,6 +732,9 @@ impl<P: Provider> Provider for Learning<P> {
     fn labels(&self) -> Result<Vec<Label>> {
         self.inner.labels()
     }
+    fn folders_only(&self) -> bool {
+        self.inner.folders_only()
+    }
     fn create_label(&self, name: &str) -> Result<Label> {
         self.inner.create_label(name)
     }

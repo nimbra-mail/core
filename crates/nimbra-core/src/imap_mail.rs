@@ -224,6 +224,10 @@ struct State {
     log: VecDeque<(u64, String, bool)>,
     /// Where a thread's messages were before Trash or Spam, to put them back.
     origins: HashMap<String, Vec<String>>,
+    /// The server was seen to move a message it was asked to copy: it keeps each message
+    /// in one folder (`Client::folders_only`).
+    #[serde(default)]
+    one_folder: bool,
 }
 
 impl Default for State {
@@ -234,6 +238,7 @@ impl Default for State {
             seq: 0,
             log: VecDeque::new(),
             origins: HashMap::new(),
+            one_folder: false,
         }
     }
 }
@@ -251,6 +256,7 @@ impl State {
         State {
             seq: saved.seq + 1,
             origins: saved.origins,
+            one_folder: saved.one_folder,
             ..State::default()
         }
     }
@@ -711,9 +717,11 @@ impl Client {
         }
         let names = connection.session.list(Some(""), Some("*"))?;
         let gmail = self.servers.is_gmail();
+        let zoho = self.servers.imap.is_zoho();
         let mut folders: Vec<Folder> = names
             .iter()
             .filter(|name| folder_name_ok(name.name()))
+            .filter(|name| !(zoho && zoho_own_folder(name.name())))
             .filter_map(|name| {
                 let role = role_of(name.name(), name.attributes(), gmail)?;
                 Some(Folder {
@@ -1477,17 +1485,33 @@ impl Client {
                 }
             }
             // Folders, message by message.
-            let add_folders: Vec<Folder> = add.iter().filter_map(|l| by_label(l)).collect();
-            let remove_folders: Vec<Folder> = remove.iter().filter_map(|l| by_label(l)).collect();
-            if !add_folders.is_empty() || !remove_folders.is_empty() {
-                let archive = if remove_folders.is_empty() {
-                    None
-                } else {
-                    Some(self.archive(connection)?)
-                };
-                if let Some(archive) = &archive {
-                    touched.insert(archive.name.clone());
+            let mut add_folders: Vec<Folder> = add.iter().filter_map(|l| by_label(l)).collect();
+            let mut remove_folders: Vec<Folder> =
+                remove.iter().filter_map(|l| by_label(l)).collect();
+            // A server that keeps each message in one folder: a label is a move.
+            let one_folder = self.folders_only();
+            if one_folder {
+                let mut current: Vec<Folder> = Vec::new();
+                for copy in &copies {
+                    if !current.iter().any(|f| f.name == copy.0.name) {
+                        current.push(copy.0.clone());
+                    }
                 }
+                let inbox = folders.iter().find(|f| f.role == Role::Inbox);
+                (add_folders, remove_folders) =
+                    one_folder_change(add_folders, remove_folders, &current, inbox);
+                touched.extend(
+                    add_folders
+                        .iter()
+                        .chain(&remove_folders)
+                        .map(|f| f.name.clone()),
+                );
+            }
+            // Copies that the server moved instead: seen once, known from then on.
+            let mut copy_moved = false;
+            if !add_folders.is_empty() || !remove_folders.is_empty() {
+                // Made (or found) only when a message would otherwise be left nowhere.
+                let mut archive: Option<Folder> = None;
                 let mut by_message: BTreeMap<&str, Vec<&(Folder, u32, Entry)>> = BTreeMap::new();
                 for copy in &copies {
                     by_message.entry(&copy.2.message_id).or_default().push(copy);
@@ -1521,6 +1545,11 @@ impl Client {
                         .collect();
                     if targets.is_empty() && !leaving.is_empty() && leaving.len() == copies.len() {
                         // Its last folder: it goes to Archive instead of nowhere.
+                        if archive.is_none() {
+                            let made = self.archive(connection)?;
+                            touched.insert(made.name.clone());
+                            archive = Some(made);
+                        }
                         if let Some(archive) = &archive
                             && !leaving.iter().any(|c| c.0.name == archive.name)
                         {
@@ -1534,15 +1563,31 @@ impl Client {
                         leaving.remove(0);
                         targets.remove(0);
                     }
+                    if one_folder {
+                        // Nothing is copied there (a copy would move it, out of Sent too),
+                        // and a message is in one folder only: the move above is all.
+                        continue;
+                    }
                     let source = copies[0];
                     for target in targets {
                         Self::select(connection, &source.0.name)?;
                         copy_to(connection, &source.1.to_string(), &target.name)?;
+                        if !copy_moved
+                            && !connection
+                                .session
+                                .uid_search(format!("UID {}", source.1))?
+                                .contains(&source.1)
+                        {
+                            copy_moved = true;
+                        }
                     }
                     for copy in leaving {
                         self.delete_copy(connection, copy)?;
                     }
                 }
+            }
+            if copy_moved {
+                self.state.lock().unwrap().one_folder = true;
             }
             Ok(())
         })?;
@@ -2342,6 +2387,10 @@ impl Provider for Client {
             .collect();
         labels.sort_by_key(|l| l.name.to_lowercase());
         Ok(labels)
+    }
+
+    fn folders_only(&self) -> bool {
+        self.servers.imap.is_zoho() || self.state.lock().unwrap().one_folder
     }
 
     fn create_label(&self, name: &str) -> Result<Label> {
@@ -3206,6 +3255,41 @@ fn role_of(name: &str, attributes: &[imap_proto::NameAttribute<'_>], gmail: bool
     special.unwrap_or_else(|| Some(role_by_name(name)))
 }
 
+/// Zoho's own folders that are not mail of the user's to sort: message templates, and the
+/// snoozed mail Zoho brings back by itself (Nimbra snoozes its own way).
+fn zoho_own_folder(name: &str) -> bool {
+    name.eq_ignore_ascii_case("Templates") || name.eq_ignore_ascii_case("Snoozed")
+}
+
+/// On a server that keeps each message in one folder (`Client::folders_only`), what a
+/// label change is: into a label is out of the inbox, Archive and any other label the
+/// thread is in (a move, to one label at most), and out of a label with nowhere else
+/// asked for is back into the inbox. `current` is the folders the thread's messages are
+/// in now.
+fn one_folder_change(
+    mut add: Vec<Folder>,
+    mut remove: Vec<Folder>,
+    current: &[Folder],
+    inbox: Option<&Folder>,
+) -> (Vec<Folder>, Vec<Folder>) {
+    if let Some(target) = add.iter().find(|f| f.role == Role::Label).cloned() {
+        add.retain(|f| f.role != Role::Label || f.name == target.name);
+        for folder in current {
+            let from = matches!(folder.role, Role::Inbox | Role::Archive | Role::Label);
+            if from && folder.name != target.name && !remove.iter().any(|f| f.name == folder.name) {
+                remove.push(folder.clone());
+            }
+        }
+    } else if add.is_empty()
+        && !remove.is_empty()
+        && remove.iter().all(|f| f.role == Role::Label)
+        && let Some(inbox) = inbox
+    {
+        add.push(inbox.clone());
+    }
+    (add, remove)
+}
+
 fn role_by_name(name: &str) -> Role {
     let last = name
         .rsplit(['/', '.'])
@@ -4052,6 +4136,91 @@ mod tests {
         assert_eq!(role_by_name("Clients"), Role::Label);
     }
 
+    fn folder(name: &str, role: Role) -> Folder {
+        Folder {
+            name: name.into(),
+            role,
+        }
+    }
+
+    fn names(folders: &[Folder]) -> Vec<&str> {
+        folders.iter().map(|f| f.name.as_str()).collect()
+    }
+
+    #[test]
+    fn on_a_one_folder_server_a_label_is_a_move() {
+        let inbox = folder("INBOX", Role::Inbox);
+        let sent = folder("Sent", Role::Sent);
+        let clients = folder("Clients", Role::Label);
+        let travel = folder("Travel", Role::Label);
+
+        // Into a label: out of the inbox (and the other label), never out of Sent.
+        let current = [inbox.clone(), sent.clone(), travel.clone()];
+        let (add, remove) =
+            one_folder_change(vec![clients.clone()], vec![], &current, Some(&inbox));
+        assert_eq!(names(&add), ["Clients"]);
+        assert_eq!(names(&remove), ["INBOX", "Travel"]);
+
+        // Two labels at once: the first is where it goes.
+        let (add, remove) = one_folder_change(
+            vec![clients.clone(), travel.clone()],
+            vec![],
+            std::slice::from_ref(&inbox),
+            Some(&inbox),
+        );
+        assert_eq!(names(&add), ["Clients"]);
+        assert_eq!(names(&remove), ["INBOX"]);
+
+        // Out of its label: back into the inbox, not into an Archive made for it.
+        let (add, remove) = one_folder_change(
+            vec![],
+            vec![clients.clone()],
+            std::slice::from_ref(&clients),
+            Some(&inbox),
+        );
+        assert_eq!(names(&add), ["INBOX"]);
+        assert_eq!(names(&remove), ["Clients"]);
+
+        // Already a move (Move to Inbox): as asked.
+        let (add, remove) = one_folder_change(
+            vec![inbox.clone()],
+            vec![clients.clone()],
+            std::slice::from_ref(&clients),
+            Some(&inbox),
+        );
+        assert_eq!(names(&add), ["INBOX"]);
+        assert_eq!(names(&remove), ["Clients"]);
+
+        // Flags only (no folders): nothing to move.
+        let (add, remove) =
+            one_folder_change(vec![], vec![], std::slice::from_ref(&inbox), Some(&inbox));
+        assert!(add.is_empty() && remove.is_empty());
+    }
+
+    #[test]
+    fn zohos_own_templates_and_snoozed_are_not_labels() {
+        assert!(zoho_own_folder("Templates"));
+        assert!(zoho_own_folder("snoozed"));
+        assert!(!zoho_own_folder("Newsletter"));
+        assert!(!zoho_own_folder("Clients/Templates"));
+    }
+
+    #[test]
+    fn a_server_seen_to_move_copies_is_remembered_over_a_new_index_format() {
+        let saved = State {
+            format: INDEX_FORMAT.wrapping_sub(1),
+            one_folder: true,
+            ..State::default()
+        };
+        assert!(State::taken_up(saved).one_folder);
+        let old: State =
+            serde_json::from_str(r#"{"folders":{},"seq":3,"log":[],"origins":{}}"#).unwrap();
+        assert!(
+            !old.one_folder,
+            "indexes kept before it was known load as before"
+        );
+    }
+
     #[test]
     fn a_folder_where_nothing_moved_is_skipped_only_with_condstore() {
         let known = Indexed {
@@ -4629,6 +4798,10 @@ mod live {
         c.add_label(&trip.id, &label.id).unwrap();
         let row = c.summary(&trip.id, false).unwrap();
         assert!(row.labels.contains(&label.id) && row.labels.contains(&"INBOX".to_string()));
+        assert!(
+            !c.folders_only(),
+            "a server that copies is not one folder per message"
+        );
         let (in_label, _) = c
             .threads_page(View::Label(0), Some(&label.id), 30, None)
             .unwrap();
@@ -4742,6 +4915,57 @@ mod live {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// A server that keeps each message in one folder (as Zoho does), here Dovecot with the
+    /// kind set as if it had been seen: a label is a move, and back again to the inbox.
+    #[test]
+    #[ignore]
+    fn live_labels_on_a_one_folder_server_move() {
+        let user = format!("onefolder{}", std::process::id());
+        let c = client(&user);
+        put(
+            &c,
+            "INBOX",
+            "From: Ana <ana@example.com>\r\nTo: me@example.com\r\nSubject: Quote\r\nMessage-ID: <quote@example.com>\r\nDate: Mon, 1 Dec 2025 10:00:00 +0000\r\n\r\nHello\r\n",
+            false,
+        );
+        c.state.lock().unwrap().one_folder = true;
+        assert!(c.folders_only());
+        let (inbox, _) = c.threads_page(View::Inbox, None, 30, None).unwrap();
+        let quote = inbox[0].id.clone();
+        let clients = c.create_label("Clients").unwrap();
+        let travel = c.create_label("Travel").unwrap();
+        let count = |folder: &str| {
+            c.with(false, |x| {
+                Ok(x.session.status(folder, "(MESSAGES)")?.exists)
+            })
+            .unwrap()
+        };
+
+        c.add_label(&quote, &clients.id).unwrap();
+        assert_eq!(
+            (count("INBOX"), count("Clients")),
+            (0, 1),
+            "moved, not copied"
+        );
+        let row = c.summary(&quote, false).unwrap();
+        assert!(row.labels.contains(&clients.id) && !row.labels.contains(&"INBOX".to_string()));
+        let (inbox, _) = c.threads_page(View::Inbox, None, 30, None).unwrap();
+        assert!(inbox.iter().all(|r| r.id != quote));
+
+        // Into another: out of the first.
+        c.add_label(&quote, &travel.id).unwrap();
+        assert_eq!((count("Clients"), count("Travel")), (0, 1));
+
+        // Out of it: back in the inbox, not in Archive.
+        c.remove_label(&quote, &travel.id).unwrap();
+        assert_eq!(
+            (count("INBOX"), count("Travel"), count("Archive")),
+            (1, 0, 0)
+        );
+        let (inbox, _) = c.threads_page(View::Inbox, None, 30, None).unwrap();
+        assert!(inbox.iter().any(|r| r.id == quote));
     }
 
     #[test]
