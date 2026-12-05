@@ -604,6 +604,13 @@ impl Engine {
         Ok(labels.into_iter().map(Label::from).collect())
     }
 
+    /// Whether the account keeps each message in one folder (Zoho, or an IMAP server seen
+    /// to move a message it was asked to copy): its labels are folders a thread moves to,
+    /// so offer Move to rather than adding labels. Opens the account; no network of its own.
+    pub fn folders_only(&self, account_id: String) -> Result<bool> {
+        Ok(self.connect(&account_id)?.client.folders_only())
+    }
+
     /// Unread and total threads for these labels ("INBOX", "STARRED", label ids). Network.
     ///
     /// For a Gmail account, Gmail counts each label over all mail, as the Mac shows it:

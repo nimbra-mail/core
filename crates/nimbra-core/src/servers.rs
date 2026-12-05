@@ -53,6 +53,27 @@ impl Server {
     /// such as imap.mail.yahoo.com, smtp.aol.com or imap.mail.me.com), which take only an app
     /// password and refuse the account's own with nothing but "invalid credentials" (iCloud:
     /// "Authentication Failed").
+    /// Zoho Mail's servers, in any of its data centres (imap.zoho.eu, imappro.zoho.com…).
+    /// Zoho keeps each message in one folder: its IMAP COPY moves the message.
+    pub(crate) fn is_zoho(&self) -> bool {
+        [
+            "zoho.com",
+            "zoho.eu",
+            "zoho.in",
+            "zoho.com.au",
+            "zoho.jp",
+            "zoho.sa",
+            "zoho.uk",
+            "zohocloud.ca",
+        ]
+        .iter()
+        .any(|domain| {
+            self.host
+                .strip_suffix(domain)
+                .is_some_and(|rest| rest.ends_with('.'))
+        })
+    }
+
     pub(crate) fn app_password_provider(&self) -> Option<AppPasswordProvider> {
         let under = |domain: &str| {
             self.host == domain
@@ -230,6 +251,29 @@ mod tests {
             "user@host",
         ] {
             assert!(!is_host(host), "{host:?}");
+        }
+    }
+
+    #[test]
+    fn zoho_is_known_in_every_data_centre_and_nowhere_else() {
+        for host in [
+            "imap.zoho.com",
+            "imap.zoho.eu",
+            "imappro.zoho.eu",
+            "IMAP.Zoho.in.",
+            "imap.zoho.com.au",
+            "imap.zohocloud.ca",
+        ] {
+            assert!(Server::new(host, 993, Security::Tls).is_zoho(), "{host}");
+        }
+        for host in [
+            "zoho.eu",
+            "imap.notzoho.eu",
+            "imap.zoho.eu.example.com",
+            "imap.fastmail.com",
+            "outlook.office365.com",
+        ] {
+            assert!(!Server::new(host, 993, Security::Tls).is_zoho(), "{host}");
         }
     }
 

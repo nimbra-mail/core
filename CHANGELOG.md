@@ -4,6 +4,13 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **`Provider::folders_only` (in Swift, `Engine.foldersOnly(accountId:)`).** True for an IMAP account that keeps each message in one folder: Zoho (known by its hosts), or a server seen to move a message it was asked to copy (remembered with the account's index). Apps offer Move to there instead of adding labels. False for Gmail and Microsoft.
+
+### Fixed
+- **Adding a label on Zoho took the conversation out of the inbox, and it looked like nothing happened.** Zoho's IMAP COPY moves the message. On a one-folder account a label is now a move on purpose: into a label is out of the inbox (and any other label), out of a label is back into the inbox (rather than into an Archive folder made for it), and nothing is copied out of Sent.
+- **Zoho's own Templates and Snoozed folders are no longer listed as labels.**
+
 ## [0.1.25] - 2026-12-04
 
 ### Breaking
