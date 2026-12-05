@@ -5,6 +5,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ## [Unreleased]
 
 ### Fixed
+- **iCloud+ custom domains get iCloud's servers straight away.** An address on your own domain whose mail iCloud hosts (MX `mx01.mail.icloud.com`) is now known from its mail server, as Google's, Microsoft's and Zoho's are, instead of asking Thunderbird's ISPDB, which named the part before the @ as the user name. Thanks, [austindotzip](https://github.com/austindotzip).
 - **One message no longer stops an IMAP folder from loading.** A reply the IMAP library cannot read (a message described in a way its parser does not know) failed its whole batch of 100, and the retry failed the same way, so a large iCloud mailbox could show "imap.mail.me.com ended the connection" on every first sync. The batch is now asked again without the parts outline (BODYSTRUCTURE, the usual culprit), and failing that halved down to the message at fault, which is passed over and logged; the rows, the attachments recheck and the people lookup all go this way. A connection broken by an unreadable reply now says "Nimbra could not read a reply from <host>", not that the server ended it.
 
 ## [0.1.30] - 2026-12-05

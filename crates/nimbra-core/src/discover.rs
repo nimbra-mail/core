@@ -15,8 +15,8 @@
 //!   as any app looking up a name does (see `dns`). The answer is not trusted further than
 //!   choosing which provider to suggest: its host names are checked like any other.
 //! - Asking Thunderbird's ISPDB sends Mozilla the domain only, never the full address; a
-//!   domain whose mail server is Google, Microsoft or Zoho is not sent at all. The lookup
-//!   by mail server sends only the mail server's domain.
+//!   domain whose mail server is Google, Microsoft, iCloud or Zoho is not sent at all. The
+//!   lookup by mail server sends only the mail server's domain.
 //! - Last, the usual host names are tried directly (`mail.<domain>`, the domain's own MX
 //!   host, `imap.`/`smtp.<domain>`), as Apple Mail and Outlook do, which finds most
 //!   cPanel and shared hosting. Only a secure handshake is made (on 587, after SMTP's
@@ -224,8 +224,10 @@ fn starttls_ok(host: &str) -> bool {
 }
 
 /// The provider behind a mail server (MX host) that is known without asking anyone:
-/// Google (Workspace) and Microsoft, and Zoho's regions, which have presets. The user name
-/// is the full address on the user's own domain.
+/// Google (Workspace) and Microsoft, and iCloud's and Zoho's regions, which have presets.
+/// The user name is the full address on the user's own domain: iCloud+ custom domains sign
+/// in with the account's iCloud address instead, which only the user knows (the apps ask
+/// for it when iCloud refuses this one).
 fn by_mx(host: &str, email: &str) -> Option<Found> {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if is_google(&host) {
@@ -236,6 +238,16 @@ fn by_mx(host: &str, email: &str) -> Option<Found> {
         return Some(Found::NeedsOAuth {
             provider: "Microsoft",
         });
+    }
+    // iCloud+ custom domains: `mx01.mail.icloud.com`, `mx02.mail.icloud.com`.
+    if under(&host, "mail.icloud.com") {
+        let Some(Found::Servers(servers)) = known("a@icloud.com") else {
+            return None;
+        };
+        return Some(Found::Servers(Servers {
+            username: email.to_string(),
+            ..servers
+        }));
     }
     let (first, region) = host.split_once('.')?;
     const ZOHO: [&str; 7] = [
@@ -1124,6 +1136,25 @@ mod tests {
     }
 
     #[test]
+    fn an_icloud_custom_domain_gets_icloud_servers_without_asking_ispdb() {
+        for host in ["mx01.mail.icloud.com", "MX02.MAIL.ICLOUD.COM."] {
+            let found = servers(by_mx(host, "Jo@Acme.dev"));
+            assert_eq!(found.username, "Jo@Acme.dev", "{host}");
+            assert_eq!(
+                found.imap,
+                Server::new("imap.mail.me.com", 993, Security::Tls),
+                "{host}"
+            );
+            assert_eq!(
+                found.smtp,
+                Server::new("smtp.mail.me.com", 587, Security::StartTls),
+                "{host}"
+            );
+            assert!(found.check().is_ok());
+        }
+    }
+
+    #[test]
     fn other_mail_servers_are_not_known() {
         for host in [
             "mx.example.net",
@@ -1134,6 +1165,9 @@ mod tests {
             "google.com.evil.net",
             "notgoogle.com",
             "outlook.com.evil.net",
+            "mx01.mail.icloud.com.evil.net",
+            "mx01.notmail.icloud.com",
+            "icloud.com",
             "",
         ] {
             assert_eq!(by_mx(host, "a@acme.dev"), None, "{host:?}");
