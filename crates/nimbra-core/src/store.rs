@@ -745,6 +745,7 @@ pub fn wipe(account: &str) {
         crate::mailstore::close_in(&dir);
         let _ = std::fs::remove_dir_all(dir);
     }
+    crate::secret_store::prepare();
     if let Ok(user) = key_user(account)
         && let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, &user)
     {
@@ -796,6 +797,7 @@ fn load_or_create_key(account: &str) -> Result<[u8; 32]> {
 /// The key kept in the keychain under `user`, made on first use. A new key cannot read
 /// what an old one wrote, so `dir` (what that key protects) is cleared when one is made.
 fn key_for(user: &str, dir: &Path) -> Result<[u8; 32]> {
+    crate::secret_store::prepare();
     let entry =
         keyring::Entry::new(KEYCHAIN_SERVICE, user).context("opening the system keychain")?;
     if let Some(key) = key_in(entry.get_password())? {

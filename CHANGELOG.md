@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Linux keeps sign-ins in the Secret Service.** On Linux, `keyring` uses the desktop's Secret Service (GNOME Keyring, KWallet) over D-Bus, through zbus (pure Rust, nothing links libdbus); before, it fell back to a store in memory and every sign-in was lost on quit. The encrypted store uses OpenSSL's libcrypto there, as on Windows. CI builds and tests on Linux too.
+- **A desktop that logs in without a password works too.** Automatic login never makes the Secret Service's default collection, and every read and save was refused. Before its first use of the store, nimbra-core asks the service to make it (`secret_store`); the desktop asks for the new keyring's password itself.
+
 ## [0.1.25] - 2026-12-04
 
 ### Breaking

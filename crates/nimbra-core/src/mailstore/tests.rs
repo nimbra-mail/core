@@ -53,12 +53,18 @@ fn remove_db(db: &MailStore) {
 }
 
 #[test]
-fn the_database_is_encrypted_with_common_crypto() {
+fn the_database_is_encrypted_with_the_systems_crypto() {
     let db = MailStore::temp();
     let provider: String = db
         .read(|c| Ok(c.query_row("PRAGMA cipher_provider", [], |r| r.get(0))?))
         .unwrap();
-    assert_eq!(provider, "commoncrypto");
+    // CommonCrypto on Apple's systems, OpenSSL's libcrypto elsewhere.
+    let expected = if cfg!(target_vendor = "apple") {
+        "commoncrypto"
+    } else {
+        "openssl"
+    };
+    assert_eq!(provider, expected);
     let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
     fake.threads.lock().unwrap()[0].subject = "Quarterly secret words".into();
     page(&*fake, &db, View::Inbox, None, None, 10).unwrap();

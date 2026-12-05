@@ -492,6 +492,7 @@ fn state_entry(account: &str) -> Result<keyring::Entry> {
     if !mail::is_account_id(account) {
         bail!("unexpected account id");
     }
+    crate::secret_store::prepare();
     keyring::Entry::new(KEYCHAIN_SERVICE, &format!("{KEYCHAIN_STATE}-{account}"))
         .context("opening the system keychain")
 }

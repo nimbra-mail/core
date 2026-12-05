@@ -29,6 +29,29 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  linux:
+    name: Format, lint and test on Linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      # OpenSSL for the encrypted store's SQLCipher.
+      - name: Install OpenSSL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libssl-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+
   ios:
     name: iOS targets and XCFramework
     runs-on: macos-latest

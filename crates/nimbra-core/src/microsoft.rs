@@ -138,6 +138,7 @@ fn keychain(account: &str) -> Result<keyring::Entry> {
     if account.is_empty() || !is_account_id(account) {
         bail!("unexpected account id");
     }
+    crate::secret_store::prepare();
     keyring::Entry::new(KEYCHAIN_SERVICE, &format!("{KEYCHAIN_USER}-{account}"))
         .context("opening the system keychain")
 }

@@ -217,6 +217,7 @@ fn keychain(account: &str) -> Result<keyring::Entry> {
     } else {
         format!("{KEYCHAIN_USER}-{account}")
     };
+    crate::secret_store::prepare();
     keyring::Entry::new(KEYCHAIN_SERVICE, &user).context("opening the system keychain")
 }
 

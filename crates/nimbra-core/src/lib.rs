@@ -67,6 +67,7 @@ pub mod push;
 pub mod quota;
 pub mod rich;
 pub mod scheduled;
+mod secret_store;
 pub mod sending;
 pub mod servers;
 pub mod settings;

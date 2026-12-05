@@ -43,8 +43,18 @@ ureq = { version = "2", features = ["json"] }
 url = "2.5.9"
 webpki-roots = "1"
 # The mail database (`mailstore`): SQLite with SQLCipher, on CommonCrypto on Apple targets
-# (no OpenSSL; never build with OPENSSL_DIR set, which would link it instead).
+# (no OpenSSL; never build with OPENSSL_DIR set, which would link it instead) and on
+# OpenSSL's libcrypto on Linux and Windows.
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
+
+# Linux keeps sign-ins in the Secret Service (GNOME Keyring, KWallet) over D-Bus: zbus, in
+# Rust, so nothing links libdbus. Without these, keyring falls back to a store in memory and
+# every sign-in is lost on quit.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+# The same Secret Service client keyring uses, to make the default collection when a desktop
+# that logged in without a password has none (`secret_store`).
+secret-service = { version = "4", features = ["rt-async-io-crypto-rust"] }
 
 [dev-dependencies]
 # Already built for `imap`: the push server's own format regexes, checked against ours.
