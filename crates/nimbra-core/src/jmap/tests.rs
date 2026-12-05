@@ -1060,6 +1060,112 @@ fn a_saved_draft_is_sent_as_saved_without_its_bcc() {
     assert_eq!(sent.message_id, saved.message_id);
 }
 
+#[test]
+fn drafts_deleted_here_reach_the_feed_with_their_threads() {
+    use crate::mailstore::{self, MailStore};
+    let fake = Fake::start();
+    let client = fake.client();
+    let db = MailStore::temp();
+    let listed = |db: &MailStore| -> Vec<String> {
+        mailstore::page(&client, db, View::AllMail, None, None, 50)
+            .unwrap()
+            .rows
+            .iter()
+            .filter_map(|r| r.id.clone())
+            .collect()
+    };
+    assert!(listed(&db).is_empty());
+    // Each save is a new message with a Message-ID of its own: a thread of its own, as
+    // Fastmail threads them. The store keeps a row for each from the feed.
+    let first = client
+        .save_draft(None, &outgoing("ana@x.test", "Plan"))
+        .unwrap();
+    mailstore::sync(&client, &db, &[]).unwrap();
+    assert_eq!(listed(&db), std::slice::from_ref(&first.thread_id));
+    let second = client
+        .save_draft(Some(&first.id), &outgoing("ana@x.test", "Plan"))
+        .unwrap();
+    assert_ne!(second.thread_id, first.thread_id);
+    let synced = mailstore::sync(&client, &db, &[]).unwrap();
+    assert!(synced.gone.contains(&first.thread_id), "{synced:?}");
+    assert_eq!(listed(&db), std::slice::from_ref(&second.thread_id));
+    // Sent: the message is a new one, and the draft it was written in is deleted.
+    client
+        .send_draft(&second.id, &outgoing("ana@x.test", "Plan"))
+        .unwrap();
+    let synced = mailstore::sync(&client, &db, &[]).unwrap();
+    assert!(synced.gone.contains(&second.thread_id), "{synced:?}");
+    let rows = listed(&db);
+    assert_eq!(rows.len(), 1, "only the sent message: {rows:?}");
+    assert!(!rows.contains(&second.thread_id));
+    // Once the feed has named them, the index forgets them.
+    assert!(client.index.lock().unwrap().thread_of(&second.id).is_none());
+    assert!(client.index.lock().unwrap().thread_of(&first.id).is_none());
+    db.close();
+    if let Some(dir) = db.path().parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn mail_sent_to_oneself_is_one_message_with_the_labels_of_both_copies() {
+    let fake = Fake::start();
+    let client = fake.client();
+    client.send_message(&outgoing(ME, "To myself")).unwrap();
+    // The server delivers it back: a second copy, in the Inbox, with the same Message-ID
+    // (and so in the same thread), unread.
+    let (sent_id, raw) = {
+        let model = fake.model();
+        let sent = &model.emails[model.submissions[0]["emailId"].as_str().unwrap()];
+        (
+            sent.id.clone(),
+            String::from_utf8(sent.raw.clone()).unwrap(),
+        )
+    };
+    let delivered = fake.deliver(&raw, "inbox", &[], 9_000);
+    let thread = fake.model().emails[&delivered].thread.clone();
+    assert_eq!(fake.model().emails[&sent_id].thread, thread);
+    let messages = client.thread(&thread).unwrap();
+    assert_eq!(messages.len(), 1, "one message, not one per copy");
+    assert!(
+        messages[0].own_copy,
+        "the account's own: one copy is in Sent"
+    );
+    assert!(
+        messages[0].snippet.contains("Hello there"),
+        "{}",
+        messages[0].snippet
+    );
+    assert!(!messages[0].blocks.is_empty());
+    let (rows, _) = client.threads_page(View::Inbox, None, 10, None).unwrap();
+    let row = rows.iter().find(|r| r.id == thread).unwrap();
+    assert_eq!(row.message_count, 1);
+    assert_eq!(row.message_labels.len(), 1);
+    for label in ["INBOX", "SENT", "UNREAD"] {
+        assert!(row.labels.iter().any(|l| l == label), "{:?}", row.labels);
+    }
+    assert_eq!(row.people.len(), 1);
+    // A copy in Trash is read only when it is the only one; mail without a Message-ID
+    // is never taken for another.
+    let email = |id: &str, mailbox: &str, message_id: Option<&str>| Email {
+        id: id.into(),
+        mailbox_ids: vec![mailbox.into()],
+        message_id: message_id.map(str::to_string),
+        ..Email::default()
+    };
+    let emails = [
+        email("M1", "trash", Some("m@x")),
+        email("M2", "inbox", None),
+        email("M3", "sent", Some("m@x")),
+        email("M4", "inbox", None),
+    ];
+    let ids: Vec<Vec<&str>> = by_message(&emails, Some("trash"))
+        .iter()
+        .map(|copies| copies.iter().map(|e| e.id.as_str()).collect())
+        .collect();
+    assert_eq!(ids, [vec!["M3", "M1"], vec!["M2"], vec!["M4"]]);
+}
+
 // ------------------------------------------------------------------ new mail
 
 #[test]
@@ -1224,3 +1330,13 @@ fn a_token_is_checked_through_the_well_known_redirect_and_kept_at_its_end() {
 }
 
 const TOKEN_FOR_TESTS: &str = fake::TOKEN;
+
+#[test]
+fn only_fastmails_own_session_is_fastmail() {
+    let server = |url: &str| super::Server {
+        session_url: url.to_string(),
+        username: "me@example.com".to_string(),
+    };
+    assert!(server("https://api.fastmail.com/jmap/session").is_fastmail());
+    assert!(!server("https://mail.example.com/.well-known/jmap").is_fastmail());
+}

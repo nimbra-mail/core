@@ -353,12 +353,8 @@ impl Client {
                 return Err(refused.into());
             }
         }
-        let mut index = self.index.lock().unwrap();
-        for id in ids {
-            index.forget(id);
-        }
-        drop(index);
-        self.save_index();
+        // The index keeps their threads: the feed names each destroyed message by its id
+        // alone, and takes its thread from there (then forgets it, `changes_since`).
         Ok(())
     }
 

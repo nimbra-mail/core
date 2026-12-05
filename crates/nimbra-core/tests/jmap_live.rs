@@ -97,6 +97,13 @@ fn a_real_account_reads_sends_and_changes_its_own_message() {
     ));
     let row = client.summary(&thread, false).unwrap();
     assert!(row.unread && row.labels.contains(&"INBOX".to_string()));
+    // Sent to itself: its copies in Sent and the Inbox are one message.
+    assert!(row.labels.contains(&"SENT".to_string()), "{:?}", row.labels);
+    assert_eq!(row.message_count, 1);
+    let messages = client.thread(&thread).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert!(!messages[0].blocks.is_empty() && messages[0].own_copy);
+    step("read as one message, with the labels of both copies");
 
     client.change(&thread, Change::Star).unwrap();
     assert!(client.summary(&thread, false).unwrap().starred);
@@ -131,4 +138,90 @@ fn a_real_account_reads_sends_and_changes_its_own_message() {
     client.delete_thread(&thread).unwrap();
     assert!(client.summary(&thread, false).is_err());
     step("deleted for good");
+}
+
+/// What the app does with a message it writes to itself, through its store: a draft saved,
+/// saved over, then sent. No row of either draft stays, and the message, in Sent and in the
+/// Inbox, is one row and one message with its body. Needs `--features test-support` (a
+/// store in a temporary folder). It deletes the message at the end.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "needs a real account: NIMBRA_JMAP_TOKEN"]
+fn a_draft_sent_to_itself_leaves_no_row_and_reads_as_one_message() {
+    use nimbra_core::mailstore::{self, MailStore};
+
+    let Ok(token) = std::env::var("NIMBRA_JMAP_TOKEN") else {
+        eprintln!("live: NIMBRA_JMAP_TOKEN is not set; skipped");
+        return;
+    };
+    let email = std::env::var("NIMBRA_JMAP_EMAIL").unwrap_or_else(|_| DEFAULT_EMAIL.into());
+    let server: Server = check_login(&email, FASTMAIL_SESSION, &token).unwrap();
+    let client = Client::new("live".into(), email.clone(), server, token);
+    client.profile().unwrap();
+    let db = MailStore::temp();
+    let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S%3f");
+    let subject = format!("Nimbra JMAP draft check {stamp}");
+    let ours = |db: &MailStore| -> Vec<(String, Vec<String>)> {
+        mailstore::page(&client, db, View::AllMail, None, None, 50)
+            .unwrap()
+            .rows
+            .into_iter()
+            .filter(|row| row.subject == subject)
+            .map(|row| (row.id.unwrap_or_default(), row.labels))
+            .collect()
+    };
+    assert!(ours(&db).is_empty());
+    let message = Outgoing {
+        to: email.clone(),
+        subject: subject.clone(),
+        body: "A check of Nimbra's JMAP drafts. It deletes itself.".into(),
+        ..Outgoing::default()
+    };
+    let first = client.save_draft(None, &message).unwrap();
+    mailstore::sync(&client, &db, &[]).unwrap();
+    step(&format!("draft saved: {:?}", ours(&db)));
+    let second = client.save_draft(Some(&first.id), &message).unwrap();
+    step(&format!(
+        "saved over: thread {} then {}",
+        first.thread_id, second.thread_id
+    ));
+    mailstore::sync(&client, &db, &[]).unwrap();
+    let rows = ours(&db);
+    step(&format!("after the second save: {rows:?}"));
+    assert_eq!(rows.len(), 1, "one draft row: {rows:?}");
+    client.send_draft(&second.id, &message).unwrap();
+    step("sent");
+    // Until it is back in the Inbox.
+    let started = Instant::now();
+    let mut rows = Vec::new();
+    while started.elapsed() < Duration::from_secs(120) {
+        mailstore::sync(&client, &db, &[]).unwrap();
+        rows = ours(&db);
+        if rows
+            .iter()
+            .any(|(_, labels)| labels.iter().any(|l| l == "INBOX"))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    step(&format!("after sending: {rows:?}"));
+    assert_eq!(rows.len(), 1, "no draft row left: {rows:?}");
+    let (thread, labels) = rows.remove(0);
+    for label in ["INBOX", "SENT"] {
+        assert!(labels.iter().any(|l| l == label), "{labels:?}");
+    }
+    assert!(!labels.iter().any(|l| l == "DRAFT"), "{labels:?}");
+    let messages = client.thread(&thread).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert!(!messages[0].blocks.is_empty());
+    step("one row, one message with its body");
+    client.delete_thread(&thread).unwrap();
+    mailstore::sync(&client, &db, &[]).unwrap();
+    assert!(ours(&db).is_empty());
+    step("deleted for good");
+    db.close();
+    if let Some(dir) = db.path().parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

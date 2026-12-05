@@ -20,6 +20,7 @@ const META: &[&str] = &[
     "mailboxIds",
     "keywords",
     "receivedAt",
+    "messageId",
 ];
 
 /// Adds a message to those kept in memory, dropping the oldest past the count or the size.
@@ -77,13 +78,16 @@ impl Client {
         let mailboxes = self.mailboxes()?;
         let receiver = self.receiver();
         let mut messages = Vec::new();
-        for email in &emails {
+        // One message for each Message-ID (`by_message`): the account's own when any copy
+        // of it is.
+        for copies in super::by_message(&emails, mailboxes.role_id("trash")) {
+            let email = copies[0];
             let raw = self.raw_of(email)?;
             if let Some(mut message) = crate::mime::message(&raw, &email.id, &receiver) {
                 if message.timestamp_ms == 0 {
                     message.timestamp_ms = email.received_ms;
                 }
-                message.own_copy = mailboxes.own_copy(email);
+                message.own_copy = copies.iter().any(|copy| mailboxes.own_copy(copy));
                 messages.push(message);
             }
         }

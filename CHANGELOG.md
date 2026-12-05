@@ -4,6 +4,13 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **`Account.fastmail`** (Swift `fastmail`, default `false`): the account is a JMAP account on Fastmail's own server, so the apps can name it "Fastmail" without keeping a list of their own. `Server::is_fastmail` says the same in Rust.
+
+### Fixed
+- **A JMAP draft deleted by the app now leaves the list.** Sending a draft, saving over one or deleting a thread for good forgot the deleted messages' threads at once, so the change feed could not say which thread they were in, and a row for the draft stayed in the store (opening it said the draft was still saving). The threads are kept until the feed names the messages gone.
+- **Mail a JMAP account sends to itself is one message**, as with Gmail and IMAP: its copy in Sent and its copy in the Inbox share a Message-ID and are shown once, with the labels of both, and the account's own. The two copies left the desktop app with two messages under one key, and one of them showed no body.
+
 ## [0.1.28] - 2026-12-05
 
 ### Breaking

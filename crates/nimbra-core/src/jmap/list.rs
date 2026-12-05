@@ -330,7 +330,8 @@ fn thread_emails(answer: &Value) -> Vec<String> {
 
 /// A thread's row from its messages, as IMAP makes one (`imap_mail::summary`): the latest
 /// message's sender (or, for Sent and Drafts, `recipient`, its recipients), the first one's
-/// subject, every message's labels.
+/// subject, every message's labels. A message is one for each Message-ID (`by_message`),
+/// with the labels of all its copies.
 pub(crate) fn row(
     id: &str,
     emails: &[Email],
@@ -338,11 +339,22 @@ pub(crate) fn row(
     mailboxes: &Mailboxes,
     receiver: &crate::mail::Receiver,
 ) -> Summary {
-    let mut messages: Vec<&Email> = emails.iter().collect();
-    messages.sort_by_key(|m| m.timestamp_ms());
+    let mut groups = super::by_message(emails, mailboxes.role_id("trash"));
+    groups.sort_by_key(|copies| copies[0].timestamp_ms());
+    let messages: Vec<&Email> = groups.iter().map(|copies| copies[0]).collect();
     let latest = messages.last().copied();
-    let message_labels: Vec<Vec<String>> =
-        messages.iter().map(|m| mailboxes.labels_of(m)).collect();
+    let message_labels: Vec<Vec<String>> = groups
+        .iter()
+        .map(|copies| {
+            let mut labels: Vec<String> = Vec::new();
+            for label in copies.iter().flat_map(|copy| mailboxes.labels_of(copy)) {
+                if !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+            labels
+        })
+        .collect();
     let mut labels: Vec<String> = Vec::new();
     for label in message_labels.iter().flatten() {
         if !labels.contains(label) {
@@ -397,7 +409,17 @@ pub(crate) fn row(
             )
         })
         .unwrap_or_default();
-    let looked: Vec<Option<bool>> = messages.iter().map(|m| m.has_attachment).collect();
+    // A message has files when any copy says so.
+    let looked: Vec<Option<bool>> = groups
+        .iter()
+        .map(|copies| {
+            if copies.iter().any(|copy| copy.has_attachment == Some(true)) {
+                Some(true)
+            } else {
+                copies[0].has_attachment
+            }
+        })
+        .collect();
     let has_attachments = if looked.contains(&Some(true)) {
         Some(true)
     } else {

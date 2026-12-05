@@ -223,13 +223,9 @@ impl Client {
                 .to_string(),
             ..Email::default()
         };
-        {
-            let mut index = self.index.lock().unwrap();
-            index.learn(std::slice::from_ref(&email));
-            if let Some(old) = &old {
-                index.forget(old);
-            }
-        }
+        // The old draft stays in the index until the feed names it gone, so its thread
+        // (a thread of its own: every save has a Message-ID of its own) is said to change.
+        self.learn(std::slice::from_ref(&email));
         self.save_index();
         Ok(SavedDraft {
             id: email.id,

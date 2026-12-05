@@ -4420,6 +4420,11 @@ public struct Account: Equatable, Hashable {
      * Its own address is never one of them.
      */
     public var aliases: [Alias]
+    /**
+     * A JMAP account on Fastmail's own server, so it can be named "Fastmail" (false for
+     * any other account).
+     */
+    public var fastmail: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4431,12 +4436,17 @@ public struct Account: Equatable, Hashable {
          * The other addresses it sends from, in the order they are offered: typed in
          * (`add_alias`) or, for Gmail, its verified "Send mail as" ones (`refresh_aliases`).
          * Its own address is never one of them.
-         */aliases: [Alias]) {
+         */aliases: [Alias], 
+        /**
+         * A JMAP account on Fastmail's own server, so it can be named "Fastmail" (false for
+         * any other account).
+         */fastmail: Bool = false) {
         self.id = id
         self.email = email
         self.kind = kind
         self.isDefault = isDefault
         self.aliases = aliases
+        self.fastmail = fastmail
     }
 
     
@@ -4459,7 +4469,8 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
                 email: FfiConverterString.read(from: &buf), 
                 kind: FfiConverterTypeAccountKind.read(from: &buf), 
                 isDefault: FfiConverterBool.read(from: &buf), 
-                aliases: FfiConverterSequenceTypeAlias.read(from: &buf)
+                aliases: FfiConverterSequenceTypeAlias.read(from: &buf), 
+                fastmail: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4469,6 +4480,7 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
         FfiConverterTypeAccountKind.write(value.kind, into: &buf)
         FfiConverterBool.write(value.isDefault, into: &buf)
         FfiConverterSequenceTypeAlias.write(value.aliases, into: &buf)
+        FfiConverterBool.write(value.fastmail, into: &buf)
     }
 }
 

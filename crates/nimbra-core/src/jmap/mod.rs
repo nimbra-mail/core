@@ -93,6 +93,13 @@ pub struct Server {
     pub username: String,
 }
 
+impl Server {
+    /// The server is Fastmail's (its session is Fastmail's own), so the apps can name it.
+    pub fn is_fastmail(&self) -> bool {
+        self.session_url == discover::FASTMAIL_SESSION
+    }
+}
+
 // ------------------------------------------------------------------ the token
 
 fn keychain(account: &str) -> Result<keyring::Entry> {
@@ -534,6 +541,8 @@ pub(crate) struct Email {
     pub(crate) has_attachment: Option<bool>,
     /// Its `Authentication-Results`, topmost first.
     pub(crate) authentication: Vec<String>,
+    /// Its Message-ID, without angle brackets (`messageId`), when asked for and it has one.
+    pub(crate) message_id: Option<String>,
 }
 
 /// What a list row needs of each message.
@@ -552,6 +561,7 @@ pub(crate) const ROW: &[&str] = &[
     "preview",
     "hasAttachment",
     "header:Authentication-Results:asText:all",
+    "messageId",
 ];
 
 /// A time as JMAP writes it (RFC 3339), in milliseconds.
@@ -640,6 +650,14 @@ impl Email {
                         .collect()
                 })
                 .unwrap_or_default(),
+            message_id: value
+                .get("messageId")
+                .and_then(Value::as_array)
+                .and_then(|ids| ids.first())
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string),
         })
     }
 
@@ -655,6 +673,34 @@ impl Email {
     pub(crate) fn timestamp_ms(&self) -> i64 {
         crate::mail::shown_time(self.sent_ms, self.received_ms)
     }
+}
+
+/// A thread's messages one for each Message-ID, as IMAP and Gmail show them: the copies of
+/// one message (mail sent to oneself is two, one in Sent and one in the Inbox, with the
+/// same Message-ID) are one message, as each provider's messages are known by it in the
+/// app. Each group is a message's copies, in the order they came, the one to read first:
+/// not one in Trash when another is not (`trash`). One without a Message-ID is its own.
+pub(crate) fn by_message<'a>(emails: &'a [Email], trash: Option<&str>) -> Vec<Vec<&'a Email>> {
+    let mut groups: Vec<Vec<&Email>> = Vec::new();
+    for email in emails {
+        let same = email.message_id.as_deref().and_then(|id| {
+            groups
+                .iter_mut()
+                .find(|group| group[0].message_id.as_deref() == Some(id))
+        });
+        match same {
+            Some(group) => group.push(email),
+            None => groups.push(vec![email]),
+        }
+    }
+    let trashed = |email: &Email| trash.is_some_and(|trash| email.is_in(trash));
+    for group in &mut groups {
+        if let Some(at) = group.iter().position(|e| !trashed(e)) {
+            let first = group.remove(at);
+            group.insert(0, first);
+        }
+    }
+    groups
 }
 
 /// The messages in a `*/get` answer's list.

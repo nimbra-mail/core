@@ -643,6 +643,17 @@ fn email_json(mail: &Mail, properties: &[String]) -> Value {
                     .to_ascii_lowercase()
                     .contains("content-disposition: attachment")
             ),
+            "messageId" => {
+                let id = mail
+                    .message_id
+                    .trim_start_matches('<')
+                    .trim_end_matches('>');
+                if id.is_empty() {
+                    Value::Null
+                } else {
+                    json!([id])
+                }
+            }
             "header:Authentication-Results:asText:all" => {
                 json!(
                     headers

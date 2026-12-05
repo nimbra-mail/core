@@ -141,6 +141,7 @@ impl Engine {
                 kind: kind_of(account),
                 is_default: default.as_deref() == Some(account.id.as_str()),
                 aliases: account.aliases.iter().map(Alias::from).collect(),
+                fastmail: account.jmap.as_ref().is_some_and(|s| s.is_fastmail()),
             })
             .collect()
     }

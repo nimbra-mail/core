@@ -55,6 +55,10 @@ pub struct Account {
     /// (`add_alias`) or, for Gmail, its verified "Send mail as" ones (`refresh_aliases`).
     /// Its own address is never one of them.
     pub aliases: Vec<Alias>,
+    /// A JMAP account on Fastmail's own server, so it can be named "Fastmail" (false for
+    /// any other account).
+    #[uniffi(default = false)]
+    pub fastmail: bool,
 }
 
 /// Another address an account sends from. Mail from it carries it (and its name) in From;
