@@ -29,6 +29,19 @@ pub enum AccountKind {
     Microsoft,
     /// Its own IMAP and SMTP servers, with a password.
     Imap,
+    /// A JMAP server (Fastmail's, say), with an API token (`add_jmap_account`).
+    Jmap,
+}
+
+impl From<accounts::Kind> for AccountKind {
+    fn from(kind: accounts::Kind) -> Self {
+        match kind {
+            accounts::Kind::Gmail => AccountKind::Gmail,
+            accounts::Kind::Microsoft => AccountKind::Microsoft,
+            accounts::Kind::Imap => AccountKind::Imap,
+            accounts::Kind::Jmap => AccountKind::Jmap,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -54,6 +67,10 @@ pub struct Alias {
     /// Listed by Gmail (replaced at every `refresh_aliases`, and offered to remove only
     /// there), rather than typed in.
     pub from_gmail: bool,
+    /// One of a JMAP account's identities (replaced at every `refresh_aliases`, and made or
+    /// removed at the provider), rather than typed in.
+    #[uniffi(default = false)]
+    pub from_server: bool,
 }
 
 impl From<&nimbra_core::settings::Alias> for Alias {
@@ -62,6 +79,7 @@ impl From<&nimbra_core::settings::Alias> for Alias {
             address: alias.address.clone(),
             name: alias.name.clone(),
             from_gmail: alias.source == nimbra_core::settings::AliasSource::Gmail,
+            from_server: alias.source == nimbra_core::settings::AliasSource::Jmap,
         }
     }
 }
@@ -113,6 +131,25 @@ pub enum Discovery {
     },
     /// Nothing answered: the servers have to be typed in.
     Unknown,
+}
+
+/// Where an address's JMAP session is (`discover_jmap`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct JmapDiscovery {
+    /// The session URL to hand to `add_jmap_account`, HTTPS.
+    pub session_url: String,
+    /// It is Fastmail: its API tokens are made in Fastmail's settings (Privacy & Security,
+    /// API tokens), with Email and Email submission access.
+    pub fastmail: bool,
+}
+
+impl From<nimbra_core::jmap::Discovered> for JmapDiscovery {
+    fn from(found: nimbra_core::jmap::Discovered) -> Self {
+        JmapDiscovery {
+            session_url: found.session_url,
+            fastmail: found.fastmail,
+        }
+    }
 }
 
 // ------------------------------------------------------------------ mailboxes

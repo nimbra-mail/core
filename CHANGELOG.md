@@ -4,6 +4,23 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **`AccountRef` has a new field, `jmap`** (the account's JMAP session, `None` for every other kind). Code that builds an `AccountRef` by its fields needs `jmap: None`.
+- **`AliasSource` has a new case, `Jmap`**, for an alias that is one of a JMAP account's identities. An exhaustive `match` over it needs the case (the desktop's alias list does).
+- **`AccountKind` has a new case, `Jmap`** (in Swift, `.jmap`), and `Alias` a new field, `fromServer` (default `false`). An exhaustive `switch` over `AccountKind` needs the case.
+
+### Added
+- **JMAP accounts, Fastmail first.** A fourth kind of account next to Gmail, Microsoft and IMAP, signed in with an API token (kept in the Keychain, never in the settings). Its mail is read, searched, changed, drafted and sent over JMAP (RFC 8620, RFC 8621), so the store, the outbox, undo send, send later, snooze and notifications work with it as with the others.
+  - Mailboxes with a role are Inbox, Sent, Drafts, Trash, Spam and Archive; every other mailbox is a label, and a message can have several. Archiving takes a message out of the inbox, and into Archive only when no label holds it. Trash and Spam remember where a message was, so taking it back out puts it there again.
+  - Sending puts the message in Drafts and submits it in one request, from the identity its From address is, to everyone in To, Cc and Bcc (Bcc never in the message itself); the server files it in Sent. When the answer never comes, Sent is checked for it, and a message that may have gone is never sent twice.
+  - New mail arrives as the server announces it (its event stream), as IMAP IDLE does; when the stream is refused or not there, the app checks on its timer.
+  - The account's identities are its aliases (`refresh_aliases`).
+- **`AccountRef::kind()` and `accounts::Kind`.** One place that says which kind an account is, in place of reading it from whether it has servers.
+- **Signing in to JMAP from Swift.** `Engine.discoverJmap(email:)` finds the session (Fastmail's for its domains and for a domain whose mail Fastmail runs, else the domain's `.well-known/jmap`), `Engine.addJmapAccount(email:sessionUrl:token:)` checks the token and adds the account, and `Engine.updateJmapToken(accountId:token:)` signs it in again. All three go to the network. A Fastmail account added over IMAP stays an IMAP account.
+
+### Changed
+- **JMAP accounts are kept apart in the settings file**, under `jmap_accounts`, with their places in the list. An older app passes over that field, so it never takes a JMAP account for a Gmail one (which an entry without servers meant to it). An older app that saves its settings drops them, though: the account has to be added again in a newer one.
+
 ## [0.1.27] - 2026-12-05
 
 ### Added

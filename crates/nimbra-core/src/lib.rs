@@ -3,7 +3,8 @@
 //!
 //! - `mail`: the model every provider gives (threads, messages, labels, changes, errors,
 //!   building a message to send) and the `Provider` interface.
-//! - `gmail`, `microsoft`, `imap_mail`, `smtp`, `tls`: the providers and their protocols;
+//! - `gmail`, `microsoft`, `imap_mail`, `smtp`, `jmap`, `tls`: the providers and their
+//!   protocols;
 //!   `oauth`: a sign-in that comes back to an app's own redirect (iOS); `http`, `gmail_batch`:
 //!   the HTTP connection the Gmail calls share, and Gmail's batch requests.
 //! - `accounts`: each account's kind, its sign-in from the Keychain, its connection, its
@@ -51,6 +52,7 @@ mod gmail_batch;
 pub mod graph;
 mod http;
 pub mod imap_mail;
+pub mod jmap;
 pub mod leaving;
 pub mod listing;
 pub mod mail;

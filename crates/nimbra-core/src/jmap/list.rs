@@ -1,0 +1,430 @@
+//! Lists: a mailbox a page at a time (`Email/query` collapsed to threads, RFC 8621 4.4),
+//! each thread's row from all of its messages (`Thread/get`, then `Email/get`), a
+//! search's count, and the people of recent mail.
+//!
+//! A page is one request: the query, then by back-references (RFC 8620 3.7) the threads of
+//! what it found and every message of those threads. When those are more messages than
+//! the server takes in one `Email/get`, they are asked for again in parts.
+
+use std::collections::HashMap;
+
+use anyhow::{Context as _, Result, anyhow};
+use serde_json::{Value, json};
+
+use super::mapping::Mailboxes;
+use super::{Batch, Client, Email, ROW, back, checked, emails_in, ids_in, refused_for};
+use crate::mail::{Met, Person, SearchCount, Summary, View};
+
+/// Messages of a page of people (`people_page`).
+const PEOPLE_PAGE: usize = 200;
+
+/// The newest first.
+fn newest_first() -> Value {
+    json!([{ "property": "receivedAt", "isAscending": false }])
+}
+
+impl Client {
+    /// Messages by id, as many requests as the server's limits need (none for none).
+    /// Blocking (network).
+    pub(super) fn emails(&self, ids: &[String], properties: &[&str]) -> Result<Vec<Email>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let session = self.session()?;
+        let account = session.account_id.clone();
+        let mut emails = Vec::new();
+        let chunks: Vec<&[String]> = ids.chunks(session.limits.get.max(1)).collect();
+        for calls in chunks.chunks(session.limits.calls.max(1)) {
+            let mut batch = Batch::new();
+            let asked: Vec<String> = calls
+                .iter()
+                .map(|chunk| {
+                    batch.add(
+                        "Email/get",
+                        json!({ "accountId": account, "ids": chunk, "properties": properties }),
+                    )
+                })
+                .collect();
+            let answers = self.call(&batch)?;
+            for id in asked {
+                emails.extend(emails_in(answers.of(&id, "Email/get")?));
+            }
+        }
+        Ok(emails)
+    }
+
+    /// Each thread's row, in the order given: `None` for a thread the server no longer
+    /// has. Blocking (network: a request per part the server's limits allow).
+    pub(super) fn rows_of(&self, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
+        for id in ids {
+            checked(id, "thread")?;
+        }
+        let session = self.session()?;
+        let mailboxes = self.mailboxes()?;
+        let mut found: HashMap<String, Vec<Email>> = HashMap::new();
+        for part in ids.chunks(session.limits.get.max(1)) {
+            let mut batch = Batch::new();
+            let threads = batch.add(
+                "Thread/get",
+                json!({ "accountId": session.account_id, "ids": part }),
+            );
+            let emails = batch.add(
+                "Email/get",
+                json!({ "accountId": session.account_id,
+                    "#ids": back(&threads, "Thread/get", "/list/*/emailIds"),
+                    "properties": ROW }),
+            );
+            let answers = self.call(&batch)?;
+            let listed = answers.of(&threads, "Thread/get")?;
+            let emails = match answers.of(&emails, "Email/get") {
+                Ok(answer) => emails_in(answer),
+                Err(error) if refused_for(&error, "requestTooLarge") => {
+                    self.emails(&thread_emails(listed), ROW)?
+                }
+                Err(error) => return Err(error),
+            };
+            for thread in listed
+                .get("list")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(id) = thread.get("id").and_then(Value::as_str) {
+                    found.entry(id.to_string()).or_default();
+                }
+            }
+            self.learn(&emails);
+            for email in emails {
+                found
+                    .entry(email.thread_id.clone())
+                    .or_default()
+                    .push(email);
+            }
+        }
+        let receiver = self.receiver();
+        Ok(ids
+            .iter()
+            .map(|id| {
+                let emails = found.get(id)?;
+                (!emails.is_empty()).then(|| row(id, emails, recipient, &mailboxes, &receiver))
+            })
+            .collect())
+    }
+
+    /// A page of a mailbox (`Provider::threads_page`): `page` is how many threads came
+    /// before it. Blocking (network: one request, two when the threads have more messages
+    /// than the server gives at once).
+    pub(super) fn page(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        limit: usize,
+        page: Option<&str>,
+    ) -> Result<(Vec<Summary>, Option<String>)> {
+        let offset: usize = match page {
+            Some(page) => page.parse().context("unexpected page token")?,
+            None => 0,
+        };
+        let mailboxes = self.mailboxes()?;
+        let Some(filter) = mailboxes.filter(view, label_id)? else {
+            return Ok((Vec::new(), None));
+        };
+        let account = self.account_id()?;
+        // The page and the one past it, which says whether there is more, are read at once.
+        let limit = limit
+            .min(self.session()?.limits.get.saturating_sub(1))
+            .max(1);
+        let mut batch = Batch::new();
+        let query = batch.add(
+            "Email/query",
+            json!({ "accountId": account, "filter": filter, "sort": newest_first(),
+                "collapseThreads": true, "position": offset, "limit": limit + 1 }),
+        );
+        let found = batch.add(
+            "Email/get",
+            json!({ "accountId": account, "#ids": back(&query, "Email/query", "/ids"),
+                "properties": ["id", "threadId"] }),
+        );
+        let threads = batch.add(
+            "Thread/get",
+            json!({ "accountId": account,
+                "#ids": back(&found, "Email/get", "/list/*/threadId") }),
+        );
+        let emails = batch.add(
+            "Email/get",
+            json!({ "accountId": account,
+                "#ids": back(&threads, "Thread/get", "/list/*/emailIds"),
+                "properties": ROW }),
+        );
+        let answers = self.call(&batch)?;
+        let matched = ids_in(answers.of(&query, "Email/query")?, "ids");
+        let thread_of: HashMap<String, String> = emails_in(answers.of(&found, "Email/get")?)
+            .into_iter()
+            .map(|email| (email.id, email.thread_id))
+            .collect();
+        let mut order: Vec<String> = Vec::new();
+        for id in matched.iter().take(limit) {
+            if let Some(thread) = thread_of.get(id)
+                && !order.contains(thread)
+            {
+                order.push(thread.clone());
+            }
+        }
+        let emails = match answers.of(&emails, "Email/get") {
+            Ok(answer) => emails_in(answer),
+            Err(error) if refused_for(&error, "requestTooLarge") => {
+                let listed = answers.of(&threads, "Thread/get")?;
+                self.emails(&thread_emails(listed), ROW)?
+            }
+            Err(error) => return Err(error),
+        };
+        self.learn(&emails);
+        let mut by_thread: HashMap<&str, Vec<Email>> = HashMap::new();
+        for email in &emails {
+            by_thread
+                .entry(email.thread_id.as_str())
+                .or_default()
+                .push(email.clone());
+        }
+        let recipient = matches!(view.base(), View::Sent | View::Drafts);
+        let receiver = self.receiver();
+        let rows = order
+            .iter()
+            .filter_map(|id| {
+                let emails = by_thread.get(id.as_str())?;
+                Some(row(id, emails, recipient, &mailboxes, &receiver))
+            })
+            .collect();
+        let next = (matched.len() > limit).then(|| (offset + limit).to_string());
+        Ok((rows, next))
+    }
+
+    /// Where the page after the first `count` threads starts, when there is one. Blocking
+    /// (network: one `Email/query`).
+    pub(super) fn after(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        count: usize,
+    ) -> Result<Option<String>> {
+        let Some(filter) = self.mailboxes()?.filter(view, label_id)? else {
+            return Ok(None);
+        };
+        let answer = self.call_one(
+            "Email/query",
+            json!({ "accountId": self.account_id()?, "filter": filter,
+                "sort": newest_first(), "collapseThreads": true, "position": count,
+                "limit": 1 }),
+        )?;
+        Ok((!ids_in(&answer, "ids").is_empty()).then(|| count.to_string()))
+    }
+
+    /// How many conversations a search finds (`Provider::search_count`).
+    pub(super) fn count_search(&self, query: &str) -> Result<Option<SearchCount>> {
+        if query.trim().is_empty() {
+            return Ok(Some(SearchCount::NONE));
+        }
+        let Some(filter) = self.mailboxes()?.filter(View::Search, Some(query))? else {
+            return Ok(Some(SearchCount::NONE));
+        };
+        let answer = self.call_one(
+            "Email/query",
+            json!({ "accountId": self.account_id()?, "filter": filter,
+                "collapseThreads": true, "calculateTotal": true, "limit": 1 }),
+        )?;
+        let results = answer
+            .get("total")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| anyhow!("The mail server did not count the results."))?;
+        Ok(Some(SearchCount {
+            results: usize::try_from(results).unwrap_or(usize::MAX),
+            exact: true,
+        }))
+    }
+
+    /// The newest messages of Sent or the inbox, a page at a time (`page` is how many came
+    /// before): only who they were from and to, and when. Blocking (network: one request).
+    pub(super) fn people(
+        &self,
+        sent: bool,
+        page: Option<&str>,
+    ) -> Result<(Vec<Met>, Option<String>)> {
+        let offset: usize = match page {
+            Some(page) => page.parse().context("unexpected page token")?,
+            None => 0,
+        };
+        let mailboxes = self.mailboxes()?;
+        let Some(mailbox) = mailboxes.role_id(if sent { "sent" } else { "inbox" }) else {
+            return Ok((Vec::new(), None));
+        };
+        let account = self.account_id()?;
+        let mut batch = Batch::new();
+        let query = batch.add(
+            "Email/query",
+            json!({ "accountId": account, "filter": { "inMailbox": mailbox },
+                "sort": newest_first(), "position": offset, "limit": PEOPLE_PAGE }),
+        );
+        let got = batch.add(
+            "Email/get",
+            json!({ "accountId": account, "#ids": back(&query, "Email/query", "/ids"),
+                "properties": ["id", "from", "to", "cc", "sentAt", "receivedAt"] }),
+        );
+        let answers = self.call(&batch)?;
+        let found = ids_in(answers.of(&query, "Email/query")?, "ids").len();
+        let people = emails_in(answers.of(&got, "Email/get")?)
+            .into_iter()
+            .map(|email| Met {
+                timestamp_ms: email.timestamp_ms(),
+                from: email.from.into_iter().next().unwrap_or_default(),
+                to: email.to,
+                cc: email.cc,
+                sent,
+            })
+            .collect();
+        let next = (found == PEOPLE_PAGE).then(|| (offset + PEOPLE_PAGE).to_string());
+        Ok((people, next))
+    }
+}
+
+/// Every message id of the threads in a `Thread/get` answer.
+impl Client {
+    /// A thread's messages with these properties: in one request, or when the server reads
+    /// fewer at once, in parts. Gone when it has none. Blocking (network).
+    pub(super) fn thread_messages(&self, id: &str, properties: &[&str]) -> Result<Vec<Email>> {
+        checked(id, "thread")?;
+        let account = self.account_id()?;
+        let mut batch = Batch::new();
+        let thread = batch.add("Thread/get", json!({ "accountId": account, "ids": [id] }));
+        let emails = batch.add(
+            "Email/get",
+            json!({ "accountId": account,
+                "#ids": back(&thread, "Thread/get", "/list/*/emailIds"),
+                "properties": properties }),
+        );
+        let answers = self.call(&batch)?;
+        let emails = match answers.of(&emails, "Email/get") {
+            Ok(answer) => emails_in(answer),
+            Err(error) if refused_for(&error, "requestTooLarge") => self.emails(
+                &thread_emails(answers.of(&thread, "Thread/get")?),
+                properties,
+            )?,
+            Err(error) => return Err(error),
+        };
+        if emails.is_empty() {
+            return Err(super::gone("conversation"));
+        }
+        self.learn(&emails);
+        Ok(emails)
+    }
+}
+
+fn thread_emails(answer: &Value) -> Vec<String> {
+    answer
+        .get("list")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|thread| ids_in(thread, "emailIds"))
+        .collect()
+}
+
+/// A thread's row from its messages, as IMAP makes one (`imap_mail::summary`): the latest
+/// message's sender (or, for Sent and Drafts, `recipient`, its recipients), the first one's
+/// subject, every message's labels.
+pub(crate) fn row(
+    id: &str,
+    emails: &[Email],
+    recipient: bool,
+    mailboxes: &Mailboxes,
+    receiver: &crate::mail::Receiver,
+) -> Summary {
+    let mut messages: Vec<&Email> = emails.iter().collect();
+    messages.sort_by_key(|m| m.timestamp_ms());
+    let latest = messages.last().copied();
+    let message_labels: Vec<Vec<String>> =
+        messages.iter().map(|m| mailboxes.labels_of(m)).collect();
+    let mut labels: Vec<String> = Vec::new();
+    for label in message_labels.iter().flatten() {
+        if !labels.contains(label) {
+            labels.push(label.clone());
+        }
+    }
+    let first_from = |m: &Email| m.from.first().cloned().unwrap_or_default();
+    let people = messages
+        .iter()
+        .zip(&message_labels)
+        .map(|(m, labels)| Met {
+            from: first_from(m),
+            to: m.to.clone(),
+            cc: m.cc.clone(),
+            timestamp_ms: m.timestamp_ms(),
+            sent: labels.iter().any(|l| l == "SENT"),
+        })
+        .collect();
+    let sender_address = latest
+        .and_then(|m| {
+            if recipient {
+                m.to.first().map(|p| p.address.trim().to_string())
+            } else {
+                Some(first_from(m).address.trim().to_string())
+            }
+        })
+        .unwrap_or_default();
+    let sender = latest.map_or_else(String::new, |m| {
+        if recipient {
+            m.to.iter()
+                .map(|p| p.label().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            let from: Person = first_from(m);
+            crate::mail::sender_name(&if from.name.is_empty() {
+                from.address.clone()
+            } else {
+                format!("{} <{}>", from.name, from.address)
+            })
+        }
+    });
+    // The sender's authenticity, from the provider's own results (`mail::provider_results`).
+    let (brand_domain, authenticity) = latest
+        .filter(|_| !recipient)
+        .map(|m| {
+            let address = first_from(m).address;
+            let results = crate::mail::provider_results(&m.authentication, receiver);
+            (
+                crate::mail::dmarc_domain(&results, &address, receiver),
+                crate::mail::authenticity(&results, &address, receiver),
+            )
+        })
+        .unwrap_or_default();
+    let looked: Vec<Option<bool>> = messages.iter().map(|m| m.has_attachment).collect();
+    let has_attachments = if looked.contains(&Some(true)) {
+        Some(true)
+    } else {
+        looked.iter().all(Option::is_some).then_some(false)
+    };
+    Summary {
+        id: id.to_string(),
+        sender,
+        sender_address,
+        brand_domain,
+        authenticity,
+        subject: messages
+            .first()
+            .map(|m| m.subject.clone())
+            .unwrap_or_default(),
+        snippet: latest.map(|m| m.preview.clone()).unwrap_or_default(),
+        timestamp_ms: latest.map_or(0, |m| m.timestamp_ms()),
+        message_count: messages.len(),
+        unread: labels.iter().any(|l| l == "UNREAD"),
+        starred: labels.iter().any(|l| l == "STARRED"),
+        labels,
+        message_labels,
+        senders: messages
+            .iter()
+            .map(|m| first_from(m).address.trim().to_lowercase())
+            .collect(),
+        has_attachments,
+        people,
+    }
+}

@@ -70,6 +70,20 @@ pub(crate) fn direct() -> ureq::Agent {
     DIRECT.get()
 }
 
+/// An agent for a long answer read as it comes (JMAP's event stream): HTTPS only, no
+/// redirect followed, no limit on the whole request, only on each read (`read_limit`), so a
+/// stream that goes quiet for longer than its pings promised fails. A new one each time:
+/// the stream holds its connection for as long as it lasts.
+pub(crate) fn streaming(read_limit: Duration) -> ureq::Agent {
+    builder()
+        .https_only(true)
+        .redirects(0)
+        .timeout_connect(CONNECT_TIMEOUT)
+        .timeout_read(read_limit)
+        .max_idle_connections(0)
+        .build()
+}
+
 /// An agent, made again (with no connection kept) when it was last handed out more than
 /// `IDLE_LIMIT` ago.
 struct Pool {

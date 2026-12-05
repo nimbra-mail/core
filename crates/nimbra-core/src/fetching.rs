@@ -221,6 +221,18 @@ pub(crate) fn route(host: &str, port: u16) {
     ROUTES.with(|routes| routes.borrow_mut().insert(host.to_string(), port));
 }
 
+/// Every route of this thread, to give a thread it starts the same (`set_routes`).
+#[cfg(test)]
+pub(crate) fn routes() -> std::collections::HashMap<String, u16> {
+    ROUTES.with(|routes| routes.borrow().clone())
+}
+
+/// From now on, on this thread, the routes another thread had (`routes`).
+#[cfg(test)]
+pub(crate) fn set_routes(routes: std::collections::HashMap<String, u16>) {
+    ROUTES.with(|kept| kept.borrow_mut().extend(routes));
+}
+
 #[cfg(test)]
 pub(crate) fn port_of(host: &str) -> Option<u16> {
     ROUTES.with(|routes| routes.borrow().get(host).copied())

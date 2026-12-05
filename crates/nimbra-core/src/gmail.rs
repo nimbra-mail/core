@@ -74,7 +74,7 @@ enum Payload<'a> {
 }
 
 /// Whether a failed request certainly never left this Mac.
-fn never_left(kind: ureq::ErrorKind) -> bool {
+pub(crate) fn never_left(kind: ureq::ErrorKind) -> bool {
     use ureq::ErrorKind as E;
     matches!(
         kind,

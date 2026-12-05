@@ -1153,6 +1153,16 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func addImapAccount(email: String, servers: MailServers, password: String) throws  -> Account
     
     /**
+     * Adds a JMAP account (Fastmail's, say) with an API token, at `session_url` (as
+     * `discover_jmap` found it, or typed in: HTTPS only). Checks first that the token opens
+     * the session, may read and send mail, and sends as `email`; a refused token is
+     * `invalid` with what to do, and nothing is kept. The token is kept in the Keychain,
+     * never in the settings. An existing Fastmail account added over IMAP stays as it is.
+     * Network (the session and two requests), then Keychain and disk.
+     */
+    func addJmapAccount(email: String, sessionUrl: String, token: String) throws  -> Account
+    
+    /**
      * A new, empty signature for the account. Its id. Disk.
      */
     func addSignature(accountId: String) throws  -> String
@@ -1315,6 +1325,15 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func deleteThread(accountId: String, threadId: String) throws 
     
     /**
+     * Finds where an address's JMAP session is: Fastmail's for its own domains and for a
+     * domain whose mail Fastmail runs (its MX records), else the domain's own
+     * `.well-known/jmap` when a server answers there (asked without any token). `None`
+     * when there is none to be found: then IMAP is the way in (`discover_servers`).
+     * Network (an MX lookup and one HTTPS request; none for Fastmail's own domains).
+     */
+    func discoverJmap(email: String) throws  -> JmapDiscovery?
+    
+    /**
      * Finds an address's servers: the well-known providers, then autoconfig and MX
      * records. Network.
      */
@@ -1435,10 +1454,10 @@ public protocol EngineProtocol: AnyObject, Sendable {
     
     /**
      * Asks the provider which other addresses the account may send from and keeps them as
-     * its aliases (Gmail: its verified "Send mail as" addresses, one request; typed ones
-     * stay, and one Gmail lists too becomes Gmail's). Other providers list none, and
-     * their typed aliases are left as they are. The account's aliases after it. Network
-     * (Gmail), then disk.
+     * its aliases (Gmail: its verified "Send mail as" addresses, one request; JMAP: its
+     * identities, one request; typed ones stay, and one the provider lists too becomes
+     * the provider's). IMAP and Microsoft list none, and their typed aliases are left as
+     * they are. The account's aliases after it. Network (Gmail, JMAP), then disk.
      */
     func refreshAliases(accountId: String) throws  -> [Alias]
     
@@ -1579,6 +1598,15 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * the browser. Network.
      */
     func updateImapPassword(accountId: String, password: String) throws  -> Account
+    
+    /**
+     * Signs in to a JMAP account again with a new API token (the old one was revoked or
+     * expired: `SignedOut`). Checks it as `add_jmap_account` does, then keeps it in the
+     * Keychain in place of the old one; the account keeps its id, its stored mail, its
+     * signatures and whatever waits to be sent. A refused token is `invalid`, and the old
+     * one is kept. Not for other kinds of account. Network, then Keychain and disk.
+     */
+    func updateJmapToken(accountId: String, token: String) throws  -> Account
     
     /**
      * Changes a signature. Its HTML is cleaned before it is kept (`signature::clean`).
@@ -2007,6 +2035,26 @@ open func addImapAccount(email: String, servers: MailServers, password: String)t
 }
     
     /**
+     * Adds a JMAP account (Fastmail's, say) with an API token, at `session_url` (as
+     * `discover_jmap` found it, or typed in: HTTPS only). Checks first that the token opens
+     * the session, may read and send mail, and sends as `email`; a refused token is
+     * `invalid` with what to do, and nothing is kept. The token is kept in the Keychain,
+     * never in the settings. An existing Fastmail account added over IMAP stays as it is.
+     * Network (the session and two requests), then Keychain and disk.
+     */
+open func addJmapAccount(email: String, sessionUrl: String, token: String)throws  -> Account  {
+    return try  FfiConverterTypeAccount_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_add_jmap_account(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(email),
+        FfiConverterString.lower(sessionUrl),
+        FfiConverterString.lower(token),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * A new, empty signature for the account. Its id. Disk.
      */
 open func addSignature(accountId: String)throws  -> String  {
@@ -2347,6 +2395,23 @@ open func deleteThread(accountId: String, threadId: String)throws   {try rustCal
 }
     
     /**
+     * Finds where an address's JMAP session is: Fastmail's for its own domains and for a
+     * domain whose mail Fastmail runs (its MX records), else the domain's own
+     * `.well-known/jmap` when a server answers there (asked without any token). `None`
+     * when there is none to be found: then IMAP is the way in (`discover_servers`).
+     * Network (an MX lookup and one HTTPS request; none for Fastmail's own domains).
+     */
+open func discoverJmap(email: String)throws  -> JmapDiscovery?  {
+    return try  FfiConverterOptionTypeJmapDiscovery.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_discover_jmap(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(email),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Finds an address's servers: the well-known providers, then autoconfig and MX
      * records. Network.
      */
@@ -2611,10 +2676,10 @@ open func preferences() -> Preferences  {
     
     /**
      * Asks the provider which other addresses the account may send from and keeps them as
-     * its aliases (Gmail: its verified "Send mail as" addresses, one request; typed ones
-     * stay, and one Gmail lists too becomes Gmail's). Other providers list none, and
-     * their typed aliases are left as they are. The account's aliases after it. Network
-     * (Gmail), then disk.
+     * its aliases (Gmail: its verified "Send mail as" addresses, one request; JMAP: its
+     * identities, one request; typed ones stay, and one the provider lists too becomes
+     * the provider's). IMAP and Microsoft list none, and their typed aliases are left as
+     * they are. The account's aliases after it. Network (Gmail, JMAP), then disk.
      */
 open func refreshAliases(accountId: String)throws  -> [Alias]  {
     return try  FfiConverterSequenceTypeAlias.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -2934,6 +2999,24 @@ open func updateImapPassword(accountId: String, password: String)throws  -> Acco
             self.uniffiCloneHandle(),
         FfiConverterString.lower(accountId),
         FfiConverterString.lower(password),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Signs in to a JMAP account again with a new API token (the old one was revoked or
+     * expired: `SignedOut`). Checks it as `add_jmap_account` does, then keeps it in the
+     * Keychain in place of the old one; the account keeps its id, its stored mail, its
+     * signatures and whatever waits to be sent. A refused token is `invalid`, and the old
+     * one is kept. Not for other kinds of account. Network, then Keychain and disk.
+     */
+open func updateJmapToken(accountId: String, token: String)throws  -> Account  {
+    return try  FfiConverterTypeAccount_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_update_jmap_token(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(token),uniffiCallStatus
     )
 })
 }
@@ -4420,6 +4503,11 @@ public struct Alias: Equatable, Hashable {
      * there), rather than typed in.
      */
     public var fromGmail: Bool
+    /**
+     * One of a JMAP account's identities (replaced at every `refresh_aliases`, and made or
+     * removed at the provider), rather than typed in.
+     */
+    public var fromServer: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4430,10 +4518,15 @@ public struct Alias: Equatable, Hashable {
         /**
          * Listed by Gmail (replaced at every `refresh_aliases`, and offered to remove only
          * there), rather than typed in.
-         */fromGmail: Bool) {
+         */fromGmail: Bool, 
+        /**
+         * One of a JMAP account's identities (replaced at every `refresh_aliases`, and made or
+         * removed at the provider), rather than typed in.
+         */fromServer: Bool = false) {
         self.address = address
         self.name = name
         self.fromGmail = fromGmail
+        self.fromServer = fromServer
     }
 
     
@@ -4454,7 +4547,8 @@ public struct FfiConverterTypeAlias: FfiConverterRustBuffer {
             try Alias(
                 address: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                fromGmail: FfiConverterBool.read(from: &buf)
+                fromGmail: FfiConverterBool.read(from: &buf), 
+                fromServer: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4462,6 +4556,7 @@ public struct FfiConverterTypeAlias: FfiConverterRustBuffer {
         FfiConverterString.write(value.address, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterBool.write(value.fromGmail, into: &buf)
+        FfiConverterBool.write(value.fromServer, into: &buf)
     }
 }
 
@@ -5345,6 +5440,77 @@ public func FfiConverterTypeFoundPerson_lift(_ buf: RustBuffer) throws -> FoundP
 #endif
 @Sendable public func FfiConverterTypeFoundPerson_lower(_ value: FoundPerson) -> RustBuffer {
     return FfiConverterTypeFoundPerson.lower(value)
+}
+
+
+/**
+ * Where an address's JMAP session is (`discover_jmap`).
+ */
+public struct JmapDiscovery: Equatable, Hashable {
+    /**
+     * The session URL to hand to `add_jmap_account`, HTTPS.
+     */
+    public var sessionUrl: String
+    /**
+     * It is Fastmail: its API tokens are made in Fastmail's settings (Privacy & Security,
+     * API tokens), with Email and Email submission access.
+     */
+    public var fastmail: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The session URL to hand to `add_jmap_account`, HTTPS.
+         */sessionUrl: String, 
+        /**
+         * It is Fastmail: its API tokens are made in Fastmail's settings (Privacy & Security,
+         * API tokens), with Email and Email submission access.
+         */fastmail: Bool) {
+        self.sessionUrl = sessionUrl
+        self.fastmail = fastmail
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension JmapDiscovery: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeJmapDiscovery: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> JmapDiscovery {
+        return
+            try JmapDiscovery(
+                sessionUrl: FfiConverterString.read(from: &buf), 
+                fastmail: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: JmapDiscovery, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.sessionUrl, into: &buf)
+        FfiConverterBool.write(value.fastmail, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeJmapDiscovery_lift(_ buf: RustBuffer) throws -> JmapDiscovery {
+    return try FfiConverterTypeJmapDiscovery.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeJmapDiscovery_lower(_ value: JmapDiscovery) -> RustBuffer {
+    return FfiConverterTypeJmapDiscovery.lower(value)
 }
 
 
@@ -8443,6 +8609,10 @@ public enum AccountKind: Equatable, Hashable {
      * Its own IMAP and SMTP servers, with a password.
      */
     case imap
+    /**
+     * A JMAP server (Fastmail's, say), with an API token (`add_jmap_account`).
+     */
+    case jmap
 
 
 
@@ -8470,6 +8640,8 @@ public struct FfiConverterTypeAccountKind: FfiConverterRustBuffer {
         
         case 3: return .imap
         
+        case 4: return .jmap
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -8488,6 +8660,10 @@ public struct FfiConverterTypeAccountKind: FfiConverterRustBuffer {
         
         case .imap:
             writeInt(&buf, Int32(3))
+        
+        
+        case .jmap:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -11541,6 +11717,30 @@ fileprivate struct FfiConverterOptionTypeDraftQuote: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeJmapDiscovery: FfiConverterRustBuffer {
+    typealias SwiftType = JmapDiscovery?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeJmapDiscovery.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeJmapDiscovery.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeMailMessage: FfiConverterRustBuffer {
     typealias SwiftType = MailMessage?
 
@@ -12921,6 +13121,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_add_imap_account() != 59495) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_add_jmap_account() != 12729) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_add_signature() != 16943) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -12987,6 +13190,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_delete_thread() != 47410) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_discover_jmap() != 47404) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_discover_servers() != 32236) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -13038,7 +13244,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_preferences() != 26919) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_refresh_aliases() != 38328) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_refresh_aliases() != 40651) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_relabel() != 26244) {
@@ -13099,6 +13305,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_update_imap_password() != 12633) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_update_jmap_token() != 54554) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_update_signature() != 53585) {

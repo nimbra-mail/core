@@ -212,8 +212,9 @@ impl TextSize {
 pub struct AccountRef {
     pub id: String,
     pub email: String,
-    /// For an account that is not Gmail: its IMAP and SMTP servers (its password is in
-    /// the keychain). None for Gmail, which is all an older settings file has.
+    /// For an IMAP or Microsoft account: its IMAP and SMTP servers (its password is in
+    /// the keychain). None for Gmail, which is all an older settings file has, and for JMAP.
+    /// Read the account's kind with `kind()` (`accounts::Kind`), never from this alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub servers: Option<crate::servers::Servers>,
     /// For an account with servers that signs in with its provider rather than a password:
@@ -224,6 +225,12 @@ pub struct AccountRef {
     /// The account's own address is never one of them, and each is here once (any case).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<Alias>,
+    /// For a JMAP account: where its session is and the name it signs in with (its API
+    /// token is in the keychain). None for every other kind. A settings file keeps JMAP
+    /// accounts apart from the others (`FileOut`), so that an older version, which would
+    /// take an account without servers for Gmail, never sees them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jmap: Option<crate::jmap::Server>,
 }
 
 /// Another address an account sends from. Mail sent from it carries it (and its name) in
@@ -248,6 +255,10 @@ pub enum AliasSource {
     /// Listed by Gmail's "Send mail as" (verified): replaced at every refresh
     /// (`AccountRef::set_gmail_aliases`).
     Gmail,
+    /// One of a JMAP account's identities (`Identity/get`): replaced at every refresh
+    /// (`AccountRef::set_listed_aliases`). Only JMAP accounts have them, and those are kept
+    /// where an older version does not read them (`FileOut`).
+    Jmap,
 }
 
 /// Why an alias was not added (`AccountRef::add_alias`). Its text is shown as it is.
@@ -349,6 +360,13 @@ impl AccountRef {
     /// becomes the Gmail one; the rest stay as they were. What is not a plain address, the
     /// account's own address and repeats are left out. Whether anything changed.
     pub fn set_gmail_aliases(&mut self, listed: &[Alias]) -> bool {
+        self.set_listed_aliases(listed, AliasSource::Gmail)
+    }
+
+    /// Puts what the provider lists (`Provider::send_as`) in place of the aliases it listed
+    /// before, as `set_gmail_aliases` does, each with `source` (Gmail's, or a JMAP
+    /// account's identities). Whether anything changed.
+    pub fn set_listed_aliases(&mut self, listed: &[Alias], source: AliasSource) -> bool {
         let mut aliases: Vec<Alias> = Vec::new();
         for alias in listed {
             let address = alias.address.trim();
@@ -363,7 +381,7 @@ impl AccountRef {
             aliases.push(Alias {
                 address: address.to_string(),
                 name: alias_name(&alias.name),
-                source: AliasSource::Gmail,
+                source,
             });
         }
         for typed in self
@@ -634,7 +652,7 @@ fn path() -> Option<PathBuf> {
 pub fn load() -> Settings {
     let mut settings: Settings = path()
         .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|bytes| from_file(&bytes))
         .unwrap_or_default();
     settings.migrate();
     #[cfg(not(test))]
@@ -673,7 +691,78 @@ fn write(settings: &Settings) -> Result<()> {
             signature.html = crate::signature::clean(&signature.html);
         }
     }
-    write_atomically(&path, &serde_json::to_vec_pretty(&settings)?)
+    write_atomically(&path, &to_file(&settings)?)
+}
+
+/// A JMAP account as the settings file keeps it: apart from `accounts`, with its place
+/// among them.
+#[derive(Serialize, Deserialize)]
+struct Placed {
+    at: usize,
+    account: AccountRef,
+}
+
+/// The settings as the file has them. An older version reads `accounts` alone, and takes an
+/// account there without servers for Gmail: it would ask Google to sign in to a JMAP
+/// account, or show its mail as Gmail's. So JMAP accounts go in `jmap_accounts`, a field an
+/// older version does not know and passes over, each with its place in the list. The cost:
+/// an older version that saves its settings leaves them out, and the account is gone when a
+/// newer one runs again (its token stays in the keychain until it is added again).
+#[derive(Serialize)]
+struct FileOut<'a> {
+    #[serde(flatten)]
+    settings: &'a Settings,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    jmap_accounts: Vec<Placed>,
+}
+
+#[derive(Deserialize)]
+struct FileIn {
+    #[serde(flatten)]
+    settings: Settings,
+    #[serde(default)]
+    jmap_accounts: Vec<Placed>,
+}
+
+/// The file's bytes for `settings`, JMAP accounts kept apart (`FileOut`).
+fn to_file(settings: &Settings) -> Result<Vec<u8>> {
+    let mut plain = settings.clone();
+    let mut jmap_accounts = Vec::new();
+    let mut at = 0;
+    plain.accounts.retain(|account| {
+        let jmap = account.jmap.is_some();
+        if jmap {
+            jmap_accounts.push(Placed {
+                at,
+                account: account.clone(),
+            });
+        }
+        at += 1;
+        !jmap
+    });
+    Ok(serde_json::to_vec_pretty(&FileOut {
+        settings: &plain,
+        jmap_accounts,
+    })?)
+}
+
+/// The settings in a file's bytes, JMAP accounts back in their places (`FileOut`). `None`
+/// when they cannot be read.
+fn from_file(bytes: &[u8]) -> Option<Settings> {
+    let FileIn {
+        mut settings,
+        mut jmap_accounts,
+    } = serde_json::from_slice(bytes).ok()?;
+    jmap_accounts.sort_by_key(|placed| placed.at);
+    for Placed { at, account } in jmap_accounts {
+        // Only what is a JMAP account, and once: the file may have been edited by hand.
+        if account.jmap.is_none() || settings.accounts.iter().any(|a| a.id == account.id) {
+            continue;
+        }
+        let at = at.min(settings.accounts.len());
+        settings.accounts.insert(at, account);
+    }
+    Some(settings)
 }
 
 /// Written next to the file, flushed to the disk and then moved over it, so that neither a
@@ -809,6 +898,7 @@ mod tests {
             servers: None,
             oauth: None,
             aliases: Vec::new(),
+            jmap: None,
         };
         Settings {
             accounts: vec![account("a"), account("b"), account("c")],
@@ -1031,6 +1121,7 @@ mod tests {
                     servers: None,
                     oauth: None,
                     aliases: Vec::new(),
+                    jmap: None,
                 },
                 AccountRef {
                     id: "bbbbbbbbbbbb".into(),
@@ -1038,6 +1129,7 @@ mod tests {
                     servers: None,
                     oauth: None,
                     aliases: Vec::new(),
+                    jmap: None,
                 },
             ],
             ..Settings::default()
@@ -1296,5 +1388,78 @@ mod tests {
             account.aliases,
             [alias("typed@example.com", "Typed", AliasSource::Typed)]
         );
+    }
+
+    fn jmap(id: &str) -> AccountRef {
+        AccountRef {
+            id: id.into(),
+            email: format!("{id}@fastmail.com"),
+            servers: None,
+            oauth: None,
+            aliases: Vec::new(),
+            jmap: Some(crate::jmap::Server {
+                session_url: "https://api.fastmail.com/jmap/session".into(),
+                username: format!("{id}@fastmail.com"),
+            }),
+        }
+    }
+
+    #[test]
+    fn jmap_accounts_are_kept_apart_where_an_older_app_does_not_look() {
+        let mut settings = three();
+        settings.accounts.insert(1, jmap("j1"));
+        settings.accounts.push(jmap("j2"));
+        let bytes = to_file(&settings).unwrap();
+        // What an older app reads: the other accounts only, none of them taken for Gmail.
+        let old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let listed: Vec<&str> = old["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, ["a", "b", "c"]);
+        assert!(
+            old["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|a| a.get("jmap").is_none())
+        );
+        let older: Settings = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(order(&older), ["a", "b", "c"]);
+        // This app reads them back in their places.
+        let back = from_file(&bytes).unwrap();
+        assert_eq!(order(&back), ["a", "j1", "b", "c", "j2"]);
+        assert_eq!(back.accounts[1].kind(), crate::accounts::Kind::Jmap);
+        assert_eq!(back.accounts[0].kind(), crate::accounts::Kind::Gmail);
+    }
+
+    #[test]
+    fn settings_from_before_jmap_read_as_they_were() {
+        let before = serde_json::to_vec(&three()).unwrap();
+        let text = String::from_utf8(before.clone()).unwrap();
+        assert!(!text.contains("jmap"), "{text}");
+        let read = from_file(&before).unwrap();
+        assert_eq!(order(&read), ["a", "b", "c"]);
+        assert!(read.accounts.iter().all(|a| a.jmap.is_none()));
+        // Saved again with none: nothing new in the file.
+        let again = String::from_utf8(to_file(&read).unwrap()).unwrap();
+        assert!(!again.contains("jmap_accounts\": [\n"), "{again}");
+    }
+
+    #[test]
+    fn a_kept_apart_entry_that_is_not_jmap_or_a_second_copy_is_left_out() {
+        let file = serde_json::json!({
+            "accounts": [ { "id": "a", "email": "a@example.com" } ],
+            "jmap_accounts": [
+                { "at": 0, "account": { "id": "x", "email": "x@example.com" } },
+                { "at": 9, "account": serde_json::to_value(jmap("j")).unwrap() },
+                { "at": 0, "account": serde_json::to_value(jmap("a")).unwrap() },
+            ],
+        });
+        let read = from_file(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_eq!(order(&read), ["a", "j"]);
+        assert!(read.accounts[0].jmap.is_none());
     }
 }

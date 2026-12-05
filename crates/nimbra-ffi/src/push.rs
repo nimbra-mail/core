@@ -343,7 +343,7 @@ impl Engine {
                 }
                 .map_err(named)?
             }
-            AccountKind::Imap => return Err(NimbraError::Unsupported),
+            AccountKind::Imap | AccountKind::Jmap => return Err(NimbraError::Unsupported),
         };
         Ok(registration.into())
     }

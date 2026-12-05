@@ -16,8 +16,8 @@ use nimbra_core::imap_mail::Credential;
 use nimbra_core::settings::{AccountRef, Settings};
 use nimbra_core::store::Store;
 use nimbra_core::{
-    accounts, avatars, blocking, contacts, discover, gmail, imap_mail, listing, mail, microsoft,
-    paths, sending, servers, settings, signature, snooze, store,
+    accounts, avatars, blocking, contacts, discover, gmail, imap_mail, jmap, listing, mail,
+    microsoft, paths, sending, servers, settings, signature, snooze, store,
 };
 
 use crate::error::{NimbraError, Result};
@@ -205,10 +205,10 @@ impl Engine {
     }
 
     /// Asks the provider which other addresses the account may send from and keeps them as
-    /// its aliases (Gmail: its verified "Send mail as" addresses, one request; typed ones
-    /// stay, and one Gmail lists too becomes Gmail's). Other providers list none, and
-    /// their typed aliases are left as they are. The account's aliases after it. Network
-    /// (Gmail), then disk.
+    /// its aliases (Gmail: its verified "Send mail as" addresses, one request; JMAP: its
+    /// identities, one request; typed ones stay, and one the provider lists too becomes
+    /// the provider's). IMAP and Microsoft list none, and their typed aliases are left as
+    /// they are. The account's aliases after it. Network (Gmail, JMAP), then disk.
     pub fn refresh_aliases(&self, account_id: String) -> Result<Vec<Alias>> {
         let open = self.connect(&account_id)?;
         let listed = open.client.send_as()?;
@@ -219,8 +219,14 @@ impl Engine {
                 .iter_mut()
                 .find(|a| a.id == account_id)
                 .ok_or_else(|| NimbraError::invalid("There is no such account."))?;
-            if account.servers.is_none() {
-                account.set_gmail_aliases(&listed);
+            match account.kind() {
+                accounts::Kind::Gmail => {
+                    account.set_gmail_aliases(&listed);
+                }
+                accounts::Kind::Jmap => {
+                    account.set_listed_aliases(&listed, settings::AliasSource::Jmap);
+                }
+                accounts::Kind::Microsoft | accounts::Kind::Imap => {}
             }
             aliases = account.aliases.iter().map(Alias::from).collect();
             Ok(())
@@ -396,6 +402,7 @@ impl Engine {
             servers: None,
             oauth: None,
             aliases: Vec::new(),
+            jmap: None,
         })
     }
 
@@ -482,6 +489,7 @@ impl Engine {
             servers: Some(servers),
             oauth: Some(microsoft::PROVIDER.to_string()),
             aliases: Vec::new(),
+            jmap: None,
         })
     }
 
@@ -529,7 +537,82 @@ impl Engine {
             servers: Some(servers),
             oauth: None,
             aliases: Vec::new(),
+            jmap: None,
         })
+    }
+
+    /// Finds where an address's JMAP session is: Fastmail's for its own domains and for a
+    /// domain whose mail Fastmail runs (its MX records), else the domain's own
+    /// `.well-known/jmap` when a server answers there (asked without any token). `None`
+    /// when there is none to be found: then IMAP is the way in (`discover_servers`).
+    /// Network (an MX lookup and one HTTPS request; none for Fastmail's own domains).
+    pub fn discover_jmap(&self, email: String) -> Result<Option<JmapDiscovery>> {
+        Ok(jmap::discover(&email)?.map(JmapDiscovery::from))
+    }
+
+    /// Adds a JMAP account (Fastmail's, say) with an API token, at `session_url` (as
+    /// `discover_jmap` found it, or typed in: HTTPS only). Checks first that the token opens
+    /// the session, may read and send mail, and sends as `email`; a refused token is
+    /// `invalid` with what to do, and nothing is kept. The token is kept in the Keychain,
+    /// never in the settings. An existing Fastmail account added over IMAP stays as it is.
+    /// Network (the session and two requests), then Keychain and disk.
+    pub fn add_jmap_account(
+        &self,
+        email: String,
+        session_url: String,
+        token: String,
+    ) -> Result<Account> {
+        let email = email.trim().to_string();
+        if !mail::is_address(&email) {
+            return Err(NimbraError::invalid("That is not an email address."));
+        }
+        if self.has_email(&email) {
+            return Err(already_here(&email));
+        }
+        let token = jmap::clean_token(&token).map_err(|e| NimbraError::invalid(e.to_string()))?;
+        let server = jmap::check_login(&email, &session_url, &token).map_err(jmap_refused)?;
+        let id = mail::new_account_id()?;
+        jmap::store_token(&id, &token)?;
+        self.keep_account(AccountRef {
+            id,
+            email,
+            servers: None,
+            oauth: None,
+            aliases: Vec::new(),
+            jmap: Some(server),
+        })
+    }
+
+    /// Signs in to a JMAP account again with a new API token (the old one was revoked or
+    /// expired: `SignedOut`). Checks it as `add_jmap_account` does, then keeps it in the
+    /// Keychain in place of the old one; the account keeps its id, its stored mail, its
+    /// signatures and whatever waits to be sent. A refused token is `invalid`, and the old
+    /// one is kept. Not for other kinds of account. Network, then Keychain and disk.
+    pub fn update_jmap_token(&self, account_id: String, token: String) -> Result<Account> {
+        let account = self
+            .account(&account_id)?
+            .ok_or_else(|| NimbraError::invalid("There is no such account."))?;
+        let Some(server) = account.jmap.clone() else {
+            return Err(NimbraError::invalid(
+                "That account does not sign in with an API token.",
+            ));
+        };
+        let token = jmap::clean_token(&token).map_err(|e| NimbraError::invalid(e.to_string()))?;
+        let server =
+            jmap::check_login(&account.email, &server.session_url, &token).map_err(jmap_refused)?;
+        jmap::store_token(&account_id, &token)?;
+        self.change_settings(|settings| {
+            if let Some(kept) = settings.accounts.iter_mut().find(|a| a.id == account_id) {
+                kept.jmap = Some(server);
+            }
+            Ok(())
+        })?;
+        // The connection opens again with it; the store stays as it is.
+        locked(&self.open).remove(&account_id);
+        self.accounts()
+            .into_iter()
+            .find(|a| a.id == account_id)
+            .ok_or_else(|| NimbraError::invalid("That account was removed meanwhile."))
     }
 
     /// Signs in to an account with its own servers again, with a new password (it was
@@ -1328,16 +1411,21 @@ pub(crate) fn clients(
     Ok((google, microsoft))
 }
 
+/// A JMAP sign-in the server refused, or one that cannot be used: its reason, to show.
+fn jmap_refused(error: anyhow::Error) -> NimbraError {
+    if error.is::<jmap::Refused>() {
+        NimbraError::invalid(error.to_string())
+    } else {
+        error.into()
+    }
+}
+
 fn already_here(email: &str) -> NimbraError {
     NimbraError::invalid(format!("{email} is already here."))
 }
 
 pub(crate) fn kind_of(account: &AccountRef) -> AccountKind {
-    match (&account.servers, account.oauth.as_deref()) {
-        (None, _) => AccountKind::Gmail,
-        (Some(_), Some(microsoft::PROVIDER)) => AccountKind::Microsoft,
-        (Some(_), _) => AccountKind::Imap,
-    }
+    account.kind().into()
 }
 
 impl Engine {
@@ -1486,7 +1574,11 @@ impl Engine {
                 let token = gmail::stored_refresh_token(&account.id)?.ok_or_else(signed_out)?;
                 accounts::gmail_connection(self.google()?.clone(), token, &account)
             }
-            _ => {
+            AccountKind::Jmap => {
+                let token = jmap::stored_token(&account.id)?.ok_or_else(signed_out)?;
+                accounts::jmap_connection(&account, Some(token)).ok_or_else(signed_out)?
+            }
+            AccountKind::Microsoft | AccountKind::Imap => {
                 let microsoft = if accounts::is_microsoft(&account) {
                     Some(self.microsoft()?)
                 } else {
@@ -1625,6 +1717,7 @@ pub(crate) mod tests {
                     servers: None,
                     oauth: None,
                     aliases: Vec::new(),
+                    jmap: None,
                 });
                 Ok(())
             })
@@ -1659,6 +1752,7 @@ pub(crate) mod tests {
                     }),
                     oauth: None,
                     aliases: Vec::new(),
+                    jmap: None,
                 });
                 Ok(())
             })
@@ -1952,6 +2046,7 @@ pub(crate) mod tests {
             address: "hello@work.example".into(),
             name: "Ana at Work".into(),
             from_gmail: false,
+            from_server: false,
         }];
         assert_eq!(aliases(&engine), typed);
         // The fake lists none: the typed one stays.
@@ -2049,6 +2144,7 @@ pub(crate) mod tests {
                     servers: Some(servers),
                     oauth: None,
                     aliases: Vec::new(),
+                    jmap: None,
                 });
                 Ok(())
             })
@@ -2089,6 +2185,7 @@ pub(crate) mod tests {
             servers: Some(servers::gmail("race@example.com")),
             oauth: None,
             aliases: Vec::new(),
+            jmap: None,
         };
         let first = engine
             .keep_account(account(mail::new_account_id().unwrap()))

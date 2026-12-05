@@ -1,4 +1,4 @@
-//! The accounts on a device: which kind each is, its sign-in from the Keychain, its
+//! The accounts on a device: which kind each is (`Kind`), its sign-in from the Keychain, its
 //! connection, its picture, and what signing out or removing it deletes. Kept in
 //! `settings.accounts`.
 //!
@@ -19,11 +19,41 @@ use crate::imap_mail::Credential;
 use crate::mail::Authenticity;
 use crate::rich::ImageKind;
 use crate::settings::{AccountRef, Settings};
-use crate::{contacts, gmail, mail, microsoft, servers, store};
+use crate::{contacts, gmail, jmap, mail, microsoft, servers, store};
+
+/// Which kind an account is: how it signs in and how its mail is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// Gmail's API, with a Google sign-in.
+    Gmail,
+    /// Microsoft's IMAP and SMTP servers, with a Microsoft sign-in.
+    Microsoft,
+    /// Its own IMAP and SMTP servers, with a password.
+    Imap,
+    /// A JMAP server (RFC 8620, RFC 8621), such as Fastmail's, with an API token.
+    Jmap,
+}
+
+impl AccountRef {
+    /// The account's kind, from what its entry holds: JMAP when it has a session
+    /// (`jmap`), Gmail when it has no servers (all an older settings file has), Microsoft
+    /// when its servers sign in with Microsoft, else IMAP.
+    pub fn kind(&self) -> Kind {
+        if self.jmap.is_some() {
+            Kind::Jmap
+        } else if self.servers.is_none() {
+            Kind::Gmail
+        } else if self.oauth.as_deref() == Some(microsoft::PROVIDER) {
+            Kind::Microsoft
+        } else {
+            Kind::Imap
+        }
+    }
+}
 
 /// The account signs in with Microsoft (its servers are Microsoft's).
 pub fn is_microsoft(account: &AccountRef) -> bool {
-    account.servers.is_some() && account.oauth.as_deref() == Some(microsoft::PROVIDER)
+    account.kind() == Kind::Microsoft
 }
 
 /// How an account with its own servers signs in, read from the keychain (blocking): its
@@ -45,11 +75,15 @@ pub fn stored_credential(
 }
 
 /// The connection to an account with its own servers, from its saved password or
-/// sign-in: `None` when there is none (yet, or any more), or it has no servers.
+/// sign-in: `None` when there is none (yet, or any more), or it is not an IMAP or
+/// Microsoft account.
 pub fn imap_connection(
     account: &AccountRef,
     credential: Option<Credential>,
 ) -> Option<Arc<mail::Client>> {
+    if !matches!(account.kind(), Kind::Imap | Kind::Microsoft) {
+        return None;
+    }
     let servers = account.servers.clone()?;
     Some(contacts::wrap(
         crate::imap_mail::Client::new(
@@ -72,6 +106,17 @@ pub fn check_password(servers: &servers::Servers, password: &str) -> Result<()> 
         &servers.username,
         &servers::Secret::Password(password.to_string()),
     )
+}
+
+/// The connection to a JMAP account, with its API token (`jmap::stored_token`): `None` when
+/// there is none (yet, or any more), or it is not a JMAP account. Nothing is asked of the
+/// server until it is used.
+pub fn jmap_connection(account: &AccountRef, token: Option<String>) -> Option<Arc<mail::Client>> {
+    let server = account.jmap.clone()?;
+    Some(contacts::wrap(
+        jmap::Client::new(account.id.clone(), account.email.clone(), server, token?),
+        &account.email,
+    ))
 }
 
 /// The connection to a Gmail account from its saved sign-in.
@@ -98,13 +143,14 @@ pub fn sign_out(id: &str) {
     forget_secrets_and_mail(id);
 }
 
-/// Deletes what the device keeps of an account: its sign-ins, password and push key in the
-/// Keychain and its encrypted store. Nothing at the provider changes (`sign_out` ends the
+/// Deletes what the device keeps of an account: its sign-ins, password, API token and push
+/// key in the Keychain and its encrypted store. Nothing at the provider changes (`sign_out` ends the
 /// sign-in there first). Blocking (Keychain, disk).
 pub fn forget_secrets_and_mail(id: &str) {
     gmail::forget_refresh_token(id);
     servers::forget_password(id);
     microsoft::forget_refresh_token(id);
+    jmap::forget_token(id);
     crate::push::forget_secrets(id);
     store::wipe(id);
 }
@@ -356,6 +402,7 @@ mod tests {
             servers: None,
             oauth: None,
             aliases: Vec::new(),
+            jmap: None,
         }
     }
 
@@ -616,5 +663,32 @@ mod tests {
         assert_eq!(kept_photo(&store), None);
         store.save("view-inbox", &vec![3u32]).unwrap();
         assert_eq!(store.load::<Vec<u32>>("view-inbox"), Some(vec![3]));
+    }
+
+    #[test]
+    fn every_kind_of_account_is_told_apart() {
+        let account = |servers: bool, oauth: Option<&str>, jmap: bool| AccountRef {
+            id: "a".into(),
+            email: "a@example.com".into(),
+            servers: servers.then(|| crate::servers::gmail("a@example.com")),
+            oauth: oauth.map(str::to_string),
+            aliases: Vec::new(),
+            jmap: jmap.then(|| crate::jmap::Server {
+                session_url: "https://api.fastmail.com/jmap/session".into(),
+                username: "a@example.com".into(),
+            }),
+        };
+        assert_eq!(account(false, None, false).kind(), Kind::Gmail);
+        assert_eq!(
+            account(true, Some("microsoft"), false).kind(),
+            Kind::Microsoft
+        );
+        assert_eq!(account(true, None, false).kind(), Kind::Imap);
+        assert_eq!(account(false, None, true).kind(), Kind::Jmap);
+        let jmap = account(false, None, true);
+        assert!(!is_microsoft(&jmap));
+        assert!(imap_connection(&jmap, Some(Credential::Password("pw".into()))).is_none());
+        assert!(jmap_connection(&account(true, None, false), Some("t".into())).is_none());
+        assert!(jmap_connection(&jmap, None).is_none());
     }
 }
