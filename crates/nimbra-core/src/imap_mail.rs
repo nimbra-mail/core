@@ -87,6 +87,9 @@ const INDEX_FORMAT: u32 = 2;
 /// and the parts' outline, to tell whether files are attached (`has_attachment`).
 const ROW_FETCH: &str =
     "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048> BODYSTRUCTURE)";
+/// A row without its BODYSTRUCTURE, the part of a reply most often described in a way the
+/// IMAP library cannot read (`fetch_readable`): the row then waits to learn its files.
+const ROW_FETCH_PLAIN: &str = "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)";
 /// Most messages indexed before their attachments were looked at (by an older version) that
 /// one look checks, newest first: an index kept then catches up over a few looks.
 const RECOUNT: usize = 500;
@@ -305,7 +308,9 @@ struct Seen {
 /// attachments were looked at, from their BODYSTRUCTURE alone (a few hundred bytes each). A
 /// thread with files goes into the feed, for its row to show them.
 fn recheck_attachments(
+    client: &Client,
     connection: &mut Connection,
+    folder: &str,
     known: &mut Indexed,
     touched: &mut Vec<(String, bool)>,
 ) -> Result<()> {
@@ -317,23 +322,34 @@ fn recheck_attachments(
         .map(|(uid, _)| *uid)
         .take(RECOUNT)
         .collect();
-    for batch in uids.chunks(100) {
-        let set = uid_set(batch);
-        if set.is_empty() {
-            continue;
-        }
-        let fetched = connection.session.uid_fetch(&set, "(UID BODYSTRUCTURE)")?;
-        for fetch in fetched.iter() {
-            let (Some(uid), Some(structure)) = (fetch.uid, fetch.bodystructure()) else {
-                continue;
-            };
-            if let Some(entry) = known.messages.get_mut(&uid) {
-                let has = has_attachment(structure);
-                entry.has_attachments = Some(has);
-                if has {
-                    touched.push((entry.thread.clone(), false));
+    client.fetch_readable(
+        connection,
+        folder,
+        &uids,
+        "(UID BODYSTRUCTURE)",
+        None,
+        &mut |_, fetched| {
+            for fetch in fetched.iter() {
+                let (Some(uid), Some(structure)) = (fetch.uid, fetch.bodystructure()) else {
+                    continue;
+                };
+                if let Some(entry) = known.messages.get_mut(&uid) {
+                    let has = has_attachment(structure);
+                    entry.has_attachments = Some(has);
+                    if has {
+                        touched.push((entry.thread.clone(), false));
+                    }
                 }
             }
+        },
+    )?;
+    // One whose parts could not be read (or that went meanwhile) is not asked again on
+    // every look: it shows no files.
+    for uid in uids {
+        if let Some(entry) = known.messages.get_mut(&uid)
+            && entry.has_attachments.is_none()
+        {
+            entry.has_attachments = Some(false);
         }
     }
     Ok(())
@@ -632,12 +648,19 @@ impl Client {
                     if attempt == 0 && again {
                         continue;
                     }
-                    // A BYE that comes back is the server's doing, not the network's
-                    // (the imap crate also reports a reply it cannot read as one).
+                    // A BYE that comes back is the server's doing, not the network's. The
+                    // imap crate reports a reply it cannot read as one too: that is ours.
+                    let host = &self.servers.imap.host;
                     return Err(if unreachable(&error) {
                         error.context(Offline)
+                    } else if error.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<::imap::Error>()
+                            .is_some_and(unreadable)
+                    }) {
+                        error.context(format!("Nimbra could not read a reply from {host}"))
                     } else {
-                        error.context(format!("{} ended the connection", self.servers.imap.host))
+                        error.context(format!("{host} ended the connection"))
                     });
                 }
                 Err(error) => return Err(error),
@@ -885,7 +908,7 @@ impl Client {
                 }
             }
             if uncounted {
-                recheck_attachments(connection, &mut known, &mut touched)?;
+                recheck_attachments(self, connection, &folder.name, &mut known, &mut touched)?;
             }
         }
         known.uid_next = next.max(known.uid_next);
@@ -948,14 +971,9 @@ impl Client {
         if connection.selected.as_deref() != Some(folder) {
             Self::select(connection, folder)?;
         }
-        let validity = connection.validity;
         let mut rows = Vec::new();
-        for batch in uids.chunks(100) {
-            let set = uid_set(batch);
-            if set.is_empty() {
-                continue;
-            }
-            let fetched = connection.session.uid_fetch(&set, ROW_FETCH)?;
+        let receiver = self.receiver();
+        let take = &mut |validity: u32, fetched: &::imap::types::Fetches| {
             for fetch in fetched.iter() {
                 let Some(uid) = fetch.uid else { continue };
                 let header = fetch.header().unwrap_or_default();
@@ -975,7 +993,6 @@ impl Client {
                     Some(headers.timestamp_ms),
                     fetch.internal_date().map_or(0, |d| d.timestamp_millis()),
                 );
-                let receiver = self.receiver();
                 let results = crate::mail::provider_results(&headers.authentication, &receiver);
                 let dmarc_domain =
                     crate::mail::dmarc_domain(&results, &headers.from.address, &receiver);
@@ -1004,8 +1021,83 @@ impl Client {
                     },
                 ));
             }
-        }
+        };
+        self.fetch_readable(
+            connection,
+            folder,
+            uids,
+            ROW_FETCH,
+            Some(ROW_FETCH_PLAIN),
+            take,
+        )?;
         Ok(rows)
+    }
+
+    /// Fetches `query` for `uids` of `folder`, 100 at a time, handing each reply to `take`
+    /// with the folder's UIDVALIDITY. The folder is selected first unless it is already.
+    ///
+    /// A reply the IMAP library cannot read (a message described in a way its parser does
+    /// not know) fails its whole batch, and leaves the connection in the middle of it. The
+    /// connection is then opened again and the batch asked with `simpler`, when given;
+    /// failing that, it is halved down to the message at fault, which is passed over. One
+    /// message never stops a folder from loading.
+    fn fetch_readable(
+        &self,
+        connection: &mut Connection,
+        folder: &str,
+        uids: &[u32],
+        query: &str,
+        simpler: Option<&str>,
+        take: &mut dyn FnMut(u32, &::imap::types::Fetches),
+    ) -> Result<()> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        if connection.selected.as_deref() != Some(folder) {
+            Self::select(connection, folder)?;
+        }
+        for batch in uids.chunks(100) {
+            self.fetch_part(connection, folder, batch, query, simpler, take)?;
+        }
+        Ok(())
+    }
+
+    /// One batch of `fetch_readable` (`readable` says what is asked in what order).
+    fn fetch_part(
+        &self,
+        connection: &mut Connection,
+        folder: &str,
+        uids: &[u32],
+        query: &str,
+        simpler: Option<&str>,
+        take: &mut dyn FnMut(u32, &::imap::types::Fetches),
+    ) -> Result<()> {
+        let ask = &mut |uids: &[u32], query: &str| -> Result<Option<::imap::Error>> {
+            let set = uid_set(uids);
+            if set.is_empty() {
+                return Ok(None);
+            }
+            match connection.session.uid_fetch(&set, query) {
+                Ok(fetched) => {
+                    take(connection.validity, &fetched);
+                    Ok(None)
+                }
+                // Left in the middle of a reply: a new connection, on the same folder.
+                Err(error) if unreadable(&error) => {
+                    *connection = self.open()?;
+                    Self::select(connection, folder)?;
+                    Ok(Some(error))
+                }
+                Err(error) => Err(error.into()),
+            }
+        };
+        let host = &self.servers.imap.host;
+        readable(uids, query, simpler, ask, &mut |uid, error| {
+            eprintln!(
+                "nimbra: {host} sent UID {uid} of {folder} in a form that could not be read, \
+                 so it was passed over ({error})"
+            );
+        })
     }
 
     /// Makes sure the folders are indexed (once each), and keeps the index.
@@ -2020,12 +2112,8 @@ impl Provider for Client {
             let more = uids.len() > PEOPLE_PAGE;
             uids.truncate(PEOPLE_PAGE);
             let mut people = Vec::new();
-            for batch in uids.chunks(100) {
-                let set = uid_set(batch);
-                if set.is_empty() {
-                    continue;
-                }
-                for fetch in connection.session.uid_fetch(&set, PEOPLE_FETCH)?.iter() {
+            let take = &mut |_, fetched: &::imap::types::Fetches| {
+                for fetch in fetched.iter() {
                     let Some(headers) = fetch.header().and_then(crate::mime::headers) else {
                         continue;
                     };
@@ -2041,7 +2129,8 @@ impl Provider for Client {
                         sent,
                     });
                 }
-            }
+            };
+            self.fetch_readable(connection, &folder.name, &uids, PEOPLE_FETCH, None, take)?;
             let next = uids.last().filter(|_| more).map(u32::to_string);
             Ok((people, next))
         })
@@ -2862,6 +2951,46 @@ fn broken(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Asks for some messages with a query, saying whether the reply could not be read
+/// (`readable`).
+type Ask<'a> = dyn FnMut(&[u32], &str) -> Result<Option<::imap::Error>> + 'a;
+
+/// Asks for `uids` with `query` through `ask`, which says whether the reply could not be
+/// read (a new connection is then ready): then with `simpler` for them all, when given,
+/// and failing that by halves down to each message at fault, which `passed_over` is told
+/// of. Errors other than an unreadable reply end it.
+fn readable(
+    uids: &[u32],
+    query: &str,
+    simpler: Option<&str>,
+    ask: &mut Ask,
+    passed_over: &mut dyn FnMut(u32, &::imap::Error),
+) -> Result<()> {
+    let Some(error) = ask(uids, query)? else {
+        return Ok(());
+    };
+    if let Some(simpler) = simpler {
+        return readable(uids, simpler, None, ask, passed_over);
+    }
+    if let [uid] = uids {
+        passed_over(*uid, &error);
+        return Ok(());
+    }
+    let (first, rest) = uids.split_at(uids.len() / 2);
+    readable(first, query, None, ask, passed_over)?;
+    readable(rest, query, None, ask, passed_over)
+}
+
+/// A reply the imap crate could not read: its parser rejected a line (reported as a BYE
+/// with no words of the server's), or a whole reply.
+fn unreadable(error: &::imap::Error) -> bool {
+    match error {
+        ::imap::Error::Parse(_) => true,
+        ::imap::Error::Bye(bye) => bye.code.is_none() && bye.information == "no explanation given",
+        _ => false,
+    }
+}
+
 /// The connection itself failed (an I/O error, or it was lost): the network, most likely.
 /// A BYE is not: the server answered.
 fn unreachable(error: &anyhow::Error) -> bool {
@@ -3569,6 +3698,72 @@ mod tests {
         ] {
             assert!(broken(&gone) && unreachable(&gone));
         }
+    }
+
+    #[test]
+    fn a_message_that_cannot_be_read_is_passed_over_and_the_rest_load() {
+        // A server whose parts outline of 7 cannot be read, and whose 9 cannot be read at
+        // all: every reply naming either fails whole, as the imap crate's does.
+        let unreadable_with = |query: &str, uid: u32| uid == 9 || (uid == 7 && query == "FULL");
+        let mut asked: Vec<(Vec<u32>, String)> = Vec::new();
+        let mut read: Vec<(u32, String)> = Vec::new();
+        let mut passed: Vec<u32> = Vec::new();
+        let uids: Vec<u32> = (1..=10).collect();
+        readable(
+            &uids,
+            "FULL",
+            Some("PLAIN"),
+            &mut |uids, query| {
+                asked.push((uids.to_vec(), query.to_string()));
+                if uids.iter().any(|&uid| unreadable_with(query, uid)) {
+                    return Ok(Some(::imap::Error::ConnectionLost));
+                }
+                read.extend(uids.iter().map(|&uid| (uid, query.to_string())));
+                Ok(None)
+            },
+            &mut |uid, _| passed.push(uid),
+        )
+        .unwrap();
+        // All of them plain after the whole batch failed, 9 alone passed over.
+        assert_eq!(passed, [9]);
+        let mut loaded: Vec<u32> = read.iter().map(|(uid, _)| *uid).collect();
+        loaded.sort_unstable();
+        assert_eq!(loaded, [1, 2, 3, 4, 5, 6, 7, 8, 10]);
+        assert!(read.iter().all(|(_, query)| query == "PLAIN"));
+        // Asked: the batch, the batch plain, then halves down to 9 (a few, not one by one).
+        assert_eq!(asked[0], (uids.clone(), "FULL".to_string()));
+        assert_eq!(asked[1], (uids, "PLAIN".to_string()));
+        assert!(asked.len() <= 2 + 2 * 4, "asked {} times", asked.len());
+
+        // Any other error ends it at once.
+        let mut calls = 0;
+        let failed = readable(
+            &[1, 2, 3],
+            "FULL",
+            Some("PLAIN"),
+            &mut |_, _| {
+                calls += 1;
+                Err(anyhow!("timed out"))
+            },
+            &mut |_, _| {},
+        );
+        assert!(failed.is_err());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_read_is_told_from_a_server_hanging_up() {
+        let mut session = scripted_session("* 14 FETCH (UID 1 BODY (((\r\na3 OK done\r\n");
+        let Err(error) = session.uid_fetch("1", "BODY") else {
+            panic!("the reply was read");
+        };
+        assert!(unreadable(&error));
+        let mut session = scripted_session("a3 BYE [UNAVAILABLE] Server shutting down\r\n");
+        let Err(error) = session.uid_fetch("1", "BODY") else {
+            panic!("the reply was read");
+        };
+        assert!(matches!(error, ::imap::Error::Bye(_)));
+        assert!(!unreadable(&error));
     }
 
     #[test]
