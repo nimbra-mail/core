@@ -2863,8 +2863,10 @@ fn count_request(query: &str) -> Result<ureq::Request> {
 
 /// A page of the thread ids a label's sidebar count is counted from (`Client::thread_count`).
 /// Drafts is the Drafts list's own request (`Client::list`), so a draft in Trash, which keeps
-/// its DRAFT label, is no more counted than listed; any other label counts its unread threads
-/// in the inbox. Without `includeSpamTrash`, Gmail leaves Spam and Trash out of both.
+/// its DRAFT label, is no more counted than listed; Spam counts its unread threads (with
+/// `includeSpamTrash`, without which Gmail leaves Spam out); any other label counts its
+/// unread threads in the inbox. Without `includeSpamTrash`, Gmail leaves Spam and Trash out
+/// of Drafts and the inbox's.
 fn count_page_request(label_id: &str, page: Option<&str>) -> Result<ureq::Request> {
     if !is_label_id(label_id) {
         bail!("unexpected label id");
@@ -2875,6 +2877,11 @@ fn count_page_request(label_id: &str, page: Option<&str>) -> Result<ureq::Reques
         .query("fields", "threads/id,nextPageToken");
     if label_id == "DRAFT" {
         request = request.query("labelIds", "DRAFT");
+    } else if label_id == "SPAM" {
+        request = request
+            .query("labelIds", "SPAM")
+            .query("labelIds", "UNREAD")
+            .query("includeSpamTrash", "true");
     } else {
         request = request
             .query("labelIds", "INBOX")
@@ -3113,7 +3120,7 @@ mod tests {
         let labels: Vec<String> = (1..=10).map(|n| format!("Label_{n}")).collect();
         let ids = crate::listing::count_ids(labels.iter().map(String::as_str));
         let asked: Vec<&str> = counted(&ids).into_iter().map(String::as_str).collect();
-        assert_eq!(asked.len(), 6 + LABELS_COUNTED);
+        assert_eq!(asked.len(), 7 + LABELS_COUNTED);
         assert!(asked.contains(&"INBOX") && asked.contains(&"Label_8"));
         assert!(!asked.contains(&"Label_9"));
     }
@@ -3366,6 +3373,17 @@ mod tests {
                 ("labelIds", "INBOX"),
                 ("labelIds", "UNREAD"),
                 ("labelIds", "Label_1"),
+            ])
+        );
+        // Spam's unread, wherever they are: Gmail lists Spam only when asked to.
+        assert_eq!(
+            pairs("SPAM", None),
+            own(&[
+                head[0],
+                head[1],
+                ("labelIds", "SPAM"),
+                ("labelIds", "UNREAD"),
+                ("includeSpamTrash", "true"),
             ])
         );
         for (label, page) in [("DRAFT", "a b"), ("../x", "p")] {

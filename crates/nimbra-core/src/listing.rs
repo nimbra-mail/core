@@ -445,11 +445,13 @@ impl Meta {
 }
 
 /// The labels counted for the sidebar: the system mailboxes, then every label (Gmail counts
-/// only its first few: `gmail::Client::counts`).
+/// only its first few: `gmail::Client::counts`). Spam's unread are counted, so a real
+/// message caught there is seen; Trash, Sent and All Mail have no count.
 pub fn count_ids<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     [
         "INBOX",
         "DRAFT",
+        "SPAM",
         "CATEGORY_PERSONAL",
         "CATEGORY_UPDATES",
         "CATEGORY_PROMOTIONS",
@@ -985,6 +987,7 @@ pub fn count_of(view: View, label_id: Option<&str>) -> Option<(String, bool)> {
         View::Social => unread("CATEGORY_SOCIAL"),
         View::Label(_) => label_id.and_then(unread),
         View::Drafts => Some(("DRAFT".to_string(), true)),
+        View::Spam => unread("SPAM"),
         _ => None,
     }
 }
@@ -1174,6 +1177,16 @@ pub fn moved_inside(old: &str, new: &str, labels: &[crate::mail::Label]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spam_counts_its_unread_and_trash_sent_and_all_mail_nothing() {
+        assert_eq!(count_of(View::Spam, None), Some(("SPAM".into(), false)));
+        assert_eq!(count_of(View::Drafts, None), Some(("DRAFT".into(), true)));
+        for view in [View::Trash, View::Sent, View::AllMail] {
+            assert_eq!(count_of(view, None), None);
+        }
+        assert!(count_ids([]).contains(&"SPAM".to_string()));
+    }
 
     #[test]
     fn the_labels_inside_move_with_their_parent_parents_first() {

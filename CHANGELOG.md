@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Spam has an unread count.** `count_ids` asks for `"SPAM"` and `count_of(View::Spam)` reads its unread threads, so a real message caught as spam is seen in the sidebar. Gmail counts Spam's unread threads with `includeSpamTrash` (not only those in the inbox, as for a label); IMAP counts the Junk folder's unseen messages, JMAP the junk mailbox's unread threads. Trash, Sent and All Mail still have no count. ([desktop#173](https://github.com/nimbra-mail/desktop/discussions/173))
+
 ## [0.1.34] - 2026-12-06
 
 ### Fixed
