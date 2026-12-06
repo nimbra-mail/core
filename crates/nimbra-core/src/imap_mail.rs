@@ -70,6 +70,9 @@ const SPARE_IDLE: Duration = Duration::from_secs(10 * 60);
 const LOG_KEEP: usize = 5000;
 /// Folders other than the inbox, Sent and Drafts are looked at this often by the feed.
 const SLOW_SYNC: Duration = Duration::from_secs(300);
+/// How long a look for changes goes on indexing folders not indexed yet (always one at
+/// least): the rest wait for the next look, so the connection is not held for long.
+const FILL_FOR: Duration = Duration::from_secs(5);
 /// Raw messages kept in memory (for attachments of a thread just opened).
 const RAW_KEPT: usize = 40;
 /// At most this much of them: one with large attachments is fetched again instead.
@@ -208,9 +211,10 @@ struct Indexed {
     /// How many messages the folder had at the last look (EXISTS).
     #[serde(default)]
     exists: Option<u32>,
-    /// When the feed last compared it with the server (not kept).
-    #[serde(skip)]
-    synced: Option<Instant>,
+    /// When the feed last compared it with the server, in seconds since 1970: kept, so a
+    /// launch does not look at every folder again at once. (None in an index saved before.)
+    #[serde(default)]
+    synced: Option<u64>,
 }
 
 /// The index and the change feed, kept in the account's store.
@@ -397,6 +401,32 @@ fn unchanged(known: &Indexed, now: Seen) -> bool {
         && known.mod_seq == now.mod_seq
         && known.uid_next == now.next
         && known.exists == Some(now.exists)
+}
+
+/// Seconds since 1970, as a folder's last look is kept (0 on a clock set before it).
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// A folder last looked at then (seconds since 1970) is due another look by now: never
+/// looked at, `SLOW_SYNC` gone by, or a clock that went back.
+fn looked_long_ago(synced: Option<u64>, now: u64) -> bool {
+    synced.is_none_or(|at| at > now || now - at >= SLOW_SYNC.as_secs())
+}
+
+/// The folders indexed before a mailbox's first page: those it shows, then Sent and
+/// Drafts (from `all`) for a thread's replies.
+fn first_folders(shown: &[Folder], all: &[Folder]) -> Vec<Folder> {
+    let mut first: Vec<Folder> = shown.to_vec();
+    for folder in all {
+        let wanted = matches!(folder.role, Role::Sent | Role::Drafts);
+        if wanted && !first.iter().any(|f| f.name == folder.name) {
+            first.push(folder.clone());
+        }
+    }
+    first
 }
 
 /// Whether messages may have gone since the last look: there are fewer than there were
@@ -841,7 +871,7 @@ impl Client {
         let uncounted = known.messages.values().any(|e| e.has_attachments.is_none());
         if !fresh && !uncounted && unchanged(&known, now) {
             if let Some(known) = self.state.lock().unwrap().folders.get_mut(&folder.name) {
-                known.synced = Some(Instant::now());
+                known.synced = Some(now_secs());
             }
             return Ok(());
         }
@@ -923,7 +953,7 @@ impl Client {
         known.uid_next = next.max(known.uid_next);
         known.exists = Some(now.exists);
         known.mod_seq = now.mod_seq;
-        known.synced = Some(Instant::now());
+        known.synced = Some(now_secs());
         let mut state = self.state.lock().unwrap();
         state.folders.insert(folder.name.clone(), known);
         let mut noted = HashSet::new();
@@ -1275,7 +1305,10 @@ impl Client {
             return Ok(Vec::new());
         }
         let all = self.the_folders_for(connection, view, label_id)?;
-        self.ensure_indexed(connection, &all)?;
+        // The folders shown, and Sent and Drafts for a thread's replies, before the first
+        // page; the other folders' labels come with the feed (`sync_watched`) as they are
+        // indexed, not holding up the page (a large account has dozens).
+        self.ensure_indexed(connection, &first_folders(&shown, &all))?;
         let recipient = matches!(view, View::Sent | View::Drafts);
         loop {
             let rows: Vec<Summary> = self
@@ -1920,10 +1953,7 @@ impl Client {
                 let (indexed, due) = {
                     let state = self.state.lock().unwrap();
                     match state.folders.get(&folder.name) {
-                        Some(known) => (
-                            true,
-                            known.synced.is_none_or(|at| at.elapsed() >= SLOW_SYNC),
-                        ),
+                        Some(known) => (true, looked_long_ago(known.synced, now_secs())),
                         None => (false, false),
                     }
                 };
@@ -1931,6 +1961,24 @@ impl Client {
                 if (indexed || always) && (always || everything || due) {
                     self.sync_folder(connection, &folder)?;
                 }
+            }
+            // The folders a first page did not wait for: some each look, in the order the
+            // server lists them, until all are.
+            let began = Instant::now();
+            for folder in self.label_folders(connection)? {
+                let indexed = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .folders
+                    .contains_key(&folder.name);
+                if indexed {
+                    continue;
+                }
+                if began.elapsed() >= FILL_FOR {
+                    break;
+                }
+                self.sync_folder(connection, &folder)?;
             }
             Ok(())
         })
@@ -4590,11 +4638,61 @@ mod tests {
     }
 
     #[test]
+    fn a_first_page_waits_for_the_folders_shown_sent_and_drafts_only() {
+        let f = |name: &str, role: Role| Folder {
+            name: name.into(),
+            role,
+        };
+        let all = [
+            f("INBOX", Role::Inbox),
+            f("Sent", Role::Sent),
+            f("Drafts", Role::Drafts),
+            f("Archive", Role::Archive),
+            f("Work", Role::Label),
+            f("[Airmail]/Later", Role::Label),
+        ];
+        let names =
+            |folders: Vec<Folder>| -> Vec<String> { folders.into_iter().map(|f| f.name).collect() };
+        assert_eq!(
+            names(first_folders(&all[..1], &all)),
+            ["INBOX", "Sent", "Drafts"]
+        );
+        // A label shown: it, then Sent and Drafts.
+        assert_eq!(
+            names(first_folders(&all[4..5], &all)),
+            ["Work", "Sent", "Drafts"]
+        );
+        // Sent shown: not twice.
+        assert_eq!(names(first_folders(&all[1..2], &all)), ["Sent", "Drafts"]);
+    }
+
+    #[test]
+    fn a_folder_is_due_a_look_after_slow_sync_or_never_looked_at() {
+        let now = 1_800_000_000;
+        assert!(looked_long_ago(None, now));
+        assert!(!looked_long_ago(Some(now - 10), now));
+        assert!(looked_long_ago(Some(now - SLOW_SYNC.as_secs()), now));
+        // A clock set back since: looked at again rather than never.
+        assert!(looked_long_ago(Some(now + 60), now));
+    }
+
+    #[test]
+    fn a_folders_last_look_is_kept_across_launches() {
+        let known = Indexed {
+            synced: Some(1_800_000_000),
+            ..Default::default()
+        };
+        let kept: Indexed = serde_json::from_str(&serde_json::to_string(&known).unwrap()).unwrap();
+        assert_eq!(kept.synced, Some(1_800_000_000));
+    }
+
+    #[test]
     fn an_index_saved_before_condstore_still_loads() {
         let old = r#"{"uid_validity":7,"uid_next":12,"oldest":1,"complete":true,"messages":{}}"#;
         let known: Indexed = serde_json::from_str(old).unwrap();
         assert_eq!((known.uid_validity, known.uid_next), (7, 12));
         assert_eq!((known.mod_seq, known.exists), (None, None));
+        assert_eq!(known.synced, None);
     }
 
     #[test]
@@ -5088,6 +5186,32 @@ mod live {
         c.rename_label(&moved.id, "Customers").unwrap();
         let listed = names(&c);
         assert!(listed.contains(&"Customers/Acme".to_string()), "{listed:?}");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_the_inbox_shows_before_other_folders_are_indexed() {
+        let user = format!("f{}x{}@example.org", std::process::id(), line!());
+        let c = client(&user);
+        let (_, start) = c.profile().unwrap();
+        let work = c.create_label("Work").unwrap();
+        let raw = mail("<f1@x>", "Plans", "", "Soon.");
+        put(&c, "INBOX", &raw, true);
+        put(&c, "Work", &raw, true);
+
+        // The first page waits for the inbox (and Sent and Drafts), not for Work.
+        let (rows, _) = c.threads_page(View::Inbox, None, 30, None).unwrap();
+        let plans = rows.iter().find(|r| r.subject == "Plans").unwrap();
+        assert!(!plans.labels.contains(&work.id), "{:?}", plans.labels);
+        let indexed = |c: &Client, name: &str| c.state.lock().unwrap().folders.contains_key(name);
+        assert!(!indexed(&c, "Work"));
+
+        // A look for changes indexes it, and says the thread changed: its row has Work now.
+        let changes = c.history(&start).unwrap();
+        assert!(indexed(&c, "Work"));
+        assert!(changes.threads.contains(&plans.id), "{changes:?}");
+        let again = c.summary(&plans.id, false).unwrap();
+        assert!(again.labels.contains(&work.id), "{:?}", again.labels);
     }
 
     #[test]
