@@ -1151,9 +1151,56 @@ impl Asked {
     }
 }
 
+/// The labels inside `old` (by name, "old/…"), each with the name it takes once `old` is
+/// `new`: parents first, so each is renamed after the one it is in. For Gmail, whose
+/// nesting is in the names (`gmail::Client`'s `rename_label`).
+pub fn moved_inside(old: &str, new: &str, labels: &[crate::mail::Label]) -> Vec<(String, String)> {
+    let within = format!("{old}/");
+    let mut inside: Vec<(usize, String, String)> = labels
+        .iter()
+        .filter(|l| l.name.starts_with(&within))
+        .map(|l| {
+            (
+                l.name.len(),
+                l.id.clone(),
+                format!("{new}{}", &l.name[old.len()..]),
+            )
+        })
+        .collect();
+    inside.sort_by_key(|(len, _, _)| *len);
+    inside.into_iter().map(|(_, id, name)| (id, name)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_labels_inside_move_with_their_parent_parents_first() {
+        let label = |id: &str, name: &str| crate::mail::Label {
+            id: id.into(),
+            name: name.into(),
+        };
+        let labels = [
+            label("1", "Finance"),
+            label("3", "Finance/Investing/Bonds"),
+            label("2", "Finance/Investing"),
+            label("4", "Financial"),
+            label("5", "Travel"),
+        ];
+        assert_eq!(
+            moved_inside("Finance", "Money", &labels),
+            [
+                ("2".to_string(), "Money/Investing".to_string()),
+                ("3".to_string(), "Money/Investing/Bonds".to_string()),
+            ]
+        );
+        assert_eq!(
+            moved_inside("Finance/Investing", "Investing", &labels),
+            [("3".to_string(), "Investing/Bonds".to_string())]
+        );
+        assert!(moved_inside("Travel", "Trips", &labels).is_empty());
+    }
 
     fn thread(id: &str, snippet: &str) -> Row {
         Row {

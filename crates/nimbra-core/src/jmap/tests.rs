@@ -826,6 +826,25 @@ fn labels_are_made_renamed_and_deleted_as_mailboxes() {
         .map(|l| l.name)
         .collect();
     assert_eq!(names, ["Customers", "Work"]);
+    // Nested again, then the label it is in renamed: it follows its parent.
+    client.rename_label(&clients.id, "Work/Customers").unwrap();
+    let work_id = client
+        .labels()
+        .unwrap()
+        .into_iter()
+        .find(|l| l.name == "Work")
+        .unwrap()
+        .id;
+    client.rename_label(&work_id, "Office").unwrap();
+    let names: Vec<String> = client
+        .labels()
+        .unwrap()
+        .into_iter()
+        .map(|l| l.name)
+        .collect();
+    assert_eq!(names, ["Office", "Office/Customers"]);
+    client.rename_label(&work_id, "Work").unwrap();
+    client.rename_label(&clients.id, "Customers").unwrap();
     let work = client
         .labels()
         .unwrap()

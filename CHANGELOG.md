@@ -4,6 +4,16 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Folders nest on every kind of account.** A label's name is its path, "Parent/Child", for IMAP and JMAP accounts as for Gmail: `create_label` with a path makes it inside its parent (made too when it is not there), and `rename_label` with a new path moves it inside another label or back to the top, the labels inside it going along. IMAP uses each server's own separator, read from its folder list ("/" on most, "." on many self-hosted servers), and the "INBOX." prefix of servers that keep every folder inside the inbox; a name holding the server's own separator is refused, as it would make a folder inside.
+
+### Changed
+- **IMAP folders are named by path on every server.** On a server that writes folders inside others with "." (and keeps them under "INBOX."), `labels` named them as the server does ("INBOX.Clients.Acme"); they are "Clients/Acme" now, so the apps show them as a tree. Their ids do not change.
+- **The FFI's `rename_label` reads the labels again after a rename**, as the labels inside a renamed one change their names (and an IMAP folder's id is its name).
+
+### Breaking
+- **A Gmail label's rename moves the labels inside it too.** `rename_label` renamed only the label, and the Mac app renamed those inside it one by one; the engine does it now, parents first (`listing::moved_inside`). An app that renames them itself should stop: the engine has done it by then.
+
 ## [0.1.32] - 2026-12-06
 
 ### Fixed

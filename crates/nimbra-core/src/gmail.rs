@@ -2211,8 +2211,24 @@ impl Provider for Client {
     fn create_label(&self, name: &str) -> Result<Label> {
         Client::create_label(self, name)
     }
+    /// Renames a label, and the labels inside it with it: Gmail keeps nesting in the names
+    /// ("Finance/Taxes"), so moving "Finance" moves each of them by hand, parents first.
     fn rename_label(&self, id: &str, name: &str) -> Result<()> {
-        Client::rename_label(self, id, name)
+        let labels = Client::labels(self)?;
+        let old = labels
+            .iter()
+            .find(|l| l.id == id)
+            .map(|l| l.name.clone())
+            .context("That label is no longer in Gmail.")?;
+        let name = clean_header(name);
+        if name.starts_with(&format!("{old}/")) {
+            bail!("A label cannot go inside itself.");
+        }
+        Client::rename_label(self, id, &name)?;
+        for (inside, new) in crate::listing::moved_inside(&old, &name, &labels) {
+            Client::rename_label(self, &inside, &new)?;
+        }
+        Ok(())
     }
     fn delete_label(&self, id: &str) -> Result<()> {
         Client::delete_label(self, id)

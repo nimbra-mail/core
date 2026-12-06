@@ -1312,7 +1312,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
     
     /**
      * A new label, unless one is already called that (in any case): then that one, as on
-     * the Mac. Network (disk when it exists).
+     * the Mac. A path ("Parent/Child") makes it inside Parent, on every kind of account.
+     * Network (disk when it exists).
      */
     func createLabel(accountId: String, name: String) throws  -> Label
     
@@ -1497,6 +1498,10 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func removeAlias(accountId: String, address: String) throws 
     
     /**
+     * Renames a label by its path: "Parent/Child" moves it inside Parent (made when it is
+     * not there), a path without "/" to the top. The labels inside it move along, on every
+     * kind of account. The labels are read again after, as those inside are renamed (and
+     * an IMAP folder's id is its name): call `labels` or `mailboxes` for the new ones.
      * Network.
      */
     func renameLabel(accountId: String, labelId: String, name: String) throws 
@@ -2368,7 +2373,8 @@ open func counts(accountId: String, labelIds: [String])throws  -> [LabelCount]  
     
     /**
      * A new label, unless one is already called that (in any case): then that one, as on
-     * the Mac. Network (disk when it exists).
+     * the Mac. A path ("Parent/Child") makes it inside Parent, on every kind of account.
+     * Network (disk when it exists).
      */
 open func createLabel(accountId: String, name: String)throws  -> Label  {
     return try  FfiConverterTypeLabel_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -2778,6 +2784,10 @@ open func removeAlias(accountId: String, address: String)throws   {try rustCallW
 }
     
     /**
+     * Renames a label by its path: "Parent/Child" moves it inside Parent (made when it is
+     * not there), a path without "/" to the top. The labels inside it move along, on every
+     * kind of account. The labels are read again after, as those inside are renamed (and
+     * an IMAP folder's id is its name): call `labels` or `mailboxes` for the new ones.
      * Network.
      */
 open func renameLabel(accountId: String, labelId: String, name: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -13243,7 +13253,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_counts() != 59907) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_create_label() != 16857) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_create_label() != 37073) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_delete_draft() != 54643) {
@@ -13324,7 +13334,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_remove_alias() != 10695) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_rename_label() != 44613) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_rename_label() != 64902) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_save_draft() != 13909) {

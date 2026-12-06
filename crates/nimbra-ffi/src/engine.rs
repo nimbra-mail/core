@@ -929,7 +929,8 @@ impl Engine {
     }
 
     /// A new label, unless one is already called that (in any case): then that one, as on
-    /// the Mac. Network (disk when it exists).
+    /// the Mac. A path ("Parent/Child") makes it inside Parent, on every kind of account.
+    /// Network (disk when it exists).
     pub fn create_label(&self, account_id: String, name: String) -> Result<Label> {
         let name = name.trim();
         if name.is_empty() {
@@ -946,16 +947,27 @@ impl Engine {
         Ok(label.into())
     }
 
+    /// Renames a label by its path: "Parent/Child" moves it inside Parent (made when it is
+    /// not there), a path without "/" to the top. The labels inside it move along, on every
+    /// kind of account. The labels are read again after, as those inside are renamed (and
+    /// an IMAP folder's id is its name): call `labels` or `mailboxes` for the new ones.
     /// Network.
     pub fn rename_label(&self, account_id: String, label_id: String, name: String) -> Result<()> {
         let name = name.trim().to_string();
         let open = self.connect(&account_id)?;
         open.client.rename_label(&label_id, &name)?;
-        Self::keep_labels(&open, |kept| {
-            for label in kept.iter_mut().filter(|l| l.id == label_id) {
-                label.name = name.clone();
+        match open.client.labels() {
+            Ok(mut labels) => {
+                listing::sort_labels(&mut labels);
+                Self::keep_labels(&open, |kept| *kept = labels)
             }
-        })
+            // Renamed all the same: the kept ones are put right on the next listing.
+            Err(_) => Self::keep_labels(&open, |kept| {
+                for label in kept.iter_mut().filter(|l| l.id == label_id) {
+                    label.name = name.clone();
+                }
+            }),
+        }
     }
 
     /// Deletes a label; the mail stays. Network.

@@ -485,6 +485,8 @@ pub struct Client {
     search_totals: Mutex<SearchTotals>,
     /// The folders, found once per connection.
     folders: Mutex<Option<Vec<Folder>>>,
+    /// How the server writes a folder inside another, as the folders were last listed.
+    hierarchy: Mutex<Hierarchy>,
     state: Mutex<State>,
     store: Mutex<Option<Arc<Store>>>,
     raw: Mutex<VecDeque<(String, Arc<Vec<u8>>)>>,
@@ -617,6 +619,7 @@ impl Client {
             spares: Mutex::new(Vec::new()),
             search_totals: Mutex::default(),
             folders: Mutex::new(None),
+            hierarchy: Mutex::new(Hierarchy::default()),
             state: Mutex::new(State::default()),
             store: Mutex::new(None),
             raw: Mutex::new(VecDeque::new()),
@@ -739,6 +742,12 @@ impl Client {
             return Ok(folders);
         }
         let names = connection.session.list(Some(""), Some("*"))?;
+        *self.hierarchy.lock().unwrap() = Hierarchy::of(
+            names
+                .iter()
+                .filter(|name| folder_name_ok(name.name()))
+                .map(|name| (name.name(), name.delimiter())),
+        );
         let gmail = self.servers.is_gmail();
         let zoho = self.servers.imap.is_zoho();
         let mut folders: Vec<Folder> = names
@@ -2466,12 +2475,13 @@ impl Provider for Client {
             *self.folders.lock().unwrap() = None;
             self.folders(connection)
         })?;
+        let hierarchy = self.hierarchy.lock().unwrap().clone();
         let mut labels: Vec<Label> = folders
             .into_iter()
             .filter(|f| f.role == Role::Label)
             .map(|f| Label {
                 id: label_id(&f.name),
-                name: decode_utf7(&f.name),
+                name: hierarchy.path(&f.name),
             })
             .collect();
         labels.sort_by_key(|l| l.name.to_lowercase());
@@ -2482,39 +2492,53 @@ impl Provider for Client {
         self.servers.imap.is_zoho() || self.state.lock().unwrap().one_folder
     }
 
+    /// A new folder, by its path ("Parent/Child" makes it inside Parent, which the server
+    /// makes too when it is not there).
     fn create_label(&self, name: &str) -> Result<Label> {
-        let name = name.trim();
-        if name.is_empty() || name.len() > 200 || name.chars().any(char::is_control) {
-            bail!("That name cannot be a folder.");
-        }
-        let encoded = encode_utf7(name);
-        self.with(false, |connection| {
+        let encoded = self.with(false, |connection| {
+            self.folders(connection)?;
+            let encoded = self.hierarchy.lock().unwrap().folder(name)?;
             connection.session.create(&encoded)?;
             *self.folders.lock().unwrap() = None;
-            Ok(())
+            Ok(encoded)
         })?;
         Ok(Label {
             id: label_id(&encoded),
-            name: name.to_string(),
+            name: label_path(name)?.join("/"),
         })
     }
 
+    /// Renames a folder by its path: a new path moves it inside another folder, or back to
+    /// the top. The server moves the folders inside it along (RFC 3501's RENAME), and what is
+    /// known of each goes with it.
     fn rename_label(&self, id: &str, name: &str) -> Result<()> {
         let from = folder_of_label(id)?;
-        let name = name.trim();
-        if name.is_empty() || name.len() > 200 || name.chars().any(char::is_control) {
-            bail!("That name cannot be a folder.");
-        }
-        let to = encode_utf7(name);
-        self.with(false, |connection| {
+        let (to, separator) = self.with(false, |connection| {
+            self.folders(connection)?;
+            let hierarchy = self.hierarchy.lock().unwrap().clone();
+            let to = hierarchy.folder(name)?;
+            if to != from && to.starts_with(&format!("{from}{}", hierarchy.separator)) {
+                bail!("A folder cannot go inside itself.");
+            }
             connection.selected = None;
             connection.session.rename(&from, &to)?;
             *self.folders.lock().unwrap() = None;
-            Ok(())
+            Ok((to, hierarchy.separator))
         })?;
         let mut state = self.state.lock().unwrap();
-        if let Some(known) = state.folders.remove(&from) {
-            state.folders.insert(to, known);
+        let inside = format!("{from}{separator}");
+        let moved: Vec<String> = state
+            .folders
+            .keys()
+            .filter(|name| **name == from || name.starts_with(&inside))
+            .cloned()
+            .collect();
+        for old in moved {
+            if let Some(known) = state.folders.remove(&old) {
+                state
+                    .folders
+                    .insert(format!("{to}{}", &old[from.len()..]), known);
+            }
         }
         Ok(())
     }
@@ -3292,6 +3316,102 @@ fn thread_id(root: &str) -> String {
 
 fn is_thread_id(id: &str) -> bool {
     id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// How a server writes a folder inside another: the separator its LIST gives (often "/",
+/// "." on many), and the personal prefix every folder but the inbox sits under, if any
+/// ("INBOX." on servers that keep folders inside the inbox). Labels are named by path with
+/// "/" whatever the server's own separator, as Gmail's and JMAP's are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Hierarchy {
+    separator: char,
+    /// Written before a top-level folder's name (encoded): "" or "INBOX" and the separator.
+    prefix: String,
+}
+
+impl Default for Hierarchy {
+    fn default() -> Self {
+        Self {
+            separator: '/',
+            prefix: String::new(),
+        }
+    }
+}
+
+impl Hierarchy {
+    /// From LIST's answers: each folder's name (encoded) and separator. The inbox's
+    /// separator, else the first one given; the "INBOX." prefix when the separator is not
+    /// "/" and every other folder is under the inbox.
+    fn of<'a>(names: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Self {
+        let names: Vec<(&str, Option<char>)> = names
+            .map(|(name, delimiter)| (name, delimiter.and_then(|d| d.chars().next())))
+            .collect();
+        let separator = names
+            .iter()
+            .find(|(name, d)| name.eq_ignore_ascii_case("INBOX") && d.is_some())
+            .or_else(|| names.iter().find(|(_, d)| d.is_some()))
+            .and_then(|(_, d)| *d)
+            .unwrap_or('/');
+        let under = format!("INBOX{separator}");
+        let others: Vec<&str> = names
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| !name.eq_ignore_ascii_case("INBOX"))
+            .collect();
+        let prefixed = separator != '/'
+            && !others.is_empty()
+            && others.iter().all(|name| {
+                name.len() > under.len() && name[..under.len()].eq_ignore_ascii_case(&under)
+            });
+        let prefix = if prefixed {
+            others[0][..under.len()].to_string()
+        } else {
+            String::new()
+        };
+        Self { separator, prefix }
+    }
+
+    /// A folder's name (encoded, as LIST gives it) as a label's path: "Parent/Child".
+    fn path(&self, folder: &str) -> String {
+        let own = folder.strip_prefix(self.prefix.as_str()).unwrap_or(folder);
+        let decoded = decode_utf7(own);
+        if self.separator == '/' {
+            decoded
+        } else {
+            decoded.replace(self.separator, "/")
+        }
+    }
+
+    /// A label's path as the folder's name on the server (encoded). Refuses an empty part,
+    /// and one holding the server's own separator, which would make a folder inside.
+    fn folder(&self, path: &str) -> Result<String> {
+        let parts = label_path(path)?;
+        if self.separator != '/' && parts.iter().any(|part| part.contains(self.separator)) {
+            bail!(
+                "A folder's name cannot have “{}” on this server.",
+                self.separator
+            );
+        }
+        let joined = parts.join(&self.separator.to_string());
+        Ok(format!("{}{}", self.prefix, encode_utf7(&joined)))
+    }
+}
+
+/// A label's path in its parts: "Finance / Taxes" is ["Finance", "Taxes"]. Each part is
+/// trimmed and none may be empty; the whole is at most 200 characters.
+fn label_path(path: &str) -> Result<Vec<String>> {
+    let path = path.trim();
+    if path.is_empty() || path.chars().count() > 200 || path.chars().any(char::is_control) {
+        bail!("That name cannot be a folder.");
+    }
+    let parts: Vec<String> = path
+        .split('/')
+        .map(|part| part.trim().to_string())
+        .collect();
+    if parts.iter().any(String::is_empty) {
+        bail!("Each folder in the path needs a name.");
+    }
+    Ok(parts)
 }
 
 /// A user label's id: "f" and its folder's name in hex.
@@ -4701,6 +4821,80 @@ mod tests {
     }
 
     #[test]
+    fn folders_are_named_by_path_whatever_the_server_separator() {
+        // "/" and no prefix: names as they are.
+        let slash = Hierarchy::of(
+            [
+                ("INBOX", Some("/")),
+                ("Sent", Some("/")),
+                ("Finance/Taxes", Some("/")),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(slash, Hierarchy::default());
+        assert_eq!(slash.path("Finance/Taxes"), "Finance/Taxes");
+        assert_eq!(slash.folder(" Finance / Taxes ").unwrap(), "Finance/Taxes");
+        assert_eq!(
+            slash.folder("Reisen & Pläne/2026").unwrap(),
+            "Reisen &- Pl&AOQ-ne/2026"
+        );
+
+        // "." with every folder under the inbox (Courier, cPanel's Dovecot).
+        let dots = Hierarchy::of(
+            [
+                ("INBOX", Some(".")),
+                ("INBOX.Sent", Some(".")),
+                ("INBOX.Finance", Some(".")),
+                ("INBOX.Finance.Taxes", Some(".")),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(dots.separator, '.');
+        assert_eq!(dots.prefix, "INBOX.");
+        assert_eq!(dots.path("INBOX.Finance.Taxes"), "Finance/Taxes");
+        assert_eq!(
+            dots.folder("Finance/Investing").unwrap(),
+            "INBOX.Finance.Investing"
+        );
+        assert_eq!(dots.folder("Travel").unwrap(), "INBOX.Travel");
+        assert!(
+            dots.folder("v1.2").is_err(),
+            "a dot would make a folder inside"
+        );
+
+        // "." with folders beside the inbox: no prefix.
+        let beside = Hierarchy::of(
+            [
+                ("INBOX", Some(".")),
+                ("Sent", Some(".")),
+                ("Clients.Acme", Some(".")),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(beside.prefix, "");
+        assert_eq!(beside.path("Clients.Acme"), "Clients/Acme");
+        assert_eq!(beside.folder("Clients/Beta").unwrap(), "Clients.Beta");
+
+        // No separator given (a flat server): "/".
+        assert_eq!(
+            Hierarchy::of([("INBOX", None)].into_iter()),
+            Hierarchy::default()
+        );
+    }
+
+    #[test]
+    fn a_label_path_needs_a_name_in_every_part() {
+        assert_eq!(
+            label_path(" Finance / Taxes ").unwrap(),
+            ["Finance", "Taxes"]
+        );
+        for bad in ["", " ", "a//b", "/a", "a/", "bad\nname"] {
+            assert!(label_path(bad).is_err(), "{bad:?}");
+        }
+        assert!(label_path(&"x".repeat(201)).is_err());
+    }
+
+    #[test]
     fn bodystructure_tells_files_attached() {
         // Text and a PDF attached.
         assert!(attached(
@@ -4849,6 +5043,51 @@ mod live {
         assert!(rows[0].unread);
         assert_eq!(rows[0].people[0].cc[0].address, "cy@example.com");
         assert!(c.people_page(true, Some("not a uid")).is_err());
+    }
+
+    /// Folders nest by path, whatever the server's separator: run it against the "/"
+    /// Dovecot of `docs/testing.md`, and one with `separator = .` and `prefix = INBOX.`.
+    #[test]
+    #[ignore]
+    fn live_folders_nest_by_path() {
+        let user = format!("n{}x{}@example.org", std::process::id(), line!());
+        let c = client(&user);
+        let names = |c: &Client| -> Vec<String> {
+            c.labels().unwrap().into_iter().map(|l| l.name).collect()
+        };
+        let clients = c.create_label("Clients").unwrap();
+        let acme = c.create_label("Clients/Acme").unwrap();
+        assert_eq!(acme.name, "Clients/Acme");
+        let mut listed = names(&c);
+        listed.retain(|n| n.starts_with("Clients"));
+        assert_eq!(listed, ["Clients", "Clients/Acme"]);
+        // Moved inside another folder (made on the way): Acme goes along.
+        c.rename_label(&clients.id, "Work/Clients").unwrap();
+        let listed = names(&c);
+        assert!(listed.contains(&"Work/Clients".to_string()), "{listed:?}");
+        assert!(
+            listed.contains(&"Work/Clients/Acme".to_string()),
+            "{listed:?}"
+        );
+        assert!(
+            !listed.iter().any(|n| n.starts_with("Clients")),
+            "{listed:?}"
+        );
+        // Not inside itself.
+        let moved = c
+            .labels()
+            .unwrap()
+            .into_iter()
+            .find(|l| l.name == "Work/Clients")
+            .unwrap();
+        assert!(
+            c.rename_label(&moved.id, "Work/Clients/Acme/Clients")
+                .is_err()
+        );
+        // Back to the top.
+        c.rename_label(&moved.id, "Customers").unwrap();
+        let listed = names(&c);
+        assert!(listed.contains(&"Customers/Acme".to_string()), "{listed:?}");
     }
 
     #[test]
