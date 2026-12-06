@@ -17,6 +17,7 @@ struct Dirs {
 }
 
 static DIRS: OnceLock<Dirs> = OnceLock::new();
+static SHARED: OnceLock<PathBuf> = OnceLock::new();
 
 /// Sets the folders for this process: `data` for settings and stores, `cache` for what can
 /// be downloaded again. Both must be absolute. Setting the same ones again is fine; other
@@ -33,6 +34,25 @@ pub fn set(data: &Path, cache: &Path) -> Result<()> {
         bail!("The engine's folders were already set to others in this process.");
     }
     Ok(())
+}
+
+/// Sets the folder for the senders' pictures store when it is not the data folder: the iOS
+/// app's App Group, which its notification extension reads pictures from too
+/// (`Store::read_shared`). The other stores stay in the data folder. Absolute. Setting the same one again is fine;
+/// another is refused, as stores may already be open in the first.
+pub fn set_shared(dir: &Path) -> Result<()> {
+    if !dir.is_absolute() {
+        bail!("The shared folder must be an absolute path.");
+    }
+    if SHARED.get_or_init(|| dir.to_path_buf()) != dir {
+        bail!("The shared folder was already set to another in this process.");
+    }
+    Ok(())
+}
+
+/// The folder for the senders' pictures store, when a front end set one apart (`set_shared`).
+pub fn shared_dir() -> Option<&'static Path> {
+    SHARED.get().map(PathBuf::as_path)
 }
 
 /// The folder for settings and stores, when a front end set one.

@@ -60,11 +60,15 @@ const KEYCHAIN_USER: &str = "microsoft-refresh-token";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// The IMAP server every Microsoft mailbox reads through: whose Authentication-Results are
+/// believed for its mail (`mail::Receiver::Imap`), over IMAP and over Graph alike.
+pub const IMAP_HOST: &str = "outlook.office365.com";
+
 /// Every Microsoft mailbox reads and sends through the same two servers.
 pub fn servers(email: &str) -> Servers {
     Servers {
         username: email.to_string(),
-        imap: Server::new("outlook.office365.com", 993, Security::Tls),
+        imap: Server::new(IMAP_HOST, 993, Security::Tls),
         smtp: Server::new("smtp.office365.com", 587, Security::StartTls),
     }
 }

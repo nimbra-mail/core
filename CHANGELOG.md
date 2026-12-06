@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Senders' pictures for push notifications.** `PushItem.authenticity` says whether the sender is vouched for: Gmail's from the thread's row, Microsoft's from Graph's Authentication-Results, read as the account's IMAP server gives them. `use_shared_folder` keeps the senders' pictures store (only it) in a folder of the app's choosing, before the `Engine` is made; the iOS app gives its App Group's, and lets go of what was kept in the data folder. `PushPictures` reads the pictures kept there where no engine is open (the Notification Service Extension): only once the app has made that store and its key, never writing or making either, and never asking the network. It takes the first of the user's sources with a picture kept, at the size asked or the nearest kept, with the same rules as `sender_picture` (none for mail that failed its checks, a brand logo only for mail that passed).
+
 ### Fixed
 - **A Gmail account Gmail slows down recovers instead of looking frozen.** After Gmail said to slow down, only the background fill stopped: the list, threads and the change feed went on at the full rate within a second, and each refused request was tried three more times, so an account over its per-minute quota (another app on it, or a project limit lower than ours) could stay over it for hours. Now every request for the account waits a moment (5 s, then 20 s, then a minute, or as long as Gmail says), the account's rate halves (down to 25 units a second) and comes back a step each calm minute, the fill stays out longer each time (10 s up to 5 minutes), and a refused request is tried once more, after the pause. An account Gmail never slows down keeps the full rate.
 

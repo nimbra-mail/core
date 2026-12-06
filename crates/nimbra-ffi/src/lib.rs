@@ -33,8 +33,8 @@ pub use engine::Engine;
 pub use error::{AppPasswordProvider, NimbraError};
 pub use links::{MailtoDraft, Unsubscribe, fetch_remote_image, parse_mailto, unsubscribe_action};
 pub use push::{
-    GmailPushMode, PushEnvironment, PushItem, PushNews, PushPeek, PushProvider, PushRegistration,
-    PushServer, PushTarget,
+    GmailPushMode, PushEnvironment, PushItem, PushNews, PushPeek, PushPictures, PushProvider,
+    PushRegistration, PushServer, PushTarget, use_shared_folder,
 };
 pub use secrets::{SecretError, SecretStore};
 pub use sending::{OutgoingSend, send_later_times};

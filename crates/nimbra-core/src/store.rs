@@ -263,13 +263,44 @@ impl Store {
     /// An app-wide store, no account's: for what every account's mail shares (brand logos).
     /// `name` is a few lowercase letters. Its own folder and key, so it is encrypted as an
     /// account's store is. Blocking: may wait on the keychain.
+    ///
+    /// It is kept in the shared folder when the front end set one (`paths::set_shared`); a
+    /// copy left in the data folder from before is a cache, so it is let go.
     pub fn open_shared(name: &str) -> Result<Self> {
-        if name.is_empty() || name.len() > 16 || !name.chars().all(|c| c.is_ascii_lowercase()) {
-            bail!("unexpected store name");
+        let dir = shared_store_dir(name)?;
+        let key = key_for(&shared_key_user(name), &dir)?;
+        if crate::paths::shared_dir().is_some() && IN_SHARED_FOLDER.contains(&name) {
+            let before = base_dir()?.join(format!("shared-{name}"));
+            if before != dir {
+                let _ = std::fs::remove_dir_all(before);
+            }
         }
-        let dir = base_dir()?.join(format!("shared-{name}"));
-        let key = key_for(&format!("{KEYCHAIN_USER}-shared-{name}"), &dir)?;
         Self::open_at(dir, &key)
+    }
+
+    /// An app-wide store as another process of the app reads it (the iOS notification
+    /// extension, beside the app that keeps it): only one kept in the shared folder
+    /// (senders' pictures), only once the app has made it and its key, and only to read. Nothing is made, cleared or written, so the app's own writes are
+    /// never disturbed. Blocking: may wait on the keychain.
+    pub fn read_shared(name: &str) -> Result<Self> {
+        if !IN_SHARED_FOLDER.contains(&name) {
+            bail!("this store is not kept for other processes");
+        }
+        let dir = shared_store_dir(name)?;
+        crate::secret_store::prepare();
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &shared_key_user(name))
+            .context("opening the system keychain")?;
+        let key =
+            key_in(entry.get_password())?.ok_or_else(|| anyhow!("this store has no key yet"))?;
+        if !dir.is_dir() {
+            bail!("this store has not been made yet");
+        }
+        Ok(Self {
+            dir,
+            cipher: ChaCha20Poly1305::new(Key::from_slice(&key)),
+            writer: Writer::global(),
+            db_key: DbKey::from_store_key(&key),
+        })
     }
 
     /// The same for work nobody is waiting on. It does not ask the keychain again once that
@@ -775,6 +806,28 @@ fn default_dir(account: &str) -> Result<PathBuf> {
         format!("store-{account}")
     };
     Ok(base_dir()?.join(folder))
+}
+
+/// The app-wide stores another process of the app may read (`read_shared`), kept in the
+/// shared folder when one was set: senders' pictures, for a push's notification. The
+/// others (Apple Contacts handed over, brand logos' records) stay in the data folder.
+const IN_SHARED_FOLDER: [&str; 1] = ["avatars"];
+
+/// An app-wide store's folder: in the shared folder when one was set and the store is one
+/// that goes there (`IN_SHARED_FOLDER`), else the data folder.
+fn shared_store_dir(name: &str) -> Result<PathBuf> {
+    if name.is_empty() || name.len() > 16 || !name.chars().all(|c| c.is_ascii_lowercase()) {
+        bail!("unexpected store name");
+    }
+    let base = match crate::paths::shared_dir() {
+        Some(dir) if IN_SHARED_FOLDER.contains(&name) => dir.to_path_buf(),
+        _ => base_dir()?,
+    };
+    Ok(base.join(format!("shared-{name}")))
+}
+
+fn shared_key_user(name: &str) -> String {
+    format!("{KEYCHAIN_USER}-shared-{name}")
 }
 
 fn base_dir() -> Result<PathBuf> {

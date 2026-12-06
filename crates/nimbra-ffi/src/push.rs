@@ -18,7 +18,7 @@ use nimbra_core::{gmail, mail, microsoft, push};
 use crate::engine::{Engine, kind_of, now_ms};
 use crate::error::{NimbraError, Result};
 use crate::secrets::{self, SecretStore};
-use crate::types::{AccountKind, EngineConfig};
+use crate::types::{AccountKind, Authenticity, AvatarSourceId, EngineConfig, SenderPicture};
 
 /// This device at the push server, as the app keeps it.
 #[derive(Clone, Debug, uniffi::Record)]
@@ -103,6 +103,9 @@ pub struct PushItem {
     pub subject: String,
     pub snippet: String,
     pub timestamp_ms: i64,
+    /// Whether the sender is vouched for, which decides what picture may stand for them
+    /// (`PushPictures`).
+    pub authenticity: Authenticity,
 }
 
 /// What a push was about.
@@ -149,6 +152,7 @@ impl From<push::News> for PushNews {
                     subject: item.subject,
                     snippet: item.snippet,
                     timestamp_ms: item.timestamp_ms,
+                    authenticity: item.authenticity.into(),
                 })
                 .collect(),
             more: u32::try_from(news.more).unwrap_or(u32::MAX),
@@ -423,6 +427,63 @@ impl PushPeek {
                 .into(),
         )
     }
+}
+
+/// The senders' pictures the app keeps, for a push's notification, read where no engine is
+/// open (the Notification Service Extension): from the App Group folder the app keeps them
+/// in (`use_shared_folder`), only once the app has made that store, and only to read. It
+/// asks no one: a sender whose picture the app has not found has none here.
+#[derive(uniffi::Object)]
+pub struct PushPictures {
+    store: Option<nimbra_core::store::Store>,
+}
+
+#[uniffi::export]
+impl PushPictures {
+    /// Over the app's shared `folder` (its App Group's) and its Keychain, which the engine
+    /// then uses for every secret in this process. Disk and Keychain. A store that cannot
+    /// be read (not made yet, the Keychain locked) only means no pictures.
+    #[uniffi::constructor]
+    pub fn new(folder: String, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
+        secrets::install(secrets);
+        let store = nimbra_core::paths::set_shared(std::path::Path::new(&folder))
+            .and_then(|()| nimbra_core::store::Store::read_shared("avatars"))
+            .ok();
+        Arc::new(PushPictures { store })
+    }
+
+    /// The picture the app keeps of `address` from the first of `sources` (the user's,
+    /// enabled, in their order) that has one, at `pixels` or the nearest size kept; as the
+    /// app's avatars do, none for mail that failed its checks and a brand logo only for
+    /// mail that passed. Apple Contacts are not read here. Disk, no network.
+    pub fn picture(
+        &self,
+        address: String,
+        authenticity: Authenticity,
+        pixels: u32,
+        sources: Vec<AvatarSourceId>,
+    ) -> Option<SenderPicture> {
+        let store = self.store.as_ref()?;
+        let sources: Vec<nimbra_core::avatars::Source> =
+            sources.into_iter().map(Into::into).collect();
+        let request = nimbra_core::avatars::AvatarRequest {
+            address,
+            authenticity: authenticity.into(),
+            pixels,
+        };
+        nimbra_core::avatars::kept_any_size(store, &sources, &request).map(SenderPicture::from)
+    }
+}
+
+/// Keeps the senders' pictures store in `folder` instead of the engine's data folder (the
+/// other stores stay there): the iOS app's App Group, so that its Notification Service
+/// Extension can read the pictures (`PushPictures`). Before the `Engine` is made; the same
+/// folder for the life of the process. What was kept in the data folder before is let go,
+/// as it is found again. Memory only.
+#[uniffi::export]
+pub fn use_shared_folder(folder: String) -> Result<()> {
+    nimbra_core::paths::set_shared(std::path::Path::new(&folder))
+        .map_err(|error| NimbraError::invalid(error.to_string()))
 }
 
 #[cfg(test)]

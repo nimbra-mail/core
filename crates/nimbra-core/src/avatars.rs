@@ -283,6 +283,41 @@ pub fn cached_with(
     None
 }
 
+/// What the store keeps of this sender, for a reader that cannot ask anyone (the iOS
+/// notification extension, from what the app found): the first source in `sources` with a
+/// picture kept, at the size asked or the nearest kept (larger first), even one past its
+/// week. The same rule as asking: nothing for mail that failed its checks, a brand logo
+/// only for mail that passed. Apple Contacts are not read. No network, nothing written.
+pub fn kept_any_size(
+    store: &Store,
+    sources: &[Source],
+    request: &AvatarRequest,
+) -> Option<Picture> {
+    let asked = Asked::new(request)?;
+    let larger = SIZES.into_iter().filter(|&size| size >= asked.size);
+    let smaller = SIZES.into_iter().rev().filter(|&size| size < asked.size);
+    let sizes: Vec<u32> = larger.chain(smaller).collect();
+    for &source in sources {
+        if source == Source::Apple {
+            continue;
+        }
+        let Some(subject) = asked.subject(source) else {
+            continue;
+        };
+        for &size in &sizes {
+            match look(store, &Key::new(source, &subject, size)) {
+                Look::Fresh(Some(found)) | Look::Stale(Some(found)) => {
+                    return Some(picture_of(found, source));
+                }
+                // A miss holds for every size: the next source.
+                Look::Fresh(None) => break,
+                Look::Stale(None) => {}
+            }
+        }
+    }
+    None
+}
+
 /// The photo of a contact with `address`, when it is one the apps may show.
 fn contact_photo(contacts: Option<&dyn ContactPhotos>, address: &str) -> Option<Picture> {
     let bytes = contacts?.photo(address)?;
@@ -1210,6 +1245,82 @@ mod tests {
         assert_eq!(picture(&store, &[Source::Apple], &passed).unwrap(), None);
         assert_eq!(cached(&store, &[Source::Apple], &passed), None);
         assert!(store.names("").is_empty());
+    }
+
+    // ---------------------------------------------------------- kept, any size
+
+    #[test]
+    fn a_reader_that_cannot_ask_takes_a_kept_picture_at_any_size() {
+        let store = Store::temp();
+        // Kept at 128 (a row's avatar), asked at 256 (a notification's).
+        kept(
+            &store,
+            Source::Gravatar,
+            "ana@shop.com",
+            Some(&png(128)),
+            Duration::ZERO,
+        );
+        let mut request = ask("ana@shop.com", Authenticity::Unknown);
+        request.pixels = 256;
+        assert_eq!(cached(&store, &[Source::Gravatar], &request), None);
+        let found = kept_any_size(&store, &[Source::Apple, Source::Gravatar], &request).unwrap();
+        assert_eq!(found.source, Source::Gravatar);
+        // Past its week it is still better than nothing here.
+        let store = Store::temp();
+        kept(
+            &store,
+            Source::Gravatar,
+            "ana@shop.com",
+            Some(&png(128)),
+            KEEP_PICTURE * 2,
+        );
+        assert!(kept_any_size(&store, &[Source::Gravatar], &request).is_some());
+    }
+
+    #[test]
+    fn a_reader_that_cannot_ask_keeps_the_rules_and_the_order() {
+        let store = Store::temp();
+        kept(
+            &store,
+            Source::Gravatar,
+            "ana@shop.com",
+            Some(&png(128)),
+            Duration::ZERO,
+        );
+        kept(
+            &store,
+            Source::Website,
+            "shop.com",
+            Some(&png(128)),
+            Duration::ZERO,
+        );
+        let request = ask("ana@shop.com", Authenticity::Unknown);
+        // The first source on with a picture, in the user's order.
+        let both = [Source::Website, Source::Gravatar];
+        assert_eq!(
+            kept_any_size(&store, &both, &request).map(|p| p.source),
+            Some(Source::Website)
+        );
+        // A source off is not read.
+        assert_eq!(kept_any_size(&store, &[Source::Business], &request), None);
+        // Nothing for mail that failed its checks.
+        let forged = ask("ana@shop.com", Authenticity::Fail);
+        assert_eq!(kept_any_size(&store, &both, &forged), None);
+        // A miss kept for the first source moves on to the next.
+        let store = Store::temp();
+        kept(&store, Source::Website, "shop.com", None, Duration::ZERO);
+        kept(
+            &store,
+            Source::Gravatar,
+            "ana@shop.com",
+            Some(&png(128)),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            kept_any_size(&store, &both, &request).map(|p| p.source),
+            Some(Source::Gravatar)
+        );
+        assert!(store.names("").len() == 2, "nothing written");
     }
 
     // ---------------------------------------------------------- authenticity

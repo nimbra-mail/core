@@ -721,6 +721,8 @@ pub struct Item {
     pub subject: String,
     pub snippet: String,
     pub timestamp_ms: i64,
+    /// Whether the sender is vouched for (`mail::authenticity`), for their picture.
+    pub authenticity: mail::Authenticity,
 }
 
 /// What a push was about.
@@ -830,6 +832,7 @@ pub fn peek_gmail(client: &gmail::Client, cursor: &str, blocked: &[String]) -> R
             subject: row.subject.clone(),
             snippet: snippet(&row.snippet),
             timestamp_ms: row.timestamp_ms,
+            authenticity: row.authenticity,
         });
     }
     Ok(News {
@@ -881,6 +884,7 @@ pub fn peek_graph(
             subject,
             snippet: snippet(&preview.snippet),
             timestamp_ms: preview.received_ms,
+            authenticity: preview.authenticity,
         }],
         more: 0,
         expired: false,
@@ -1971,6 +1975,22 @@ mod tests {
         );
         assert_eq!(item.thread_id, listed);
         assert_eq!(news.cursor, None);
+    }
+
+    #[test]
+    fn a_graph_peek_says_whether_microsoft_vouched_for_the_sender() {
+        let news = graph_peek(graph_message("ana@example.com", false, "INBOX-ID"), &[]);
+        assert_eq!(news.items[0].authenticity, mail::Authenticity::Unknown);
+        let mut message = graph_message("receipts@stripe.com", false, "INBOX-ID");
+        message["internetMessageHeaders"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "name": "Authentication-Results",
+                "value": "spf=pass (sender IP is 1.2.3.4) smtp.mailfrom=stripe.com; dkim=pass (signature was verified) header.d=stripe.com;dmarc=pass action=none header.from=stripe.com;compauth=pass reason=100",
+            }));
+        let news = graph_peek(message, &[]);
+        assert_eq!(news.items[0].authenticity, mail::Authenticity::Pass);
     }
 
     #[test]

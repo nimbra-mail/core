@@ -338,6 +338,9 @@ pub struct Preview {
     pub message_id: String,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
+    /// Whether the sender is vouched for, from Microsoft's Authentication-Results, as the
+    /// account's IMAP listing would say (`mail::authenticity`): for their picture.
+    pub authenticity: crate::mail::Authenticity,
 }
 
 impl Preview {
@@ -426,6 +429,17 @@ pub fn message_preview(
     block.push_str("\r\n");
     let headers = crate::mime::headers(block.as_bytes());
     let from = message.from.unwrap_or_default().email_address;
+    // Microsoft's own results, the first one, as the account's IMAP server gives them.
+    let results = message
+        .internet_message_headers
+        .iter()
+        .find(|header| header.name.eq_ignore_ascii_case("authentication-results"))
+        .map_or("", |header| header.value.as_str());
+    let authenticity = crate::mail::authenticity(
+        results,
+        from.address.trim(),
+        &crate::mail::Receiver::Imap(crate::microsoft::IMAP_HOST.into()),
+    );
     Ok(Some(Preview {
         from_name: crate::mail::clean_header(&from.name),
         from_address: from.address.trim().to_string(),
@@ -444,6 +458,7 @@ pub fn message_preview(
             .unwrap_or_default(),
         in_reply_to: headers.as_ref().and_then(|h| h.in_reply_to.clone()),
         references: headers.map(|h| h.references).unwrap_or_default(),
+        authenticity,
     }))
 }
 

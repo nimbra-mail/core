@@ -4158,6 +4158,166 @@ public func FfiConverterTypePushPeek_lift(_ handle: UInt64) throws -> PushPeek {
 
 
 /**
+ * The senders' pictures the app keeps, for a push's notification, read where no engine is
+ * open (the Notification Service Extension): from the App Group folder the app keeps them
+ * in (`use_shared_folder`), only once the app has made that store, and only to read. It
+ * asks no one: a sender whose picture the app has not found has none here.
+ */
+public protocol PushPicturesProtocol: AnyObject, Sendable {
+    
+    /**
+     * The picture the app keeps of `address` from the first of `sources` (the user's,
+     * enabled, in their order) that has one, at `pixels` or the nearest size kept; as the
+     * app's avatars do, none for mail that failed its checks and a brand logo only for
+     * mail that passed. Apple Contacts are not read here. Disk, no network.
+     */
+    func picture(address: String, authenticity: Authenticity, pixels: UInt32, sources: [AvatarSourceId])  -> SenderPicture?
+    
+}
+/**
+ * The senders' pictures the app keeps, for a push's notification, read where no engine is
+ * open (the Notification Service Extension): from the App Group folder the app keeps them
+ * in (`use_shared_folder`), only once the app has made that store, and only to read. It
+ * asks no one: a sender whose picture the app has not found has none here.
+ */
+open class PushPictures: PushPicturesProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_nimbra_ffi_fn_clone_pushpictures(self.handle, $0) }
+    }
+    /**
+     * Over the app's shared `folder` (its App Group's) and its Keychain, which the engine
+     * then uses for every secret in this process. Disk and Keychain. A store that cannot
+     * be read (not made yet, the Keychain locked) only means no pictures.
+     */
+public convenience init(folder: String, secrets: SecretStore) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_constructor_pushpictures_new(
+        FfiConverterString.lower(folder),
+        FfiConverterTypeSecretStore_lower(secrets),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_nimbra_ffi_fn_free_pushpictures(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The picture the app keeps of `address` from the first of `sources` (the user's,
+     * enabled, in their order) that has one, at `pixels` or the nearest size kept; as the
+     * app's avatars do, none for mail that failed its checks and a brand logo only for
+     * mail that passed. Apple Contacts are not read here. Disk, no network.
+     */
+open func picture(address: String, authenticity: Authenticity, pixels: UInt32, sources: [AvatarSourceId]) -> SenderPicture?  {
+    return try!  FfiConverterOptionTypeSenderPicture.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_pushpictures_picture(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(address),
+        FfiConverterTypeAuthenticity_lower(authenticity),
+        FfiConverterUInt32.lower(pixels),
+        FfiConverterSequenceTypeAvatarSourceId.lower(sources),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePushPictures: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = PushPictures
+
+    public static func lift(_ handle: UInt64) throws -> PushPictures {
+        return PushPictures(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: PushPictures) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PushPictures {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: PushPictures, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePushPictures_lift(_ handle: UInt64) throws -> PushPictures {
+    return try FfiConverterTypePushPictures.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePushPictures_lower(_ value: PushPictures) -> UInt64 {
+    return FfiConverterTypePushPictures.lower(value)
+}
+
+
+
+
+
+
+/**
  * The app's Keychain. `service` and `account` name an item (a generic password); the
  * engine uses service "nimbra". Called from background threads, never the main one.
  */
@@ -6878,6 +7038,11 @@ public struct PushItem: Equatable, Hashable {
     public var subject: String
     public var snippet: String
     public var timestampMs: Int64
+    /**
+     * Whether the sender is vouched for, which decides what picture may stand for them
+     * (`PushPictures`).
+     */
+    public var authenticity: Authenticity
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6885,13 +7050,18 @@ public struct PushItem: Equatable, Hashable {
         /**
          * The thread's id as the app lists it (for Microsoft, the IMAP listing's), for the
          * notification's thread and to open it.
-         */threadId: String, sender: String, senderAddress: String, subject: String, snippet: String, timestampMs: Int64) {
+         */threadId: String, sender: String, senderAddress: String, subject: String, snippet: String, timestampMs: Int64, 
+        /**
+         * Whether the sender is vouched for, which decides what picture may stand for them
+         * (`PushPictures`).
+         */authenticity: Authenticity) {
         self.threadId = threadId
         self.sender = sender
         self.senderAddress = senderAddress
         self.subject = subject
         self.snippet = snippet
         self.timestampMs = timestampMs
+        self.authenticity = authenticity
     }
 
     
@@ -6915,7 +7085,8 @@ public struct FfiConverterTypePushItem: FfiConverterRustBuffer {
                 senderAddress: FfiConverterString.read(from: &buf), 
                 subject: FfiConverterString.read(from: &buf), 
                 snippet: FfiConverterString.read(from: &buf), 
-                timestampMs: FfiConverterInt64.read(from: &buf)
+                timestampMs: FfiConverterInt64.read(from: &buf), 
+                authenticity: FfiConverterTypeAuthenticity.read(from: &buf)
         )
     }
 
@@ -6926,6 +7097,7 @@ public struct FfiConverterTypePushItem: FfiConverterRustBuffer {
         FfiConverterString.write(value.subject, into: &buf)
         FfiConverterString.write(value.snippet, into: &buf)
         FfiConverterInt64.write(value.timestampMs, into: &buf)
+        FfiConverterTypeAuthenticity.write(value.authenticity, into: &buf)
     }
 }
 
@@ -12803,6 +12975,31 @@ fileprivate struct FfiConverterSequenceTypeThreadRow: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAvatarSourceId: FfiConverterRustBuffer {
+    typealias SwiftType = [AvatarSourceId]
+
+    public static func write(_ value: [AvatarSourceId], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAvatarSourceId.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AvatarSourceId] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AvatarSourceId]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAvatarSourceId.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceOptionBool: FfiConverterRustBuffer {
     typealias SwiftType = [Bool?]
 
@@ -13090,6 +13287,20 @@ public func unsubscribeAction(link: String) -> Unsubscribe?  {
 })
 }
 /**
+ * Keeps the senders' pictures store in `folder` instead of the engine's data folder (the
+ * other stores stay there): the iOS app's App Group, so that its Notification Service
+ * Extension can read the pictures (`PushPictures`). Before the `Engine` is made; the same
+ * folder for the life of the process. What was kept in the data folder before is let go,
+ * as it is found again. Memory only.
+ */
+public func useSharedFolder(folder: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_use_shared_folder(
+        FfiConverterString.lower(folder),uniffiCallStatus
+    )
+}
+}
+/**
  * The times Send later offers from now. Memory only.
  */
 public func sendLaterTimes() -> [SendLaterTime]  {
@@ -13170,6 +13381,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_unsubscribe_action() != 44116) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_use_shared_folder() != 1751) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_send_later_times() != 41834) {
@@ -13496,6 +13710,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_pushpeek_peek_graph() != 283) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_pushpictures_picture() != 42741) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_secretstore_get() != 9776) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -13545,6 +13762,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_constructor_pushpeek_new() != 35778) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_constructor_pushpictures_new() != 6798) {
         return InitializationResult.apiChecksumMismatch
     }
 
