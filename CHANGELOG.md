@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- **A Gmail account Gmail slows down recovers instead of looking frozen.** After Gmail said to slow down, only the background fill stopped: the list, threads and the change feed went on at the full rate within a second, and each refused request was tried three more times, so an account over its per-minute quota (another app on it, or a project limit lower than ours) could stay over it for hours. Now every request for the account waits a moment (5 s, then 20 s, then a minute, or as long as Gmail says), the account's rate halves (down to 25 units a second) and comes back a step each calm minute, the fill stays out longer each time (10 s up to 5 minutes), and a refused request is tried once more, after the pause. An account Gmail never slows down keeps the full rate.
+
 ## [0.1.36] - 2026-12-06
 
 ### Fixed

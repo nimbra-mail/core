@@ -814,10 +814,10 @@ impl Client {
         request: ureq::Request,
         body: Option<serde_json::Value>,
     ) -> Result<T> {
-        // Gmail limits how many requests a user may make per minute. When it says so,
-        // wait a little and try again (three times, waiting longer each time).
-        let mut wait = Duration::from_millis(1500);
-        let mut attempt = 0;
+        // Gmail limits how many requests a user may make per minute. When it says so, the
+        // account's bucket pauses every request (`quota`), and this one tries once more
+        // after the pause; the app keeps trying in its own time after that.
+        let mut retried = false;
         loop {
             let result = self.authorized(
                 &request.clone().timeout(self.timeout(HTTP_TIMEOUT)?),
@@ -829,16 +829,13 @@ impl Client {
                 if is_rate_limited(code, &text) {
                     self.quota.slow_down(asked);
                 }
-                let pause = asked.map_or(wait, |asked| asked.max(wait)).min(MOST_WAIT);
+                let pause = self.quota.paused_for();
                 let in_time = self
                     .deadline
                     .is_none_or(|deadline| Instant::now() + pause < deadline);
-                if attempt < 3 && in_time && is_rate_limited(code, &text) {
-                    // As long as Gmail asked, when it said (up to a point), else longer
-                    // each time.
-                    std::thread::sleep(pause);
-                    wait *= 2;
-                    attempt += 1;
+                if !retried && pause <= MOST_WAIT && in_time && is_rate_limited(code, &text) {
+                    // The next try takes its units after the pause (`authorized`).
+                    retried = true;
                     continue;
                 }
                 return Err(api_error(code, &text));
@@ -1225,11 +1222,8 @@ impl Client {
             ids,
             recipient,
             |paths| self.batch(paths),
-            |wait| {
-                // Some of it was too busy for Gmail.
-                self.quota.slow_down(None);
-                std::thread::sleep(wait)
-            },
+            // Some of it was too busy for Gmail.
+            || self.quota.slow_down(None),
         )?;
         let open: Vec<&String> = ids
             .iter()
@@ -1287,8 +1281,7 @@ impl Client {
             .post(gmail_batch::ENDPOINT)
             .timeout(HTTP_TIMEOUT)
             .set("Content-Type", &gmail_batch::content_type(&boundary));
-        let mut wait = Duration::from_millis(1500);
-        let mut attempt = 0;
+        let mut retried = false;
         loop {
             // Only reads: no change was asked of Gmail.
             // Each call in it is charged as on its own (a thread's metadata: 10).
@@ -1320,12 +1313,11 @@ impl Client {
                         return Ok(None);
                     }
                     self.quota.slow_down(asked);
-                    if attempt == 3 {
+                    if retried || self.quota.paused_for() > MOST_WAIT {
                         return Err(api_error(code, &text));
                     }
-                    std::thread::sleep(asked.map_or(wait, |asked| asked.max(wait)).min(MOST_WAIT));
-                    wait *= 2;
-                    attempt += 1;
+                    // Once more, after the pause (`authorized_as` waits it out).
+                    retried = true;
                 }
                 // Gmail answered, but not to the batch.
                 Err(ureq::Error::Status(..)) => return Ok(None),
@@ -2629,14 +2621,15 @@ fn metadata_path(id: &str) -> String {
 
 /// What batch requests settle of `ids` (at most `MOST_CALLS`), by thread: its row,
 /// `Some(None)` when it is gone, `None` when it is left to fetch one by one (no usable
-/// answer). `batch` sends one (`Client::batch`); `pause` waits before asking again for the
-/// threads Gmail was too busy for (three times, waiting longer each time). Fails with the
-/// first error Gmail gave for a thread, or when it stays too busy.
+/// answer). `batch` sends one (`Client::batch`); `busy` is told when Gmail was too busy for
+/// some threads, before they are asked again, once (the account's bucket pauses, and the
+/// next batch waits it out). Fails with the first error Gmail gave for a thread, or when
+/// it stays too busy.
 fn batched_rows(
     ids: &[String],
     recipient: bool,
     mut batch: impl FnMut(&[String]) -> Result<Option<Vec<Option<gmail_batch::Reply>>>>,
-    mut pause: impl FnMut(Duration),
+    mut busy: impl FnMut(),
 ) -> Result<Vec<Option<Option<Summary>>>> {
     enum Slot {
         /// Not answered yet (or not usably): asked again, else one by one.
@@ -2646,8 +2639,7 @@ fn batched_rows(
         Done(Option<Box<Summary>>),
     }
     let mut slots: Vec<Slot> = ids.iter().map(|_| Slot::Open).collect();
-    let mut wait = Duration::from_millis(1500);
-    for attempt in 0..=3 {
+    for attempt in 0..=1 {
         let asked: Vec<usize> = (0..ids.len())
             .filter(|&i| !matches!(slots[i], Slot::Done(_)))
             .collect();
@@ -2655,8 +2647,7 @@ fn batched_rows(
             break;
         }
         if attempt > 0 {
-            pause(wait);
-            wait *= 2;
+            busy();
         }
         let paths: Vec<String> = asked.iter().map(|&i| metadata_path(&ids[i])).collect();
         let Some(replies) = batch(&paths)? else {
@@ -3503,7 +3494,7 @@ mod tests {
     fn a_batch_settles_rows_and_gone_threads_and_asks_again_for_busy_ones() {
         let ids: Vec<String> = ["a1", "b2", "c3", "d4", "e5"].map(String::from).to_vec();
         let mut asked: Vec<usize> = Vec::new();
-        let mut pauses = Vec::new();
+        let mut pauses = 0;
         let rows = batched_rows(
             &ids,
             false,
@@ -3524,11 +3515,11 @@ mod tests {
                     vec![reply(200, &metadata_json("c3", "Later")), None, None]
                 }))
             },
-            |wait| pauses.push(wait),
+            || pauses += 1,
         )
         .unwrap();
         assert_eq!(asked, [5, 3]);
-        assert_eq!(pauses, [Duration::from_millis(1500)]);
+        assert_eq!(pauses, 1);
         assert_eq!(rows[0].as_ref().unwrap().as_ref().unwrap().subject, "Hi");
         assert!(matches!(rows[1], Some(None)));
         assert_eq!(rows[2].as_ref().unwrap().as_ref().unwrap().subject, "Later");
@@ -3537,18 +3528,18 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_gmail_stays_busy_for_fails_after_three_waits() {
+    fn a_batch_gmail_stays_busy_for_fails_after_asking_once_more() {
         let ids = vec!["a1".to_string()];
-        let mut pauses = Vec::new();
+        let mut pauses = 0;
         let error = batched_rows(
             &ids,
             false,
             |_| Ok(Some(vec![reply(429, BUSY)])),
-            |wait| pauses.push(wait.as_millis()),
+            || pauses += 1,
         )
         .err()
         .unwrap();
-        assert_eq!(pauses, [1500, 3000, 6000]);
+        assert_eq!(pauses, 1);
         assert!(error.to_string().starts_with("Gmail is busy"));
         // A quota answer is a 403 that says so; any other 403 is an error at once.
         let quota = r#"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#;
@@ -3558,17 +3549,17 @@ mod tests {
                 &ids,
                 false,
                 |_| Ok(Some(vec![reply(403, quota)])),
-                |_| waits += 1
+                || waits += 1
             )
             .is_err()
         );
-        assert_eq!(waits, 3);
+        assert_eq!(waits, 1);
         let denied = r#"{"error":{"message":"Forbidden"}}"#;
         let error = batched_rows(
             &ids,
             false,
             |_| Ok(Some(vec![reply(403, denied)])),
-            |_| panic!("no wait"),
+            || panic!("no wait"),
         )
         .err()
         .unwrap();
@@ -3578,7 +3569,7 @@ mod tests {
     #[test]
     fn a_batch_that_fails_leaves_its_threads_to_fetch_one_by_one_or_fails_offline() {
         let ids: Vec<String> = ["a1", "b2"].map(String::from).to_vec();
-        let no_pause = |_| panic!("no wait");
+        let no_pause = || panic!("no wait");
         // Gmail answered, but not usably: every thread one by one.
         let rows = batched_rows(&ids, false, |_| Ok(None), no_pause).unwrap();
         assert!(rows.iter().all(Option::is_none));

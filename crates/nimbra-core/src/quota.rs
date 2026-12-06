@@ -11,6 +11,12 @@
 //! said to slow down. So a foreground request never waits behind the fill for more than
 //! the time its own cost takes to come back.
 //!
+//! When Gmail says to slow down all the same (another app on the account, or a lower
+//! limit than ours), the bucket learns: every request waits a moment (`PAUSES`), the
+//! rate halves (down to `SLOWEST_RATE`) and comes back a step each calm minute, and the
+//! fill stays out longer each time it happens again (`QUIET`). An account Gmail never
+//! slows down keeps `RATE`.
+//!
 //! The priority is the calling thread's (`background` sets it for a closure); worker
 //! threads a request spreads over take the priority of the thread that started them
 //! (`current`, `with`).
@@ -27,10 +33,33 @@ pub(crate) const RATE: f64 = 200.0;
 pub(crate) const CAPACITY: f64 = 200.0;
 /// Units the background leaves in the bucket for the foreground.
 pub(crate) const BACKGROUND_FLOOR: f64 = 100.0;
-/// How long the background stays out after Gmail said to slow down.
+/// How long the background stays out after Gmail said to slow down: the first time.
 pub(crate) const COOL_DOWN: Duration = Duration::from_secs(10);
-/// The longest it stays out when Gmail said how long to wait (`Retry-After`).
+/// The longest wait taken from Gmail (`Retry-After`).
 pub(crate) const LONGEST_COOL_DOWN: Duration = Duration::from_secs(60);
+/// How long the background stays out after Gmail said to slow down, by how many times in
+/// a row it did (`strikes`): longer each time, the fill can wait.
+pub(crate) const QUIET: [Duration; 4] = [
+    COOL_DOWN,
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
+/// How long every request waits after Gmail said to slow down, by `strikes`, unless Gmail
+/// said how long (`Retry-After`, up to `LONGEST_COOL_DOWN`): its per-minute window lets
+/// nothing through until it has moved on.
+pub(crate) const PAUSES: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(20),
+    LONGEST_COOL_DOWN,
+];
+/// The lowest rate the bucket slows down to.
+pub(crate) const SLOWEST_RATE: f64 = 25.0;
+/// After a minute without Gmail saying to slow down, the rate comes back by
+/// `RATE_STEP`; after `CALM` without, the strikes are forgotten.
+pub(crate) const CALM_STEP: Duration = Duration::from_secs(60);
+pub(crate) const RATE_STEP: f64 = RATE / 8.0;
+pub(crate) const CALM: Duration = Duration::from_secs(300);
 /// For this long after an account's first request in a session (a new sign-in, or Nimbra
 /// starting, when the list, sync and the fill all begin at once), the background goes
 /// gently: at most `WARM_UP_RATE` units a second, so the start never runs into Gmail's
@@ -156,6 +185,15 @@ pub(crate) struct Bucket {
     warm_until_ms: u64,
     /// In the warm-up, the background's next request may go then.
     background_next_ms: u64,
+    /// Units a second it fills with now: `RATE`, lower after Gmail said to slow down.
+    rate: f64,
+    /// No request goes until then (Gmail said to slow down).
+    paused_until_ms: u64,
+    /// How many times in a row Gmail said to slow down (forgotten after `CALM`).
+    strikes: usize,
+    /// When Gmail last said to slow down, and when the rate last came back a step.
+    limited_ms: u64,
+    stepped_ms: u64,
 }
 
 impl Bucket {
@@ -166,6 +204,11 @@ impl Bucket {
             quiet_until_ms: 0,
             warm_until_ms: 0,
             background_next_ms: 0,
+            rate: RATE,
+            paused_until_ms: 0,
+            strikes: 0,
+            limited_ms: 0,
+            stepped_ms: 0,
         }
     }
 
@@ -179,8 +222,21 @@ impl Bucket {
 
     fn refill(&mut self, now_ms: u64) {
         let elapsed = now_ms.saturating_sub(self.at_ms) as f64;
-        self.tokens = (self.tokens + elapsed * RATE / 1000.0).min(CAPACITY);
+        self.tokens = (self.tokens + elapsed * self.rate / 1000.0).min(CAPACITY);
         self.at_ms = self.at_ms.max(now_ms);
+        self.recover(now_ms);
+    }
+
+    /// Each calm minute brings the rate back a step; a calm `CALM` forgets the strikes.
+    fn recover(&mut self, now_ms: u64) {
+        let step = CALM_STEP.as_millis() as u64;
+        while self.rate < RATE && now_ms >= self.stepped_ms + step {
+            self.stepped_ms += step;
+            self.rate = (self.rate + RATE_STEP).min(RATE);
+        }
+        if self.strikes > 0 && now_ms >= self.limited_ms + CALM.as_millis() as u64 {
+            self.strikes = 0;
+        }
     }
 
     /// Takes `cost` units for a request at `priority` when it may go now (`None`), or says
@@ -194,15 +250,20 @@ impl Bucket {
         foreground_waiting: bool,
     ) -> Option<Duration> {
         self.refill(now_ms);
+        // Gmail said to slow down: everything waits, the background longest.
+        let until_ms = match priority {
+            Priority::Foreground => self.paused_until_ms,
+            Priority::Background => self.paused_until_ms.max(self.quiet_until_ms),
+        };
+        if now_ms < until_ms {
+            return Some(Duration::from_millis(until_ms - now_ms));
+        }
         let cost = f64::from(cost).min(most(priority));
         let needed = match priority {
             Priority::Foreground => cost,
             Priority::Background => {
                 if foreground_waiting {
                     return Some(RECHECK);
-                }
-                if now_ms < self.quiet_until_ms {
-                    return Some(Duration::from_millis(self.quiet_until_ms - now_ms));
                 }
                 if now_ms < self.background_next_ms {
                     return Some(Duration::from_millis(self.background_next_ms - now_ms));
@@ -217,20 +278,34 @@ impl Bucket {
             }
             return None;
         }
-        let ms = ((needed - self.tokens) * 1000.0 / RATE).ceil() as u64;
+        let ms = ((needed - self.tokens) * 1000.0 / self.rate).ceil() as u64;
         Some(Duration::from_millis(ms.max(1)))
     }
 
-    /// Gmail said to slow down: the bucket is emptied, and the background stays out for
-    /// `COOL_DOWN`, or as long as Gmail said to wait (`retry_after`, up to
-    /// `LONGEST_COOL_DOWN`).
+    /// Gmail said to slow down: the bucket is emptied, every request waits (`PAUSES`, or
+    /// as long as Gmail said, `retry_after`, up to `LONGEST_COOL_DOWN`), the rate halves,
+    /// and the background stays out (`QUIET`, and at least as long as Gmail said).
     pub(crate) fn slow_down(&mut self, now_ms: u64, retry_after: Option<Duration>) {
         self.refill(now_ms);
         self.tokens = 0.0;
-        let quiet = retry_after
-            .map_or(COOL_DOWN, |wait| wait.max(COOL_DOWN))
-            .min(LONGEST_COOL_DOWN);
+        // One request's answers coming in together are one strike: a request already
+        // waiting out this pause did not go.
+        if now_ms >= self.paused_until_ms {
+            self.strikes += 1;
+            self.rate = (self.rate / 2.0).max(SLOWEST_RATE);
+        }
+        self.limited_ms = now_ms;
+        self.stepped_ms = now_ms;
+        let asked = retry_after.map(|wait| wait.min(LONGEST_COOL_DOWN));
+        let pause = asked.unwrap_or(PAUSES[(self.strikes - 1).min(PAUSES.len() - 1)]);
+        self.paused_until_ms = self.paused_until_ms.max(now_ms + pause.as_millis() as u64);
+        let quiet = QUIET[(self.strikes - 1).min(QUIET.len() - 1)].max(asked.unwrap_or_default());
         self.quiet_until_ms = self.quiet_until_ms.max(now_ms + quiet.as_millis() as u64);
+    }
+
+    /// How long every request still waits (Gmail said to slow down).
+    pub(crate) fn paused_for(&self, now_ms: u64) -> Duration {
+        Duration::from_millis(self.paused_until_ms.saturating_sub(now_ms))
     }
 
     #[cfg(test)]
@@ -341,6 +416,12 @@ impl Quota {
         let now = self.now_ms();
         locked(&self.state).bucket.slow_down(now, retry_after);
     }
+
+    /// How long every request still waits after Gmail said to slow down.
+    pub(crate) fn paused_for(&self) -> Duration {
+        let now = self.now_ms();
+        locked(&self.state).bucket.paused_for(now)
+    }
 }
 
 static QUOTAS: LazyLock<Mutex<HashMap<String, Arc<Quota>>>> = LazyLock::new(Default::default);
@@ -429,25 +510,26 @@ mod tests {
     }
 
     #[test]
-    fn after_a_slow_down_the_background_stays_out_and_the_foreground_waits_its_turn() {
+    fn after_a_slow_down_everything_pauses_and_the_background_longest() {
         let mut bucket = Bucket::new(0);
         bucket.slow_down(1_000, None);
+        // Every request waits out the pause, the foreground too.
+        assert_eq!(
+            bucket.try_take(1_000, ROW, Priority::Foreground, false),
+            Some(PAUSES[0])
+        );
         assert_eq!(
             bucket.try_take(1_000, ROW, Priority::Background, false),
             Some(COOL_DOWN)
         );
-        // The foreground goes as soon as its units are back (a twentieth of a second).
+        // After the pause, the foreground goes (its units came back meanwhile).
         assert_eq!(
-            bucket.try_take(1_000, ROW, Priority::Foreground, false),
-            Some(Duration::from_millis(50))
-        );
-        assert_eq!(
-            bucket.try_take(1_050, ROW, Priority::Foreground, false),
+            bucket.try_take(6_000, ROW, Priority::Foreground, false),
             None
         );
         assert!(
             bucket
-                .try_take(5_000, ROW, Priority::Background, false)
+                .try_take(6_000, ROW, Priority::Background, false)
                 .is_some()
         );
         assert_eq!(
@@ -457,25 +539,100 @@ mod tests {
     }
 
     #[test]
-    fn gmails_retry_after_keeps_the_background_out_longer_up_to_a_minute() {
+    fn gmails_retry_after_is_the_pause_up_to_a_minute() {
         let mut bucket = Bucket::new(0);
         bucket.slow_down(0, Some(Duration::from_secs(30)));
+        assert_eq!(
+            bucket.try_take(0, ROW, Priority::Foreground, false),
+            Some(Duration::from_secs(30))
+        );
         assert_eq!(
             bucket.try_take(0, ROW, Priority::Background, false),
             Some(Duration::from_secs(30))
         );
-        // A shorter wait than the cool-down is the cool-down; a longer one is capped.
+        // A short one is the pause; the background still stays out its cool-down.
         let mut short = Bucket::new(0);
         short.slow_down(0, Some(Duration::from_secs(1)));
+        assert_eq!(short.paused_for(0), Duration::from_secs(1));
         assert_eq!(
             short.try_take(0, ROW, Priority::Background, false),
             Some(COOL_DOWN)
         );
+        // A long one is capped.
         let mut long = Bucket::new(0);
         long.slow_down(0, Some(Duration::from_secs(3_600)));
+        assert_eq!(long.paused_for(0), LONGEST_COOL_DOWN);
         assert_eq!(
             long.try_take(0, ROW, Priority::Background, false),
             Some(LONGEST_COOL_DOWN)
+        );
+    }
+
+    #[test]
+    fn each_slow_down_halves_the_rate_and_calm_minutes_bring_it_back() {
+        let mut bucket = Bucket::new(0);
+        bucket.slow_down(0, None);
+        assert_eq!(bucket.rate, RATE / 2.0);
+        // Answers to requests that went before the pause are the same strike.
+        bucket.slow_down(1_000, None);
+        assert_eq!((bucket.rate, bucket.strikes), (RATE / 2.0, 1));
+        // Refused again after the pause: halved again, down to the floor at most.
+        let mut now = 0;
+        for _ in 0..5 {
+            now = bucket.paused_until_ms;
+            bucket.slow_down(now, None);
+        }
+        assert_eq!(bucket.rate, SLOWEST_RATE);
+        // Its pause ends a calm minute later, a step up: 100 units take 2 s to come back.
+        let at = bucket.paused_until_ms;
+        assert_eq!(at, now + 60_000);
+        bucket.try_take(at, 0, Priority::Foreground, false);
+        assert_eq!(bucket.rate, SLOWEST_RATE + RATE_STEP);
+        let mut drained = Bucket {
+            tokens: 0.0,
+            ..bucket
+        };
+        assert_eq!(
+            drained.try_take(at, 100, Priority::Foreground, false),
+            Some(Duration::from_secs(2))
+        );
+        // Each calm minute brings back a step, until the full rate.
+        drained.try_take(at + 20 * 60_000, 0, Priority::Foreground, false);
+        assert_eq!(drained.rate, RATE);
+    }
+
+    #[test]
+    fn the_background_stays_out_longer_each_time_and_calm_forgets() {
+        let mut bucket = Bucket::new(0);
+        let mut now = 0;
+        let mut quiet = Vec::new();
+        let mut pauses = Vec::new();
+        for _ in 0..5 {
+            bucket.slow_down(now, None);
+            pauses.push(bucket.paused_for(now));
+            quiet.push(Duration::from_millis(bucket.quiet_until_ms - now));
+            now = bucket.paused_until_ms;
+        }
+        assert_eq!(quiet, [QUIET[0], QUIET[1], QUIET[2], QUIET[3], QUIET[3]]);
+        assert_eq!(
+            pauses,
+            [PAUSES[0], PAUSES[1], PAUSES[2], PAUSES[2], PAUSES[2]]
+        );
+        // After a calm `CALM`, the next slow-down is a first one again.
+        now += CALM.as_millis() as u64;
+        bucket.slow_down(now, None);
+        assert_eq!(bucket.paused_for(now), PAUSES[0]);
+    }
+
+    #[test]
+    fn an_account_gmail_never_slows_keeps_the_full_rate() {
+        let mut bucket = Bucket::new(0);
+        for now in (0..600_000u64).step_by(50) {
+            bucket.try_take(now, ROW, Priority::Foreground, false);
+        }
+        assert_eq!(
+            (bucket.rate, bucket.strikes, bucket.paused_until_ms),
+            (RATE, 0, 0)
         );
     }
 
