@@ -10,6 +10,16 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Added
 - **A name for an account's own address.** `AccountRef::name` is the name mail from the account's own address goes out with, as in `John Smith <john@smith.com>`; `set_name` cleans and keeps it, and `sent_from` gives the `Outgoing::from` to send with: the alias written from, else the account's address with its name. Gmail is left out, as it puts the name from its own settings on that mail. Before, IMAP and Microsoft accounts sent from the bare address.
 
+### Changed
+- **Gmail over IMAP reads its own labels.** On Gmail's servers (an app password) a message's labels come with it (X-GM-LABELS), and Done, All Mail, Starred and search read `[Gmail]/All Mail` once, rather than every label's folder, where each message is again. Archiving, putting back in the inbox and labels add or take off the label on the message. Done is Gmail's own: mail in no inbox, whichever app archived it. An index kept before is indexed afresh once.
+
+### Fixed
+- **Gmail accounts with an app password no longer load for ever.** The fill of older mail looked at every label's folder, 300 messages each, on the connection the inbox waits for: with many labels and an empty inbox the app kept loading and slowed down. The fill now has a connection of its own, two connections never index the same folder at once, and All Mail outside Gmail looks at most at the folders rows take labels from.
+- **No more "Archive" label on Gmail.** Archiving on Gmail's servers made an "Archive" label when the message had no other: it now only leaves the inbox. A folder called Archive on Gmail is a label like any other.
+- **A folder indexed for the first time no longer floods the change feed.** Only threads indexed elsewhere count as changed, so a large account does not expire the feed and list every mailbox again.
+- **The feed's rows come from the index in one pass**, without waiting for the connection, rather than a pass over the index for each thread.
+- **Gmail's limits are a wait, not a sign-out.** `[THROTTLED]`, `[OVERQUOTA]`, `[UNAVAILABLE]`, too many connections at once and the day's bandwidth are `RateLimited`, at sign-in too, rather than a refused password or an error.
+
 ## [0.1.41] - 2026-12-07
 
 ### Fixed

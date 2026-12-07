@@ -41,8 +41,8 @@ use sha2::{Digest, Sha256};
 
 use crate::mail::{
     Change, Changes, Draft, DraftGone, HistoryExpired, Label, MayHaveArrived, Message, Met,
-    Offline, Outgoing, OutgoingFile, Person, Provider, SavedDraft, SearchCount, SignedOut, Summary,
-    View,
+    Offline, Outgoing, OutgoingFile, Person, Provider, RateLimited, SavedDraft, SearchCount,
+    SignedOut, Summary, View,
 };
 use crate::servers::{Secret, Security, Servers};
 use crate::store::Store;
@@ -93,6 +93,11 @@ const ROW_FETCH: &str =
 /// A row without its BODYSTRUCTURE, the part of a reply most often described in a way the
 /// IMAP library cannot read (`fetch_readable`): the row then waits to learn its files.
 const ROW_FETCH_PLAIN: &str = "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)";
+/// `ROW_FETCH` and `ROW_FETCH_PLAIN` on Gmail's servers: the message's labels as well.
+const GMAIL_ROW_FETCH: &str =
+    "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048> BODYSTRUCTURE X-GM-LABELS)";
+const GMAIL_ROW_FETCH_PLAIN: &str =
+    "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048> X-GM-LABELS)";
 /// Most messages indexed before their attachments were looked at (by an older version) that
 /// one look checks, newest first: an index kept then catches up over a few looks.
 const RECOUNT: usize = 500;
@@ -118,6 +123,9 @@ enum Role {
     Trash,
     Junk,
     Archive,
+    /// Gmail's All Mail (`\All`): every message once, whatever its labels, which Gmail
+    /// says with X-GM-LABELS (`Entry::labels`). Gmail's servers only.
+    All,
     Label,
 }
 
@@ -131,7 +139,7 @@ impl Role {
             Role::Trash => "TRASH",
             Role::Junk => "SPAM",
             Role::Archive => "ARCHIVE",
-            Role::Label => return None,
+            Role::All | Role::Label => return None,
         })
     }
 }
@@ -180,6 +188,11 @@ struct Entry {
     /// they were looked at, until `recheck_attachments` does.
     #[serde(default)]
     has_attachments: Option<bool>,
+    /// On Gmail's servers, the message's labels as the app knows them (INBOX, SENT, DRAFT,
+    /// a label's id), read with X-GM-LABELS: one copy says all of them, so the folders of
+    /// every label need not be looked at. `None` elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    labels: Option<Vec<String>>,
 }
 
 impl Entry {
@@ -437,6 +450,28 @@ fn looked_long_ago(synced: Option<u64>, now: u64) -> bool {
 
 /// The folders indexed before a mailbox's first page: those it shows, then Sent and
 /// Drafts (from `all`) for a thread's replies.
+/// Whether a row on Gmail's servers is Done: in no inbox, and with a message that is not
+/// only the account's own (Sent, Drafts), as Gmail's `-in:inbox -in:sent -in:drafts`.
+fn gmail_done(row: &Summary) -> bool {
+    !row.labels.iter().any(|l| l == "INBOX")
+        && row
+            .message_labels
+            .iter()
+            .any(|labels| !labels.iter().any(|l| l == "SENT" || l == "DRAFT"))
+}
+
+/// All but Trash and Junk, up to a limit (`MAX_LABEL_FOLDERS` besides the special ones),
+/// so an account with hundreds of folders is not looked at in every one.
+fn capped(folders: &[Folder]) -> Vec<Folder> {
+    let mut kept: Vec<Folder> = folders
+        .iter()
+        .filter(|f| !matches!(f.role, Role::Trash | Role::Junk))
+        .cloned()
+        .collect();
+    kept.truncate(MAX_LABEL_FOLDERS + 6);
+    kept
+}
+
 fn first_folders(shown: &[Folder], all: &[Folder]) -> Vec<Folder> {
     let mut first: Vec<Folder> = shown.to_vec();
     for folder in all {
@@ -529,6 +564,12 @@ pub struct Client {
     connection: Mutex<Option<Connection>>,
     /// A second connection, for reading a message while the first is busy (`with_free`).
     reader: Mutex<Option<Connection>>,
+    /// The connection for work in the background (`quota::background`: the fill of older
+    /// mail), so it never holds up a page someone is waiting for.
+    background: Mutex<Option<Connection>>,
+    /// One lock per folder, held while its index is brought up to date or extended: two
+    /// connections never index the same folder at once (one would undo the other's work).
+    folder_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Spare connections a search keeps, to search folders side by side, and when each
     /// was last used.
     spares: Mutex<Vec<(Connection, Instant)>>,
@@ -668,6 +709,8 @@ impl Client {
             credential,
             connection: Mutex::new(None),
             reader: Mutex::new(None),
+            background: Mutex::new(None),
+            folder_locks: Mutex::default(),
             spares: Mutex::new(Vec::new()),
             search_totals: Mutex::default(),
             folders: Mutex::new(None),
@@ -684,8 +727,22 @@ impl Client {
 
     /// Runs `work` on the connection, opening it first if there is none. A connection that
     /// broke is opened again once, for work that can safely be done twice (`again`).
+    /// Work in the background (`quota::background`) has a connection of its own.
     fn with<R>(&self, again: bool, work: impl FnMut(&mut Connection) -> Result<R>) -> Result<R> {
+        if crate::quota::current() == crate::quota::Priority::Background {
+            return self.run_on(&mut self.background.lock().unwrap(), again, work);
+        }
         self.run_on(&mut self.connection.lock().unwrap(), again, work)
+    }
+
+    /// The lock of one folder's index (`folder_locks`).
+    fn folder_lock(&self, folder: &str) -> Arc<Mutex<()>> {
+        self.folder_locks
+            .lock()
+            .unwrap()
+            .entry(folder.to_string())
+            .or_default()
+            .clone()
     }
 
     /// `with`, for reading what someone is waiting for: while the connection is busy (a
@@ -711,6 +768,11 @@ impl Client {
             let connection = slot.as_mut().expect("opened above");
             match work(connection) {
                 Ok(value) => return Ok(value),
+                Err(error) if broken(&error) && self.servers.is_gmail() && limited(&error) => {
+                    *slot = None;
+                    *self.folders.lock().unwrap() = None;
+                    return Err(error.context(RateLimited));
+                }
                 Err(error) if broken(&error) => {
                     *slot = None;
                     *self.folders.lock().unwrap() = None;
@@ -731,6 +793,11 @@ impl Client {
                     } else {
                         error.context(format!("{host} ended the connection"))
                     });
+                }
+                // Gmail's limits (too much at once, too many connections, the day's
+                // bandwidth): it is busy, and is tried again later, not now.
+                Err(error) if self.servers.is_gmail() && limited(&error) => {
+                    return Err(error.context(RateLimited));
                 }
                 Err(error) => return Err(error),
             }
@@ -855,9 +922,15 @@ impl Client {
             .find(|f| f.role == role))
     }
 
-    /// Archive, made if the server has none: Done needs somewhere to put mail.
+    /// Archive, made if the server has none: Done needs somewhere to put mail. On Gmail's
+    /// servers All Mail, where mail with no other label is: no folder is made.
     fn archive(&self, connection: &mut Connection) -> Result<Folder> {
         if let Some(folder) = self.folder(connection, Role::Archive)? {
+            return Ok(folder);
+        }
+        if self.servers.is_gmail()
+            && let Some(folder) = self.folder(connection, Role::All)?
+        {
             return Ok(folder);
         }
         let _ = connection.session.create("Archive");
@@ -885,6 +958,8 @@ impl Client {
     /// the flags changed since the last look, and the UIDs there are (no flags) only when
     /// the count says some may have gone. Without it, every indexed message's flags.
     fn sync_folder(&self, connection: &mut Connection, folder: &Folder) -> Result<()> {
+        let lock = self.folder_lock(&folder.name);
+        let _indexing = lock.lock().unwrap();
         let mailbox = Self::select(connection, &folder.name)?;
         let validity = mailbox.uid_validity.unwrap_or(0);
         let next = mailbox.uid_next.unwrap_or(0);
@@ -912,6 +987,11 @@ impl Client {
             return Ok(());
         }
         let mut touched: Vec<(String, bool)> = Vec::new();
+        // A folder looked at for the first time: its messages are no change to anything
+        // listed, except to threads already indexed elsewhere (a label they have, a reply).
+        // A large account would otherwise flood the feed with every message of every
+        // folder, and expire it (`LOG_KEEP`), which lists every mailbox again.
+        let first_look = known.uid_next == 0 && known.messages.is_empty();
         if fresh {
             // First look, or the server numbered the folder anew: index its newest.
             for entry in known.messages.values() {
@@ -946,6 +1026,12 @@ impl Client {
             }
             if known.oldest > 0 && !known.messages.is_empty() {
                 let range = format!("{}:*", known.oldest);
+                // On Gmail's servers a label added or taken off is a change too.
+                let flags = if self.servers.is_gmail() {
+                    "(UID FLAGS X-GM-LABELS)"
+                } else {
+                    "(UID FLAGS)"
+                };
                 match (known.mod_seq, now.mod_seq) {
                     // QRESYNC, and known since when: what changed and what went, in one
                     // FETCH (an expunge raises HIGHESTMODSEQ there, so none went if it
@@ -954,7 +1040,7 @@ impl Client {
                         if highest != since {
                             let fetched = connection.session.uid_fetch(
                                 &range,
-                                format!("(UID FLAGS) (CHANGEDSINCE {since} VANISHED)"),
+                                format!("{flags} (CHANGEDSINCE {since} VANISHED)"),
                             )?;
                             take_flags(&mut known, &fetched, &mut touched);
                             let gone = vanished(connection.session.take_all_unsolicited());
@@ -966,11 +1052,10 @@ impl Client {
                         if highest != since {
                             let fetched = connection
                                 .session
-                                .uid_fetch(&range, format!("(UID FLAGS) (CHANGEDSINCE {since})"))?;
+                                .uid_fetch(&range, format!("{flags} (CHANGEDSINCE {since})"))?;
                             take_flags(&mut known, &fetched, &mut touched);
                             if falls_short(&fetched, highest) {
-                                let fetched =
-                                    connection.session.uid_fetch(&range, "(UID FLAGS)")?;
+                                let fetched = connection.session.uid_fetch(&range, flags)?;
                                 take_flags(&mut known, &fetched, &mut touched);
                             }
                         }
@@ -981,7 +1066,7 @@ impl Client {
                     }
                     // Flags and what went, for everything indexed.
                     _ => {
-                        let fetched = connection.session.uid_fetch(&range, "(UID FLAGS)")?;
+                        let fetched = connection.session.uid_fetch(&range, flags)?;
                         let present = take_flags(&mut known, &fetched, &mut touched);
                         drop_gone(&mut known, &present, &mut touched);
                     }
@@ -996,6 +1081,15 @@ impl Client {
         known.mod_seq = now.mod_seq;
         known.synced = Some(now_secs());
         let mut state = self.state.lock().unwrap();
+        if first_look {
+            let elsewhere: HashSet<&str> = state
+                .folders
+                .iter()
+                .filter(|(name, _)| **name != folder.name)
+                .flat_map(|(_, other)| other.messages.values().map(|e| e.thread.as_str()))
+                .collect();
+            touched.retain(|(thread, _)| elsewhere.contains(thread.as_str()));
+        }
         state.folders.insert(folder.name.clone(), known);
         let mut noted = HashSet::new();
         for (thread, arrival) in touched {
@@ -1015,8 +1109,21 @@ impl Client {
             .folders
             .get(&folder.name)
             .cloned();
-        let Some(mut known) = known else {
+        if known.is_none() {
             self.sync_folder(connection, folder)?;
+            return Ok(true);
+        }
+        let lock = self.folder_lock(&folder.name);
+        let _indexing = lock.lock().unwrap();
+        // As it is now the folder is this connection's: another may have extended it.
+        let known = self
+            .state
+            .lock()
+            .unwrap()
+            .folders
+            .get(&folder.name)
+            .cloned();
+        let Some(mut known) = known else {
             return Ok(true);
         };
         if known.complete || known.oldest <= 1 {
@@ -1090,6 +1197,7 @@ impl Client {
                         dmarc_domain,
                         authenticity,
                         has_attachments: fetch.bodystructure().map(has_attachment),
+                        labels: fetch.gmail_labels().map(gmail_labels),
                         from: headers.from,
                         to: headers.to,
                         cc: headers.cc,
@@ -1102,14 +1210,12 @@ impl Client {
                 ));
             }
         };
-        self.fetch_readable(
-            connection,
-            folder,
-            uids,
-            ROW_FETCH,
-            Some(ROW_FETCH_PLAIN),
-            take,
-        )?;
+        let (query, plain) = if self.servers.is_gmail() {
+            (GMAIL_ROW_FETCH, GMAIL_ROW_FETCH_PLAIN)
+        } else {
+            (ROW_FETCH, ROW_FETCH_PLAIN)
+        };
+        self.fetch_readable(connection, folder, uids, query, Some(plain), take)?;
         Ok(rows)
     }
 
@@ -1196,15 +1302,28 @@ impl Client {
         Ok(())
     }
 
-    /// Every folder whose labels show on rows: all but Trash and Junk, up to a limit.
+    /// Every folder whose labels show on rows: all but Trash and Junk, up to a limit. On
+    /// Gmail's servers the inbox, Sent, Drafts and All Mail: each message says its labels
+    /// (`Entry::labels`), so the folder of every label is not looked at (each would hold
+    /// its messages again).
     fn label_folders(&self, connection: &mut Connection) -> Result<Vec<Folder>> {
-        let mut folders: Vec<Folder> = self
-            .folders(connection)?
-            .into_iter()
-            .filter(|f| !matches!(f.role, Role::Trash | Role::Junk))
-            .collect();
-        folders.truncate(MAX_LABEL_FOLDERS + 6);
-        Ok(folders)
+        let folders = self.folders(connection)?;
+        Ok(self.gmail_way(&folders).unwrap_or_else(|| capped(&folders)))
+    }
+
+    /// Gmail's own folders, where it has All Mail: the inbox, Sent, Drafts and All Mail.
+    /// `None` elsewhere.
+    fn gmail_way(&self, folders: &[Folder]) -> Option<Vec<Folder>> {
+        if !self.servers.is_gmail() || !folders.iter().any(|f| f.role == Role::All) {
+            return None;
+        }
+        Some(
+            folders
+                .iter()
+                .filter(|f| matches!(f.role, Role::Inbox | Role::Sent | Role::Drafts | Role::All))
+                .cloned()
+                .collect(),
+        )
     }
 
     /// The folders a mailbox lists from.
@@ -1216,6 +1335,7 @@ impl Client {
     ) -> Result<Vec<Folder>> {
         let folders = self.folders(connection)?;
         let of = |role: Role| folders.iter().filter(|f| f.role == role).cloned().collect();
+        let all_mail = self.gmail_way(&folders).is_some();
         // Every account's mailbox is listed here as this account's own.
         Ok(match view.base() {
             // (A base is never every account's.)
@@ -1224,17 +1344,22 @@ impl Client {
             View::Drafts => of(Role::Drafts),
             View::Trash => of(Role::Trash),
             View::Spam => of(Role::Junk),
+            // Gmail's servers: Done, All Mail, Starred and search read All Mail, which has
+            // every message once.
+            View::Done | View::Starred | View::AllMail | View::Search if all_mail => of(Role::All),
             View::Done => of(Role::Archive),
             View::Label(_) => folders
                 .iter()
                 .filter(|f| Some(f.label().as_str()) == label_id)
                 .cloned()
                 .collect(),
-            View::Starred | View::AllMail | View::Search => folders
-                .iter()
-                .filter(|f| !matches!(f.role, Role::Trash | Role::Junk | Role::Drafts))
-                .cloned()
-                .collect(),
+            View::Starred | View::AllMail | View::Search => capped(
+                &folders
+                    .iter()
+                    .filter(|f| !matches!(f.role, Role::Trash | Role::Junk | Role::Drafts))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
             // Gmail's own, and the ones kept on this Mac: nothing here.
             View::Updates
             | View::Promotions
@@ -1287,6 +1412,11 @@ impl Client {
         thread: &str,
     ) -> Result<Vec<(Folder, u32, Entry)>> {
         let folders = self.folders(connection)?;
+        Ok(self.copies_in(&folders, thread))
+    }
+
+    /// `copies`, in these folders.
+    fn copies_in(&self, folders: &[Folder], thread: &str) -> Vec<(Folder, u32, Entry)> {
         let state = self.state.lock().unwrap();
         let mut copies = Vec::new();
         for folder in folders {
@@ -1298,7 +1428,16 @@ impl Client {
                 }
             }
         }
-        Ok(copies)
+        copies
+    }
+
+    /// The folders as last listed, without waiting for a connection; listed now (on the
+    /// account's connection) when they are not known yet.
+    fn known_folders(&self) -> Result<Vec<Folder>> {
+        if let Some(folders) = self.folders.lock().unwrap().clone() {
+            return Ok(folders);
+        }
+        self.with(true, |connection| self.folders(connection))
     }
 
     /// Saves the index, unless the store is not open yet.
@@ -1373,9 +1512,13 @@ impl Client {
     fn in_view(&self, row: &Summary, view: View, label_id: Option<&str>, shown: &[Folder]) -> bool {
         let labels: Vec<String> = shown.iter().map(Folder::label).collect();
         let in_shown = row.labels.iter().any(|l| labels.contains(l));
+        let all_mail = shown.iter().any(|f| f.role == Role::All);
         match view.base() {
             View::Starred => row.starred,
             View::AllMail => true,
+            // Gmail's Done: not in the inbox, with a message that is not only the
+            // account's own (Sent, Drafts), as Gmail's -in:inbox -in:sent -in:drafts.
+            View::Done if all_mail => gmail_done(row),
             View::Done => in_shown,
             view => in_shown && view.holds(&row.labels, label_id) != Some(false),
         }
@@ -1672,6 +1815,17 @@ impl Client {
                     }
                 }
             }
+            // Gmail's servers: the inbox and labels are the message's labels, set with
+            // X-GM-LABELS on one copy of it. Nothing is copied or moved, and no folder is
+            // made: mail with no label left is in All Mail, which is Done. (Trash and Spam
+            // are folders there too, and go the way below.)
+            let binned = add
+                .iter()
+                .chain(remove)
+                .any(|l| matches!(*l, "TRASH" | "SPAM"));
+            if self.servers.is_gmail() && back.is_none() && !binned {
+                return self.gmail_relabel(connection, &folders, &copies, add, remove);
+            }
             // Folders, message by message.
             let mut add_folders: Vec<Folder> = add.iter().filter_map(|l| by_label(l)).collect();
             let mut remove_folders: Vec<Folder> =
@@ -1814,6 +1968,7 @@ impl Client {
                         Self::select(connection, &source.0.name)?;
                         copy_to(connection, &source.1.to_string(), &target.name)?;
                         if !copy_moved
+                            && !self.servers.is_gmail()
                             && !connection
                                 .session
                                 .uid_search(format!("UID {}", source.1))?
@@ -1848,6 +2003,88 @@ impl Client {
         })?;
         self.writes.fetch_add(1, Ordering::Relaxed);
         self.after_change(thread, &touched)
+    }
+
+    /// `relabel_back` on Gmail's servers, for the inbox and labels: `+X-GM-LABELS` and
+    /// `-X-GM-LABELS` on one copy of each message (All Mail's where it is indexed), out of
+    /// Trash and Spam. The index has the new labels at once; the folders the change touched
+    /// are looked at after (`after_change`).
+    fn gmail_relabel(
+        &self,
+        connection: &mut Connection,
+        folders: &[Folder],
+        copies: &[(Folder, u32, Entry)],
+        add: &[&str],
+        remove: &[&str],
+    ) -> Result<()> {
+        let named = |labels: &[&str]| -> Result<Vec<(String, String)>> {
+            let mut named = Vec::new();
+            for label in labels {
+                if let Some(name) = gmail_label_name(label, folders)? {
+                    named.push((label.to_string(), name));
+                }
+            }
+            Ok(named)
+        };
+        let (adding, removing) = (named(add)?, named(remove)?);
+        if adding.is_empty() && removing.is_empty() {
+            return Ok(());
+        }
+        let mut one: BTreeMap<&str, &(Folder, u32, Entry)> = BTreeMap::new();
+        for copy in copies
+            .iter()
+            .filter(|c| !matches!(c.0.role, Role::Trash | Role::Junk))
+        {
+            let kept = one.entry(&copy.2.message_id).or_insert(copy);
+            if copy.0.role == Role::All {
+                *kept = copy;
+            }
+        }
+        let chosen: Vec<(Folder, u32, Entry)> = one.values().map(|c| (*c).clone()).collect();
+        let list = |named: &[(String, String)]| {
+            named
+                .iter()
+                .map(|(_, name)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for (folder, uids) in group(&chosen) {
+            Self::select(connection, &folder)?;
+            let set = uid_set(&uids);
+            if !adding.is_empty() {
+                connection
+                    .session
+                    .uid_store(&set, format!("+X-GM-LABELS ({})", list(&adding)))?;
+            }
+            if !removing.is_empty() {
+                connection
+                    .session
+                    .uid_store(&set, format!("-X-GM-LABELS ({})", list(&removing)))?;
+            }
+        }
+        // The messages' labels, in every copy indexed.
+        let changed: HashSet<&str> = one.keys().copied().collect();
+        let mut state = self.state.lock().unwrap();
+        for (folder, uid, entry) in copies {
+            if !changed.contains(entry.message_id.as_str()) {
+                continue;
+            }
+            let Some(labels) = state
+                .folders
+                .get_mut(&folder.name)
+                .and_then(|known| known.messages.get_mut(uid))
+                .and_then(|entry| entry.labels.as_mut())
+            else {
+                continue;
+            };
+            labels.retain(|l| !removing.iter().any(|(id, _)| id == l));
+            for (id, _) in &adding {
+                if !labels.contains(id) {
+                    labels.push(id.clone());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn move_copy(
@@ -2137,7 +2374,17 @@ impl Provider for Client {
     }
 
     fn keep_rows_in(&self, store: &Arc<Store>) {
-        if let Some(saved) = store.load::<State>(INDEX) {
+        if let Some(mut saved) = store.load::<State>(INDEX) {
+            // Gmail's servers, indexed before messages said their labels (X-GM-LABELS):
+            // indexed afresh, so rows have their labels without every label's folder.
+            let unlabelled = saved
+                .folders
+                .values()
+                .flat_map(|known| known.messages.values())
+                .all(|entry| entry.labels.is_none());
+            if self.servers.is_gmail() && unlabelled && !saved.folders.is_empty() {
+                saved.format = 0;
+            }
             let mut state = self.state.lock().unwrap();
             if state.folders.is_empty() {
                 *state = State::taken_up(saved);
@@ -2318,7 +2565,8 @@ impl Provider for Client {
         if !is_thread_id(id) {
             bail!("unexpected thread id");
         }
-        let copies = self.with(true, |connection| self.copies(connection, id))?;
+        let folders = self.known_folders()?;
+        let copies = self.copies_in(&folders, id);
         if copies.is_empty() {
             bail!(crate::mail::Answered {
                 code: 404,
@@ -2327,6 +2575,35 @@ impl Provider for Client {
         }
         let copies: Vec<(&Folder, &Entry)> = copies.iter().map(|(f, _, e)| (f, e)).collect();
         Ok(summary(id, &copies, recipient))
+    }
+
+    /// From the index in one pass over it, rather than one pass a thread: the change feed
+    /// asks for every thread it names at once. No command, once the folders are known.
+    fn summaries(&self, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
+        let folders = self.known_folders()?;
+        let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let state = self.state.lock().unwrap();
+        let mut copies: HashMap<&str, Vec<(&Folder, &Entry)>> = HashMap::new();
+        for folder in &folders {
+            if let Some(known) = state.folders.get(&folder.name) {
+                for entry in known.messages.values() {
+                    if wanted.contains(entry.thread.as_str()) {
+                        copies
+                            .entry(&entry.thread)
+                            .or_default()
+                            .push((folder, entry));
+                    }
+                }
+            }
+        }
+        Ok(ids
+            .iter()
+            .map(|id| {
+                copies
+                    .get(id.as_str())
+                    .map(|copies| summary(id, copies, recipient))
+            })
+            .collect())
     }
 
     fn thread(&self, id: &str) -> Result<Vec<Message>> {
@@ -2404,14 +2681,34 @@ impl Provider for Client {
                     if folder.role == to {
                         continue;
                     }
-                    let label = folder.label();
-                    if !remove.contains(&label) {
-                        remove.push(label.clone());
-                    }
-                    if !matches!(folder.role, Role::Trash | Role::Junk) {
-                        let was = from.entry(entry.message_id.clone()).or_default();
-                        if !was.contains(&label) {
-                            was.push(label);
+                    // Gmail's All Mail is no label: what a message there had is its own
+                    // labels (`Entry::labels`), the inbox and labels it goes back to.
+                    // One with none goes back to All Mail itself, Done.
+                    let labels: Vec<String> = if folder.role == Role::All {
+                        let own: Vec<String> = entry
+                            .labels
+                            .iter()
+                            .flatten()
+                            .filter(|l| !matches!(l.as_str(), "SENT" | "DRAFT"))
+                            .cloned()
+                            .collect();
+                        if own.is_empty() {
+                            vec![folder.label()]
+                        } else {
+                            own
+                        }
+                    } else {
+                        vec![folder.label()]
+                    };
+                    for label in labels {
+                        if folder.role != Role::All && !remove.contains(&label) {
+                            remove.push(label.clone());
+                        }
+                        if !matches!(folder.role, Role::Trash | Role::Junk) {
+                            let was = from.entry(entry.message_id.clone()).or_default();
+                            if !was.contains(&label) {
+                                was.push(label);
+                            }
                         }
                     }
                 }
@@ -2608,6 +2905,7 @@ impl Provider for Client {
                 dmarc_domain: None,
                 authenticity: Default::default(),
                 has_attachments: None,
+                labels: None,
             };
             self.delete_copy(
                 connection,
@@ -2674,7 +2972,10 @@ impl Provider for Client {
     }
 
     fn folders_only(&self) -> bool {
-        self.servers.imap.is_zoho() || self.state.lock().unwrap().one_folder
+        // Gmail keeps a message in every folder of its labels, whatever a copy to its
+        // Trash (which takes it out of every label) once seemed to say.
+        self.servers.imap.is_zoho()
+            || (!self.servers.is_gmail() && self.state.lock().unwrap().one_folder)
     }
 
     /// A new folder, by its path ("Parent/Child" makes it inside Parent, which the server
@@ -2913,6 +3214,11 @@ fn signed_in_or_refused<S: Read + Write>(
         Ok(session) => Ok(session),
         // What the server said goes along (cleaned, short): "enable IMAP first" and the like
         // is what tells someone setting up an account what to do.
+        // Gmail's limits at sign-in (too many connections, the day's bandwidth): busy, not
+        // refused.
+        Err((error, _)) if servers.is_gmail() && limited_by(&error) => {
+            Err(anyhow!(RateLimited).context(error.to_string()))
+        }
         Err((::imap::Error::No(no), _)) => {
             let said = said(&no.information);
             let app_password = by_password
@@ -3157,6 +3463,43 @@ fn copy_to(connection: &mut Connection, uids: &str, folder: &str) -> Result<()> 
 }
 
 /// Whether an error means the connection is gone (rather than a refusal).
+/// Gmail's servers saying to slow down or come back later: `[THROTTLED]`, `[OVERQUOTA]`,
+/// `[LIMIT]`, `[UNAVAILABLE]`, too many connections at once, or the day's bandwidth used up.
+fn limited(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<::imap::Error>()
+            .is_some_and(limited_by)
+    })
+}
+
+/// `limited`, for one error of the IMAP library: what the server said, and its code.
+fn limited_by(error: &::imap::Error) -> bool {
+    let said = match error {
+        ::imap::Error::No(no) => format!("{:?} {}", no.code, no.information),
+        ::imap::Error::Bad(bad) => format!("{:?} {}", bad.code, bad.information),
+        ::imap::Error::Bye(bye) => format!("{:?} {}", bye.code, bye.information),
+        _ => return false,
+    };
+    limited_said(&said)
+}
+
+/// `limited_by`, from what the server said (its code and words).
+fn limited_said(said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    [
+        "throttled",
+        "overquota",
+        "[limit]",
+        "unavailable",
+        "too many simultaneous connections",
+        "bandwidth limits",
+        "command or bandwidth",
+    ]
+    .iter()
+    .any(|sign| said.contains(sign))
+}
+
 fn broken(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
@@ -3217,6 +3560,41 @@ fn unreachable(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Gmail's X-GM-LABELS as the app knows them: `\Inbox`, `\Sent` and `\Draft` as INBOX, SENT
+/// and DRAFT, a label by its folder's id (Gmail names it as it names the folder). Its other
+/// system labels (`\Important`, `\Starred`, which the flags say) are left out.
+fn gmail_labels<'a>(raw: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut labels = Vec::new();
+    for label in raw {
+        let id = match label {
+            l if l.eq_ignore_ascii_case("\\Inbox") => "INBOX".to_string(),
+            l if l.eq_ignore_ascii_case("\\Sent") => "SENT".to_string(),
+            l if l.eq_ignore_ascii_case("\\Draft") => "DRAFT".to_string(),
+            l if l.starts_with('\\') || l.is_empty() => continue,
+            l => label_id(l),
+        };
+        if !labels.contains(&id) {
+            labels.push(id);
+        }
+    }
+    labels
+}
+
+/// A label as X-GM-LABELS takes it in a STORE: `\Inbox` for INBOX, a label by its
+/// folder's name, quoted. `None` for one Gmail keeps no label of (SENT, DRAFT, ARCHIVE).
+fn gmail_label_name(label: &str, folders: &[Folder]) -> Result<Option<String>> {
+    if label == "INBOX" {
+        return Ok(Some("\\Inbox".into()));
+    }
+    match folders
+        .iter()
+        .find(|f| f.role == Role::Label && f.label() == label)
+    {
+        Some(folder) => Ok(Some(quote(&folder.name)?)),
+        None => Ok(None),
+    }
+}
+
 fn flags_of(flags: &[::imap::types::Flag<'_>]) -> (bool, bool) {
     use ::imap::types::Flag;
     (
@@ -3237,12 +3615,17 @@ fn take_flags(
         let Some(uid) = fetch.uid else { continue };
         present.insert(uid);
         let (seen, flagged) = flags_of(fetch.flags());
-        if let Some(entry) = known.messages.get_mut(&uid)
-            && (entry.seen != seen || entry.flagged != flagged)
-        {
-            entry.seen = seen;
-            entry.flagged = flagged;
-            touched.push((entry.thread.clone(), false));
+        let labels = fetch.gmail_labels().map(gmail_labels);
+        if let Some(entry) = known.messages.get_mut(&uid) {
+            let relabelled = labels.is_some() && entry.labels != labels;
+            if entry.seen != seen || entry.flagged != flagged || relabelled {
+                entry.seen = seen;
+                entry.flagged = flagged;
+                if relabelled {
+                    entry.labels = labels;
+                }
+                touched.push((entry.thread.clone(), false));
+            }
         }
     }
     present
@@ -3382,9 +3765,15 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
     let mut labels_of: HashMap<&str, Vec<String>> = HashMap::new();
     for (folder, entry) in copies {
         let labels = labels_of.entry(&entry.message_id).or_default();
-        let label = folder.label();
-        if !labels.contains(&label) {
-            labels.push(label);
+        // Its folder's label, and on Gmail's servers every label it has (All Mail is none).
+        let own = (folder.role != Role::All).then(|| folder.label());
+        for label in own
+            .into_iter()
+            .chain(entry.labels.iter().flatten().cloned())
+        {
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
         }
         if !messages.iter().any(|m| m.message_id == entry.message_id) {
             messages.push(entry);
@@ -3399,7 +3788,12 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
             .filter(|(_, e)| e.message_id == message.message_id);
         let (mut received, mut seen, mut flagged) = (false, false, false);
         for (folder, entry) in copies_of {
-            if !matches!(folder.role, Role::Sent | Role::Drafts) {
+            // In All Mail, a message that is only the account's own (Sent, Drafts).
+            let own_in_all = folder.role == Role::All
+                && entry.labels.as_ref().is_some_and(|l| {
+                    l.iter().any(|l| l == "SENT" || l == "DRAFT") && !l.iter().any(|l| l == "INBOX")
+                });
+            if !matches!(folder.role, Role::Sent | Role::Drafts) && !own_in_all {
                 received = true;
                 seen |= entry.seen;
             }
@@ -3690,7 +4084,9 @@ fn folder_name_ok(name: &str) -> bool {
 
 /// What a listed folder is for, from its special-use attributes first, then its name.
 /// `None` for one that is not a folder of its own: not selectable, or one that shows
-/// messages kept elsewhere again (Gmail's All Mail, Starred and Important).
+/// messages kept elsewhere again (Gmail's Starred and Important; All Mail elsewhere than
+/// on Gmail, where it is `Role::All`). On Gmail an "Archive" folder is a label like any
+/// other: Done is what is in no other mailbox, as Gmail has it.
 fn role_of(name: &str, attributes: &[imap_proto::NameAttribute<'_>], gmail: bool) -> Option<Role> {
     use imap_proto::NameAttribute as A;
     let extension = |wanted: &str| {
@@ -3710,6 +4106,8 @@ fn role_of(name: &str, attributes: &[imap_proto::NameAttribute<'_>], gmail: bool
         return None;
     }
     let special = attributes.iter().find_map(|a| match a {
+        // Gmail's All Mail: where Done, All Mail and search read from (`Role::All`).
+        A::All if gmail => Some(Some(Role::All)),
         A::Sent => Some(Some(Role::Sent)),
         A::Drafts => Some(Some(Role::Drafts)),
         A::Trash => Some(Some(Role::Trash)),
@@ -3718,7 +4116,10 @@ fn role_of(name: &str, attributes: &[imap_proto::NameAttribute<'_>], gmail: bool
         A::All | A::Flagged => Some(None),
         _ => None,
     });
-    special.unwrap_or_else(|| Some(role_by_name(name)))
+    special.unwrap_or_else(|| match role_by_name(name) {
+        Role::Archive if gmail => Some(Role::Label),
+        role => Some(role),
+    })
 }
 
 /// Zoho's own folders that are not mail of the user's to sort: message templates, and the
@@ -4419,6 +4820,7 @@ mod tests {
             dmarc_domain: None,
             authenticity: Default::default(),
             has_attachments: None,
+            labels: None,
         };
         let mut known = Indexed::default();
         for (uid, thread) in [(3, "a"), (4, "a"), (5, "a"), (7, "b"), (9, "c")] {
@@ -4448,6 +4850,7 @@ mod tests {
             dmarc_domain: None,
             authenticity: Default::default(),
             has_attachments: None,
+            labels: None,
         };
         let mut known = Indexed::default();
         for (uid, thread) in [(3, "a"), (7, "b"), (12, "c"), (40, "d")] {
@@ -4481,7 +4884,6 @@ mod tests {
         use imap_proto::NameAttribute as A;
         let important = [A::NoInferiors, A::Extension("\\Important".into())];
         for (name, attributes) in [
-            ("[Gmail]/All Mail", &[A::All][..]),
             ("[Gmail]/Starred", &[A::Flagged][..]),
             ("[Gmail]/Important", &important[..]),
             ("[Gmail]", &[A::NoSelect][..]),
@@ -4495,6 +4897,16 @@ mod tests {
         assert_eq!(role_of("[Gmail]/Spam", &[A::Junk], true), Some(Role::Junk));
         assert_eq!(role_of("INBOX", &[], true), Some(Role::Inbox));
         assert_eq!(role_of("Receipts", &[], true), Some(Role::Label));
+        // All Mail is where Done, All Mail and search read on Gmail; elsewhere it is not
+        // a folder of its own.
+        assert_eq!(
+            role_of("[Gmail]/All Mail", &[A::All], true),
+            Some(Role::All)
+        );
+        assert_eq!(role_of("All Mail", &[A::All], false), None);
+        // An "Archive" folder on Gmail is a label: Done is what is in no other mailbox.
+        assert_eq!(role_of("Archive", &[], true), Some(Role::Label));
+        assert_eq!(role_of("Archive", &[], false), Some(Role::Archive));
     }
 
     #[test]
@@ -4995,6 +5407,7 @@ mod tests {
             dmarc_domain: None,
             authenticity: Default::default(),
             has_attachments: Some(false),
+            labels: None,
         }
     }
 
@@ -5080,6 +5493,108 @@ mod tests {
         assert_eq!(row.timestamp_ms, 2);
         // Done holds what is in no inbox: this thread is not.
         assert!(!View::Done.takes(&row, None) || !row.labels.contains(&"INBOX".to_string()));
+    }
+
+    #[test]
+    fn gmails_labels_are_the_apps_own() {
+        let raw = [
+            "\\Inbox",
+            "\\Important",
+            "Work",
+            "\\Sent",
+            "Work",
+            "\\Starred",
+        ];
+        assert_eq!(
+            gmail_labels(raw.into_iter()),
+            vec!["INBOX".to_string(), label_id("Work"), "SENT".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_gmail_row_takes_its_labels_from_its_messages_and_done_is_what_is_nowhere_else() {
+        let all = Folder {
+            name: "[Gmail]/All Mail".into(),
+            role: Role::All,
+        };
+        let inbox = Folder {
+            name: "INBOX".into(),
+            role: Role::Inbox,
+        };
+        let labelled = |id: &str, labels: &[&str], seen: bool| Entry {
+            labels: Some(labels.iter().map(|l| l.to_string()).collect()),
+            ..entry(id, "t", 1, seen)
+        };
+        // In the inbox and in Work: every label, from one copy; All Mail is none.
+        let both = labelled("<a@x>", &["INBOX", &label_id("Work")], true);
+        let row = summary("t", &[(&inbox, &both), (&all, &both)], false);
+        assert!(row.labels.contains(&"INBOX".to_string()));
+        assert!(row.labels.contains(&label_id("Work")));
+        assert!(!row.labels.contains(&all.label()));
+        assert!(!gmail_done(&row));
+        // Archived: in All Mail alone, with no label. Done.
+        let archived = labelled("<a@x>", &[], false);
+        let row = summary("t", &[(&all, &archived)], false);
+        assert!(gmail_done(&row));
+        assert!(row.unread);
+        // Only the account's own message (Sent): not Done, and never unread.
+        let own = labelled("<a@x>", &["SENT"], false);
+        let row = summary("t", &[(&all, &own)], false);
+        assert!(!gmail_done(&row));
+        assert!(!row.unread);
+    }
+
+    #[test]
+    fn gmails_limits_are_busy_not_a_refusal() {
+        for said in [
+            "[THROTTLED] Too many requests",
+            "Some(Overquota) Account exceeded command or bandwidth limits.",
+            "[ALERT] Too many simultaneous connections. (Failure)",
+            "[UNAVAILABLE] Temporary System Problem",
+        ] {
+            assert!(limited_said(said), "{said}");
+        }
+        assert!(!limited_said(
+            "[AUTHENTICATIONFAILED] Invalid credentials (Failure)"
+        ));
+        // At sign-in: busy, not signed out.
+        let (result, _) = scripted_sign_in_to(
+            &crate::servers::gmail("ana@gmail.com"),
+            "* OK Gimap ready\r\n* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\na1 OK done\r\n+ \r\na2 NO [ALERT] Too many simultaneous connections. (Failure)\r\n",
+            &Secret::Password("pw".into()),
+        );
+        let error = result.unwrap_err();
+        assert!(error.is::<RateLimited>(), "{error:#}");
+        assert!(!error.is::<SignedOut>());
+    }
+
+    #[test]
+    fn rows_for_the_feed_come_from_the_index_in_one_pass() {
+        let client = offline_client();
+        let inbox = Folder {
+            name: "INBOX".into(),
+            role: Role::Inbox,
+        };
+        *client.folders.lock().unwrap() = Some(vec![inbox.clone()]);
+        let (t, u) = (thread_id("<a@x>"), thread_id("<c@x>"));
+        let mut known = Indexed::default();
+        known.messages.insert(1, entry("<a@x>", &t, 1, false));
+        known.messages.insert(2, entry("<b@x>", &t, 2, true));
+        known.messages.insert(3, entry("<c@x>", &u, 3, true));
+        client
+            .state
+            .lock()
+            .unwrap()
+            .folders
+            .insert("INBOX".into(), known);
+        let ids = [t.clone(), thread_id("<gone@x>"), u.clone()];
+        let rows = client.summaries(&ids, false).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[1].is_none());
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.message_count, 2);
+        assert_eq!(row.snippet, client.summary(&t, false).unwrap().snippet);
+        assert_eq!(rows[2].as_ref().unwrap().id, u);
     }
 
     #[test]
