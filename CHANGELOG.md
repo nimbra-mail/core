@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **`AccountRef` has a `name` field.** Code that builds an `AccountRef` adds `name: String::new()` (or the account's name). Settings files without it load as before, with no name.
+
+### Added
+- **A name for an account's own address.** `AccountRef::name` is the name mail from the account's own address goes out with, as in `John Smith <john@smith.com>`; `set_name` cleans and keeps it, and `sent_from` gives the `Outgoing::from` to send with: the alias written from, else the account's address with its name. Gmail is left out, as it puts the name from its own settings on that mail. Before, IMAP and Microsoft accounts sent from the bare address.
+
 ## [0.1.41] - 2026-12-07
 
 ### Fixed

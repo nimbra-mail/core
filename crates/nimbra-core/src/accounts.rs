@@ -399,6 +399,7 @@ mod tests {
         AccountRef {
             id: id.into(),
             email: email.into(),
+            name: String::new(),
             servers: None,
             oauth: None,
             aliases: Vec::new(),
@@ -670,6 +671,7 @@ mod tests {
         let account = |servers: bool, oauth: Option<&str>, jmap: bool| AccountRef {
             id: "a".into(),
             email: "a@example.com".into(),
+            name: String::new(),
             servers: servers.then(|| crate::servers::gmail("a@example.com")),
             oauth: oauth.map(str::to_string),
             aliases: Vec::new(),

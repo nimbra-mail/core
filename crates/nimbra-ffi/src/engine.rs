@@ -401,6 +401,7 @@ impl Engine {
         self.keep_account(AccountRef {
             id: account,
             email,
+            name: String::new(),
             servers: None,
             oauth: None,
             aliases: Vec::new(),
@@ -488,6 +489,7 @@ impl Engine {
         self.keep_account(AccountRef {
             id,
             email,
+            name: String::new(),
             servers: Some(servers),
             oauth: Some(microsoft::PROVIDER.to_string()),
             aliases: Vec::new(),
@@ -536,6 +538,7 @@ impl Engine {
         self.keep_account(AccountRef {
             id,
             email,
+            name: String::new(),
             servers: Some(servers),
             oauth: None,
             aliases: Vec::new(),
@@ -1601,6 +1604,7 @@ impl Engine {
         self.keep_account(AccountRef {
             id,
             email,
+            name: String::new(),
             servers: None,
             oauth: None,
             aliases: Vec::new(),
@@ -1814,6 +1818,7 @@ pub(crate) mod tests {
                 settings.accounts.push(AccountRef {
                     id: id.clone(),
                     email: email.to_string(),
+                    name: String::new(),
                     servers: None,
                     oauth: None,
                     aliases: Vec::new(),
@@ -1841,6 +1846,7 @@ pub(crate) mod tests {
                 settings.accounts.push(AccountRef {
                     id: id.clone(),
                     email: email.to_string(),
+                    name: String::new(),
                     servers: Some(servers::Servers {
                         username: email.to_string(),
                         imap: servers::Server::new("imap.example.com", 993, servers::Security::Tls),
@@ -2284,6 +2290,7 @@ pub(crate) mod tests {
                 settings.accounts.push(AccountRef {
                     id: id.clone(),
                     email: "pw@example.com".into(),
+                    name: String::new(),
                     servers: Some(servers),
                     oauth: None,
                     aliases: Vec::new(),
@@ -2325,6 +2332,7 @@ pub(crate) mod tests {
         let account = |id: String| AccountRef {
             id,
             email: "race@example.com".into(),
+            name: String::new(),
             servers: Some(servers::gmail("race@example.com")),
             oauth: None,
             aliases: Vec::new(),

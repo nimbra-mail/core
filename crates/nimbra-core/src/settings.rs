@@ -212,6 +212,11 @@ impl TextSize {
 pub struct AccountRef {
     pub id: String,
     pub email: String,
+    /// The name mail from the account's own address goes out with ("John Smith" in
+    /// `John Smith <john@smith.com>`), as typed in Settings; empty sends the bare address.
+    /// Not used for Gmail, which adds the name set in its own settings (`sent_from`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// For an IMAP or Microsoft account: its IMAP and SMTP servers (its password is in
     /// the keychain). None for Gmail, which is all an older settings file has, and for JMAP.
     /// Read the account's kind with `kind()` (`accounts::Kind`), never from this alone.
@@ -313,6 +318,28 @@ impl AccountRef {
                 .addresses()
                 .iter()
                 .any(|own| own.trim().eq_ignore_ascii_case(address))
+    }
+
+    /// Sets the name mail from the account's own address goes out with, kept as an
+    /// alias's name is: one line, no control characters, not too long, trimmed.
+    pub fn set_name(&mut self, name: &str) {
+        self.name = alias_name(name);
+    }
+
+    /// Who a message is from, for `Outgoing::from`: the alias it was written from
+    /// (`alias`), else the account's own address with its name. `None` (the bare
+    /// address, as the provider sends it) when there is no name, and always for Gmail,
+    /// which puts the name from its own settings on mail from the account's address.
+    pub fn sent_from(&self, alias: Option<&crate::mail::Person>) -> Option<crate::mail::Person> {
+        if let Some(alias) = alias {
+            return Some(alias.clone());
+        }
+        (!self.name.is_empty() && self.kind() != crate::accounts::Kind::Gmail).then(|| {
+            crate::mail::Person {
+                name: self.name.clone(),
+                address: self.email.clone(),
+            }
+        })
     }
 
     /// The alias with this address, in any case.
@@ -895,6 +922,7 @@ mod tests {
         let account = |id: &str| AccountRef {
             id: id.into(),
             email: format!("{id}@example.com"),
+            name: String::new(),
             servers: None,
             oauth: None,
             aliases: Vec::new(),
@@ -1118,6 +1146,7 @@ mod tests {
                 AccountRef {
                     id: String::new(),
                     email: "a@example.com".into(),
+                    name: String::new(),
                     servers: None,
                     oauth: None,
                     aliases: Vec::new(),
@@ -1126,6 +1155,7 @@ mod tests {
                 AccountRef {
                     id: "bbbbbbbbbbbb".into(),
                     email: "b@example.com".into(),
+                    name: String::new(),
                     servers: None,
                     oauth: None,
                     aliases: Vec::new(),
@@ -1302,6 +1332,42 @@ mod tests {
     }
 
     #[test]
+    fn the_account_name_goes_on_mail_from_its_own_address_except_on_gmail() {
+        use crate::mail::Person;
+        let person = |name: &str, address: &str| Person {
+            name: name.into(),
+            address: address.into(),
+        };
+        // Kept before there was a name: none, and none is written back.
+        let old: Settings =
+            serde_json::from_str(r#"{"accounts":[{"id":"","email":"a@example.com"}]}"#).unwrap();
+        assert_eq!(old.accounts[0].name, "");
+        assert!(!serde_json::to_string(&old).unwrap().contains("\"name\""));
+
+        // A JMAP account (IMAP and Microsoft go the same way: all but Gmail).
+        let mut imap = jmap("j");
+        assert_eq!(imap.sent_from(None), None, "no name: the bare address");
+        imap.set_name("  John \n Smith  ");
+        assert_eq!(imap.name, "John Smith");
+        assert_eq!(
+            imap.sent_from(None),
+            Some(person("John Smith", &imap.email))
+        );
+        // An alias keeps its own name.
+        let alias = person("Sales", "sales@example.com");
+        assert_eq!(imap.sent_from(Some(&alias)), Some(alias.clone()));
+        let saved = serde_json::to_string(&imap).unwrap();
+        assert_eq!(serde_json::from_str::<AccountRef>(&saved).unwrap(), imap);
+
+        // Gmail puts its own name on: Nimbra's is not used.
+        let mut gmail = imap.clone();
+        gmail.jmap = None;
+        gmail.servers = None;
+        assert_eq!(gmail.sent_from(None), None);
+        assert_eq!(gmail.sent_from(Some(&alias)), Some(alias));
+    }
+
+    #[test]
     fn a_typed_alias_must_be_a_new_plain_address() {
         let mut account = two().accounts.remove(0);
         assert_eq!(
@@ -1394,6 +1460,7 @@ mod tests {
         AccountRef {
             id: id.into(),
             email: format!("{id}@fastmail.com"),
+            name: String::new(),
             servers: None,
             oauth: None,
             aliases: Vec::new(),
