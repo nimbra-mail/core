@@ -5,6 +5,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ## [Unreleased]
 
 ### Fixed
+- **Website icons for companies whose bare domain has no https site.** The icon was asked only at the sender's organisation's own domain (`delta.com` for mail from `t.delta.com`), and many companies answer there over plain http only, with a redirect to `www`, so their senders kept their initials. When that domain cannot be reached over https, the icon is now asked at its `www` host. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **A quiet mail database lets go of its page cache.** Each account's five connections kept up to SQLite's 2 MB of pages each from the first sync on. They now release them after 10 seconds without a read or write; the next read takes them from the file again.
 
 ## [0.1.42] - 2026-12-07
