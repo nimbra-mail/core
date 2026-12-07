@@ -229,8 +229,13 @@ struct State {
     seq: u64,
     /// Changes: position, thread, and whether it was an unread message arriving in the inbox.
     log: VecDeque<(u64, String, bool)>,
-    /// Where a thread's messages were before Trash or Spam, to put them back.
+    /// Where a thread's messages were before Trash or Spam, to put them back: kept by
+    /// thread before `kept_from` was, and still read for a thread trashed then.
     origins: HashMap<String, Vec<String>>,
+    /// Where each message of a thread was before Trash or Spam (its folders' labels, by
+    /// Message-ID), to put each back where it was. (None in an index saved before.)
+    #[serde(default)]
+    kept_from: HashMap<String, BTreeMap<String, Vec<String>>>,
     /// The server was seen to move a message it was asked to copy: it keeps each message
     /// in one folder (`Client::folders_only`).
     #[serde(default)]
@@ -245,6 +250,7 @@ impl Default for State {
             seq: 0,
             log: VecDeque::new(),
             origins: HashMap::new(),
+            kept_from: HashMap::new(),
             one_folder: false,
         }
     }
@@ -263,6 +269,7 @@ impl State {
         State {
             seq: saved.seq + 1,
             origins: saved.origins,
+            kept_from: saved.kept_from,
             one_folder: saved.one_folder,
             ..State::default()
         }
@@ -1600,6 +1607,19 @@ impl Client {
     /// label copies (or moves) the message there, taking one off removes that copy, and a
     /// message left in no folder goes to Archive. UNREAD and STARRED are flags.
     fn relabel_thread(&self, thread: &str, add: &[&str], remove: &[&str]) -> Result<()> {
+        self.relabel_back(thread, add, remove, None)
+    }
+
+    /// `relabel_thread`, with where each message goes back to (Restore, Not spam): a
+    /// message named in `back` (by Message-ID) goes to its own folders in place of `add`,
+    /// and only a message leaving a folder of `remove` moves at all.
+    fn relabel_back(
+        &self,
+        thread: &str,
+        add: &[&str],
+        remove: &[&str],
+        back: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> Result<()> {
         if !is_thread_id(thread) {
             bail!("unexpected thread id");
         }
@@ -1644,16 +1664,33 @@ impl Client {
             let mut add_folders: Vec<Folder> = add.iter().filter_map(|l| by_label(l)).collect();
             let mut remove_folders: Vec<Folder> =
                 remove.iter().filter_map(|l| by_label(l)).collect();
+            // A message's own way back, where it has one.
+            let own_way = |message_id: &str| -> Option<Vec<Folder>> {
+                let folders: Vec<Folder> = back?
+                    .get(message_id)?
+                    .iter()
+                    .filter_map(|l| by_label(l))
+                    .collect();
+                (!folders.is_empty()).then_some(folders)
+            };
+            if let Some(back) = back {
+                touched.extend(
+                    back.values()
+                        .flatten()
+                        .filter_map(|l| by_label(l))
+                        .map(|f| f.name),
+                );
+            }
             // A server that keeps each message in one folder: a label is a move.
-            let one_folder = self.folders_only();
-            if one_folder {
-                let mut current: Vec<Folder> = Vec::new();
-                for copy in &copies {
-                    if !current.iter().any(|f| f.name == copy.0.name) {
-                        current.push(copy.0.clone());
-                    }
+            let mut one_folder = self.folders_only();
+            let mut current: Vec<Folder> = Vec::new();
+            for copy in &copies {
+                if !current.iter().any(|f| f.name == copy.0.name) {
+                    current.push(copy.0.clone());
                 }
-                let inbox = folders.iter().find(|f| f.role == Role::Inbox);
+            }
+            let inbox = folders.iter().find(|f| f.role == Role::Inbox);
+            if one_folder {
                 (add_folders, remove_folders) =
                     one_folder_change(add_folders, remove_folders, &current, inbox);
                 touched.extend(
@@ -1665,7 +1702,7 @@ impl Client {
             }
             // Copies that the server moved instead: seen once, known from then on.
             let mut copy_moved = false;
-            if !add_folders.is_empty() || !remove_folders.is_empty() {
+            if !add_folders.is_empty() || !remove_folders.is_empty() || back.is_some() {
                 // Made (or found) only when a message would otherwise be left nowhere.
                 let mut archive: Option<Folder> = None;
                 let mut by_message: BTreeMap<&str, Vec<&(Folder, u32, Entry)>> = BTreeMap::new();
@@ -1675,24 +1712,48 @@ impl Client {
                 // Into the inbox (back from Done or from a snooze), as Gmail does: what was
                 // archived moves back, and the user's own messages stay in Sent rather than
                 // being copied in, unless they are all the thread has.
-                let to_inbox = add_folders.iter().any(|f| f.role == Role::Inbox);
                 let own = |copies: &[&(Folder, u32, Entry)]| {
                     copies
                         .iter()
                         .all(|c| matches!(c.0.role, Role::Sent | Role::Drafts))
                 };
                 let others = by_message.values().any(|copies| !own(copies));
-                for copies in by_message.values() {
+                for (message_id, copies) in &by_message {
                     let in_folder = |f: &Folder| copies.iter().any(|c| c.0.name == f.name);
-                    let mut targets: Vec<&Folder> = add_folders
+                    let leaves = |folders: &[Folder]| {
+                        copies
+                            .iter()
+                            .any(|c| folders.iter().any(|f| f.name == c.0.name))
+                    };
+                    if back.is_some() && !leaves(&remove_folders) {
+                        // Not in the bin it comes back from: it stays where it is.
+                        continue;
+                    }
+                    // Where it was, or what the thread is given.
+                    let kept = own_way(message_id);
+                    let has_own_way = kept.is_some();
+                    let (add_here, remove_here) = match kept {
+                        Some(way) if one_folder => {
+                            let (add, remove) =
+                                one_folder_change(way, remove_folders.clone(), &current, inbox);
+                            touched.extend(add.iter().chain(&remove).map(|f| f.name.clone()));
+                            (add, remove)
+                        }
+                        Some(way) => (way, remove_folders.clone()),
+                        None => (add_folders.clone(), remove_folders.clone()),
+                    };
+                    let to_inbox = add_here.iter().any(|f| f.role == Role::Inbox);
+                    let mut targets: Vec<&Folder> = add_here
                         .iter()
                         .filter(|f| !in_folder(f))
-                        .filter(|f| !(f.role == Role::Inbox && others && own(copies)))
+                        .filter(|f| {
+                            has_own_way || !(f.role == Role::Inbox && others && own(copies))
+                        })
                         .collect();
-                    let mut leaving: Vec<&(Folder, u32, Entry)> = copies
+                    let leaving: Vec<&(Folder, u32, Entry)> = copies
                         .iter()
                         .filter(|c| {
-                            remove_folders.iter().any(|f| f.name == c.0.name)
+                            remove_here.iter().any(|f| f.name == c.0.name)
                                 || (to_inbox
                                     && c.0.role == Role::Archive
                                     && targets.iter().any(|f| f.role == Role::Inbox))
@@ -1712,34 +1773,32 @@ impl Client {
                             targets.push(archive);
                         }
                     }
-                    // A move where there is one to make, copies for the rest.
-                    let mut moved_to = None;
-                    if let (Some(first), Some(target)) = (leaving.first().copied(), targets.first())
-                    {
-                        self.move_copy(connection, first, &target.name)?;
-                        moved_to = Some(target.name.clone());
-                        leaving.remove(0);
-                        targets.remove(0);
-                    }
                     if one_folder {
-                        // Nothing is copied there (a copy would move it, out of Sent too).
-                        // Other copies where it leaves (the same mail twice in a folder)
-                        // go where it went, so none is left behind.
-                        let went = moved_to.or_else(|| {
-                            add_folders
+                        // Nothing is copied there (a copy would move it, out of Sent too):
+                        // each copy that leaves moves, to a target of its own while there
+                        // are some, then where the first went (the same mail twice in a
+                        // folder), or, with every target there already, into one of them.
+                        let rest = targets.first().map(|f| f.name.clone()).or_else(|| {
+                            add_here
                                 .iter()
                                 .find(|f| in_folder(f))
                                 .map(|f| f.name.clone())
                         });
-                        if let Some(went) = went {
-                            for copy in leaving {
-                                self.move_copy(connection, copy, &went)?;
+                        for (n, copy) in leaving.iter().enumerate() {
+                            if let Some(to) =
+                                targets.get(n).map(|f| f.name.clone()).or(rest.clone())
+                            {
+                                self.move_copy(connection, copy, &to)?;
                             }
                         }
                         continue;
                     }
+                    // A move where there is one to make, copies for the rest: the copies
+                    // first, while the copy they are made from is still where it was.
+                    let moving = leaving.first().copied().zip(targets.first().copied());
                     let source = copies[0];
-                    for target in targets {
+                    let mut source_moved = false;
+                    for target in targets.iter().skip(usize::from(moving.is_some())) {
                         Self::select(connection, &source.0.name)?;
                         copy_to(connection, &source.1.to_string(), &target.name)?;
                         if !copy_moved
@@ -1748,11 +1807,25 @@ impl Client {
                                 .uid_search(format!("UID {}", source.1))?
                                 .contains(&source.1)
                         {
+                            // The server moved it: it keeps each message in one folder, and
+                            // the rest of this change moves rather than copies.
                             copy_moved = true;
+                            one_folder = true;
+                            source_moved = true;
+                            break;
                         }
                     }
-                    for copy in leaving {
-                        self.delete_copy(connection, copy)?;
+                    let gone =
+                        |copy: &(Folder, u32, Entry)| source_moved && std::ptr::eq(copy, source);
+                    if let Some((first, target)) = moving
+                        && !gone(first)
+                    {
+                        self.move_copy(connection, first, &target.name)?;
+                    }
+                    for copy in leaving.into_iter().skip(usize::from(moving.is_some())) {
+                        if !gone(copy) {
+                            self.delete_copy(connection, copy)?;
+                        }
                     }
                 }
             }
@@ -2309,23 +2382,38 @@ impl Provider for Client {
                 } else {
                     (Role::Junk, "SPAM")
                 };
-                // Remember where it was, to put it back.
-                let from: Vec<String> = self
-                    .with(true, |connection| self.copies(connection, id))?
-                    .into_iter()
-                    .filter(|c| {
-                        c.0.role != to && c.0.role != Role::Sent && c.0.role != Role::Drafts
-                    })
-                    .map(|c| c.0.label())
-                    .collect::<HashSet<_>>()
-                    .into_iter()
-                    .collect();
-                self.state
-                    .lock()
-                    .unwrap()
-                    .origins
-                    .insert(id.to_string(), from.clone());
-                let remove: Vec<&str> = from.iter().map(String::as_str).collect();
+                // Every copy goes, the user's own in Sent and Drafts too, as on Gmail and
+                // JMAP. Where each message was is kept, to put each back; never a bin (from
+                // one to the other, it goes back to the inbox).
+                let copies = self.with(true, |connection| self.copies(connection, id))?;
+                let mut remove: Vec<String> = Vec::new();
+                let mut from: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                for (folder, _, entry) in &copies {
+                    if folder.role == to {
+                        continue;
+                    }
+                    let label = folder.label();
+                    if !remove.contains(&label) {
+                        remove.push(label.clone());
+                    }
+                    if !matches!(folder.role, Role::Trash | Role::Junk) {
+                        let was = from.entry(entry.message_id.clone()).or_default();
+                        if !was.contains(&label) {
+                            was.push(label);
+                        }
+                    }
+                }
+                {
+                    let mut state = self.state.lock().unwrap();
+                    state.origins.remove(id);
+                    // Messages trashed before, and still there, keep where they were.
+                    state
+                        .kept_from
+                        .entry(id.to_string())
+                        .or_default()
+                        .extend(from);
+                }
+                let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
                 self.relabel_thread(id, &[label], &remove)
             }
             Change::Untrash | Change::NotSpam => {
@@ -2334,16 +2422,17 @@ impl Provider for Client {
                 } else {
                     "SPAM"
                 };
-                let back = self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .origins
-                    .remove(id)
+                // Each message back where it was; one with nowhere kept goes where the
+                // thread was (kept so before), or to the inbox.
+                let (back, before) = {
+                    let mut state = self.state.lock().unwrap();
+                    (state.kept_from.remove(id), state.origins.remove(id))
+                };
+                let before = before
                     .filter(|o| !o.is_empty())
                     .unwrap_or_else(|| vec!["INBOX".to_string()]);
-                let add: Vec<&str> = back.iter().map(String::as_str).collect();
-                self.relabel_thread(id, &add, &[label])
+                let add: Vec<&str> = before.iter().map(String::as_str).collect();
+                self.relabel_back(id, &add, &[label], Some(&back.unwrap_or_default()))
             }
         }
     }
@@ -5756,6 +5845,108 @@ mod live {
         c.sync_watched(true).unwrap();
         c.change(&id, Change::Trash).unwrap();
         assert_eq!((count("INBOX"), count("Trash")), (0, 2));
+    }
+
+    /// How many messages each folder holds, by name.
+    fn held(c: &Client, folders: &[&str]) -> Vec<u32> {
+        folders
+            .iter()
+            .map(|folder| {
+                c.with(false, |x| {
+                    Ok(x.session.status(folder, "(MESSAGES)")?.exists)
+                })
+                .unwrap()
+            })
+            .collect()
+    }
+
+    /// A thread with a message in the inbox and a label, the user's reply in Sent and a
+    /// draft: Trash and Spam take every message, the user's own too, as Gmail and JMAP do,
+    /// and Restore and Not spam put each back where it was. And a message sent to oneself
+    /// (in the inbox and Sent) goes to Trash whole, and back to both.
+    #[test]
+    #[ignore]
+    fn live_trash_and_spam_take_the_users_own_messages() {
+        for one_folder in [false, true] {
+            let user = format!("own{}{}", std::process::id(), u8::from(one_folder));
+            let me = format!("{user}@example.org");
+            let c = client(&user);
+            put(&c, "INBOX", &mail("<a@x>", "Plans", "", "Shall we?"), false);
+            let reply = format!(
+                "From: {me}\r\nTo: ana@example.com\r\nSubject: Re: Plans\r\n\
+                 Date: Mon, 23 Nov 2026 11:00:00 +0000\r\nMessage-ID: <r@x>\r\n\
+                 In-Reply-To: <a@x>\r\nReferences: <a@x>\r\n\r\nYes\r\n"
+            );
+            put(&c, "Sent", &reply, true);
+            let draft = format!(
+                "From: {me}\r\nTo: ana@example.com\r\nSubject: Re: Plans\r\n\
+                 Date: Mon, 23 Nov 2026 12:00:00 +0000\r\nMessage-ID: <d@x>\r\n\
+                 In-Reply-To: <a@x>\r\nReferences: <a@x>\r\n\r\nAnd\r\n"
+            );
+            put(&c, "Drafts", &draft, true);
+            let note = format!(
+                "From: {me}\r\nTo: {me}\r\nSubject: Note\r\n\
+                 Date: Mon, 23 Nov 2026 13:00:00 +0000\r\nMessage-ID: <n@x>\r\n\r\nMilk\r\n"
+            );
+            put(&c, "INBOX", &note, false);
+            put(&c, "Sent", &note, true);
+            c.sync_watched(true).unwrap();
+            let (inbox, _) = c.threads_page(View::Inbox, None, 30, None).unwrap();
+            let id = |subject: &str| {
+                inbox
+                    .iter()
+                    .find(|r| r.subject == subject)
+                    .unwrap()
+                    .id
+                    .clone()
+            };
+            let (plans, note) = (id("Plans"), id("Note"));
+            let folders = ["INBOX", "Work", "Sent", "Drafts", "Trash", "Junk"];
+            let work = c.create_label("Work").unwrap();
+            if one_folder {
+                // A label is a move there: the message is in Work only, not the inbox.
+                c.state.lock().unwrap().one_folder = true;
+            }
+            c.add_label(&plans, &work.id).unwrap();
+            let start = held(&c, &folders);
+            assert_eq!(start[2..], [2, 1, 0, 0]);
+
+            for (away, back, bin) in [
+                (Change::Trash, Change::Untrash, 4),
+                (Change::Spam, Change::NotSpam, 5),
+            ] {
+                c.change(&plans, away).unwrap();
+                // Only the note is left, in the inbox and Sent.
+                let mut there = vec![1, 0, 1, 0, 0, 0];
+                there[bin] = 3;
+                assert_eq!(
+                    held(&c, &folders),
+                    there,
+                    "{away:?} left a message behind (one folder: {one_folder})"
+                );
+                c.change(&plans, back).unwrap();
+                assert_eq!(
+                    held(&c, &folders),
+                    start,
+                    "{back:?} did not put each back (one folder: {one_folder})"
+                );
+            }
+
+            c.change(&note, Change::Trash).unwrap();
+            let after = held(&c, &folders);
+            assert_eq!(
+                (after[0], after[2], after[4]),
+                // One copy in Trash, or both where each message is in one folder.
+                (start[0] - 1, 1, if one_folder { 2 } else { 1 }),
+                "the note stayed in the inbox or Sent (one folder: {one_folder})"
+            );
+            c.change(&note, Change::Untrash).unwrap();
+            assert_eq!(
+                held(&c, &folders),
+                start,
+                "the note did not come back whole"
+            );
+        }
     }
 
     #[test]
