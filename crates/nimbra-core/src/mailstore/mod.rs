@@ -47,6 +47,9 @@ pub use network::{Page, Synced, attachment_flags, page, recheck, sync};
 const SCHEMA: i32 = 2;
 /// Read connections kept open.
 const READERS: usize = 4;
+/// How long the database goes unused before its connections let go of the pages they keep
+/// in memory (read again from the file when next needed).
+const QUIET: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// How long a read waits for the writes handed over before it.
 const READ_WAIT: Duration = Duration::from_secs(10);
 /// The folder inside the record store, and the database in it.
@@ -102,7 +105,9 @@ pub struct MailStore {
     /// The writer thread, joined on `close` and on drop: its connection closes before
     /// they return, never while the process exits (SQLCipher frees its memory at exit).
     writer: Mutex<Option<std::thread::JoinHandle<()>>>,
-    readers: Mutex<Vec<Connection>>,
+    readers: Arc<Mutex<Vec<Connection>>>,
+    /// Read or written since the connections last let go of their pages (`QUIET`).
+    used: Arc<AtomicBool>,
     closed: AtomicBool,
 }
 
@@ -165,17 +170,31 @@ impl MailStore {
         let tickets = Arc::new(Tickets::default());
         let (sender, jobs) = mpsc::channel::<Job>();
         let done = tickets.clone();
+        let readers: Arc<Mutex<Vec<Connection>>> = Arc::default();
+        let used = Arc::new(AtomicBool::new(false));
+        let (idle_readers, idle) = (readers.clone(), used.clone());
         let writer = std::thread::Builder::new()
             .name("nimbra-mail-db".into())
             .spawn(move || {
                 ON_WRITER.set(true);
                 let mut connection = connection;
-                for job in jobs {
-                    // A write that panics must not take the ones after it down too.
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        job(&mut connection)
-                    }));
-                    done.finish();
+                loop {
+                    match jobs.recv_timeout(QUIET) {
+                        Ok(job) => {
+                            idle.store(true, Ordering::SeqCst);
+                            // A write that panics must not take the ones after it down too.
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                job(&mut connection)
+                            }));
+                            done.finish();
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if idle.swap(false, Ordering::SeqCst) {
+                                release_memory(&connection, &idle_readers);
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
                 }
             })
             .context("starting the mail database's writer")?;
@@ -185,7 +204,8 @@ impl MailStore {
             jobs: Mutex::new(Some(sender)),
             tickets,
             writer: Mutex::new(Some(writer)),
-            readers: Mutex::new(Vec::new()),
+            readers,
+            used,
             closed: AtomicBool::new(false),
         })
     }
@@ -273,6 +293,7 @@ impl MailStore {
             None => connect(&self.path, &self.key, false)?,
         };
         let answer = look(&connection);
+        self.used.store(true, Ordering::SeqCst);
         let mut readers = locked(&self.readers);
         if readers.len() < READERS {
             readers.push(connection);
@@ -653,6 +674,15 @@ pub fn clear(store: &Store) {
 }
 
 // ---------------------------------------------------------------- connections
+
+/// Lets the connections' page caches go once the database has been quiet (`QUIET`): they
+/// fill to SQLite's 2 MB each while mail syncs and is read, and would hold it from then on.
+fn release_memory(writer: &Connection, readers: &Mutex<Vec<Connection>>) {
+    let _ = writer.release_memory();
+    for reader in locked(readers).iter() {
+        let _ = reader.release_memory();
+    }
+}
 
 fn connect(path: &Path, key: &DbKey, writer: bool) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE

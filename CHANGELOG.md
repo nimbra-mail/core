@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- **A quiet mail database lets go of its page cache.** Each account's five connections kept up to SQLite's 2 MB of pages each from the first sync on. They now release them after 10 seconds without a read or write; the next read takes them from the file again.
+
 ## [0.1.42] - 2026-12-07
 
 ### Breaking
