@@ -2536,18 +2536,29 @@ fn photo_bytes(link: &str) -> Result<Option<Vec<u8>>> {
 }
 
 /// The parts that are real attachments: they have a file name and are downloaded
-/// separately. Images embedded in the body (with a Content-ID, shown inline) are left out.
+/// separately. Images embedded in the body are left out: inline with a Content-ID, or
+/// shown by the HTML through `cid:` whatever their disposition says (Outlook names its
+/// signature images `image001.png` and often gives them none).
 fn attachments(payload: &Part, message_id: &str) -> Vec<Attachment> {
     let mut parts = Vec::new();
     collect_parts(payload, &mut parts);
+    let html: Vec<String> = parts
+        .iter()
+        .filter(|part| part.mime_type.eq_ignore_ascii_case("text/html"))
+        .filter_map(|part| decode_part(part))
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .collect();
     parts
         .into_iter()
         .filter(|part| !part.filename.trim().is_empty())
         .filter(|part| {
+            let Some(cid) = part.header("Content-ID") else {
+                return true;
+            };
             let inline = part
                 .header("Content-Disposition")
                 .is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("inline"));
-            !(inline && part.header("Content-ID").is_some())
+            !(inline || crate::mail::shown_by_cid(html.iter().map(String::as_str), cid))
         })
         .filter_map(|part| {
             let body = part.body.as_ref()?;
@@ -4192,6 +4203,30 @@ mod tests {
         let found = attachments(&part, "18c2f0a9b7d3e4f1");
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].name.as_str(), found[0].size), ("Plan.pdf", 4200));
+    }
+
+    #[test]
+    fn images_the_html_shows_are_not_attachments_whatever_their_disposition() {
+        // Outlook's signature images: a Content-ID and a name, no disposition (or called
+        // an attachment), shown by the HTML through `cid:`. One it never shows is a file.
+        let html = URL_SAFE_NO_PAD.encode(
+            r#"<p>Regards</p><img src="cid:image001.png@01DD8631.E3EDE0C0"><img src="cid:image002.png@01DD8631.E3EDE0C0">"#,
+        );
+        let json = format!(
+            r#"{{"mimeType":"multipart/mixed","parts":[
+            {{"mimeType":"multipart/related","parts":[
+                {{"mimeType":"text/html","body":{{"data":"{html}"}}}},
+                {{"mimeType":"image/png","filename":"image001.png","headers":[{{"name":"Content-ID","value":"<image001.png@01DD8631.E3EDE0C0>"}}],"body":{{"attachmentId":"ANGjdJ_1","size":2000}}}},
+                {{"mimeType":"image/png","filename":"image002.png","headers":[{{"name":"Content-ID","value":"<image002.png@01DD8631.E3EDE0C0>"}},{{"name":"Content-Disposition","value":"attachment"}}],"body":{{"attachmentId":"ANGjdJ_2","size":4000}}}}]}},
+            {{"mimeType":"image/png","filename":"image003.png","headers":[{{"name":"Content-ID","value":"<image003.png@01DD8631.E3EDE0C0>"}}],"body":{{"attachmentId":"ANGjdJ_3","size":1000}}}},
+            {{"mimeType":"application/pdf","filename":"Invoice.pdf","headers":[{{"name":"Content-Disposition","value":"attachment"}}],"body":{{"attachmentId":"ANGjdJ_4","size":63000}}}}]}}"#
+        );
+        let part: Part = serde_json::from_str(&json).unwrap();
+        let names: Vec<String> = attachments(&part, "18c2f0a9b7d3e4f1")
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        assert_eq!(names, ["image003.png", "Invoice.pdf"]);
     }
 
     #[test]

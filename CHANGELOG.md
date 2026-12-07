@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- **Images in the body are no longer listed as attachments.** A message's `attachments` left out an image only when it was marked inline and had a Content-ID, so signature images Outlook sends with a Content-ID but no Content-Disposition (`image001.png`, `image002.png`…), or marked as attachments, were listed as files under the message as well as shown in it. An image the HTML shows through a `cid:` link is now part of the body whatever its disposition says, on Gmail and on IMAP and JMAP mail; one it never shows is still a file. An IMAP thread's paperclip (`has_attachments`, read from BODYSTRUCTURE) likewise leaves out an image with a Content-ID inside a multipart/related part.
+
 ## [0.1.40] - 2026-12-07
 
 ### Added

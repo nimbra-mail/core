@@ -368,15 +368,27 @@ fn recheck_attachments(
 
 /// Whether files are attached to a message, from its BODYSTRUCTURE, by the rule a message
 /// being read lists them with (`mime::is_attachment`): a part that is not multipart and
-/// has a file name, unless it is inline with a Content-ID (an image in the body). An
-/// attached message is a file; what is inside it is not looked at.
+/// has a file name, unless it is inline with a Content-ID, or has one inside a
+/// multipart/related (an image in the body). An attached message is a file; what is
+/// inside it is not looked at.
 fn has_attachment(structure: &imap_proto::BodyStructure) -> bool {
+    any_attached(structure, false)
+}
+
+/// `has_attachment` for one part, `related` when it sits in a multipart/related: there
+/// a part with a Content-ID is what the HTML shows (Outlook's `image001.png`, often with
+/// no disposition at all), as the reader finds through its `cid:` links.
+fn any_attached(structure: &imap_proto::BodyStructure, related: bool) -> bool {
     use imap_proto::BodyStructure as Part;
     match structure {
-        Part::Multipart { bodies, .. } => bodies.iter().any(has_attachment),
-        Part::Basic { common, other, .. }
-        | Part::Text { common, other, .. }
-        | Part::Message { common, other, .. } => is_attached(common, other),
+        Part::Multipart { common, bodies, .. } => {
+            let related = common.ty.subtype.eq_ignore_ascii_case("related");
+            bodies.iter().any(|body| any_attached(body, related))
+        }
+        Part::Basic { common, other, .. } | Part::Text { common, other, .. } => {
+            is_attached(common, other) && !(related && other.id.is_some())
+        }
+        Part::Message { common, other, .. } => is_attached(common, other),
     }
 }
 
@@ -5252,6 +5264,15 @@ mod tests {
         // reader does not list it.
         let inside = r#"(("TEXT" "PLAIN" NIL NIL NIL "7BIT" 12 1 NIL NIL NIL NIL)("MESSAGE" "RFC822" NIL NIL NIL "7BIT" 800 ("Mon, 1 Dec 2025 10:00:00 +0000" "Fwd" NIL NIL NIL NIL NIL NIL NIL "<f@x>") ("APPLICATION" "PDF" ("NAME" "inner.pdf") NIL NIL "BASE64" 10 NIL ("ATTACHMENT" ("FILENAME" "inner.pdf")) NIL NIL) 12 NIL ("INLINE" NIL) NIL NIL) "MIXED" ("BOUNDARY" "b1") NIL NIL NIL)"#;
         assert!(!attached(inside));
+        // Outlook's signature images: related( html, images with a Content-ID and a name
+        // but no disposition, or one called an attachment ): no files.
+        let outlook = r#"(("TEXT" "HTML" ("CHARSET" "utf-8") NIL NIL "7BIT" 40 2 NIL NIL NIL NIL)("IMAGE" "PNG" ("NAME" "image001.png") "<image001.png@01DD8631.E3EDE0C0>" NIL "BASE64" 2000 NIL NIL NIL NIL)("IMAGE" "PNG" ("NAME" "image002.png") "<image002.png@01DD8631.E3EDE0C0>" NIL "BASE64" 4000 NIL ("ATTACHMENT" ("FILENAME" "image002.png")) NIL NIL) "RELATED" ("BOUNDARY" "b2") NIL NIL NIL)"#;
+        assert!(!attached(outlook));
+        // mixed( that, an image with a Content-ID outside the related part ): a file.
+        let beside = format!(
+            r#"({outlook}("IMAGE" "PNG" ("NAME" "image003.png") "<image003.png@01DD8631.E3EDE0C0>" NIL "BASE64" 1000 NIL NIL NIL NIL) "MIXED" ("BOUNDARY" "b1") NIL NIL NIL)"#
+        );
+        assert!(attached(&beside));
     }
 
     #[test]

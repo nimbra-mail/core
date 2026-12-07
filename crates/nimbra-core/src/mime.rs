@@ -103,7 +103,7 @@ pub fn attachment(raw: &[u8], attachment_id: &str) -> Option<Vec<u8>> {
     let index: usize = attachment_id.parse().ok()?;
     let parsed = parse(raw)?;
     let part = parsed.parts.get(index)?;
-    is_attachment(part).then(|| part.contents().to_vec())
+    is_attachment(&parsed, part).then(|| part.contents().to_vec())
 }
 
 /// A saved draft, ready for editing.
@@ -205,7 +205,7 @@ pub fn snippet(partial_raw: &[u8]) -> String {
     // lists, so the parts are walked here: the first plain text, else the first HTML.
     let mut html = None;
     for part in &parsed.parts {
-        if is_attachment(part) {
+        if is_attachment(&parsed, part) {
             continue;
         }
         let Some(text) = cut_text(part) else {
@@ -452,9 +452,11 @@ fn preview(text: &str) -> String {
 
 // ------------------------------------------------------------------ attachments
 
-/// A real attachment has a file name. Images embedded in the body (inline, with a
-/// Content-ID) are left out, as `gmail.rs` decides.
-fn is_attachment(part: &MessagePart) -> bool {
+/// A real attachment has a file name. Images embedded in the body are left out, as
+/// `gmail.rs` decides: inline with a Content-ID, or shown by the HTML through `cid:`
+/// whatever their disposition says (Outlook names its signature images `image001.png`
+/// and often gives them none).
+fn is_attachment(parsed: &Parsed, part: &MessagePart) -> bool {
     if matches!(part.body, PartType::Multipart(_)) {
         return false;
     }
@@ -464,10 +466,21 @@ fn is_attachment(part: &MessagePart) -> bool {
     {
         return false;
     }
+    let Some(cid) = part.content_id() else {
+        return true;
+    };
     let inline = part
         .content_disposition()
         .is_some_and(|d| d.ctype().eq_ignore_ascii_case("inline"));
-    !(inline && part.content_id().is_some())
+    !(inline || crate::mail::shown_by_cid(html_parts(parsed), cid))
+}
+
+/// Every HTML part of a message, for the `cid:` links in them.
+fn html_parts<'a>(parsed: &'a Parsed) -> impl Iterator<Item = &'a str> {
+    parsed.parts.iter().filter_map(|part| match &part.body {
+        PartType::Html(html) => Some(html.as_ref()),
+        _ => None,
+    })
 }
 
 /// A part's content type, when it looks like one; else one guessed from the file name.
@@ -496,7 +509,7 @@ fn attachments(parsed: &Parsed, message_key: &str) -> Vec<Attachment> {
         .parts
         .iter()
         .enumerate()
-        .filter(|(_, part)| is_attachment(part))
+        .filter(|(_, part)| is_attachment(parsed, part))
         .map(|(index, part)| {
             let name = safe_file_name(part.attachment_name().unwrap_or_default());
             Attachment {
@@ -734,6 +747,69 @@ mod tests {
         for id in ["", "0", "1", "-2", "+2", " 2", "99", "99999999999999", "2a"] {
             assert_eq!(attachment(&raw, id), None, "{id:?}");
         }
+    }
+
+    /// Outlook's shape: related( alternative(text, html), images with a Content-ID and
+    /// a name but no Content-Disposition ), the HTML showing them through `cid:`.
+    const OUTLOOK: &str = "From: Ana <ana@example.com>\n\
+         Subject: New warehouse\n\
+         Content-Type: multipart/mixed; boundary=\"mix\"\n\
+         \n\
+         --mix\n\
+         Content-Type: multipart/related; boundary=\"rel\"; type=\"multipart/alternative\"\n\
+         \n\
+         --rel\n\
+         Content-Type: multipart/alternative; boundary=\"alt\"\n\
+         \n\
+         --alt\n\
+         Content-Type: text/plain; charset=utf-8\n\
+         \n\
+         Regards\n\
+         --alt\n\
+         Content-Type: text/html; charset=utf-8\n\
+         \n\
+         <p>Regards</p><img src=\"cid:image001.png@01DD8631.E3EDE0C0\">\
+         <img src=\"cid:image002.png@01DD8631.E3EDE0C0\">\n\
+         --alt--\n\
+         --rel\n\
+         Content-Type: image/png; name=\"image001.png\"\n\
+         Content-Transfer-Encoding: base64\n\
+         Content-ID: <image001.png@01DD8631.E3EDE0C0>\n\
+         \n\
+         iVBORw0K\n\
+         --rel\n\
+         Content-Type: image/png; name=\"image002.png\"\n\
+         Content-Description: image002.png\n\
+         Content-Disposition: attachment; filename=\"image002.png\"\n\
+         Content-Transfer-Encoding: base64\n\
+         Content-ID: <image002.png@01DD8631.E3EDE0C0>\n\
+         \n\
+         iVBORw0K\n\
+         --rel--\n\
+         --mix\n\
+         Content-Type: image/png; name=\"image003.png\"\n\
+         Content-Transfer-Encoding: base64\n\
+         Content-ID: <image003.png@01DD8631.E3EDE0C0>\n\
+         \n\
+         iVBORw0K\n\
+         --mix\n\
+         Content-Type: application/pdf; name=\"Invoice.pdf\"\n\
+         Content-Disposition: attachment; filename=\"Invoice.pdf\"\n\
+         Content-Transfer-Encoding: base64\n\
+         \n\
+         JVBERi0xLjQKaGVsbG8=\n\
+         --mix--\n";
+
+    #[test]
+    fn images_the_html_shows_are_not_files_whatever_their_disposition() {
+        let raw = crlf(OUTLOOK);
+        let m = message(&raw, "uid-4", &crate::mail::Receiver::Nobody).unwrap();
+        // The two the HTML shows (one with no disposition, one called an attachment) are
+        // in the body; the one it never shows and the PDF are files.
+        let names: Vec<&str> = m.attachments.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["image003.png", "Invoice.pdf"]);
+        let html = m.html.unwrap();
+        assert!(!html.contains("cid:"), "both images are drawn in the body");
     }
 
     #[test]

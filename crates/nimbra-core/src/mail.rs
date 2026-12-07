@@ -1060,6 +1060,17 @@ pub fn prefix(text: &str, max: usize) -> &str {
     text.get(..end).unwrap_or_default()
 }
 
+/// Whether one of `html` shows the part with this Content-ID (`<id>` or `id`) through a
+/// `cid:` link: an image in the body, not a file, whatever its disposition says.
+pub fn shown_by_cid<'a>(mut html: impl Iterator<Item = &'a str>, content_id: &str) -> bool {
+    let cid = content_id.trim().trim_matches(['<', '>']).trim();
+    if cid.is_empty() {
+        return false;
+    }
+    let link = format!("cid:{cid}");
+    html.any(|html| html.contains(&link))
+}
+
 /// Replaces every `cid:` link to one embedded image with its data, when what that adds fits
 /// in `budget`, which it then takes from. Counted per link: one image linked a thousand
 /// times would otherwise grow the HTML a thousandfold.
