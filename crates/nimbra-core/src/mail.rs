@@ -353,22 +353,41 @@ impl std::fmt::Display for RateLimited {
 
 impl std::error::Error for RateLimited {}
 
-/// An error Gmail answered with.
+/// An error the server answered with: Gmail's API, or one the engine tells the same way
+/// for any account (`gone`, for what is not on the server any more).
 #[derive(Debug)]
 pub(crate) struct Answered {
     pub(crate) code: u16,
     pub(crate) text: String,
+    /// Whose answer it is, named in the message (`Gmail error 404: …`). None for the
+    /// engine's own words, which are shown as they are: an IMAP or JMAP account's error
+    /// does not say Gmail.
+    pub(crate) from: Option<&'static str>,
+}
+
+impl Answered {
+    /// What was asked for is not on the server any more (`is_gone`), in the words given.
+    pub(crate) fn gone(text: impl Into<String>) -> Self {
+        Answered {
+            code: 404,
+            text: text.into(),
+            from: None,
+        }
+    }
 }
 
 impl std::fmt::Display for Answered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Gmail error {}: {}", self.code, self.text)
+        match self.from {
+            Some(from) => write!(f, "{from} error {}: {}", self.code, self.text),
+            None => f.write_str(&self.text),
+        }
     }
 }
 
 impl std::error::Error for Answered {}
 
-/// Whether what was asked for is not in Gmail (sent or deleted, say).
+/// Whether what was asked for is not on the server (sent or deleted, say).
 pub fn is_gone(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<Answered>()

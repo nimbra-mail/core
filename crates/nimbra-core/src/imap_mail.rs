@@ -940,12 +940,11 @@ impl Client {
     }
 
     fn select(connection: &mut Connection, folder: &str) -> Result<::imap::types::Mailbox> {
-        let mailbox = connection.session.select(folder)?;
+        // Not known until the server says: a SELECT that fails may still have changed it.
+        connection.selected = None;
+        let mailbox = select_folder(&mut connection.session, folder)?;
         connection.selected = Some(folder.to_string());
         connection.validity = mailbox.uid_validity.unwrap_or(0);
-        // What the server said unasked (EXISTS, FETCH) about the folder before: SELECT has
-        // the news, and the library would keep it all for as long as the connection lasts.
-        connection.session.take_all_unsolicited().for_each(drop);
         Ok(mailbox)
     }
 
@@ -1794,10 +1793,9 @@ impl Client {
             let by_label = |label: &str| folders.iter().find(|f| f.label() == label).cloned();
             let copies = self.copies(connection, thread)?;
             if copies.is_empty() {
-                bail!(crate::mail::Answered {
-                    code: 404,
-                    text: "That conversation is not here any more.".into(),
-                });
+                bail!(crate::mail::Answered::gone(
+                    "That conversation is not here any more."
+                ));
             }
             touched.extend(copies.iter().map(|c| c.0.name.clone()));
             touched.extend(
@@ -2155,25 +2153,18 @@ impl Client {
         let raw = self.with_free(|connection| {
             let mailbox = Self::select(connection, &folder)?;
             if mailbox.uid_validity.is_some_and(|v| v != validity) {
-                bail!(crate::mail::Answered {
-                    code: 404,
-                    text: "That message is not here any more.".into(),
-                });
+                bail!(crate::mail::Answered::gone(
+                    "That message is not here any more."
+                ));
             }
             let fetched = connection
                 .session
                 .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")?;
-            fetched
-                .iter()
-                .find(|f| f.uid == Some(uid))
-                .and_then(|f| f.body())
-                .map(<[u8]>::to_vec)
-                .ok_or_else(|| {
-                    anyhow!(crate::mail::Answered {
-                        code: 404,
-                        text: "That message is not here any more.".into(),
-                    })
-                })
+            body_of(&fetched, uid).ok_or_else(|| {
+                anyhow!(crate::mail::Answered::gone(
+                    "That message is not here any more."
+                ))
+            })
         })?;
         let raw = Arc::new(raw);
         keep_raw(&mut self.raw.lock().unwrap(), key, raw.clone());
@@ -2577,10 +2568,9 @@ impl Provider for Client {
         let folders = self.known_folders()?;
         let copies = self.copies_in(&folders, id);
         if copies.is_empty() {
-            bail!(crate::mail::Answered {
-                code: 404,
-                text: "That conversation is not here any more.".into(),
-            });
+            bail!(crate::mail::Answered::gone(
+                "That conversation is not here any more."
+            ));
         }
         let copies: Vec<(&Folder, &Entry)> = copies.iter().map(|(f, _, e)| (f, e)).collect();
         Ok(summary(id, &copies, recipient))
@@ -2770,10 +2760,9 @@ impl Provider for Client {
             .filter(|c| c.0.role == Role::Drafts)
             .max_by_key(|c| c.2.timestamp_ms)
             .ok_or_else(|| {
-                anyhow!(crate::mail::Answered {
-                    code: 404,
-                    text: "That draft is not here any more.".into(),
-                })
+                anyhow!(crate::mail::Answered::gone(
+                    "That draft is not here any more."
+                ))
             })?;
         let validity = self
             .state
@@ -2884,10 +2873,9 @@ impl Provider for Client {
         self.with(false, |connection| {
             let mailbox = Self::select(connection, &folder)?;
             if mailbox.uid_validity.is_some_and(|v| v != validity) {
-                bail!(crate::mail::Answered {
-                    code: 404,
-                    text: "That draft is not here any more.".into(),
-                });
+                bail!(crate::mail::Answered::gone(
+                    "That draft is not here any more."
+                ));
             }
             let Some(role) = self
                 .folders(connection)?
@@ -3049,10 +3037,9 @@ impl Provider for Client {
             match role {
                 Some(Role::Label) => {}
                 Some(_) => bail!("That folder is one the account needs."),
-                None => bail!(crate::mail::Answered {
-                    code: 404,
-                    text: "That folder is not here any more.".into(),
-                }),
+                None => bail!(crate::mail::Answered::gone(
+                    "That folder is not here any more."
+                )),
             }
             if connection.selected.as_deref() == Some(folder.as_str()) {
                 let _ = connection.session.close();
@@ -3525,6 +3512,37 @@ fn broken(error: &anyhow::Error) -> bool {
             Some(::imap::Error::Io(_) | ::imap::Error::ConnectionLost | ::imap::Error::Bye(_))
         ) || cause.downcast_ref::<std::io::Error>().is_some()
     })
+}
+
+/// Selects `folder`. A server may first tell of a message's flags that changed (on
+/// another connection, say: `* 5 FETCH (UID 1508 FLAGS (\\Seen))`), which the imap crate
+/// does not take in a SELECT's reply. The folder was selected all the same and the news is
+/// told now, so it is selected again, and that reply reads.
+fn select_folder<S: Read + Write>(
+    session: &mut ::imap::Session<S>,
+    folder: &str,
+) -> Result<::imap::types::Mailbox> {
+    let mailbox = match session.select(folder) {
+        Err(::imap::Error::Unexpected(imap_proto::Response::Fetch(..))) => {
+            session.select(folder)?
+        }
+        selected => selected?,
+    };
+    // What the server said unasked (EXISTS, FETCH) about the folder before: SELECT has
+    // the news, and the library would keep it all for as long as the connection lasts.
+    session.take_all_unsolicited().for_each(drop);
+    Ok(mailbox)
+}
+
+/// The body of message `uid` in `fetched`. The server may tell of the same message's
+/// flags in a reply of its own first (`FETCH (UID … FLAGS …)`), with no body: the one with
+/// the body is taken.
+fn body_of(fetched: &::imap::types::Fetches, uid: u32) -> Option<Vec<u8>> {
+    fetched
+        .iter()
+        .filter(|fetch| fetch.uid == Some(uid))
+        .find_map(|fetch| fetch.body())
+        .map(<[u8]>::to_vec)
 }
 
 /// Asks for some messages with a query, saying whether the reply could not be read
@@ -4493,6 +4511,51 @@ mod tests {
         };
         let session = sign_in(&servers, &Secret::Password("pw".into()), "acct", stream).unwrap();
         (session, sent)
+    }
+
+    #[test]
+    fn a_select_answered_after_news_of_a_messages_flags_still_selects() {
+        // Marked read on another connection: the server tells of it before the SELECT's
+        // own reply, which the imap crate does not read, so the folder is selected again.
+        let selected =
+            "* 7 EXISTS\r\n* OK [UIDVALIDITY 42] UIDs valid\r\n* OK [UIDNEXT 1510] next\r\n";
+        let (mut session, sent) = scripted(&format!(
+            "* 5 FETCH (UID 1508 MODSEQ (409231937005155) FLAGS (\\Seen))\r\n{selected}a3 OK [READ-WRITE] done\r\n\
+             {selected}a4 OK [READ-WRITE] done\r\n"
+        ));
+        let mailbox = select_folder(&mut session, "Junk").unwrap();
+        assert_eq!(mailbox.exists, 7);
+        assert_eq!(mailbox.uid_validity, Some(42));
+        assert_eq!(
+            sent_after_sign_in(&sent),
+            "a3 SELECT \"Junk\"\na4 SELECT \"Junk\""
+        );
+
+        // A folder the server refuses is an error, as before, and asked once.
+        let (mut session, sent) = scripted("a3 NO [NONEXISTENT] no such folder\r\n");
+        assert!(select_folder(&mut session, "Junk").is_err());
+        assert_eq!(sent_after_sign_in(&sent), "a3 SELECT \"Junk\"");
+    }
+
+    #[test]
+    fn what_is_gone_from_an_imap_server_does_not_say_gmail() {
+        let error = anyhow!(crate::mail::Answered::gone(
+            "That message is not here any more."
+        ));
+        assert_eq!(error.to_string(), "That message is not here any more.");
+        assert!(crate::mail::is_gone(&error));
+    }
+
+    #[test]
+    fn a_messages_body_is_found_past_news_of_its_flags() {
+        // The flags it was just given come first, in a reply with no body.
+        let mut session = scripted_session(
+            "* 5 FETCH (UID 1508 MODSEQ (409231937005155) FLAGS (\\Seen))\r\n\
+             * 5 FETCH (UID 1508 BODY[] {5}\r\nHello)\r\na3 OK done\r\n",
+        );
+        let fetched = session.uid_fetch("1508", "(UID BODY.PEEK[])").unwrap();
+        assert_eq!(body_of(&fetched, 1508).as_deref(), Some(&b"Hello"[..]));
+        assert_eq!(body_of(&fetched, 1507), None);
     }
 
     #[test]

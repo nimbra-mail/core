@@ -2465,6 +2465,7 @@ fn api_error(code: u16, body: &str) -> anyhow::Error {
     Answered {
         code,
         text: message.chars().take(160).collect(),
+        from: Some("Gmail"),
     }
     .into()
 }

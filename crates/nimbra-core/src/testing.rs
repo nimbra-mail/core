@@ -237,6 +237,7 @@ impl Provider for Fake {
                 crate::mail::Answered {
                     code: 404,
                     text: "no such thread".into(),
+                    from: Some("Gmail"),
                 }
                 .into()
             })

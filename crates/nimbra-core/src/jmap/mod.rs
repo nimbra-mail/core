@@ -428,10 +428,9 @@ fn failed(error: ureq::Error, account: &str) -> anyhow::Error {
         }
         .into(),
         ureq::Error::Status(429, _) => crate::mail::RateLimited.into(),
-        ureq::Error::Status(404, _) => anyhow!(crate::mail::Answered {
-            code: 404,
-            text: "That is not on the server any more.".into(),
-        }),
+        ureq::Error::Status(404, _) => anyhow!(crate::mail::Answered::gone(
+            "That is not on the server any more."
+        )),
         ureq::Error::Status(code, response) => {
             let detail = response
                 .into_string()
@@ -784,10 +783,9 @@ pub(crate) fn ids_in(answer: &Value, name: &str) -> Vec<String> {
 
 /// Gone, as the app tells it (`mail::is_gone`).
 pub(crate) fn gone(what: &str) -> anyhow::Error {
-    anyhow!(crate::mail::Answered {
-        code: 404,
-        text: format!("That {what} is not here any more."),
-    })
+    anyhow!(crate::mail::Answered::gone(format!(
+        "That {what} is not here any more."
+    )))
 }
 
 // ------------------------------------------------------------------ the client

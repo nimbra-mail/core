@@ -345,6 +345,7 @@ mod tests {
         let answered = mail::Answered {
             code: 429,
             text: String::new(),
+            from: Some("Gmail"),
         };
         assert_eq!(describe(&answered.into()), None);
         assert_eq!(describe(&mail::Offline.into()).as_deref(), Some("offline"));
