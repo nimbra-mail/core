@@ -707,15 +707,21 @@ fn gravatar_url(address: &str, size: u32) -> String {
     format!("https://gravatar.com/avatar/{hash}?s={size}&d=404&r=g")
 }
 
-/// The icon of the organisation's site: its Apple touch icon, else the best icon its home
-/// page links to, else its favicon.
+/// The icon of the organisation's site, at its own domain or, when that cannot be reached
+/// over https (many serve only a plain-http redirect there), at its `www` host.
 fn website(organisation: &str, size: u32) -> Result<Option<(ImageKind, Vec<u8>)>> {
+    site_icon(organisation, size).or_else(|_| site_icon(&format!("www.{organisation}"), size))
+}
+
+/// The icon of the site at `host`: its Apple touch icon, else the best icon its home page
+/// links to, else its favicon.
+fn site_icon(host: &str, size: u32) -> Result<Option<(ImageKind, Vec<u8>)>> {
     let mut failed = None;
-    let touch = format!("https://{organisation}/apple-touch-icon.png");
+    let touch = format!("https://{host}/apple-touch-icon.png");
     if let Some(found) = remember_failure(icon(&touch, size), &mut failed) {
         return Ok(Some(found));
     }
-    let home = format!("https://{organisation}/");
+    let home = format!("https://{host}/");
     let page = remember_failure(
         get(&home, "text/html", MAX_PAGE, Oversize::Truncate).map(Some),
         &mut failed,
@@ -724,7 +730,7 @@ fn website(organisation: &str, size: u32) -> Result<Option<(ImageKind, Vec<u8>)>
         Some(Fetched::Body { bytes, url }) => icon_links(&String::from_utf8_lossy(&bytes), &url),
         _ => Vec::new(),
     };
-    let favicon = format!("https://{organisation}/favicon.ico");
+    let favicon = format!("https://{host}/favicon.ico");
     for url in links.iter().map(url::Url::as_str).chain([favicon.as_str()]) {
         if let Some(found) = remember_failure(icon(url, size), &mut failed) {
             return Ok(Some(found));
@@ -1820,6 +1826,18 @@ mod tests {
         let requests = server.requests();
         assert_eq!(picture(&store, &[Source::Website], &request).unwrap(), None);
         assert_eq!(server.requests(), requests);
+    }
+
+    #[test]
+    fn a_site_only_on_www_gives_its_icon_when_the_bare_domain_cannot_be_reached() {
+        let store = Store::temp();
+        let server = Server::start(&["www.shop.com"]);
+        server.reply("/favicon.ico", Reply::ok(png(64)));
+        let request = ask("news@t.shop.com", Authenticity::Pass);
+        let found = picture(&store, &[Source::Website], &request)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.bytes, png(64));
     }
 
     fn ico(images: &[(u8, Vec<u8>)]) -> Vec<u8> {

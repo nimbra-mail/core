@@ -81,6 +81,52 @@ fn the_database_is_encrypted_with_the_systems_crypto() {
     remove_db(&db);
 }
 
+/// The bytes of page cache a connection holds.
+fn cache_used(c: &Connection) -> i32 {
+    let (mut used, mut most) = (0, 0);
+    // SAFETY: a live connection's handle, used here on its own thread.
+    unsafe {
+        rusqlite::ffi::sqlite3_db_status(
+            c.handle(),
+            rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED,
+            &mut used,
+            &mut most,
+            0,
+        )
+    };
+    used
+}
+
+#[test]
+fn a_quiet_database_lets_its_page_cache_go() {
+    let db = MailStore::temp();
+    db.write(|tx| {
+        tx.execute_batch(
+            "CREATE TABLE filler(text TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+             INSERT INTO filler SELECT printf('%.1000c', 'x') FROM n;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let read = |db: &MailStore| {
+        db.read(|c| {
+            let before = cache_used(c);
+            c.query_row("SELECT sum(length(text)) FROM filler", [], |r| {
+                r.get::<_, i64>(0)
+            })?;
+            Ok((before, cache_used(c)))
+        })
+        .unwrap()
+    };
+    let (_, full) = read(&db);
+    assert!(full > 1_000_000, "{full}");
+    std::thread::sleep(QUIET * 3);
+    let (after_quiet, _) = read(&db);
+    assert!(after_quiet < full / 10, "{after_quiet} of {full}");
+    remove_db(&db);
+}
+
 #[test]
 fn a_database_with_another_key_starts_afresh() {
     let db = MailStore::temp();
