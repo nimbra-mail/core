@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- **Large IMAP folders index in seconds, not half a minute.** A folder's newest messages, each older page and the people pages were found with `UID SEARCH ALL` (or `UID 1:n`), which sends every UID the folder has: on a Gmail account with 431,892 messages in All Mail and 204,606 in Sent that took about 30 seconds per folder, and a first load ran past the app's limit. They are now asked by position (FETCH by sequence number), so the cost depends on the page, not the folder; when the oldest message known went in the meantime, by UID SEARCH as before.
+
 ## [0.1.42] - 2026-12-07
 
 ### Breaking

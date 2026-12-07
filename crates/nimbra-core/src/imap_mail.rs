@@ -1002,9 +1002,9 @@ impl Client {
                 uid_validity: validity,
                 ..Default::default()
             };
-            let uids = newest_uids(connection, None, WINDOW)?;
+            let (uids, whole) = newest_uids(&mut connection.session, mailbox.exists, next, WINDOW)?;
             known.oldest = uids.first().copied().unwrap_or(next.max(1));
-            known.complete = uids.len() < WINDOW;
+            known.complete = whole;
             for (uid, entry) in self.fetch_rows(connection, &folder.name, &uids)? {
                 touched.push((entry.thread.clone(), false));
                 known.messages.insert(uid, entry);
@@ -1140,8 +1140,8 @@ impl Client {
             return Ok(false);
         }
         Self::select(connection, &folder.name)?;
-        let uids = newest_uids(connection, Some(known.oldest - 1), MORE)?;
-        known.complete = uids.len() < MORE;
+        let (uids, whole) = uids_before(&mut connection.session, known.oldest, MORE)?;
+        known.complete = whole;
         if let Some(first) = uids.first() {
             known.oldest = *first;
         }
@@ -2536,16 +2536,15 @@ impl Provider for Client {
             let Some(folder) = self.folder(connection, role)? else {
                 return Ok((Vec::new(), None));
             };
-            Self::select(connection, &folder.name)?;
-            let mut uids: Vec<u32> = connection
-                .session
-                .uid_search("ALL")?
-                .into_iter()
-                .filter(|uid| *uid < below)
-                .collect();
-            uids.sort_unstable_by(|a, b| b.cmp(a));
-            let more = uids.len() > PEOPLE_PAGE;
-            uids.truncate(PEOPLE_PAGE);
+            let mailbox = Self::select(connection, &folder.name)?;
+            // Newest first, a page at a time, by position (`newest_uids`).
+            let (mut uids, whole) = if below == u32::MAX {
+                newest_uids(&mut connection.session, mailbox.exists, 0, PEOPLE_PAGE)?
+            } else {
+                uids_before(&mut connection.session, below, PEOPLE_PAGE)?
+            };
+            uids.reverse();
+            let more = !whole && !uids.is_empty();
             let mut people = Vec::new();
             let take = &mut |_, fetched: &::imap::types::Fetches| {
                 for fetch in fetched.iter() {
@@ -3718,18 +3717,84 @@ fn drop_vanished(
     }
 }
 
-/// The newest `count` UIDs of the selected folder, at or under `below` if given, oldest
-/// first.
-fn newest_uids(connection: &mut Connection, below: Option<u32>, count: usize) -> Result<Vec<u32>> {
-    let query = match below {
-        Some(0) => return Ok(Vec::new()),
-        Some(top) => format!("UID 1:{top}"),
-        None => "ALL".to_string(),
-    };
-    let mut uids: Vec<u32> = connection.session.uid_search(query)?.into_iter().collect();
+/// The UIDs of the selected folder's newest `count` messages, oldest first, and whether
+/// they are all it has. `exists` and `next` are what its SELECT said; a message that came
+/// since is left for the next look (`UID next:*`).
+///
+/// Asked by position (FETCH by sequence number), so a folder of half a million messages
+/// costs what one of a few hundred does: `UID SEARCH ALL` sends every UID the folder has,
+/// which took Gmail half a minute for a large All Mail.
+fn newest_uids<S: Read + Write>(
+    session: &mut ::imap::Session<S>,
+    exists: u32,
+    next: u32,
+    count: usize,
+) -> Result<(Vec<u32>, bool)> {
+    if exists == 0 || count == 0 {
+        return Ok((Vec::new(), true));
+    }
+    let count = u32::try_from(count).unwrap_or(u32::MAX);
+    let first = exists.saturating_sub(count - 1).max(1);
+    let fetched = session.fetch(format!("{first}:*"), "UID")?;
+    let mut uids: Vec<u32> = fetched
+        .iter()
+        .filter_map(|fetch| fetch.uid)
+        .filter(|uid| next == 0 || *uid < next)
+        .collect();
     uids.sort_unstable();
+    uids.dedup();
+    Ok((uids, first == 1))
+}
+
+/// The UIDs of the `count` messages of the selected folder just older than the one with
+/// UID `uid`, oldest first, and whether they reach its first message. By position, as
+/// `newest_uids`: where `uid` is, then the messages before it. When it is gone, or moved
+/// between the two (a message before it went meanwhile), by UID SEARCH instead.
+fn uids_before<S: Read + Write>(
+    session: &mut ::imap::Session<S>,
+    uid: u32,
+    count: usize,
+) -> Result<(Vec<u32>, bool)> {
+    if uid <= 1 || count == 0 {
+        return Ok((Vec::new(), uid <= 1));
+    }
+    let at = session
+        .uid_fetch(uid.to_string(), "UID")?
+        .iter()
+        .find(|fetch| fetch.uid == Some(uid))
+        .map(|fetch| fetch.message);
+    if let Some(at) = at {
+        if at <= 1 {
+            return Ok((Vec::new(), true));
+        }
+        let first = at
+            .saturating_sub(u32::try_from(count).unwrap_or(u32::MAX))
+            .max(1);
+        let fetched = session.fetch(format!("{first}:{at}"), "UID")?;
+        // Still where it was: nothing before it went in between.
+        if fetched
+            .iter()
+            .any(|fetch| fetch.message == at && fetch.uid == Some(uid))
+        {
+            let mut uids: Vec<u32> = fetched
+                .iter()
+                .filter_map(|fetch| fetch.uid)
+                .filter(|older| *older < uid)
+                .collect();
+            uids.sort_unstable();
+            uids.dedup();
+            return Ok((uids, first == 1));
+        }
+    }
+    let mut uids: Vec<u32> = session
+        .uid_search(format!("UID 1:{}", uid - 1))?
+        .into_iter()
+        .filter(|older| *older < uid)
+        .collect();
+    uids.sort_unstable();
+    let whole = uids.len() <= count;
     let start = uids.len().saturating_sub(count);
-    Ok(uids.split_off(start))
+    Ok((uids.split_off(start), whole))
 }
 
 fn find_by_message_id(connection: &mut Connection, message_id: &str) -> Result<Option<u32>> {
@@ -4408,6 +4473,11 @@ mod tests {
 
     /// A session signed in over `Scripted`, answering with `after` from then on.
     fn scripted_session(after: &str) -> ::imap::Session<Scripted> {
+        scripted(after).0
+    }
+
+    /// `scripted_session`, and what it is sent.
+    fn scripted(after: &str) -> (::imap::Session<Scripted>, Arc<Mutex<Vec<u8>>>) {
         let servers = Servers {
             username: "ana@icloud.com".into(),
             imap: crate::servers::Server::new("imap.mail.me.com", 143, Security::StartTls),
@@ -4416,11 +4486,13 @@ mod tests {
         let answers = format!(
             "* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\na1 OK done\r\n+ \r\na2 OK done\r\n{after}"
         );
+        let sent = Arc::<Mutex<Vec<u8>>>::default();
         let stream = Scripted {
             answers: std::io::Cursor::new(answers.into_bytes()),
-            sent: Arc::default(),
+            sent: sent.clone(),
         };
-        sign_in(&servers, &Secret::Password("pw".into()), "acct", stream).unwrap()
+        let session = sign_in(&servers, &Secret::Password("pw".into()), "acct", stream).unwrap();
+        (session, sent)
     }
 
     #[test]
@@ -4433,6 +4505,108 @@ mod tests {
         let fetched = session.uid_fetch("439", "BODYSTRUCTURE").unwrap();
         assert_eq!(fetched.len(), 1);
         assert!(fetched.iter().next().unwrap().bodystructure().is_some());
+    }
+
+    /// What a scripted session was sent after signing in.
+    fn sent_after_sign_in(sent: &Arc<Mutex<Vec<u8>>>) -> String {
+        let sent = String::from_utf8(sent.lock().unwrap().clone()).unwrap();
+        sent.lines().skip(3).collect::<Vec<_>>().join("\n")
+    }
+
+    /// A FETCH answer: `(sequence number, UID)` each.
+    fn uid_answers(tag: &str, pairs: impl IntoIterator<Item = (u32, u32)>) -> String {
+        let mut answer: String = pairs
+            .into_iter()
+            .map(|(seq, uid)| format!("* {seq} FETCH (UID {uid})\r\n"))
+            .collect();
+        answer.push_str(&format!("{tag} OK done\r\n"));
+        answer
+    }
+
+    #[test]
+    fn a_large_folders_newest_are_asked_by_position_not_by_listing_every_uid() {
+        // 431,892 messages: only the last 300 positions are asked for, never SEARCH ALL.
+        let exists = 431_892;
+        let answer = uid_answers("a3", (exists - 299..=exists).map(|seq| (seq, seq + 1000)));
+        let (mut session, sent) = scripted(&answer);
+        let (uids, whole) = newest_uids(&mut session, exists, exists + 1001, 300).unwrap();
+        assert_eq!(uids.len(), 300);
+        assert_eq!(uids.first(), Some(&(exists - 299 + 1000)));
+        assert!(uids.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(!whole);
+        let sent = sent_after_sign_in(&sent);
+        assert!(sent.contains("FETCH 431593:* UID"), "{sent}");
+        assert!(!sent.contains("SEARCH"), "{sent}");
+
+        // A message that came after the SELECT is left for the next look.
+        let mut session = scripted_session(&uid_answers("a3", [(1, 10), (2, 11), (3, 12)]));
+        let (uids, whole) = newest_uids(&mut session, 2, 12, 300).unwrap();
+        assert_eq!(uids, [10, 11]);
+        assert!(whole);
+
+        // An empty folder asks nothing.
+        let (mut session, sent) = scripted("");
+        assert_eq!(
+            newest_uids(&mut session, 0, 1, 300).unwrap(),
+            (vec![], true)
+        );
+        assert_eq!(sent_after_sign_in(&sent), "");
+    }
+
+    #[test]
+    fn older_messages_are_asked_by_the_position_of_the_oldest_known() {
+        // UID 5000 is at 2000: the 100 before it, by position.
+        let mut answers = uid_answers("a3", [(2000, 5000)]);
+        answers.push_str(&uid_answers(
+            "a4",
+            (1900..=2000).map(|seq| (seq, seq + 3000)),
+        ));
+        let (mut session, sent) = scripted(&answers);
+        let (uids, whole) = uids_before(&mut session, 5000, 100).unwrap();
+        assert_eq!(uids.len(), 100);
+        assert_eq!(uids.first(), Some(&4900));
+        assert_eq!(uids.last(), Some(&4999));
+        assert!(!whole);
+        let sent = sent_after_sign_in(&sent);
+        assert!(sent.contains("UID FETCH 5000 UID"), "{sent}");
+        assert!(sent.contains("FETCH 1900:2000 UID"), "{sent}");
+        assert!(!sent.contains("SEARCH"), "{sent}");
+
+        // Near the start: what is left, and that it is all.
+        let mut answers = uid_answers("a3", [(3, 30)]);
+        answers.push_str(&uid_answers("a4", [(1, 10), (2, 20), (3, 30)]));
+        let mut session = scripted_session(&answers);
+        assert_eq!(
+            uids_before(&mut session, 30, 100).unwrap(),
+            (vec![10, 20], true)
+        );
+
+        // The first message: nothing older, one command.
+        let mut session = scripted_session(&uid_answers("a3", [(1, 30)]));
+        assert_eq!(uids_before(&mut session, 30, 100).unwrap(), (vec![], true));
+    }
+
+    #[test]
+    fn older_messages_are_searched_by_uid_when_the_oldest_known_went() {
+        // UID 50 went: SEARCH for what is below it.
+        let mut answers = uid_answers("a3", []);
+        answers.push_str("* SEARCH 10 20 30 40\r\na4 OK done\r\n");
+        let (mut session, sent) = scripted(&answers);
+        assert_eq!(
+            uids_before(&mut session, 50, 3).unwrap(),
+            (vec![20, 30, 40], false)
+        );
+        assert!(sent_after_sign_in(&sent).contains("UID SEARCH UID 1:49"));
+
+        // It moved between the two asks (one before it went): searched, not trusted.
+        let mut answers = uid_answers("a3", [(5, 50)]);
+        answers.push_str(&uid_answers("a4", [(3, 30), (4, 50), (5, 60)]));
+        answers.push_str("* SEARCH 10 30\r\na5 OK done\r\n");
+        let mut session = scripted_session(&answers);
+        assert_eq!(
+            uids_before(&mut session, 50, 3).unwrap(),
+            (vec![10, 30], true)
+        );
     }
 
     #[test]
@@ -5989,6 +6163,57 @@ mod live {
         c.rename_label(&moved.id, "Customers").unwrap();
         let listed = names(&c);
         assert!(listed.contains(&"Customers/Acme".to_string()), "{listed:?}");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_a_large_folder_is_indexed_a_window_at_a_time_by_position() {
+        let user = format!("f{}x{}@example.org", std::process::id(), line!());
+        let c = client(&user);
+        c.profile().unwrap();
+        for n in 0..700 {
+            put(
+                &c,
+                "Archive",
+                &mail(&format!("<w{n}@x>"), &format!("M{n}"), "", "."),
+                true,
+            );
+        }
+        let archive = Folder {
+            name: "Archive".into(),
+            role: Role::Archive,
+        };
+        let known = |c: &Client| c.state.lock().unwrap().folders["Archive"].clone();
+        c.with(false, |conn| c.sync_folder(conn, &archive)).unwrap();
+        let first = known(&c);
+        assert_eq!(first.messages.len(), WINDOW);
+        assert!(!first.complete);
+
+        // The oldest known goes: the next window is found by UID instead, all the same.
+        c.with(false, |conn| {
+            Client::select(conn, "Archive")?;
+            conn.session
+                .uid_store(first.oldest.to_string(), "+FLAGS (\\Deleted)")?;
+            conn.session.expunge()?;
+            Ok(())
+        })
+        .unwrap();
+        while c
+            .with(false, |conn| c.extend_folder(conn, &archive))
+            .unwrap()
+        {}
+        let all: HashSet<u32> = c
+            .with(false, |conn| {
+                Client::select(conn, "Archive")?;
+                Ok(conn.session.uid_search("ALL")?)
+            })
+            .unwrap();
+        let last = known(&c);
+        assert!(last.complete);
+        assert_eq!(all.len(), 699);
+        // Every message there is indexed (the one that went, kept until the next look).
+        assert!(all.iter().all(|uid| last.messages.contains_key(uid)));
+        assert_eq!(last.oldest, *all.iter().min().unwrap());
     }
 
     #[test]
