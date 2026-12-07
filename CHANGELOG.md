@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **`thread_summaries`: several threads' rows at once, fresh.** Each comes back as its row, or `None` when the thread is gone from the account, so an app can tell whether mail it notified about was read, archived or deleted elsewhere even when the inbox it keeps does not list it (only its newest threads are kept). Gmail asks 50 threads per batch request; IMAP, Microsoft and JMAP accounts, one thread at a time. Network.
+
 ### Changed
 - **Labels starting with an emoji or a symbol come first.** `sort_labels`, `labels_by_name` and each account's `labels` sorted by code point after lowercasing, so a name starting with an emoji came after every letter (and "Finance Old" between "Finance" and "Finance/Taxes"). `label_order` now sorts each level of a nested name on its own, with names starting with an emoji or other symbol before those starting with a letter or digit, as the Unicode collation order (and Finder) lists them. Thanks, [kwinchester531](https://github.com/kwinchester531).
 

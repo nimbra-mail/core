@@ -796,6 +796,27 @@ impl Engine {
         Ok((&open.client.summary(&thread_id, false)?).into())
     }
 
+    /// Several threads' rows, fresh, in the order given: each its row, or `None` when the
+    /// thread is gone from the account. For what a notification is about, to tell whether
+    /// it was read or left the inbox elsewhere when the inbox kept does not list it (it
+    /// keeps only its newest threads). Gmail asks in batches of 50; other accounts, one
+    /// thread at a time. Network.
+    pub fn thread_summaries(
+        &self,
+        account_id: String,
+        thread_ids: Vec<String>,
+    ) -> Result<Vec<Option<ThreadRow>>> {
+        if thread_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let open = self.connect(&account_id)?;
+        let rows = open.client.summaries(&thread_ids, false)?;
+        Ok(rows
+            .iter()
+            .map(|row| row.as_ref().map(ThreadRow::from))
+            .collect())
+    }
+
     /// What changed since `cursor` (`None`: start from now), and what to notify about, as
     /// the Mac decides: blocked mail (in the Blocked label, or from a blocked sender) is put
     /// away first and never notifies, the first few new threads are named and the rest
@@ -1837,6 +1858,49 @@ pub(crate) mod tests {
             })
             .unwrap();
         id
+    }
+
+    #[test]
+    fn thread_summaries_say_which_are_read_moved_or_gone() {
+        let engine = engine();
+        let (id, fake) = fake_account(&engine, "notified@example.com");
+        fake.add(nimbra_core::testing::Fake::thread(
+            "new",
+            &["INBOX", "UNREAD"],
+            3,
+        ));
+        fake.add(nimbra_core::testing::Fake::thread("read", &["INBOX"], 2));
+        fake.add(nimbra_core::testing::Fake::thread(
+            "archived",
+            &["UNREAD"],
+            1,
+        ));
+        let ids = ["new", "read", "archived", "deleted"]
+            .map(String::from)
+            .to_vec();
+        let rows = engine.thread_summaries(id.clone(), ids).unwrap();
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                row.as_ref().map(|r| {
+                    (
+                        r.id.as_str(),
+                        r.unread,
+                        r.labels.contains(&"INBOX".to_string()),
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                Some(("new", true, true)),
+                Some(("read", false, true)),
+                Some(("archived", true, false)),
+                None,
+            ]
+        );
+        assert!(engine.thread_summaries(id, Vec::new()).unwrap().is_empty());
     }
 
     #[test]

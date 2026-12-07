@@ -1589,6 +1589,15 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func suggestContacts(accountId: String, query: String, present: [String]) throws  -> [Person]
     
     /**
+     * Several threads' rows, fresh, in the order given: each its row, or `None` when the
+     * thread is gone from the account. For what a notification is about, to tell whether
+     * it was read or left the inbox elsewhere when the inbox kept does not list it (it
+     * keeps only its newest threads). Gmail asks in batches of 50; other accounts, one
+     * thread at a time. Network.
+     */
+    func threadSummaries(accountId: String, threadIds: [String]) throws  -> [ThreadRow?]
+    
+    /**
      * One thread's row, fresh. Network.
      */
     func threadSummary(accountId: String, threadId: String) throws  -> ThreadRow
@@ -2984,6 +2993,24 @@ open func suggestContacts(accountId: String, query: String, present: [String])th
         FfiConverterString.lower(accountId),
         FfiConverterString.lower(query),
         FfiConverterSequenceString.lower(present),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Several threads' rows, fresh, in the order given: each its row, or `None` when the
+     * thread is gone from the account. For what a notification is about, to tell whether
+     * it was read or left the inbox elsewhere when the inbox kept does not list it (it
+     * keeps only its newest threads). Gmail asks in batches of 50; other accounts, one
+     * thread at a time. Network.
+     */
+open func threadSummaries(accountId: String, threadIds: [String])throws  -> [ThreadRow?]  {
+    return try  FfiConverterSequenceOptionTypeThreadRow.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_thread_summaries(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterSequenceString.lower(threadIds),uniffiCallStatus
     )
 })
 }
@@ -12204,6 +12231,30 @@ fileprivate struct FfiConverterOptionTypeSignatureInfo: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeThreadRow: FfiConverterRustBuffer {
+    typealias SwiftType = ThreadRow?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeThreadRow.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeThreadRow.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeTimeOfDay: FfiConverterRustBuffer {
     typealias SwiftType = TimeOfDay?
 
@@ -13046,6 +13097,31 @@ fileprivate struct FfiConverterSequenceOptionTypeSenderPicture: FfiConverterRust
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceOptionTypeThreadRow: FfiConverterRustBuffer {
+    typealias SwiftType = [ThreadRow?]
+
+    public static func write(_ value: [ThreadRow?], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterOptionTypeThreadRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ThreadRow?] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ThreadRow?]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterOptionTypeThreadRow.read(from: &buf))
+        }
+        return seq
+    }
+}
 /**
  * How long to wait before each `Engine::learn_contacts` step, so learning addresses never
  * competes with the mail being read. Memory only.
@@ -13585,6 +13661,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_suggest_contacts() != 23572) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_thread_summaries() != 23171) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_thread_summary() != 13322) {
