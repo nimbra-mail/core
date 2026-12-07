@@ -268,6 +268,10 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared) {
             Ok(Step::Done) => {
                 control.progress.done = true;
                 control.progress.error = None;
+                eprintln!(
+                    "nimbra: older mail all kept ({} threads)",
+                    control.progress.threads
+                );
                 break;
             }
             Ok(Step::More) => {
@@ -280,11 +284,21 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared) {
                 let signed_out = error.is::<mail::SignedOut>();
                 // Gmail saying to slow down is no error to show: it waits, and goes on.
                 control.progress.error = describe(&error);
+                let why = control
+                    .progress
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "the server asked to slow down".into());
                 if signed_out {
+                    eprintln!("nimbra: older mail stopped ({why})");
                     break;
                 }
                 // Slower after each failure, up to the longest wait.
                 wait = (wait.max(pace.pause) * 2).min(pace.longest_wait);
+                eprintln!(
+                    "nimbra: older mail paused ({why}); trying again in {} s",
+                    wait.as_secs()
+                );
             }
         }
         let (control, _) = shared

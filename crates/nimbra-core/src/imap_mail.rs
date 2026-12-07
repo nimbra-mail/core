@@ -958,6 +958,7 @@ impl Client {
     /// the flags changed since the last look, and the UIDs there are (no flags) only when
     /// the count says some may have gone. Without it, every indexed message's flags.
     fn sync_folder(&self, connection: &mut Connection, folder: &Folder) -> Result<()> {
+        let started = std::time::Instant::now();
         let lock = self.folder_lock(&folder.name);
         let _indexing = lock.lock().unwrap();
         let mailbox = Self::select(connection, &folder.name)?;
@@ -1008,6 +1009,15 @@ impl Client {
                 touched.push((entry.thread.clone(), false));
                 known.messages.insert(uid, entry);
             }
+            // For the debug log: which kind of folder, never its name (a label's name is
+            // the user's own).
+            eprintln!(
+                "nimbra: indexed {} ({} of {} messages) in {} ms",
+                folder_kind(folder),
+                known.messages.len(),
+                mailbox.exists,
+                started.elapsed().as_millis()
+            );
         } else {
             let mut came = 0;
             if next > known.uid_next {
@@ -3204,6 +3214,15 @@ fn sign_in<S: Read + Write>(
 
 /// The session, or why there is none: NO or BAD is a refused sign-in. A refused password
 /// (`by_password`, not a token) may be one where the provider wants an app password.
+/// A folder as the debug log names it: its role, or "a label" or "a folder" for the
+/// user's own, whose names stay out of the log.
+fn folder_kind(folder: &Folder) -> String {
+    match folder.role {
+        Role::Label => "a label".into(),
+        role => format!("{role:?}"),
+    }
+}
+
 fn signed_in_or_refused<S: Read + Write>(
     signed_in: std::result::Result<::imap::Session<S>, (::imap::Error, ::imap::Client<S>)>,
     servers: &Servers,

@@ -9,6 +9,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Added
 - **A name for an account's own address.** `AccountRef::name` is the name mail from the account's own address goes out with, as in `John Smith <john@smith.com>`; `set_name` cleans and keeps it, and `sent_from` gives the `Outgoing::from` to send with: the alias written from, else the account's address with its name. Gmail is left out, as it puts the name from its own settings on that mail. Before, IMAP and Microsoft accounts sent from the bare address.
+- **What syncing does, in the log.** An IMAP folder indexed for the first time (its role, never a label's name: how many messages, how long) and the fill of older mail pausing, stopping or finishing are printed, for the app's debug log and diagnostics.
 
 ### Changed
 - **Gmail over IMAP reads its own labels.** On Gmail's servers (an app password) a message's labels come with it (X-GM-LABELS), and Done, All Mail, Starred and search read `[Gmail]/All Mail` once, rather than every label's folder, where each message is again. Archiving, putting back in the inbox and labels add or take off the label on the message. Done is Gmail's own: mail in no inbox, whichever app archived it. An index kept before is indexed afresh once.
