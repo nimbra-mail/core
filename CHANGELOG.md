@@ -4,6 +4,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+- **IMAP shows a first page after one FETCH, however large the folder.** A folder looked at for the first time indexes its newest 100 messages (`FIRST`), not 300, so the inbox of a large account shows after one FETCH. The inbox is filled to 300 in the background, 100 each look for changes (`sync_watched`), and the list pages back 100 at a time (`MORE`). Gmail's All Mail is indexed after the other folders the first page did not wait for: only Done, Starred and search need it, and they index it when opened.
+- **IMAP finds a dropped connection in seconds.** A connection unused for a minute is asked a NOOP, given 5 seconds, before it is used: a router or a sleep can drop one without a word, and a read on it waited 60 seconds to find out. One that does not answer is opened again.
+- **A slow IMAP sign-in gets a second try beside it.** A sign-in that has not answered in 10 seconds gets a second one on a new connection, and the first to sign in is used (`hedged`).
+
 ### Fixed
 - **A sent message shows in Sent at once while IDLE listens.** While the IDLE connection listened, Sent was opened only every 5 minutes (`SLOW_SYNC`) and `deliver` did not index the copy it filed there, so a message just sent was missing from Sent, even after a reload, for up to 5 minutes. `deliver` now indexes Sent once the message is filed, as `save_draft` does for Drafts. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **No second copy in Sent on servers that file it late.** `deliver` looked once for the server's own copy in Sent, 1.5 s after sending, and filed its own when none was there yet, so a server that filed later ended up with two. It now looks every second, up to 5 times, and files a copy only if the server's never came. Thanks, [kwinchester531](https://github.com/kwinchester531).

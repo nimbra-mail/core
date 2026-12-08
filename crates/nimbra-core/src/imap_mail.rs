@@ -50,10 +50,23 @@ use crate::tls::{self, TlsStream};
 
 type Session = ::imap::Session<TlsStream>;
 
-/// How many of a folder's newest messages are indexed at first.
+/// How many of a folder's newest messages are indexed at first: one FETCH, so a first
+/// page shows after it alone, however large the folder.
+const FIRST: usize = 100;
+/// How many older ones are added each time the list needs more, or the inbox is filled
+/// (`WINDOW`).
+const MORE: usize = 100;
+/// How many of the inbox's newest messages are indexed in the background after its first
+/// page (`MORE` a look), so a scroll down finds them here.
 const WINDOW: usize = 300;
-/// How many older ones are added each time the list needs more.
-const MORE: usize = 300;
+/// A connection unused this long is asked a NOOP before it is used: a router or a sleep
+/// can drop one without a word, and a read on it would wait `tls::IO_TIMEOUT` to find out.
+const PROBE_AFTER: Duration = Duration::from_secs(60);
+/// How long that NOOP is given.
+const PROBE_WAIT: Duration = Duration::from_secs(5);
+/// A sign-in that has not answered in this long gets a second one beside it, on a new
+/// connection; the first to sign in is used.
+const HEDGE_AFTER: Duration = Duration::from_secs(10);
 /// The most folders indexed for their labels (beyond the special ones).
 const MAX_LABEL_FOLDERS: usize = 60;
 /// The newest matches of a search taken from each folder.
@@ -601,6 +614,32 @@ struct Connection {
     validity: u32,
     /// The server refused `CHARSET UTF-8` in a search: later searches go without it.
     no_charset: bool,
+    /// Its socket, to give a NOOP a short limit (`alive`).
+    socket: Option<std::net::TcpStream>,
+    /// When it was last used.
+    used: Instant,
+}
+
+impl Connection {
+    /// Whether it still answers: one unused for `PROBE_AFTER` is asked a NOOP, given
+    /// `PROBE_WAIT`. A dropped connection then fails in seconds, not `tls::IO_TIMEOUT`.
+    fn alive(&mut self) -> bool {
+        if self.used.elapsed() < PROBE_AFTER {
+            return true;
+        }
+        let Some(socket) = &self.socket else {
+            return true;
+        };
+        if socket.set_read_timeout(Some(PROBE_WAIT)).is_err() {
+            return false;
+        }
+        let answered = self.session.noop().is_ok();
+        let restored = socket
+            .set_read_timeout(Some(crate::tls::IO_TIMEOUT))
+            .is_ok();
+        self.used = Instant::now();
+        answered && restored
+    }
 }
 
 /// How an account signs in to its servers.
@@ -887,11 +926,20 @@ impl Client {
         mut work: impl FnMut(&mut Connection) -> Result<R>,
     ) -> Result<R> {
         for attempt in 0..2 {
+            if slot.as_mut().is_some_and(|connection| !connection.alive()) {
+                eprintln!(
+                    "nimbra: a quiet connection to the mail server was gone; opening another"
+                );
+                *slot = None;
+                *self.folders.lock().unwrap() = None;
+            }
             if slot.is_none() {
                 *slot = Some(self.open()?);
             }
             let connection = slot.as_mut().expect("opened above");
-            match work(connection) {
+            let result = work(connection);
+            connection.used = Instant::now();
+            match result {
                 Ok(value) => return Ok(value),
                 Err(error) if broken(&error) && self.servers.is_gmail() && limited(&error) => {
                     *slot = None;
@@ -940,14 +988,17 @@ impl Client {
     fn open(&self) -> Result<Connection> {
         let known = self.watch.known();
         let attempt = |secret: &Secret| {
-            let stream = secure_stream(&self.servers)?;
-            sign_in_knowing(
-                &self.servers,
-                secret,
-                &self.account,
-                stream,
-                known.as_ref().map(|k| k.before.as_slice()),
-            )
+            let servers = self.servers.clone();
+            let secret = secret.clone();
+            let account = self.account.clone();
+            let before = known.as_ref().map(|k| k.before.clone());
+            hedged(HEDGE_AFTER, move || {
+                let stream = secure_stream(&servers)?;
+                let socket = stream.sock.try_clone().ok();
+                let (session, before) =
+                    sign_in_knowing(&servers, &secret, &account, stream, before.as_deref())?;
+                Ok((session, before, socket))
+            })
         };
         let secret = self.credential.secret()?;
         let signed_in = match attempt(&secret) {
@@ -964,7 +1015,7 @@ impl Client {
             }
             result => result,
         };
-        let (mut session, before) = match signed_in {
+        let (mut session, before, socket) = match signed_in {
             Ok(signed_in) => signed_in,
             Err(error) => {
                 // What was known may be what failed: the next sign-in asks.
@@ -1016,6 +1067,8 @@ impl Client {
             selected: None,
             validity: 0,
             no_charset: false,
+            socket,
+            used: Instant::now(),
         })
     }
 
@@ -1152,7 +1205,7 @@ impl Client {
                 uid_validity: validity,
                 ..Default::default()
             };
-            let (uids, whole) = newest_uids(&mut connection.session, mailbox.exists, next, WINDOW)?;
+            let (uids, whole) = newest_uids(&mut connection.session, mailbox.exists, next, FIRST)?;
             known.oldest = uids.first().copied().unwrap_or(next.max(1));
             known.complete = whole;
             for (uid, entry) in self.fetch_rows(connection, &folder.name, &uids)? {
@@ -2484,7 +2537,7 @@ impl Client {
             // looked at next time.
             let heard = self.watch.heard();
             let quiet = heard.is_some() && *self.inbox_heard.lock().unwrap() == heard;
-            for folder in folders {
+            for folder in &folders {
                 let (indexed, due) = {
                     let state = self.state.lock().unwrap();
                     match state.folders.get(&folder.name) {
@@ -2501,16 +2554,33 @@ impl Client {
                     quiet,
                 };
                 if look.wanted() {
-                    self.sync_folder(connection, &folder)?;
+                    self.sync_folder(connection, folder)?;
                     if folder.role == Role::Inbox {
                         *self.inbox_heard.lock().unwrap() = heard;
                     }
                 }
             }
+            // The inbox's first look took its newest `FIRST`: the rest up to `WINDOW`
+            // come now, `MORE` a look, so a scroll down finds them here.
+            if let Some(inbox) = folders.iter().find(|f| f.role == Role::Inbox) {
+                let short = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .folders
+                    .get(&inbox.name)
+                    .is_some_and(|known| !known.complete && known.messages.len() < WINDOW);
+                if short {
+                    self.extend_folder(connection, inbox)?;
+                }
+            }
             // The folders a first page did not wait for: some each look, in the order the
-            // server lists them, until all are.
+            // server lists them, until all are. Gmail's All Mail last: it is only needed for
+            // Done, Starred and search, which index it themselves when opened.
             let began = Instant::now();
-            for folder in self.label_folders(connection)? {
+            let mut waiting = self.label_folders(connection)?;
+            waiting.sort_by_key(|folder| folder.role == Role::All);
+            for folder in waiting {
                 let indexed = self
                     .state
                     .lock()
@@ -3318,6 +3388,40 @@ impl ::imap::Authenticator for Plain<'_> {
 }
 
 /// A secure connection to the IMAP server: TLS from the start, or after STARTTLS.
+/// Runs `attempt`, and when it has not ended after `after`, a second one beside it: the
+/// first to succeed is the answer (the other's, if it comes, is dropped), or the last error
+/// when both fail. For signing in, which on a lost packet can hang until the connection's
+/// limit while a new connection signs in in seconds.
+fn hedged<T: Send + 'static>(
+    after: Duration,
+    attempt: impl Fn() -> Result<T> + Send + Sync + 'static,
+) -> Result<T> {
+    let attempt = Arc::new(attempt);
+    let (sender, answers) = std::sync::mpsc::channel();
+    let start = |sender: std::sync::mpsc::Sender<Result<T>>| {
+        let attempt = attempt.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(attempt());
+        });
+    };
+    start(sender.clone());
+    match answers.recv_timeout(after) {
+        Ok(answer) => return answer,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => bail!("the sign-in ended"),
+    }
+    eprintln!(
+        "nimbra: signing in to the mail server took over {} s; trying a second connection",
+        after.as_secs()
+    );
+    start(sender);
+    match answers.recv() {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => answers.recv().unwrap_or(Err(error)),
+        Err(_) => bail!("the sign-in ended"),
+    }
+}
+
 fn secure_stream(servers: &Servers) -> Result<TlsStream> {
     let server = &servers.imap;
     match server.security {
@@ -4736,6 +4840,67 @@ impl From<SignedOut> for MayHaveArrived {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An attempt that answers `value` after `ms`, or fails.
+    fn after(ms: u64, value: Result<u32, &'static str>) -> impl Fn() -> Result<u32> + Send + Sync {
+        move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            value.map_err(|e| anyhow!(e))
+        }
+    }
+
+    #[test]
+    fn a_quick_sign_in_is_not_hedged() {
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = tries.clone();
+        let answer = hedged(Duration::from_millis(200), move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(7)
+        });
+        assert_eq!(answer.unwrap(), 7);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_hung_sign_in_loses_to_a_second() {
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = tries.clone();
+        let started = Instant::now();
+        let answer = hedged(Duration::from_millis(50), move || {
+            // The first hangs, the second answers at once.
+            let n = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(if n == 0 { 2000 } else { 0 }));
+            Ok(n as u32)
+        });
+        assert_eq!(answer.unwrap(), 1);
+        assert!(started.elapsed() < Duration::from_millis(1000));
+    }
+
+    #[test]
+    fn a_failed_first_sign_in_comes_back_at_once() {
+        let started = Instant::now();
+        let answer = hedged(Duration::from_millis(500), after(0, Err("refused")));
+        assert_eq!(answer.unwrap_err().to_string(), "refused");
+        assert!(started.elapsed() < Duration::from_millis(400));
+    }
+
+    #[test]
+    fn a_hedge_that_fails_waits_for_the_other() {
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = tries.clone();
+        let answer = hedged(Duration::from_millis(50), move || {
+            // The first is slow but signs in; the second fails at once.
+            let n = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(1)
+            } else {
+                Err(anyhow!("refused"))
+            }
+        });
+        assert_eq!(answer.unwrap(), 1);
+    }
 
     /// A session signed in over `Scripted`, answering with `after` from then on.
     fn scripted_session(after: &str) -> ::imap::Session<Scripted> {
@@ -6635,6 +6800,58 @@ mod live {
 
     #[test]
     #[ignore]
+    fn live_the_inbox_shows_after_one_fetch_and_fills_in_the_background() {
+        let user = format!("f{}x{}@example.org", std::process::id(), line!());
+        let c = client(&user);
+        c.profile().unwrap();
+        for n in 0..450 {
+            put(
+                &c,
+                "INBOX",
+                &mail(&format!("<b{n}@x>"), &format!("B{n}"), "", "."),
+                true,
+            );
+        }
+        let count = |c: &Client| c.state.lock().unwrap().folders["INBOX"].messages.len();
+
+        // The first page needs the newest `FIRST` alone.
+        let (rows, next) = c.threads_page(View::Inbox, None, 30, None).unwrap();
+        assert_eq!(rows.len(), 30);
+        // All the same date: every row is one of the newest `FIRST`.
+        let newest = |r: &Summary| r.subject[1..].parse::<usize>().unwrap() >= 450 - FIRST;
+        assert!(rows.iter().all(newest));
+        assert!(next.is_some());
+        assert_eq!(count(&c), FIRST);
+
+        // Each look adds `MORE`, up to `WINDOW`, and no further.
+        c.sync_watched(true).unwrap();
+        assert_eq!(count(&c), FIRST + MORE);
+        c.sync_watched(true).unwrap();
+        c.sync_watched(true).unwrap();
+        assert_eq!(count(&c), WINDOW);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_a_quiet_connection_that_was_dropped_is_opened_again() {
+        let user = format!("f{}x{}@example.org", std::process::id(), line!());
+        let c = client(&user);
+        c.profile().unwrap();
+        // Quiet for longer than `PROBE_AFTER`, and cut meanwhile without a word.
+        {
+            let mut slot = c.connection.lock().unwrap();
+            let connection = slot.as_mut().unwrap();
+            connection.used = Instant::now() - PROBE_AFTER - Duration::from_secs(1);
+            let socket = connection.socket.as_ref().unwrap();
+            socket.shutdown(std::net::Shutdown::Both).unwrap();
+        }
+        let started = Instant::now();
+        c.threads_page(View::Inbox, None, 30, None).unwrap();
+        assert!(started.elapsed() < PROBE_WAIT + Duration::from_secs(5));
+    }
+
+    #[test]
+    #[ignore]
     fn live_a_large_folder_is_indexed_a_window_at_a_time_by_position() {
         let user = format!("f{}x{}@example.org", std::process::id(), line!());
         let c = client(&user);
@@ -6654,7 +6871,7 @@ mod live {
         let known = |c: &Client| c.state.lock().unwrap().folders["Archive"].clone();
         c.with(false, |conn| c.sync_folder(conn, &archive)).unwrap();
         let first = known(&c);
-        assert_eq!(first.messages.len(), WINDOW);
+        assert_eq!(first.messages.len(), FIRST);
         assert!(!first.complete);
 
         // The oldest known goes: the next window is found by UID instead, all the same.

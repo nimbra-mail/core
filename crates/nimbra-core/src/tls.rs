@@ -27,7 +27,7 @@ use crate::mail::Offline;
 /// How long a connection may take to open.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a server may stay silent once it is connected.
-const IO_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the handshake may wait on the server: a first message dropped on the way shows
 /// as silence, and the try without ML-KEM should not wait a minute for it.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);

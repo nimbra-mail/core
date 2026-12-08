@@ -163,6 +163,7 @@ pub fn gmail(email: &str) -> Servers {
 }
 
 /// What one sign-in to a server sends: a password, or an OAuth access token (XOAUTH2).
+#[derive(Clone)]
 pub enum Secret {
     Password(String),
     Bearer(String),
