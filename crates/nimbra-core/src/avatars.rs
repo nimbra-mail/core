@@ -857,7 +857,7 @@ fn ico_bmp_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let mask_stride = side.div_ceil(32) * 4;
     let colours = pixels.get(..stride * side)?;
     let mask = pixels.get(stride * side..stride * side + mask_stride * side);
-    let opaque = bits == 32 && colours.chunks_exact(4).all(|bgra| bgra[3] == 0);
+    let opaque = bits == 32 && colours.as_chunks::<4>().0.iter().all(|bgra| bgra[3] == 0);
     let mut pixmap = Pixmap::new(side as u32, side as u32)?;
     for stored in 0..side {
         let row = &colours[stored * stride..];
