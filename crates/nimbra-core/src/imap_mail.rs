@@ -3387,7 +3387,6 @@ impl ::imap::Authenticator for Plain<'_> {
     }
 }
 
-/// A secure connection to the IMAP server: TLS from the start, or after STARTTLS.
 /// Runs `attempt`, and when it has not ended after `after`, a second one beside it: the
 /// first to succeed is the answer (the other's, if it comes, is dropped), or the last error
 /// when both fail. For signing in, which on a lost packet can hang until the connection's
@@ -3422,6 +3421,7 @@ fn hedged<T: Send + 'static>(
     }
 }
 
+/// A secure connection to the IMAP server: TLS from the start, or after STARTTLS.
 fn secure_stream(servers: &Servers) -> Result<TlsStream> {
     let server = &servers.imap;
     match server.security {
