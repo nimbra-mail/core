@@ -442,8 +442,6 @@ fn now_secs() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// A folder last looked at then (seconds since 1970) is due another look by now: never
-/// looked at, `SLOW_SYNC` gone by, or a clock that went back.
 /// What a look for changes knows of one folder, to say whether to open it (`wanted`).
 #[derive(Clone, Copy, Debug)]
 struct Look {
@@ -480,6 +478,8 @@ impl Look {
     }
 }
 
+/// A folder last looked at then (seconds since 1970) is due another look by now: never
+/// looked at, `SLOW_SYNC` gone by, or a clock that went back.
 fn looked_long_ago(synced: Option<u64>, now: u64) -> bool {
     synced.is_none_or(|at| at > now || now - at >= SLOW_SYNC.as_secs())
 }
