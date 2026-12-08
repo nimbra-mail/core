@@ -187,6 +187,7 @@ impl Mailboxes {
             .map(|m| Label {
                 id: format!("{LABEL_PREFIX}{}", m.id),
                 name: self.path(&m.id),
+                color: None,
             })
             .collect();
         crate::listing::sort_labels(&mut labels);

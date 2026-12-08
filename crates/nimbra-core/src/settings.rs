@@ -104,6 +104,10 @@ pub struct Settings {
     /// Picture lookups ask 1.1.1.1 over HTTPS rather than the network's resolver. On
     /// unless turned off.
     pub secure_dns: bool,
+    /// Colours picked for labels whose server keeps none (all but Gmail's): by account id,
+    /// then label id, a `#rrggbb` (`label_colors`). Read and change them through
+    /// `label_color` and `set_label_color`.
+    pub label_colors: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
 }
 
 /// One source of sender pictures, as kept: its id (`avatars::Source::id`) and whether it is
@@ -518,6 +522,7 @@ impl Default for Settings {
             avatar_sources: crate::avatars::normalize(&[]),
             notification_pictures: true,
             secure_dns: true,
+            label_colors: Default::default(),
         }
     }
 }
@@ -659,6 +664,50 @@ impl Settings {
     pub fn delete_signature(&mut self, id: &str) {
         self.signatures.retain(|s| s.id != id);
         self.default_signature.retain(|_, chosen| chosen != id);
+    }
+
+    /// The colour picked on this device for a label of `account`, if one was.
+    pub fn label_color(&self, account: &str, label: &str) -> Option<&str> {
+        self.label_colors
+            .get(account)?
+            .get(label)
+            .map(String::as_str)
+    }
+
+    /// Keeps a colour for a label of `account` (`#rrggbb`), or forgets it (`None`, or not a
+    /// colour). Returns whether anything changed.
+    pub fn set_label_color(&mut self, account: &str, label: &str, color: Option<&str>) -> bool {
+        match color.and_then(crate::label_colors::normalize) {
+            Some(color) => {
+                let colors = self.label_colors.entry(account.to_string()).or_default();
+                colors.insert(label.to_string(), color.clone()) != Some(color)
+            }
+            None => {
+                let Some(colors) = self.label_colors.get_mut(account) else {
+                    return false;
+                };
+                let removed = colors.remove(label).is_some();
+                if colors.is_empty() {
+                    self.label_colors.remove(account);
+                }
+                removed
+            }
+        }
+    }
+
+    /// Moves a label's colour to its new id (a folder renamed on an IMAP server is a new
+    /// id). Returns whether it had one.
+    pub fn move_label_color(&mut self, account: &str, from: &str, to: &str) -> bool {
+        let Some(color) = self.label_color(account, from).map(str::to_string) else {
+            return false;
+        };
+        self.set_label_color(account, from, None);
+        self.set_label_color(account, to, Some(&color))
+    }
+
+    /// Forgets the label colours of an account that was removed.
+    pub fn forget_label_colors(&mut self, account: &str) {
+        self.label_colors.remove(account);
     }
 
     /// Forgets the signatures of an account that was removed (shared ones stay: they are
@@ -978,6 +1027,27 @@ mod tests {
 
     fn order(settings: &Settings) -> Vec<&str> {
         settings.accounts.iter().map(|a| a.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_label_colour_is_kept_per_account_and_moves_with_a_renamed_folder() {
+        let mut settings = Settings::default();
+        assert!(settings.set_label_color("a", "L1", Some("#4A86E8")));
+        assert!(!settings.set_label_color("a", "L1", Some("#4a86e8")));
+        assert!(!settings.set_label_color("a", "L2", Some("blue")));
+        assert_eq!(settings.label_color("a", "L1"), Some("#4a86e8"));
+        assert_eq!(settings.label_color("b", "L1"), None);
+        assert!(settings.move_label_color("a", "L1", "L9"));
+        assert_eq!(settings.label_color("a", "L1"), None);
+        assert_eq!(settings.label_color("a", "L9"), Some("#4a86e8"));
+        assert!(settings.set_label_color("a", "L9", None));
+        assert!(settings.label_colors.is_empty());
+        settings.set_label_color("a", "L1", Some("#fb4c2f"));
+        settings.forget_label_colors("a");
+        assert!(settings.label_colors.is_empty());
+        // Kept before label colours: none.
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.label_colors.is_empty());
     }
 
     #[test]

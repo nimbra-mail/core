@@ -53,6 +53,7 @@ pub mod graph;
 mod http;
 pub mod imap_mail;
 pub mod jmap;
+pub mod label_colors;
 pub mod leaving;
 pub mod listing;
 pub mod mail;

@@ -1350,6 +1350,22 @@ impl Change {
 pub struct Label {
     pub id: String,
     pub name: String,
+    /// Its colour as the mail server keeps it (`#rrggbb`, `label_colors`): Gmail's labels
+    /// have one, if it was given one. `None` elsewhere: a colour picked there is kept on
+    /// the device (`Settings::label_colors`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+impl Label {
+    /// A label without a colour.
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Label {
+        Label {
+            id: id.into(),
+            name: name.into(),
+            color: None,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1746,6 +1762,17 @@ pub trait Provider: Send + Sync {
     }
     fn create_label(&self, name: &str) -> Result<Label>;
     fn rename_label(&self, id: &str, name: &str) -> Result<()>;
+    /// Whether the server keeps label colours (Gmail): a colour is then set with
+    /// `set_label_color` and read back in `Label::color`. Elsewhere the app keeps it
+    /// (`Settings::set_label_color`).
+    fn keeps_label_colors(&self) -> bool {
+        false
+    }
+    /// Gives a label a colour on the server (`#rrggbb`, one of `label_colors::PALETTE`), or
+    /// takes it off (`None`). Only where `keeps_label_colors`. Blocking (network).
+    fn set_label_color(&self, _id: &str, _color: Option<&str>) -> Result<()> {
+        anyhow::bail!("This mail server does not keep label colours.")
+    }
     fn delete_label(&self, id: &str) -> Result<()>;
     fn add_label(&self, id: &str, label_id: &str) -> Result<()>;
     fn remove_label(&self, id: &str, label_id: &str) -> Result<()>;

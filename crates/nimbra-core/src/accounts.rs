@@ -372,11 +372,12 @@ pub fn clear_kept_mail(store: &Arc<store::Store>, client: &mail::Client) {
     client.forget_rows();
 }
 
-/// Takes an account out of the settings: its entry, its signatures, and its place as the
-/// default account.
+/// Takes an account out of the settings: its entry, its signatures, its label colours, and
+/// its place as the default account.
 pub fn remove(settings: &mut Settings, id: &str) {
     settings.accounts.retain(|a| a.id != id);
     settings.forget_signatures(id);
+    settings.forget_label_colors(id);
     if settings.default_account.as_deref() == Some(id) {
         settings.default_account = None;
     }

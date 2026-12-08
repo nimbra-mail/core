@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Label colours.** `Label::color` is a label's colour as its server keeps it (`#rrggbb`): Gmail's labels are read with theirs. `Provider::keeps_label_colors` says whether a server keeps them, and `set_label_color` gives a Gmail label a colour, with the text colour Gmail pairs with it, or takes it off. Elsewhere the app keeps the colour on the device: `Settings::label_colors`, through `label_color`, `set_label_color`, `move_label_color` (a renamed IMAP folder is a new id) and `forget_label_colors`. `label_colors::PALETTE` is the colours the apps offer, all ones Gmail takes. `Label::new` makes one without a colour. The Swift API is unchanged.
+
 ## [0.1.46] - 2026-12-08
 
 ### Added

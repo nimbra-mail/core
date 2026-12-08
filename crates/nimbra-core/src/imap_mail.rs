@@ -3228,6 +3228,7 @@ impl Provider for Client {
             .map(|f| Label {
                 id: label_id(&f.name),
                 name: hierarchy.path(&f.name),
+                color: None,
             })
             .collect();
         crate::listing::sort_labels(&mut labels);
@@ -3254,6 +3255,7 @@ impl Provider for Client {
         Ok(Label {
             id: label_id(&encoded),
             name: label_path(name)?.join("/"),
+            color: None,
         })
     }
 

@@ -1895,6 +1895,31 @@ impl Client {
         Ok(())
     }
 
+    /// Gives one of the user's labels a colour (`#rrggbb`, one Gmail takes), with the text
+    /// colour Gmail pairs with it, or takes its colour off (`None`). Blocking (network):
+    /// one request.
+    pub fn set_label_color(&self, id: &str, color: Option<&str>) -> Result<()> {
+        if !is_label_id(id) {
+            bail!("unexpected label id");
+        }
+        let color = match color {
+            Some(color) => {
+                let color = crate::label_colors::normalize(color)
+                    .filter(|c| crate::label_colors::gmail_takes(c))
+                    .context("Gmail does not take that colour.")?;
+                let text = crate::label_colors::gmail_text(&color);
+                serde_json::json!({ "backgroundColor": color, "textColor": text })
+            }
+            // A field patched to null is cleared.
+            None => serde_json::Value::Null,
+        };
+        self.send::<serde_json::Value>(
+            http().request("PATCH", &format!("{API}/labels/{id}")),
+            Some(serde_json::json!({ "color": color })),
+        )?;
+        Ok(())
+    }
+
     /// Deletes one of the user's labels. The mail it was on stays where it is.
     pub fn delete_label(&self, id: &str) -> Result<()> {
         if !is_label_id(id) {
@@ -1945,10 +1970,7 @@ impl Client {
         if !is_label_id(&created.id) {
             bail!("unexpected label id");
         }
-        Ok(Label {
-            id: created.id,
-            name: created.name,
-        })
+        Ok(Label::new(created.id, created.name))
     }
 
     /// Adds one of the user's labels to a thread.
@@ -2024,32 +2046,10 @@ impl Client {
         }
     }
 
-    /// The labels the user created, by name.
+    /// The labels the user created, by name, with their colours.
     pub fn labels(&self) -> Result<Vec<Label>> {
-        #[derive(Deserialize, Default)]
-        struct Listing {
-            #[serde(default)]
-            labels: Vec<RawLabel>,
-        }
-        #[derive(Deserialize)]
-        struct RawLabel {
-            id: String,
-            name: String,
-            #[serde(default, rename = "type")]
-            kind: String,
-        }
-        let listing: Listing = self.send(http().get(&format!("{API}/labels")), None)?;
-        let mut labels: Vec<Label> = listing
-            .labels
-            .into_iter()
-            .filter(|l| l.kind == "user" && is_label_id(&l.id))
-            .map(|l| Label {
-                id: l.id,
-                name: l.name,
-            })
-            .collect();
-        crate::listing::sort_labels(&mut labels);
-        Ok(labels)
+        let listing: LabelListing = self.send(http().get(&format!("{API}/labels")), None)?;
+        Ok(user_labels(listing))
     }
 
     /// The other addresses the account may send from: Gmail's "Send mail as" list
@@ -2224,6 +2224,12 @@ impl Provider for Client {
     }
     fn delete_label(&self, id: &str) -> Result<()> {
         Client::delete_label(self, id)
+    }
+    fn keeps_label_colors(&self) -> bool {
+        true
+    }
+    fn set_label_color(&self, id: &str, color: Option<&str>) -> Result<()> {
+        Client::set_label_color(self, id, color)
     }
     fn add_label(&self, id: &str, label_id: &str) -> Result<()> {
         Client::add_label(self, id, label_id)
@@ -3114,9 +3120,79 @@ fn body_blocks(payload: &Part) -> Vec<crate::rich::Block> {
     crate::rich::from_text(paragraphs(&body_text(payload)))
 }
 
+/// `labels.list`'s answer.
+#[derive(Deserialize, Default)]
+struct LabelListing {
+    #[serde(default)]
+    labels: Vec<RawLabel>,
+}
+
+#[derive(Deserialize)]
+struct RawLabel {
+    id: String,
+    name: String,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    color: Option<RawLabelColor>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawLabelColor {
+    #[serde(default)]
+    background_color: String,
+}
+
+/// The user's own labels in a listing (not Gmail's system ones), by name, each with its
+/// background colour if it has one.
+fn user_labels(listing: LabelListing) -> Vec<Label> {
+    let mut labels: Vec<Label> = listing
+        .labels
+        .into_iter()
+        .filter(|l| l.kind == "user" && is_label_id(&l.id))
+        .map(|l| Label {
+            id: l.id,
+            name: l.name,
+            color: l
+                .color
+                .and_then(|c| crate::label_colors::normalize(&c.background_color)),
+        })
+        .collect();
+    crate::listing::sort_labels(&mut labels);
+    labels
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_labels_colour_is_its_background_and_system_labels_are_left_out() {
+        let listing: LabelListing = serde_json::from_str(
+            r##"{"labels":[
+                {"id":"INBOX","name":"INBOX","type":"system"},
+                {"id":"Label_2","name":"Travel","type":"user",
+                 "color":{"textColor":"#ffffff","backgroundColor":"#4A86E8"}},
+                {"id":"Label_1","name":"Finance","type":"user"},
+                {"id":"Label_3","name":"Odd","type":"user","color":{"backgroundColor":"blue"}}
+            ]}"##,
+        )
+        .unwrap();
+        let labels = user_labels(listing);
+        let named: Vec<(&str, Option<&str>)> = labels
+            .iter()
+            .map(|l| (l.name.as_str(), l.color.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("Finance", None),
+                ("Odd", None),
+                ("Travel", Some("#4a86e8"))
+            ]
+        );
+    }
 
     #[test]
     fn counts_ask_about_the_system_mailboxes_and_the_first_labels() {

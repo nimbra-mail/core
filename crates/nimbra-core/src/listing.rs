@@ -1206,6 +1206,7 @@ mod tests {
         let label = |id: &str, name: &str| crate::mail::Label {
             id: id.into(),
             name: name.into(),
+            color: None,
         };
         let labels = [
             label("1", "Finance"),
@@ -1569,6 +1570,7 @@ mod tests {
         let label = |id: &str, name: &str| Label {
             id: id.into(),
             name: name.into(),
+            color: None,
         };
         let one = [label("L1", "Receipts"), label("L2", "Travel")];
         let two = [label("L9", "receipts"), label("L1", "Work")];
@@ -1839,6 +1841,7 @@ mod tests {
         Label {
             id: id.into(),
             name: name.into(),
+            color: None,
         }
     }
 

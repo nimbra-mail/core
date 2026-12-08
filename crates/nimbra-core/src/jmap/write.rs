@@ -409,6 +409,7 @@ impl Client {
             return Ok(Label {
                 id: mailboxes.label_of(&found.id).unwrap_or_default(),
                 name: mailboxes.path(&found.id),
+                color: None,
             });
         }
         let mut create = Map::new();
@@ -431,6 +432,7 @@ impl Client {
         Ok(Label {
             id: format!("jmap-{id}"),
             name: parts.join("/"),
+            color: None,
         })
     }
 
