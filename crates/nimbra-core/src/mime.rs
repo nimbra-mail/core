@@ -417,7 +417,8 @@ fn without_tags(text: &str) -> String {
 }
 
 /// The length of the HTML tag that `text` starts with (`<a href="…">`, `</a>`, `<br/>`, or
-/// one cut off at the end), else 0: a link or address in angle brackets is text.
+/// one cut off at the end), else 0: a link or address in angle brackets is text, and so is
+/// a `<` in a sentence (`a<b and c`).
 fn tag_len(text: &str) -> usize {
     let name = text.strip_prefix('<').unwrap_or_default();
     let name = name.strip_prefix('/').unwrap_or(name);
@@ -428,7 +429,14 @@ fn tag_len(text: &str) -> usize {
     if !is_tag {
         return 0;
     }
-    text.find('>').map_or(text.len(), |end| end + 1)
+    if let Some(end) = text.find('>') {
+        return end + 1;
+    }
+    // No `>`: a tag cut off at the end of the fetched text is on the last line, and is a
+    // bare name (`<im`) or has an attribute begun (`<img src="http://ex`).
+    let rest = after.trim_end();
+    let cut_off = !rest.contains('\n') && (rest.is_empty() || rest.contains('='));
+    if cut_off { text.len() } else { 0 }
 }
 
 // ------------------------------------------------------------------ parsing
@@ -1202,6 +1210,16 @@ mod tests {
         assert_eq!(
             snippet(&crlf("Subject: x\n\nHello <img src=\"http://ex")),
             "Hello"
+        );
+        assert_eq!(snippet(&crlf("Subject: x\n\nHello <im")), "Hello");
+        // A `<` in a sentence is text, not a tag cut off at the end.
+        assert_eq!(
+            snippet(&crlf("Subject: x\n\nPrices: a<b and more, call me")),
+            "Prices: a<b and more, call me"
+        );
+        assert_eq!(
+            snippet(&crlf("Subject: x\n\nIf x <y then\nsee you at 5")),
+            "If x <y then see you at 5"
         );
     }
 

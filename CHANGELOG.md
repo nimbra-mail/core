@@ -6,6 +6,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Fixed
 - **IMAP previews show the sender's own words.** `mime::snippet` took a plain part as it was, so a header block a sender wrote into the body, HTML tags and entities, a whole HTML page sent as plain text, and the link addresses of a text version showed in list previews. These are now left out (`plain_preview`); a plain-only message keeps its links. Rows already indexed keep their old preview until fetched again. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **A `<` in a plain-text preview no longer cuts it short.** A `<` before a letter with no `>` after it (`a<b and more`) was taken for an HTML tag cut off at the end of the fetched text, and the rest of the preview was dropped. Only a bare name or a begun attribute on the last line (`<img src="http://ex`) is taken for one now.
 
 ## [0.1.45] - 2026-12-08
 
