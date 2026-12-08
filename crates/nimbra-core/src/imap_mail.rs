@@ -444,6 +444,42 @@ fn now_secs() -> u64 {
 
 /// A folder last looked at then (seconds since 1970) is due another look by now: never
 /// looked at, `SLOW_SYNC` gone by, or a clock that went back.
+/// What a look for changes knows of one folder, to say whether to open it (`wanted`).
+#[derive(Clone, Copy, Debug)]
+struct Look {
+    role: Role,
+    /// It was indexed before.
+    indexed: bool,
+    /// It was last looked at `SLOW_SYNC` ago or more (`looked_long_ago`).
+    due: bool,
+    /// Every indexed folder is wanted (a reload).
+    everything: bool,
+    /// The IDLE connection is listening to the inbox.
+    listening: bool,
+    /// It has announced nothing since the inbox was last looked at.
+    quiet: bool,
+}
+
+impl Look {
+    /// The inbox, Sent and Drafts are looked at every time, other folders when due. While
+    /// the IDLE connection listens, the inbox only when it announced a change, and Sent
+    /// and Drafts only when due: what changes there comes from this app mostly, and the
+    /// rest within `SLOW_SYNC`. Each SELECT is a round trip, slow on a slow link.
+    fn wanted(&self) -> bool {
+        if !self.indexed {
+            return matches!(self.role, Role::Inbox | Role::Sent | Role::Drafts);
+        }
+        if self.everything || self.due {
+            return true;
+        }
+        match self.role {
+            Role::Inbox => !(self.listening && self.quiet),
+            Role::Sent | Role::Drafts => !self.listening,
+            _ => false,
+        }
+    }
+}
+
 fn looked_long_ago(synced: Option<u64>, now: u64) -> bool {
     synced.is_none_or(|at| at > now || now - at >= SLOW_SYNC.as_secs())
 }
@@ -585,6 +621,10 @@ pub struct Client {
     writes: AtomicU64,
     /// Shared with the IDLE thread.
     watch: Arc<Watch>,
+    /// The changes the IDLE connection had announced when the inbox was last looked at
+    /// (`Watch::heard`): while it listens and has announced none since, the inbox is as
+    /// it was, and a look for changes need not open it.
+    inbox_heard: Mutex<Option<u64>>,
 }
 
 /// How many messages the last few searches found in all the folders they looked in
@@ -653,6 +693,9 @@ struct Watching {
     /// Changes the server announced, and how many of them a wait has returned for.
     announced: u64,
     seen: u64,
+    /// The IDLE connection has the inbox open and is listening: a change there is
+    /// announced (`heard`).
+    listening: bool,
     /// The IDLE connection's socket, to cut it short when the client goes.
     socket: Option<TcpStream>,
 }
@@ -665,6 +708,17 @@ impl Watch {
 
     fn stopped(&self) -> bool {
         self.state.lock().unwrap().stop
+    }
+
+    /// The changes announced so far, while the IDLE connection is listening; `None` while
+    /// it is not, when a change in the inbox may go untold.
+    fn heard(&self) -> Option<u64> {
+        let state = self.state.lock().unwrap();
+        (state.listening && !state.off && !state.stop).then_some(state.announced)
+    }
+
+    fn listening(&self, listening: bool) {
+        self.state.lock().unwrap().listening = listening;
     }
 
     fn give_up(&self) {
@@ -720,6 +774,7 @@ impl Client {
             raw: Mutex::new(VecDeque::new()),
             writes: AtomicU64::new(0),
             watch: Arc::default(),
+            inbox_heard: Mutex::new(None),
         }
     }
 
@@ -747,7 +802,14 @@ impl Client {
 
     /// `with`, for reading what someone is waiting for: while the connection is busy (a
     /// look at every folder can take seconds), on the reader connection instead.
+    ///
+    /// Work in the background (fetching threads ahead of the reader) goes to the
+    /// background connection, as in `with`: never in the way of what someone is waiting
+    /// for.
     fn with_free<R>(&self, work: impl FnMut(&mut Connection) -> Result<R>) -> Result<R> {
+        if crate::quota::current() == crate::quota::Priority::Background {
+            return self.run_on(&mut self.background.lock().unwrap(), true, work);
+        }
         match self.connection.try_lock() {
             Ok(mut slot) => self.run_on(&mut slot, true, work),
             Err(_) => self.run_on(&mut self.reader.lock().unwrap(), true, work),
@@ -2151,8 +2213,14 @@ impl Client {
         }
         let (folder, validity, uid) = parse_key(key)?;
         let raw = self.with_free(|connection| {
-            let mailbox = Self::select(connection, &folder)?;
-            if mailbox.uid_validity.is_some_and(|v| v != validity) {
+            // The folder open already (a thread's messages are mostly in one) is not opened
+            // again: on a slow link each SELECT is a wait of its own.
+            let current = if connection.selected.as_deref() == Some(folder.as_str()) {
+                connection.validity
+            } else {
+                Self::select(connection, &folder)?.uid_validity.unwrap_or(0)
+            };
+            if current != 0 && current != validity {
                 bail!(crate::mail::Answered::gone(
                     "That message is not here any more."
                 ));
@@ -2308,6 +2376,10 @@ impl Client {
     fn sync_watched(&self, everything: bool) -> Result<()> {
         self.with(true, |connection| {
             let folders = self.folders(connection)?;
+            // Taken before the inbox is looked at: a change announced during the look is
+            // looked at next time.
+            let heard = self.watch.heard();
+            let quiet = heard.is_some() && *self.inbox_heard.lock().unwrap() == heard;
             for folder in folders {
                 let (indexed, due) = {
                     let state = self.state.lock().unwrap();
@@ -2316,9 +2388,19 @@ impl Client {
                         None => (false, false),
                     }
                 };
-                let always = matches!(folder.role, Role::Inbox | Role::Sent | Role::Drafts);
-                if (indexed || always) && (always || everything || due) {
+                let look = Look {
+                    role: folder.role,
+                    indexed,
+                    due,
+                    everything,
+                    listening: heard.is_some(),
+                    quiet,
+                };
+                if look.wanted() {
                     self.sync_folder(connection, &folder)?;
+                    if folder.role == Role::Inbox {
+                        *self.inbox_heard.lock().unwrap() = heard;
+                    }
                 }
             }
             // The folders a first page did not wait for: some each look, in the order the
@@ -3320,6 +3402,7 @@ fn idle_inbox(watch: &Watch, servers: &Servers, credential: &Credential) {
         let began = Instant::now();
         let mut watching = false;
         let ended = idle_session(watch, servers, credential, watched_before, &mut watching);
+        watch.listening(false);
         watched_before |= watching;
         // A connection that lasted: the next failure starts the waits over.
         if watching && began.elapsed() >= IDLE_IO {
@@ -3379,6 +3462,8 @@ fn idle_session(
     // Read-only: this connection never changes anything.
     session.examine("INBOX")?;
     *watching = true;
+    // Listening from here: before a change that came meanwhile is announced (`again`).
+    watch.listening(true);
     if again {
         watch.announce();
     }
@@ -5555,6 +5640,79 @@ mod tests {
     }
 
     #[test]
+    fn a_look_for_changes_leaves_the_inbox_alone_while_idle_has_heard_nothing() {
+        let look = |role, listening, quiet| Look {
+            role,
+            indexed: true,
+            due: false,
+            everything: false,
+            listening,
+            quiet,
+        };
+        // Without IDLE: the inbox, Sent and Drafts every time, the rest when due.
+        assert!(look(Role::Inbox, false, false).wanted());
+        assert!(look(Role::Sent, false, false).wanted());
+        assert!(look(Role::Drafts, false, false).wanted());
+        assert!(!look(Role::Archive, false, false).wanted());
+        // Listening, nothing heard: none of them.
+        assert!(!look(Role::Inbox, true, true).wanted());
+        assert!(!look(Role::Sent, true, true).wanted());
+        assert!(!look(Role::Drafts, true, true).wanted());
+        // Listening, a change heard: the inbox.
+        assert!(look(Role::Inbox, true, false).wanted());
+        assert!(!look(Role::Sent, true, false).wanted());
+        // Due, or a reload: all, listening or not.
+        for role in [Role::Inbox, Role::Sent, Role::Archive] {
+            assert!(
+                Look {
+                    due: true,
+                    ..look(role, true, true)
+                }
+                .wanted()
+            );
+            assert!(
+                Look {
+                    everything: true,
+                    ..look(role, true, true)
+                }
+                .wanted()
+            );
+        }
+        // Never indexed: the inbox, Sent and Drafts at once, the rest by the fill.
+        for role in [Role::Inbox, Role::Sent, Role::Drafts] {
+            assert!(
+                Look {
+                    indexed: false,
+                    ..look(role, true, true)
+                }
+                .wanted()
+            );
+        }
+        assert!(
+            !Look {
+                indexed: false,
+                ..look(Role::Archive, true, true)
+            }
+            .wanted()
+        );
+    }
+
+    #[test]
+    fn idle_tells_what_it_heard_only_while_it_listens() {
+        let watch = Watch::default();
+        assert_eq!(watch.heard(), None);
+        watch.listening(true);
+        assert_eq!(watch.heard(), Some(0));
+        watch.announce();
+        assert_eq!(watch.heard(), Some(1));
+        watch.listening(false);
+        assert_eq!(watch.heard(), None, "a lost connection hears nothing");
+        watch.listening(true);
+        watch.give_up();
+        assert_eq!(watch.heard(), None);
+    }
+
+    #[test]
     fn a_folders_last_look_is_kept_across_launches() {
         let known = Indexed {
             synced: Some(1_800_000_000),
@@ -6961,6 +7119,14 @@ mod live {
         assert_eq!(changes.new_unread_inbox.len(), 1);
         // Looking does not wake it again.
         assert!(!c.wait_for_change(Duration::from_secs(3)));
+
+        // While IDLE listens and has heard nothing, a look opens no folder: only the NOOP
+        // that reads the tag is sent between the two.
+        let at = changes.latest;
+        let before = c.with(false, tag).unwrap();
+        assert_eq!(c.history(&at).unwrap().latest, at);
+        let after = c.with(false, tag).unwrap();
+        assert_eq!(after - before, 1, "the look sent commands");
 
         // The client gone, the thread ends (and lets go of what it shared).
         let watch = c.watch.clone();

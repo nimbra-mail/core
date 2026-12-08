@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+- **IMAP sends fewer commands, so it is faster on slow links.** Each IMAP command waits a full round trip, which on a slow or distant link is a second or more. Three of them are no longer sent when they are not needed:
+  - Opening a thread no longer selects a folder the connection has open already (a thread's messages are mostly in one).
+  - Threads fetched ahead of the reader at background priority (`quota::background`) now go over the background connection, never in the way of the list or the thread being opened.
+  - While the IDLE connection listens to the inbox, a look for changes (`history`) opens the inbox only after IDLE announced a change, and Sent and Drafts only every 5 minutes (`SLOW_SYNC`), as other folders. Without IDLE it looks at all three every time, as before.
+
 ### Fixed
 - **IMAP folders open after a message was read on another connection.** Marking a message read on one connection makes some servers (with CONDSTORE, such as iCloud) report the new flags on the others, ahead of their next reply. When that came before a SELECT's reply, the imap crate could not read it and the folder failed with `Unexpected Response: Fetch(…)`. The folder is now selected again, and that reply reads. When the report came before a message's body, the body was missed and the message was said to be gone; the reply with the body is now the one read.
 - **Errors from IMAP and JMAP servers no longer say Gmail.** What is not on the server any more was told as `Gmail error 404: That message is not here any more.` for every kind of account. It now reads `That message is not here any more.` alone; Gmail's own errors still say Gmail.
