@@ -9,6 +9,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
   - Opening a thread no longer selects a folder the connection has open already (a thread's messages are mostly in one).
   - Threads fetched ahead of the reader at background priority (`quota::background`) now go over the background connection, never in the way of the list or the thread being opened.
   - While the IDLE connection listens to the inbox, a look for changes (`history`) opens the inbox only after IDLE announced a change, and Sent and Drafts only every 5 minutes (`SLOW_SYNC`), as other folders. Without IDLE it looks at all three every time, as before.
+- **IMAP signs in and shows the first page sooner.** On a link where each round trip takes a second, the inbox showed after about 20 seconds the first time and now after about 11; signing in took 8 round trips and now takes 5 to 6.
+  - What the server can do is read from its greeting when it says so there, and kept in the account's store (`State::known`) so later connections and launches do not ask again. The IDLE connection still asks each time and keeps what it hears; a sign-in that fails forgets it.
+  - With SASL-IR (Gmail, Dovecot and most servers), `AUTHENTICATE PLAIN` sends the password with the command: one round trip, not two.
+  - A first page indexes only the folders it shows. Sent and Drafts come with the first look for changes, or when a thread is opened (`thread` indexes them first, so a thread always has its replies). A row may show its thread without the account's own reply for the moment between the two.
+  - A folder another connection is indexing is waited for, not indexed again.
 
 ### Fixed
 - **IMAP folders open after a message was read on another connection.** Marking a message read on one connection makes some servers (with CONDSTORE, such as iCloud) report the new flags on the others, ahead of their next reply. When that came before a SELECT's reply, the imap crate could not read it and the folder failed with `Unexpected Response: Fetch(…)`. The folder is now selected again, and that reply reads. When the report came before a message's body, the body was missed and the message was said to be gone; the reply with the body is now the one read.

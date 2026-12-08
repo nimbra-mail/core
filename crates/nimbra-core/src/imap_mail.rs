@@ -253,6 +253,53 @@ struct State {
     /// in one folder (`Client::folders_only`).
     #[serde(default)]
     one_folder: bool,
+    /// What the server said it can do, before and after signing in (`Known`), for the
+    /// next launch's connections not to ask again.
+    #[serde(default)]
+    known: Option<Known>,
+}
+
+/// What an IMAP server said it can do (its CAPABILITY), upper case: `before` signing in
+/// and `after`. Each one asked costs a round trip, so a connection opened again takes them
+/// from here. The IDLE connection always asks after signing in, and keeps what it hears
+/// (`Watch::keep_known`), so a server's change is taken up by the next connection; and a
+/// sign-in that fails forgets them, so the next one asks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Known {
+    before: Vec<String>,
+    after: Vec<String>,
+}
+
+/// Whether `abilities` (upper case, as `Known` keeps them) has `wanted`.
+fn can(abilities: &[String], wanted: &str) -> bool {
+    abilities.iter().any(|a| a.eq_ignore_ascii_case(wanted))
+}
+
+/// The capabilities as `Known` keeps them.
+fn ability_names(capabilities: &::imap::types::Capabilities) -> Vec<String> {
+    use imap_proto::types::Capability;
+    capabilities
+        .iter()
+        .map(|c| match c {
+            Capability::Imap4rev1 => "IMAP4REV1".to_string(),
+            Capability::Auth(mechanism) => format!("AUTH={}", mechanism.to_ascii_uppercase()),
+            Capability::Atom(atom) => atom.to_ascii_uppercase(),
+        })
+        .collect()
+}
+
+/// The capabilities a greeting says, as many servers do (`* OK [CAPABILITY …] ready`),
+/// so they need not be asked. None when it says none (Gmail's).
+fn greeting_abilities(greeting: &[u8]) -> Option<Vec<String>> {
+    let text = String::from_utf8_lossy(greeting);
+    let upper = text.to_ascii_uppercase();
+    let start = upper.find("[CAPABILITY ")? + "[CAPABILITY ".len();
+    let end = start + upper[start..].find(']')?;
+    let names: Vec<String> = upper[start..end]
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    (!names.is_empty()).then_some(names)
 }
 
 impl Default for State {
@@ -265,6 +312,7 @@ impl Default for State {
             origins: HashMap::new(),
             kept_from: HashMap::new(),
             one_folder: false,
+            known: None,
         }
     }
 }
@@ -484,8 +532,6 @@ fn looked_long_ago(synced: Option<u64>, now: u64) -> bool {
     synced.is_none_or(|at| at > now || now - at >= SLOW_SYNC.as_secs())
 }
 
-/// The folders indexed before a mailbox's first page: those it shows, then Sent and
-/// Drafts (from `all`) for a thread's replies.
 /// Whether a row on Gmail's servers is Done: in no inbox, and with a message that is not
 /// only the account's own (Sent, Drafts), as Gmail's `-in:inbox -in:sent -in:drafts`.
 fn gmail_done(row: &Summary) -> bool {
@@ -508,6 +554,7 @@ fn capped(folders: &[Folder]) -> Vec<Folder> {
     kept
 }
 
+/// The folders `shown`, then Sent and Drafts (from `all`), where a thread's replies are.
 fn first_folders(shown: &[Folder], all: &[Folder]) -> Vec<Folder> {
     let mut first: Vec<Folder> = shown.to_vec();
     for folder in all {
@@ -698,6 +745,9 @@ struct Watching {
     listening: bool,
     /// The IDLE connection's socket, to cut it short when the client goes.
     socket: Option<TcpStream>,
+    /// What the server can do, as last heard (`Known`): shared with the IDLE thread,
+    /// which asks each time it signs in.
+    known: Option<Known>,
 }
 
 impl Watch {
@@ -719,6 +769,15 @@ impl Watch {
 
     fn listening(&self, listening: bool) {
         self.state.lock().unwrap().listening = listening;
+    }
+
+    fn known(&self) -> Option<Known> {
+        self.state.lock().unwrap().known.clone()
+    }
+
+    /// Keeps what the server can do (none: forgets it, so the next sign-in asks).
+    fn keep_known(&self, known: Option<Known>) {
+        self.state.lock().unwrap().known = known;
     }
 
     fn give_up(&self) {
@@ -875,12 +934,19 @@ impl Client {
     /// Connects, secures and signs in. A refused token is renewed and tried once more, on a
     /// new connection.
     fn open(&self) -> Result<Connection> {
+        let known = self.watch.known();
         let attempt = |secret: &Secret| {
             let stream = secure_stream(&self.servers)?;
-            sign_in(&self.servers, secret, &self.account, stream)
+            sign_in_knowing(
+                &self.servers,
+                secret,
+                &self.account,
+                stream,
+                known.as_ref().map(|k| k.before.as_slice()),
+            )
         };
         let secret = self.credential.secret()?;
-        let mut session = match attempt(&secret) {
+        let signed_in = match attempt(&secret) {
             Err(error) if error.is::<SignedOut>() && self.credential.refused(&secret) => {
                 let secret = self.credential.secret()?;
                 attempt(&secret).map_err(|error| {
@@ -890,27 +956,46 @@ impl Client {
                     } else {
                         error
                     }
-                })?
+                })
             }
-            result => result?,
+            result => result,
         };
-        let (abilities, idle, enable, qresync) = session
-            .capabilities()
-            .map(|c| {
-                let abilities = Abilities {
-                    uid_move: c.has_str("MOVE"),
-                    uidplus: c.has_str("UIDPLUS"),
-                    condstore: c.has_str("CONDSTORE") || c.has_str("QRESYNC"),
-                    qresync: false,
-                };
-                (
-                    abilities,
-                    c.has_str("IDLE"),
-                    c.has_str("ENABLE"),
-                    c.has_str("QRESYNC"),
-                )
-            })
-            .unwrap_or_default();
+        let (mut session, before) = match signed_in {
+            Ok(signed_in) => signed_in,
+            Err(error) => {
+                // What was known may be what failed: the next sign-in asks.
+                if known.is_some() {
+                    self.watch.keep_known(None);
+                }
+                return Err(error);
+            }
+        };
+        let after = match known.as_ref().filter(|k| !k.after.is_empty()) {
+            Some(known) => known.after.clone(),
+            None => {
+                let after = session
+                    .capabilities()
+                    .map(|c| ability_names(&c))
+                    .unwrap_or_default();
+                self.watch.keep_known(Some(Known {
+                    before,
+                    after: after.clone(),
+                }));
+                after
+            }
+        };
+        let c = |name: &str| can(&after, name);
+        let (abilities, idle, enable, qresync) = (
+            Abilities {
+                uid_move: c("MOVE"),
+                uidplus: c("UIDPLUS"),
+                condstore: c("CONDSTORE") || c("QRESYNC"),
+                qresync: false,
+            },
+            c("IDLE"),
+            c("ENABLE"),
+            c("QRESYNC"),
+        );
         let mut abilities = abilities;
         if qresync && enable && session.run_command_and_check_ok("ENABLE QRESYNC").is_ok() {
             // QRESYNC includes CONDSTORE: HIGHESTMODSEQ on every SELECT, and VANISHED.
@@ -1359,14 +1444,15 @@ impl Client {
 
     /// Makes sure the folders are indexed (once each), and keeps the index.
     fn ensure_indexed(&self, connection: &mut Connection, folders: &[Folder]) -> Result<()> {
+        let indexed = |name: &str| self.state.lock().unwrap().folders.contains_key(name);
         for folder in folders {
-            let indexed = self
-                .state
-                .lock()
-                .unwrap()
-                .folders
-                .contains_key(&folder.name);
-            if !indexed {
+            if indexed(&folder.name) {
+                continue;
+            }
+            // Another connection may be indexing it (a thread fetched ahead, the feed): its
+            // index is waited for rather than made again, a round trip or more each.
+            drop(self.folder_lock(&folder.name).lock().unwrap());
+            if !indexed(&folder.name) {
                 self.sync_folder(connection, folder)?;
             }
         }
@@ -1517,7 +1603,9 @@ impl Client {
             return;
         };
         let taken = store.snapshot();
-        let state = self.state.lock().unwrap();
+        let known = self.watch.known();
+        let mut state = self.state.lock().unwrap();
+        state.known = known;
         if store.save_newest(INDEX, &*state, taken).is_err() {
             eprintln!("nimbra: could not save the mail index");
         }
@@ -1556,10 +1644,11 @@ impl Client {
             return Ok(Vec::new());
         }
         let all = self.the_folders_for(connection, view, label_id)?;
-        // The folders shown, and Sent and Drafts for a thread's replies, before the first
-        // page; the other folders' labels come with the feed (`sync_watched`) as they are
-        // indexed, not holding up the page (a large account has dozens).
-        self.ensure_indexed(connection, &first_folders(&shown, &all))?;
+        // The folders shown before the first page. Sent and Drafts (a thread's replies) come
+        // with the first look for changes right after (`sync_watched`), or when a thread is
+        // opened (`thread`), and the other folders' labels with the feed as they are indexed:
+        // none holds up the page (each is a few round trips, a large account has dozens).
+        self.ensure_indexed(connection, &shown)?;
         let recipient = matches!(view, View::Sent | View::Drafts);
         loop {
             let rows: Vec<Summary> = self
@@ -2468,6 +2557,9 @@ impl Provider for Client {
             if self.servers.is_gmail() && unlabelled && !saved.folders.is_empty() {
                 saved.format = 0;
             }
+            if self.watch.known().is_none() {
+                self.watch.keep_known(saved.known.clone());
+            }
             let mut state = self.state.lock().unwrap();
             if state.folders.is_empty() {
                 *state = State::taken_up(saved);
@@ -2691,7 +2783,14 @@ impl Provider for Client {
         if !is_thread_id(id) {
             bail!("unexpected thread id");
         }
-        let copies = self.with_free(|connection| self.copies(connection, id))?;
+        let copies = self.with_free(|connection| {
+            // A thread's replies are in Sent and Drafts, which the first page did not wait
+            // for: indexed now when the feed has not yet.
+            let folders = self.folders(connection)?;
+            let replies: Vec<Folder> = first_folders(&[], &folders);
+            self.ensure_indexed(connection, &replies)?;
+            Ok(self.copies_in(&folders, id))
+        })?;
         // The account's own copies: any copy of them is in Sent or Drafts (Gmail's
         // `[Gmail]/Sent Mail` too, as a message is in every mailbox it is labelled with).
         let own: HashSet<String> = copies
@@ -3233,22 +3332,53 @@ impl ::imap::Authenticator for XOAuth2 {
 
 /// Signs in over a secure stream. A refused password or token is `SignedOut` (for
 /// `account`).
+#[cfg(test)]
 fn sign_in<S: Read + Write>(
     servers: &Servers,
     secret: &Secret,
     account: &str,
     stream: S,
 ) -> Result<::imap::Session<S>> {
+    sign_in_knowing(servers, secret, account, stream, None).map(|(session, _)| session)
+}
+
+/// `sign_in`, with what the server said it can do before signing in when known (`Known`),
+/// so it is not asked: and those it said (or that were known), for the next time. Each
+/// question saved is a round trip, a second or more on a slow link.
+fn sign_in_knowing<S: Read + Write>(
+    servers: &Servers,
+    secret: &Secret,
+    account: &str,
+    stream: S,
+    known: Option<&[String]>,
+) -> Result<(::imap::Session<S>, Vec<String>)> {
     let mut client = ::imap::Client::new(stream);
+    let mut told = None;
     if servers.imap.security == Security::Tls {
-        client
+        let greeting = client
             .read_greeting()
             .map_err(|e| anyhow!(Offline).context(e))?;
+        told = greeting_abilities(&greeting);
     }
-    let (plain, xoauth2) = client
-        .capabilities()
-        .map(|c| (c.has_str("AUTH=PLAIN"), c.has_str("AUTH=XOAUTH2")))
-        .unwrap_or((false, false));
+    let before = match told.or_else(|| known.map(<[String]>::to_vec)) {
+        Some(before) => before,
+        None => client
+            .capabilities()
+            .map(|c| ability_names(&c))
+            .unwrap_or_default(),
+    };
+    sign_in_with(servers, secret, account, client, &before).map(|session| (session, before))
+}
+
+/// Signs in on `client`, whose server can do `before` (`Known`).
+fn sign_in_with<S: Read + Write>(
+    servers: &Servers,
+    secret: &Secret,
+    account: &str,
+    client: ::imap::Client<S>,
+    before: &[String],
+) -> Result<::imap::Session<S>> {
+    let (plain, xoauth2) = (can(before, "AUTH=PLAIN"), can(before, "AUTH=XOAUTH2"));
     let password = match secret {
         Secret::Password(password) => password,
         Secret::Bearer(_) if !xoauth2 => {
@@ -3266,14 +3396,18 @@ fn sign_in<S: Read + Write>(
             return signed_in_or_refused(signed_in, servers, account, false);
         }
     };
-    let signed_in = if plain {
-        client.authenticate(
-            "PLAIN",
-            &Plain {
-                username: &servers.username,
-                password,
-            },
-        )
+    let plain_answer = Plain {
+        username: &servers.username,
+        password,
+    };
+    let signed_in = if plain && can(before, "SASL-IR") {
+        // The answer goes with the command (RFC 4959): one round trip, not two.
+        use ::imap::Authenticator as _;
+        use base64::Engine as _;
+        let initial = base64::engine::general_purpose::STANDARD.encode(plain_answer.process(&[]));
+        client.authenticate(format!("PLAIN {initial}"), &plain_answer)
+    } else if plain {
+        client.authenticate("PLAIN", &plain_answer)
     } else {
         client.login(&servers.username, password)
     };
@@ -3443,7 +3577,15 @@ fn idle_session(
         }
         state.socket = Some(socket);
     }
-    let mut session = sign_in(servers, &secret, "", Idling(stream)).map_err(|error| {
+    let known = watch.known();
+    let (mut session, before) = sign_in_knowing(
+        servers,
+        &secret,
+        "",
+        Idling(stream),
+        known.as_ref().map(|k| k.before.as_slice()),
+    )
+    .map_err(|error| {
         // A refused token: a new one at the next try, after a wait.
         if error.is::<SignedOut>() && credential.refused(&secret) {
             token_refused("IMAP")
@@ -3451,11 +3593,17 @@ fn idle_session(
             error
         }
     })?;
-    let can = session
+    // Asked each time here, off the way of anyone waiting: what the other connections
+    // take as known (`Known`) stays as the server says.
+    let after = session
         .capabilities()
-        .map(|c| c.has_str("IDLE"))
-        .unwrap_or(false);
-    if !can {
+        .map(|c| ability_names(&c))
+        .unwrap_or_default();
+    let able = can(&after, "IDLE");
+    if !after.is_empty() {
+        watch.keep_known(Some(Known { before, after }));
+    }
+    if !able {
         let _ = session.logout();
         return Ok(Ended::Unable);
     }
@@ -5037,6 +5185,90 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_greeting_that_says_its_capabilities_is_not_asked_again() {
+        assert_eq!(
+            greeting_abilities(
+                b"* OK [CAPABILITY IMAP4rev1 SASL-IR auth=PLAIN] Dovecot ready.\r\n"
+            ),
+            Some(vec![
+                "IMAP4REV1".into(),
+                "SASL-IR".into(),
+                "AUTH=PLAIN".into()
+            ])
+        );
+        assert_eq!(
+            greeting_abilities(b"* OK Gimap ready for requests\r\n"),
+            None
+        );
+        assert_eq!(greeting_abilities(b"* OK [CAPABILITY ] odd\r\n"), None);
+
+        // Over TLS the greeting is read here: with its capabilities, none is asked, and
+        // with SASL-IR the password goes with the command, one round trip.
+        use base64::Engine as _;
+        let plain = base64::engine::general_purpose::STANDARD.encode("\0ana@example.com\0pw");
+        let servers = Servers {
+            username: "ana@example.com".into(),
+            imap: crate::servers::Server::new("imap.example.com", 993, Security::Tls),
+            smtp: crate::servers::Server::new("smtp.example.com", 587, Security::StartTls),
+        };
+        let (result, sent) = scripted_sign_in_to(
+            &servers,
+            "* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN] ready\r\na1 OK [CAPABILITY IMAP4rev1 IDLE] in\r\n",
+            &Secret::Password("pw".into()),
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(sent, format!("a1 AUTHENTICATE PLAIN {plain}\r\n"));
+    }
+
+    #[test]
+    fn capabilities_known_from_before_are_not_asked_again() {
+        let servers = crate::servers::gmail("jo@gmail.com");
+        let known = vec![
+            "IMAP4REV1".to_string(),
+            "AUTH=PLAIN".into(),
+            "SASL-IR".into(),
+        ];
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let stream = Scripted {
+            answers: std::io::Cursor::new(
+                b"* OK Gimap ready\r\na1 OK jo@gmail.com authenticated (Success)\r\n".to_vec(),
+            ),
+            sent: sent.clone(),
+        };
+        let (signed_in, before) = sign_in_knowing(
+            &servers,
+            &Secret::Password("pw".into()),
+            "acct",
+            stream,
+            Some(&known),
+        )
+        .unwrap();
+        drop(signed_in);
+        assert_eq!(before, known);
+        let sent = String::from_utf8(sent.lock().unwrap().clone()).unwrap();
+        assert!(sent.starts_with("a1 AUTHENTICATE PLAIN "), "{sent:?}");
+        assert!(!sent.contains("CAPABILITY"), "{sent:?}");
+
+        // Without SASL-IR, the command and the answer go apart, as before.
+        let (result, sent) = scripted_sign_in(
+            "* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\na1 OK done\r\n+ \r\na2 OK done\r\n",
+            &Secret::Password("pw".into()),
+        );
+        assert!(result.is_ok());
+        assert!(sent.contains("a2 AUTHENTICATE PLAIN\r\n"), "{sent:?}");
+    }
+
+    #[test]
+    fn capability_names_are_kept_in_upper_case() {
+        let (mut session, _) =
+            scripted("* CAPABILITY IMAP4rev1 auth=plain Move IDLE\r\na3 OK done\r\n");
+        let mut names = ability_names(&session.capabilities().unwrap());
+        names.sort();
+        assert_eq!(names, ["AUTH=PLAIN", "IDLE", "IMAP4REV1", "MOVE"]);
+        assert!(can(&names, "move") && !can(&names, "QRESYNC"));
+    }
+
     const ASP_REQUIRED: &str = "+ \r\na2 NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)\r\n";
 
     #[test]
@@ -6448,7 +6680,7 @@ mod live {
         put(&c, "INBOX", &raw, true);
         put(&c, "Work", &raw, true);
 
-        // The first page waits for the inbox (and Sent and Drafts), not for Work.
+        // The first page waits for the inbox, not for Sent, Drafts or Work.
         let (rows, _) = c.threads_page(View::Inbox, None, 30, None).unwrap();
         let plans = rows.iter().find(|r| r.subject == "Plans").unwrap();
         assert!(!plans.labels.contains(&work.id), "{:?}", plans.labels);
@@ -6521,12 +6753,17 @@ mod live {
             rows.iter().map(|r| &r.subject).collect::<Vec<_>>()
         );
         let trip = rows.iter().find(|r| r.subject == "Trip").unwrap();
+        // The first page did not wait for Sent: the reply is in the thread once opened,
+        // and on its row after.
+        assert_eq!(trip.message_count, 2);
+        let messages = c.thread(&trip.id).unwrap();
+        assert_eq!(messages.len(), 3);
+        let (rows, _) = c.threads_page(View::Inbox, None, 30, None).unwrap();
+        let trip = rows.iter().find(|r| r.subject == "Trip").unwrap();
         assert_eq!(trip.message_count, 3);
         assert!(trip.unread);
         assert!(trip.labels.contains(&"SENT".to_string()));
         assert_eq!(trip.snippet, "Great.");
-        let messages = c.thread(&trip.id).unwrap();
-        assert_eq!(messages.len(), 3);
         assert_eq!(messages[0].message_id, "<1@x>");
         // The reply in Sent is the account's own copy; what arrived in INBOX is not.
         let own: Vec<(&str, bool)> = messages
