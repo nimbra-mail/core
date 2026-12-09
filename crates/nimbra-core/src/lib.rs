@@ -40,6 +40,7 @@
 
 pub mod accounts;
 pub mod avatars;
+pub mod backup;
 pub mod bimi;
 pub mod blocking;
 pub mod composing;

@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Settings backups (`backup`).** `backup::export` writes the preferences, and what is set up for each account (its name, typed addresses, signatures, label colours and label order), to one JSON file, with room for what only one app keeps (`app`). `Backup::read` checks a file to import (its kind, format and size, and every value in it), `Backup::plan` says which of its accounts are on this device, and `Backup::apply` puts it in `Settings`. Accounts are found by their address, never by id, and no sign-in goes in the file.
+
 ## [0.1.52] - 2026-12-09
 
 ### Breaking

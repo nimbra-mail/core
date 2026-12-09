@@ -963,7 +963,7 @@ impl Settings {
         self.alias_signature.remove(account);
     }
 
-    fn new_signature_id(&self) -> String {
+    pub(crate) fn new_signature_id(&self) -> String {
         let mut n = self.signatures.len();
         loop {
             let id = crate::mail::random_hex(6).unwrap_or_else(|_| {
