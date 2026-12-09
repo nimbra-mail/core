@@ -66,7 +66,8 @@ pub struct Account {
 }
 
 /// Another address an account sends from. Mail from it carries it (and its name) in From;
-/// it uses its account's signatures.
+/// it starts with its own signature when one was chosen (`signature_for`), else its
+/// account's default.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Alias {
     pub address: String,
@@ -79,15 +80,44 @@ pub struct Alias {
     /// removed at the provider), rather than typed in.
     #[uniffi(default = false)]
     pub from_server: bool,
+    /// For a Gmail alias: the SMTP server Gmail hands its mail to. Empty when Gmail sends
+    /// it itself.
+    #[uniffi(default = "")]
+    pub relay: String,
+    /// Where replies to mail from it go (sent as Reply-To by `queue_send`, `schedule_send`
+    /// and `save_draft`); empty for the alias itself.
+    #[uniffi(default = "")]
+    pub reply_to: String,
+    /// Gmail starts new mail from it: a new message on its account starts from it.
+    #[uniffi(default = false)]
+    pub gmail_default: bool,
+    /// Gmail keeps a signature for it that is not one of the account's signatures yet
+    /// (`import_gmail_signature`).
+    #[uniffi(default = false)]
+    pub gmail_signature: bool,
+    /// Gmail sends it itself for a domain that is not the account's: a recipient whose
+    /// domain asks for DMARC may treat its mail as spam. Say so where it is listed.
+    #[uniffi(default = false)]
+    pub unaligned: bool,
 }
 
-impl From<&nimbra_core::settings::Alias> for Alias {
-    fn from(alias: &nimbra_core::settings::Alias) -> Self {
+impl Alias {
+    pub(crate) fn of(
+        settings: &nimbra_core::settings::Settings,
+        account: &nimbra_core::settings::AccountRef,
+        alias: &nimbra_core::settings::Alias,
+    ) -> Self {
         Alias {
             address: alias.address.clone(),
             name: alias.name.clone(),
             from_gmail: alias.source == nimbra_core::settings::AliasSource::Gmail,
             from_server: alias.source == nimbra_core::settings::AliasSource::Jmap,
+            relay: alias.relay.clone(),
+            reply_to: alias.reply_to.clone(),
+            gmail_default: alias.gmail_default,
+            gmail_signature: !alias.gmail_signature.is_empty()
+                && !settings.has_signature_html(&account.id, &alias.gmail_signature),
+            unaligned: account.sent_unaligned(alias),
         }
     }
 }
@@ -476,6 +506,10 @@ pub struct OutgoingMessage {
     /// it; the server is still signed in to as the account.
     #[uniffi(default = None)]
     pub from: Option<Person>,
+    /// Where replies should go. Left `None`, the engine fills it in from the alias in
+    /// `from` (`Alias.reply_to`).
+    #[uniffi(default = None)]
+    pub reply_to: Option<Person>,
 }
 
 /// How a wait for changes ended (`ChangeWatch::wait`).
@@ -1401,6 +1435,10 @@ impl From<&OutgoingMessage> for mail::Outgoing {
                 name: from.name.clone(),
                 address: from.address.clone(),
             }),
+            reply_to: message.reply_to.as_ref().map(|to| mail::Person {
+                name: to.name.clone(),
+                address: to.address.clone(),
+            }),
         }
     }
 }
@@ -1429,6 +1467,7 @@ impl From<&mail::Outgoing> for OutgoingMessage {
                 message_id: reply.message_id.clone(),
             }),
             from: message.from.as_ref().map(Person::from),
+            reply_to: message.reply_to.as_ref().map(Person::from),
         }
     }
 }

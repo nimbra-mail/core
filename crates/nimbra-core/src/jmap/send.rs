@@ -122,6 +122,7 @@ impl Client {
                 address: i.email,
                 name: i.name,
                 source: AliasSource::Jmap,
+                ..Alias::default()
             })
             .collect())
     }

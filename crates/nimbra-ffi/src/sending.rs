@@ -136,7 +136,7 @@ impl Engine {
         message: OutgoingMessage,
         draft_id: Option<String>,
     ) -> Result<Arc<OutgoingSend>> {
-        let outgoing = mail::Outgoing::from(&message);
+        let outgoing = self.outgoing(&account_id, &message);
         outbox::ready(&outgoing).map_err(not_ready)?;
         let open = self.connect(&account_id)?;
         let serial = {
@@ -279,7 +279,7 @@ impl Engine {
         draft_id: Option<String>,
         at_ms: i64,
     ) -> Result<ScheduledSend> {
-        let outgoing = mail::Outgoing::from(&message);
+        let outgoing = self.outgoing(&account_id, &message);
         outbox::ready(&outgoing).map_err(not_ready)?;
         let open = self.connect(&account_id)?;
         let draft_id = open.client.save_draft(draft_id.as_deref(), &outgoing)?.id;

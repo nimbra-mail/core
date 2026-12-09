@@ -516,6 +516,10 @@ pub struct Outgoing {
     /// envelope stays the account's address.
     #[serde(default)]
     pub from: Option<Person>,
+    /// Where replies should go, when not to `from` (`AccountRef::reply_to`): written as
+    /// Reply-To.
+    #[serde(default)]
+    pub reply_to: Option<Person>,
 }
 
 /// A file to attach, read into memory.
@@ -706,6 +710,9 @@ impl Outgoing {
         let mut message = String::new();
         if let Some(from) = from {
             message.push_str(&format!("From: {}\r\n", from_header(from)?));
+        }
+        if let Some(reply_to) = &self.reply_to {
+            message.push_str(&format!("Reply-To: {}\r\n", from_header(reply_to)?));
         }
         for (name, list) in [("To", &to), ("Cc", &cc), ("Bcc", &bcc)] {
             if !list.is_empty() {
@@ -2669,6 +2676,38 @@ mod tests {
         assert_eq!(sent.matches("From:").count(), 1);
         let bad = Outgoing {
             from: Some(person("", "nobody")),
+            ..mail
+        };
+        assert!(bad.to_rfc822(false, &[]).is_err());
+    }
+
+    #[test]
+    fn replies_go_where_reply_to_says_on_every_path() {
+        let mail = Outgoing {
+            to: "ana@example.com".into(),
+            subject: "Hi".into(),
+            body: "Hello".into(),
+            from: Some(person("", "luan@work.example")),
+            reply_to: Some(person("Équipe", "team@work.example")),
+            ..Default::default()
+        };
+        let gmail = String::from_utf8(mail.to_rfc822(false, &[]).unwrap()).unwrap();
+        assert!(gmail.starts_with(
+            "From: luan@work.example\r\nReply-To: =?UTF-8?B?w4lxdWlwZQ==?= <team@work.example>\r\nTo: "
+        ));
+        let from = mail.from.clone().unwrap();
+        let id = new_message_id(&from.address).unwrap();
+        let sent = String::from_utf8(mail.to_rfc822_from(&from, &id, false, &[]).unwrap()).unwrap();
+        assert_eq!(sent.matches("Reply-To: ").count(), 1);
+        let none = Outgoing {
+            reply_to: None,
+            ..mail.clone()
+        };
+        let gmail = String::from_utf8(none.to_rfc822(false, &[]).unwrap()).unwrap();
+        assert!(!gmail.contains("Reply-To:"));
+        // Nothing typed breaks out of the header.
+        let bad = Outgoing {
+            reply_to: Some(person("", "x@y.co\r\nBcc: z@w.co")),
             ..mail
         };
         assert!(bad.to_rfc822(false, &[]).is_err());

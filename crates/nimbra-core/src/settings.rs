@@ -21,6 +21,11 @@ pub struct Settings {
     /// Each account's default signature, by account id: a signature's id, or "" for none.
     /// An account not in here (or whose default was deleted) starts with its first one.
     pub default_signature: std::collections::HashMap<String, String>,
+    /// The signature an alias's mail starts with, when it is not its account's default: by
+    /// account id, then by the alias's address in lower case, a signature's id or "" for
+    /// none. An alias not in here follows its account (`default_signature_from`).
+    pub alias_signature:
+        std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     /// Notify about new mail in the inbox.
     pub notifications: bool,
     /// Open mail in its original formatting (the web view) rather than the reader.
@@ -244,10 +249,19 @@ pub struct AccountRef {
     pub jmap: Option<crate::jmap::Server>,
 }
 
+/// The signature chosen for an alias (`Settings::alias_signature_choice`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AliasSignature<'a> {
+    /// No signature.
+    None,
+    /// The signature with this id.
+    Own(&'a str),
+}
+
 /// Another address an account sends from. Mail sent from it carries it (and its name) in
 /// From; the SMTP envelope stays the account's own address. It uses its account's
-/// signatures.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// default signature unless it has one of its own (`Settings::alias_signature`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alias {
     /// A bare address (`mail::is_address`).
     pub address: String,
@@ -255,13 +269,29 @@ pub struct Alias {
     #[serde(default)]
     pub name: String,
     pub source: AliasSource,
+    /// For a Gmail alias: the SMTP server Gmail hands its mail to (Gmail's `smtpMsa`),
+    /// which signs it for the alias's domain. Empty when Gmail sends it itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub relay: String,
+    /// Where replies to mail from it go (a bare address, sent as Reply-To); empty for the
+    /// alias itself. Gmail's "Reply-to address".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reply_to: String,
+    /// Gmail starts new mail from it (Gmail's default "Send mail as" address).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gmail_default: bool,
+    /// The signature Gmail keeps for it, `signature::clean`ed; empty for none. Offered to
+    /// import (`Settings::import_gmail_signature`), never used as it is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gmail_signature: String,
 }
 
 /// Where an alias came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AliasSource {
     /// Typed in Settings: it changes only there.
+    #[default]
     Typed,
     /// Listed by Gmail's "Send mail as" (verified): replaced at every refresh
     /// (`AccountRef::set_gmail_aliases`).
@@ -356,6 +386,44 @@ impl AccountRef {
             .find(|a| a.address.eq_ignore_ascii_case(address))
     }
 
+    /// Who a new message starts from: the alias Gmail starts new mail from, as From says
+    /// it (with its name). `None`: the account's own address.
+    pub fn default_from(&self) -> Option<crate::mail::Person> {
+        self.aliases
+            .iter()
+            .find(|a| a.gmail_default)
+            .map(|a| crate::mail::Person {
+                name: a.name.clone(),
+                address: a.address.clone(),
+            })
+    }
+
+    /// Where replies to mail sent from `from` (an alias, or `None` for the account's own
+    /// address) should go, for `Outgoing::reply_to`: the alias's reply-to address.
+    pub fn reply_to(&self, from: Option<&crate::mail::Person>) -> Option<crate::mail::Person> {
+        let alias = self.alias(&from?.address)?;
+        (!alias.reply_to.is_empty()).then(|| crate::mail::Person {
+            name: String::new(),
+            address: alias.reply_to.clone(),
+        })
+    }
+
+    /// Whether mail from `alias` leaves through Gmail's own servers for a domain that is
+    /// not the account's: its From then matches neither SPF nor DKIM, so a recipient whose
+    /// domain asks for DMARC may treat it as spam. A Google Workspace alias on the account's
+    /// own domain is signed for it, and one Gmail hands to its own SMTP server is too.
+    pub fn sent_unaligned(&self, alias: &Alias) -> bool {
+        let domain = |address: &str| {
+            address
+                .rsplit_once('@')
+                .map(|(_, d)| d.trim().to_ascii_lowercase())
+                .unwrap_or_default()
+        };
+        alias.source == AliasSource::Gmail
+            && alias.relay.is_empty()
+            && domain(&alias.address) != domain(&self.email)
+    }
+
     /// Adds an address typed in Settings, with the name it is sent with (may be empty).
     /// Both are trimmed; the address must be a plain one, not the account's own and not
     /// one of its aliases already (any case). It goes last.
@@ -374,6 +442,7 @@ impl AccountRef {
             address: address.to_string(),
             name: alias_name(name),
             source: AliasSource::Typed,
+            ..Alias::default()
         });
         Ok(())
     }
@@ -411,10 +480,21 @@ impl AccountRef {
             {
                 continue;
             }
+            let reply_to = alias.reply_to.trim();
             aliases.push(Alias {
                 address: address.to_string(),
                 name: alias_name(&alias.name),
                 source,
+                relay: crate::mail::clean_header(&alias.relay).trim().to_string(),
+                reply_to: if crate::mail::is_address(reply_to)
+                    && !reply_to.eq_ignore_ascii_case(address)
+                {
+                    reply_to.to_string()
+                } else {
+                    String::new()
+                },
+                gmail_default: alias.gmail_default,
+                gmail_signature: alias.gmail_signature.clone(),
             });
         }
         for typed in self
@@ -488,6 +568,7 @@ impl Default for Settings {
             signature: String::new(),
             signatures: Vec::new(),
             default_signature: Default::default(),
+            alias_signature: Default::default(),
             notifications: true,
             original_view: true,
             load_images: true,
@@ -614,6 +695,100 @@ impl Settings {
         }
     }
 
+    /// The signature new messages from `account` start with when they are from `alias`
+    /// (its address; `None` for the account's own): the alias's own choice, else the
+    /// account's default (`default_signature`). A chosen signature that is gone, or no
+    /// longer the account's, falls back to the account's default too.
+    pub fn default_signature_from<'a>(
+        &'a self,
+        account: &'a str,
+        alias: Option<&str>,
+    ) -> Option<&'a Signature> {
+        match alias.and_then(|a| self.alias_signature_choice(account, a)) {
+            Some(AliasSignature::None) => None,
+            Some(AliasSignature::Own(id)) => self
+                .signature(id)
+                .filter(|s| s.shared || s.account == account)
+                .or_else(|| self.default_signature(account)),
+            None => self.default_signature(account),
+        }
+    }
+
+    /// What was chosen for the alias `address` of `account`; `None`: it follows the
+    /// account.
+    pub fn alias_signature_choice(
+        &self,
+        account: &str,
+        address: &str,
+    ) -> Option<AliasSignature<'_>> {
+        let id = self
+            .alias_signature
+            .get(account)?
+            .get(&address.trim().to_lowercase())?;
+        Some(if id.is_empty() {
+            AliasSignature::None
+        } else {
+            AliasSignature::Own(id)
+        })
+    }
+
+    /// Chooses the signature mail from the alias `address` of `account` starts with:
+    /// `None` to follow the account's default, `Some(None)` for no signature,
+    /// `Some(Some(id))` for that one.
+    pub fn set_alias_signature(
+        &mut self,
+        account: &str,
+        address: &str,
+        choice: Option<Option<&str>>,
+    ) {
+        let address = address.trim().to_lowercase();
+        match choice {
+            Some(id) => {
+                self.alias_signature
+                    .entry(account.to_string())
+                    .or_default()
+                    .insert(address, id.unwrap_or("").to_string());
+            }
+            None => {
+                if let Some(chosen) = self.alias_signature.get_mut(account) {
+                    chosen.remove(&address);
+                    if chosen.is_empty() {
+                        self.alias_signature.remove(account);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Makes `html` (an alias's signature in Gmail) one of `account`'s signatures, named
+    /// after the alias's `address`, and the alias's own. Its id, or `None` when the account
+    /// has as many signatures as it may or there is nothing to import.
+    pub fn import_gmail_signature(
+        &mut self,
+        account: &str,
+        address: &str,
+        html: &str,
+    ) -> Option<String> {
+        let html = crate::signature::clean(html);
+        if html.trim().is_empty() {
+            return None;
+        }
+        let id = self.add_signature(account)?;
+        if let Some(signature) = self.signatures.iter_mut().find(|s| s.id == id) {
+            signature.name = crate::signature::clean_name(address);
+            signature.html = html;
+        }
+        self.set_alias_signature(account, address, Some(Some(&id)));
+        Some(id)
+    }
+
+    /// Whether `account` has a signature with this HTML (once cleaned): an alias's Gmail
+    /// signature that was imported already.
+    pub fn has_signature_html(&self, account: &str, html: &str) -> bool {
+        let html = crate::signature::clean(html);
+        self.signatures_of(account).any(|s| s.html == html)
+    }
+
     /// Makes `id` (or, with `None`, no signature) the account's default.
     pub fn set_default_signature(&mut self, account: &str, id: Option<&str>) {
         self.default_signature
@@ -656,6 +831,12 @@ impl Settings {
             signature.account = account.to_string();
             self.default_signature
                 .retain(|owner, chosen| chosen != id || owner == account);
+            for (owner, chosen) in &mut self.alias_signature {
+                if owner != account {
+                    chosen.retain(|_, chosen| chosen != id);
+                }
+            }
+            self.alias_signature.retain(|_, chosen| !chosen.is_empty());
         }
     }
 
@@ -664,6 +845,10 @@ impl Settings {
     pub fn delete_signature(&mut self, id: &str) {
         self.signatures.retain(|s| s.id != id);
         self.default_signature.retain(|_, chosen| chosen != id);
+        for chosen in self.alias_signature.values_mut() {
+            chosen.retain(|_, chosen| chosen != id);
+        }
+        self.alias_signature.retain(|_, chosen| !chosen.is_empty());
     }
 
     /// The colour picked on this device for a label of `account`, if one was.
@@ -715,6 +900,7 @@ impl Settings {
     pub fn forget_signatures(&mut self, account: &str) {
         self.signatures.retain(|s| s.shared || s.account != account);
         self.default_signature.remove(account);
+        self.alias_signature.remove(account);
     }
 
     fn new_signature_id(&self) -> String {
@@ -1423,7 +1609,200 @@ mod tests {
             address: address.into(),
             name: name.into(),
             source,
+            ..Alias::default()
         }
+    }
+
+    fn gmail_account() -> AccountRef {
+        AccountRef {
+            id: "g".into(),
+            email: "luan@gmail.com".into(),
+            name: String::new(),
+            servers: None,
+            oauth: None,
+            aliases: Vec::new(),
+            jmap: None,
+        }
+    }
+
+    #[test]
+    fn gmail_send_as_settings_are_kept_with_its_aliases() {
+        let mut account = gmail_account();
+        let listed = [
+            Alias {
+                relay: "smtp.work.example".into(),
+                reply_to: " team@work.example ".into(),
+                gmail_default: true,
+                gmail_signature: "<div>Best</div>".into(),
+                ..alias("luan@work.example", "Luan", AliasSource::Gmail)
+            },
+            Alias {
+                // Not an address, or the alias itself: no Reply-To.
+                reply_to: "nobody".into(),
+                ..alias("me@other.example", "", AliasSource::Gmail)
+            },
+            Alias {
+                reply_to: "ME@other2.example".into(),
+                ..alias("me@other2.example", "", AliasSource::Gmail)
+            },
+        ];
+        assert!(account.set_gmail_aliases(&listed));
+        let work = account.alias("luan@work.example").unwrap();
+        assert_eq!(work.relay, "smtp.work.example");
+        assert_eq!(work.reply_to, "team@work.example");
+        assert!(work.gmail_default);
+        assert_eq!(work.gmail_signature, "<div>Best</div>");
+        assert_eq!(account.alias("me@other.example").unwrap().reply_to, "");
+        assert_eq!(account.alias("me@other2.example").unwrap().reply_to, "");
+        // The same list again changes nothing; a new reply-to does.
+        assert!(!account.set_gmail_aliases(&listed));
+        let mut moved = listed.clone();
+        moved[0].reply_to = "else@work.example".into();
+        assert!(account.set_gmail_aliases(&moved));
+        // Kept, and read back; an alias without them writes none of them.
+        let json = serde_json::to_string(&account).unwrap();
+        assert!(json.contains("\"relay\":\"smtp.work.example\""));
+        assert_eq!(json.matches("\"relay\"").count(), 1);
+        let back: AccountRef = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.aliases, account.aliases);
+    }
+
+    #[test]
+    fn a_new_message_starts_from_gmails_default_and_replies_go_to_its_reply_to() {
+        let mut account = gmail_account();
+        assert_eq!(account.default_from(), None);
+        account.set_gmail_aliases(&[
+            alias("a@example.com", "", AliasSource::Gmail),
+            Alias {
+                gmail_default: true,
+                reply_to: "team@example.com".into(),
+                ..alias("b@example.com", "Bee", AliasSource::Gmail)
+            },
+        ]);
+        let from = account.default_from().unwrap();
+        assert_eq!(
+            (from.name.as_str(), from.address.as_str()),
+            ("Bee", "b@example.com")
+        );
+        assert_eq!(
+            account.reply_to(Some(&from)).unwrap().address,
+            "team@example.com"
+        );
+        let a = crate::mail::Person {
+            name: String::new(),
+            address: "A@example.com".into(),
+        };
+        assert_eq!(account.reply_to(Some(&a)), None);
+        assert_eq!(account.reply_to(None), None);
+    }
+
+    #[test]
+    fn only_gmail_aliases_it_sends_itself_for_another_domain_are_unaligned() {
+        let account = gmail_account();
+        let other = alias("me@example.pl", "", AliasSource::Gmail);
+        assert!(account.sent_unaligned(&other));
+        let relayed = Alias {
+            relay: "smtp.example.pl".into(),
+            ..other.clone()
+        };
+        assert!(!account.sent_unaligned(&relayed));
+        assert!(!account.sent_unaligned(&alias("me@example.pl", "", AliasSource::Typed)));
+        let workspace = AccountRef {
+            email: "luan@company.com".into(),
+            ..gmail_account()
+        };
+        assert!(!workspace.sent_unaligned(&alias("sales@Company.com", "", AliasSource::Gmail)));
+        assert!(workspace.sent_unaligned(&alias("sales@company.org", "", AliasSource::Gmail)));
+    }
+
+    #[test]
+    fn an_alias_starts_with_its_own_signature_else_its_accounts() {
+        let mut settings = Settings::default();
+        let first = settings.add_signature("g").unwrap();
+        let second = settings.add_signature("g").unwrap();
+        let other = settings.add_signature("o").unwrap();
+        let id = |s: Option<&Signature>| s.map(|s| s.id.clone());
+        // Following the account.
+        assert_eq!(
+            id(settings.default_signature_from("g", Some("a@x.co"))),
+            Some(first.clone())
+        );
+        assert_eq!(
+            id(settings.default_signature_from("g", None)),
+            Some(first.clone())
+        );
+        // Its own, in any case.
+        settings.set_alias_signature("g", "A@x.co", Some(Some(&second)));
+        assert_eq!(
+            id(settings.default_signature_from("g", Some("a@X.co"))),
+            Some(second.clone())
+        );
+        assert_eq!(
+            id(settings.default_signature_from("g", None)),
+            Some(first.clone())
+        );
+        // None.
+        settings.set_alias_signature("g", "a@x.co", Some(None));
+        assert_eq!(settings.default_signature_from("g", Some("a@x.co")), None);
+        // Another account's: the account's default instead.
+        settings.set_alias_signature("g", "a@x.co", Some(Some(&other)));
+        assert_eq!(
+            id(settings.default_signature_from("g", Some("a@x.co"))),
+            Some(first.clone())
+        );
+        // Deleting the chosen one makes it follow the account again.
+        settings.set_alias_signature("g", "a@x.co", Some(Some(&second)));
+        settings.delete_signature(&second);
+        assert_eq!(settings.alias_signature_choice("g", "a@x.co"), None);
+        assert!(settings.alias_signature.is_empty());
+        // Back to the account's, and forgotten with the account.
+        settings.set_alias_signature("g", "a@x.co", Some(None));
+        settings.set_alias_signature("g", "a@x.co", None);
+        assert!(settings.alias_signature.is_empty());
+        settings.set_alias_signature("g", "a@x.co", Some(None));
+        settings.forget_signatures("g");
+        assert!(settings.alias_signature.is_empty());
+    }
+
+    #[test]
+    fn unsharing_a_signature_takes_it_from_the_other_accounts_aliases() {
+        let mut settings = Settings::default();
+        let shared = settings.add_signature("g").unwrap();
+        settings.set_signature_shared(&shared, true, "g");
+        settings.set_alias_signature("g", "a@x.co", Some(Some(&shared)));
+        settings.set_alias_signature("o", "b@x.co", Some(Some(&shared)));
+        settings.set_signature_shared(&shared, false, "g");
+        assert_eq!(
+            settings.alias_signature_choice("g", "a@x.co"),
+            Some(AliasSignature::Own(&shared))
+        );
+        assert_eq!(settings.alias_signature_choice("o", "b@x.co"), None);
+        assert!(!settings.alias_signature.contains_key("o"));
+    }
+
+    #[test]
+    fn a_gmail_signature_is_imported_as_the_aliases_own() {
+        let mut settings = Settings::default();
+        let html = "<div>Best,<script>x()</script> Bee</div>";
+        assert!(!settings.has_signature_html("g", html));
+        let id = settings
+            .import_gmail_signature("g", "b@example.com", html)
+            .unwrap();
+        let signature = settings.signature(&id).unwrap();
+        assert_eq!(signature.name, "b@example.com");
+        assert!(signature.html.contains("Bee") && !signature.html.contains("script"));
+        assert!(settings.has_signature_html("g", html));
+        assert!(!settings.has_signature_html("o", html));
+        assert_eq!(
+            settings
+                .default_signature_from("g", Some("b@example.com"))
+                .map(|s| &s.id),
+            Some(&id)
+        );
+        assert_eq!(
+            settings.import_gmail_signature("g", "b@example.com", "  "),
+            None
+        );
     }
 
     #[test]

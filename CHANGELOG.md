@@ -4,6 +4,16 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **`settings::Alias` and `mail::Outgoing` have new fields.** A struct literal of either needs them, or `..Default::default()` (`Alias` is `Default` now, as `Outgoing` was). The Swift API only gains fields, each with a default.
+
+### Added
+- **More of Gmail's "Send mail as" settings are kept with each alias.** `Alias::relay` is the SMTP server Gmail hands the alias's mail to (empty when Gmail sends it itself), `reply_to` its Reply-To address, `gmail_default` whether Gmail starts new mail from it, and `gmail_signature` its Gmail signature, cleaned. Settings written before load with none of them.
+- **Reply-To on outgoing mail.** `Outgoing::reply_to` is written as a Reply-To header on every path (Gmail, SMTP, JMAP). `AccountRef::reply_to` gives an alias's, and the Swift engine fills it in from the alias a message is from when `OutgoingMessage.replyTo` is nil.
+- **A new message can start from Gmail's default address.** `AccountRef::default_from` is the alias Gmail starts new mail from; `start_answer` falls back to it when the message was not sent to one of the account's addresses.
+- **Mail that may fail DMARC is told apart.** `AccountRef::sent_unaligned` says when Gmail sends an alias itself for a domain that is not the account's, so its From matches neither SPF nor DKIM (Swift: `Alias.unaligned`). A Workspace alias on the account's own domain, or one Gmail relays through its own SMTP server, is not.
+- **A signature per alias.** `Settings::alias_signature` keeps an alias's own signature (or none); `default_signature_from` gives the one a message from an alias starts with, else the account's default. `import_gmail_signature` makes an alias's Gmail signature one of the account's and the alias's own. Deleting or unsharing a signature, and removing an account, clear the choices that named it. Swift: `signature_for`, `set_alias_signature`, `import_gmail_signature`, and `Alias.gmailSignature` while there is one to import.
+
 ## [0.1.48] - 2026-12-09
 
 ### Added

@@ -42,7 +42,10 @@ impl Engine {
             .account(&account_id)?
             .ok_or_else(|| NimbraError::invalid("There is no such account."))?;
         let own = account.addresses();
-        let from = composing::sent_to(&row.header, &own).unwrap_or_else(|| account.email.clone());
+        // The address it was sent to, else the one Gmail starts new mail from.
+        let from = composing::sent_to(&row.header, &own)
+            .or_else(|| account.default_from().map(|p| p.address))
+            .unwrap_or_else(|| account.email.clone());
         let sender = row.header.from.label().to_string();
         let answered = composing::answer(
             match kind {
@@ -63,10 +66,7 @@ impl Engine {
             date_text.trim(),
             self.preferences().quote_replies,
         );
-        let signature = self
-            .signatures(account_id)
-            .into_iter()
-            .find(|s| s.is_default);
+        let signature = self.signature_for(account_id, Some(from.clone()));
         Ok(DraftStart {
             subject: answered.subject,
             to: answered.to,

@@ -1396,6 +1396,12 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func foldersOnly(accountId: String) throws  -> Bool
     
     /**
+     * Makes the signature Gmail keeps for the alias `address` one of the account's,
+     * named after the alias, and the alias's own (`Alias.gmail_signature`). Its id. Disk.
+     */
+    func importGmailSignature(accountId: String, address: String) throws  -> String
+    
+    /**
      * The account's picture as it is shown, from what is kept alone, to show at once: the
      * one the user chose (`set_account_picture`), else the provider's photo as last fetched
      * (`account_photo`), else the photo on the user's own card in Apple Contacts when it
@@ -1539,6 +1545,12 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func setAccountPicture(accountId: String, bytes: Data) throws  -> ImageKind
     
     /**
+     * The signature mail from the alias `address` starts with: `follow_account` for its
+     * account's default, else `signature_id` (`None`: no signature). Disk.
+     */
+    func setAliasSignature(accountId: String, address: String, followAccount: Bool, signatureId: String?) throws 
+    
+    /**
      * Sets the order of the sources of sender pictures and which are on, and saves it. A
      * source repeated counts once, at its first place; one left out keeps its default
      * place and switch (only `business` is on by default). Pictures kept stay kept, as
@@ -1560,6 +1572,13 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Changes the preferences and saves them. Disk.
      */
     func setPreferences(preferences: Preferences) throws 
+    
+    /**
+     * The signature a message from `from` starts with: the alias's own when one was
+     * chosen (`set_alias_signature`), else the account's default. `from`: the alias's
+     * address, or `None` (or the account's own address) for the account's. Memory only.
+     */
+    func signatureFor(accountId: String, from: String?)  -> SignatureInfo?
     
     /**
      * The account's signatures, and which one is its default. Memory only.
@@ -2583,6 +2602,21 @@ open func foldersOnly(accountId: String)throws  -> Bool  {
 }
     
     /**
+     * Makes the signature Gmail keeps for the alias `address` one of the account's,
+     * named after the alias, and the alias's own (`Alias.gmail_signature`). Its id. Disk.
+     */
+open func importGmailSignature(accountId: String, address: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_import_gmail_signature(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The account's picture as it is shown, from what is kept alone, to show at once: the
      * one the user chose (`set_account_picture`), else the provider's photo as last fetched
      * (`account_photo`), else the photo on the user's own card in Apple Contacts when it
@@ -2883,6 +2917,22 @@ open func setAccountPicture(accountId: String, bytes: Data)throws  -> ImageKind 
 }
     
     /**
+     * The signature mail from the alias `address` starts with: `follow_account` for its
+     * account's default, else `signature_id` (`None`: no signature). Disk.
+     */
+open func setAliasSignature(accountId: String, address: String, followAccount: Bool, signatureId: String?)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_alias_signature(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),
+        FfiConverterBool.lower(followAccount),
+        FfiConverterOptionString.lower(signatureId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Sets the order of the sources of sender pictures and which are on, and saves it. A
      * source repeated counts once, at its first place; one left out keeps its default
      * place and switch (only `business` is on by default). Pictures kept stay kept, as
@@ -2932,6 +2982,22 @@ open func setPreferences(preferences: Preferences)throws   {try rustCallWithErro
         FfiConverterTypePreferences_lower(preferences),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * The signature a message from `from` starts with: the alias's own when one was
+     * chosen (`set_alias_signature`), else the account's default. `from`: the alias's
+     * address, or `None` (or the account's own address) for the account's. Memory only.
+     */
+open func signatureFor(accountId: String, from: String?) -> SignatureInfo?  {
+    return try!  FfiConverterOptionTypeSignatureInfo.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_signature_for(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterOptionString.lower(from),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -4752,7 +4818,8 @@ public func FfiConverterTypeAccount_lift(_ buf: RustBuffer) throws -> Account {
 
 /**
  * Another address an account sends from. Mail from it carries it (and its name) in From;
- * it uses its account's signatures.
+ * it starts with its own signature when one was chosen (`signature_for`), else its
+ * account's default.
  */
 public struct Alias: Equatable, Hashable {
     public var address: String
@@ -4770,6 +4837,30 @@ public struct Alias: Equatable, Hashable {
      * removed at the provider), rather than typed in.
      */
     public var fromServer: Bool
+    /**
+     * For a Gmail alias: the SMTP server Gmail hands its mail to. Empty when Gmail sends
+     * it itself.
+     */
+    public var relay: String
+    /**
+     * Where replies to mail from it go (sent as Reply-To by `queue_send`, `schedule_send`
+     * and `save_draft`); empty for the alias itself.
+     */
+    public var replyTo: String
+    /**
+     * Gmail starts new mail from it: a new message on its account starts from it.
+     */
+    public var gmailDefault: Bool
+    /**
+     * Gmail keeps a signature for it that is not one of the account's signatures yet
+     * (`import_gmail_signature`).
+     */
+    public var gmailSignature: Bool
+    /**
+     * Gmail sends it itself for a domain that is not the account's: a recipient whose
+     * domain asks for DMARC may treat its mail as spam. Say so where it is listed.
+     */
+    public var unaligned: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4784,11 +4875,35 @@ public struct Alias: Equatable, Hashable {
         /**
          * One of a JMAP account's identities (replaced at every `refresh_aliases`, and made or
          * removed at the provider), rather than typed in.
-         */fromServer: Bool = false) {
+         */fromServer: Bool = false, 
+        /**
+         * For a Gmail alias: the SMTP server Gmail hands its mail to. Empty when Gmail sends
+         * it itself.
+         */relay: String = "", 
+        /**
+         * Where replies to mail from it go (sent as Reply-To by `queue_send`, `schedule_send`
+         * and `save_draft`); empty for the alias itself.
+         */replyTo: String = "", 
+        /**
+         * Gmail starts new mail from it: a new message on its account starts from it.
+         */gmailDefault: Bool = false, 
+        /**
+         * Gmail keeps a signature for it that is not one of the account's signatures yet
+         * (`import_gmail_signature`).
+         */gmailSignature: Bool = false, 
+        /**
+         * Gmail sends it itself for a domain that is not the account's: a recipient whose
+         * domain asks for DMARC may treat its mail as spam. Say so where it is listed.
+         */unaligned: Bool = false) {
         self.address = address
         self.name = name
         self.fromGmail = fromGmail
         self.fromServer = fromServer
+        self.relay = relay
+        self.replyTo = replyTo
+        self.gmailDefault = gmailDefault
+        self.gmailSignature = gmailSignature
+        self.unaligned = unaligned
     }
 
     
@@ -4810,7 +4925,12 @@ public struct FfiConverterTypeAlias: FfiConverterRustBuffer {
                 address: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 fromGmail: FfiConverterBool.read(from: &buf), 
-                fromServer: FfiConverterBool.read(from: &buf)
+                fromServer: FfiConverterBool.read(from: &buf), 
+                relay: FfiConverterString.read(from: &buf), 
+                replyTo: FfiConverterString.read(from: &buf), 
+                gmailDefault: FfiConverterBool.read(from: &buf), 
+                gmailSignature: FfiConverterBool.read(from: &buf), 
+                unaligned: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4819,6 +4939,11 @@ public struct FfiConverterTypeAlias: FfiConverterRustBuffer {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterBool.write(value.fromGmail, into: &buf)
         FfiConverterBool.write(value.fromServer, into: &buf)
+        FfiConverterString.write(value.relay, into: &buf)
+        FfiConverterString.write(value.replyTo, into: &buf)
+        FfiConverterBool.write(value.gmailDefault, into: &buf)
+        FfiConverterBool.write(value.gmailSignature, into: &buf)
+        FfiConverterBool.write(value.unaligned, into: &buf)
     }
 }
 
@@ -6592,6 +6717,11 @@ public struct OutgoingMessage: Equatable, Hashable {
      * it; the server is still signed in to as the account.
      */
     public var from: Person?
+    /**
+     * Where replies should go. Left `None`, the engine fills it in from the alias in
+     * `from` (`Alias.reply_to`).
+     */
+    public var replyTo: Person?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6606,7 +6736,11 @@ public struct OutgoingMessage: Equatable, Hashable {
          * Who it is from: one of the account's aliases (with its name), or the account's own
          * address with a name. `None`: the account's own address. Only the From header carries
          * it; the server is still signed in to as the account.
-         */from: Person? = nil) {
+         */from: Person? = nil, 
+        /**
+         * Where replies should go. Left `None`, the engine fills it in from the alias in
+         * `from` (`Alias.reply_to`).
+         */replyTo: Person? = nil) {
         self.to = to
         self.cc = cc
         self.bcc = bcc
@@ -6617,6 +6751,7 @@ public struct OutgoingMessage: Equatable, Hashable {
         self.kept = kept
         self.reply = reply
         self.from = from
+        self.replyTo = replyTo
     }
 
     
@@ -6644,7 +6779,8 @@ public struct FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer {
                 files: FfiConverterSequenceTypeOutgoingFile.read(from: &buf), 
                 kept: FfiConverterSequenceTypeAttachmentInfo.read(from: &buf), 
                 reply: FfiConverterOptionTypeReplyRef.read(from: &buf), 
-                from: FfiConverterOptionTypePerson.read(from: &buf)
+                from: FfiConverterOptionTypePerson.read(from: &buf), 
+                replyTo: FfiConverterOptionTypePerson.read(from: &buf)
         )
     }
 
@@ -6659,6 +6795,7 @@ public struct FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer {
         FfiConverterSequenceTypeAttachmentInfo.write(value.kept, into: &buf)
         FfiConverterOptionTypeReplyRef.write(value.reply, into: &buf)
         FfiConverterOptionTypePerson.write(value.from, into: &buf)
+        FfiConverterOptionTypePerson.write(value.replyTo, into: &buf)
     }
 }
 
@@ -13596,6 +13733,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_folders_only() != 29709) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_import_gmail_signature() != 39333) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() != 12275) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -13650,6 +13790,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_set_account_picture() != 20116) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_alias_signature() != 27592) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_set_avatar_sources() != 282) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -13660,6 +13803,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_set_preferences() != 18405) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_signature_for() != 4245) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_signatures() != 3737) {

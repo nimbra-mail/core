@@ -140,7 +140,11 @@ impl Engine {
                 email: account.email.clone(),
                 kind: kind_of(account),
                 is_default: default.as_deref() == Some(account.id.as_str()),
-                aliases: account.aliases.iter().map(Alias::from).collect(),
+                aliases: account
+                    .aliases
+                    .iter()
+                    .map(|a| Alias::of(&settings, account, a))
+                    .collect(),
                 fastmail: account.jmap.as_ref().is_some_and(|s| s.is_fastmail()),
                 jmap_password: account.jmap.as_ref().is_some_and(|s| s.uses_password()),
             })
@@ -230,7 +234,12 @@ impl Engine {
                 }
                 accounts::Kind::Microsoft | accounts::Kind::Imap => {}
             }
-            aliases = account.aliases.iter().map(Alias::from).collect();
+            let account = account.clone();
+            aliases = account
+                .aliases
+                .iter()
+                .map(|a| Alias::of(settings, &account, a))
+                .collect();
             Ok(())
         })?;
         Ok(aliases)
@@ -1197,9 +1206,10 @@ impl Engine {
         message: OutgoingMessage,
     ) -> Result<SavedDraft> {
         let open = self.connect(&account_id)?;
+        let outgoing = self.outgoing(&account_id, &message);
         Ok(open
             .client
-            .save_draft(draft_id.as_deref(), &mail::Outgoing::from(&message))?
+            .save_draft(draft_id.as_deref(), &outgoing)?
             .into())
     }
 
@@ -1313,6 +1323,60 @@ impl Engine {
             settings.delete_signature(&signature_id);
             Ok(())
         })
+    }
+
+    /// The signature a message from `from` starts with: the alias's own when one was
+    /// chosen (`set_alias_signature`), else the account's default. `from`: the alias's
+    /// address, or `None` (or the account's own address) for the account's. Memory only.
+    pub fn signature_for(&self, account_id: String, from: Option<String>) -> Option<SignatureInfo> {
+        let settings = locked(&self.settings);
+        let signature = settings.default_signature_from(&account_id, from.as_deref())?;
+        Some(SignatureInfo {
+            id: signature.id.clone(),
+            account_id: signature.account.clone(),
+            name: signature.name.clone(),
+            html: signature.html.clone(),
+            is_default: settings
+                .default_signature(&account_id)
+                .is_some_and(|d| d.id == signature.id),
+        })
+    }
+
+    /// The signature mail from the alias `address` starts with: `follow_account` for its
+    /// account's default, else `signature_id` (`None`: no signature). Disk.
+    pub fn set_alias_signature(
+        &self,
+        account_id: String,
+        address: String,
+        follow_account: bool,
+        signature_id: Option<String>,
+    ) -> Result<()> {
+        self.change_settings(|settings| {
+            settings.set_alias_signature(
+                &account_id,
+                &address,
+                (!follow_account).then_some(signature_id.as_deref()),
+            );
+            Ok(())
+        })
+    }
+
+    /// Makes the signature Gmail keeps for the alias `address` one of the account's,
+    /// named after the alias, and the alias's own (`Alias.gmail_signature`). Its id. Disk.
+    pub fn import_gmail_signature(&self, account_id: String, address: String) -> Result<String> {
+        let mut made = None;
+        self.change_settings(|settings| {
+            let html = settings
+                .accounts
+                .iter()
+                .find(|a| a.id == account_id)
+                .and_then(|a| a.alias(&address))
+                .map(|a| a.gmail_signature.clone())
+                .unwrap_or_default();
+            made = settings.import_gmail_signature(&account_id, &address, &html);
+            Ok(())
+        })?;
+        made.ok_or_else(|| NimbraError::invalid("The signature could not be imported."))
     }
 
     /// `None`: no signature by default. Disk.
@@ -1512,6 +1576,21 @@ pub(crate) fn kind_of(account: &AccountRef) -> AccountKind {
 }
 
 impl Engine {
+    /// `message` as it is sent from `account_id`: with the Reply-To of the alias it is from
+    /// (`AccountRef::reply_to`) when it names none. Memory only.
+    pub(crate) fn outgoing(&self, account_id: &str, message: &OutgoingMessage) -> mail::Outgoing {
+        let mut outgoing = mail::Outgoing::from(message);
+        if outgoing.reply_to.is_none() {
+            let settings = locked(&self.settings);
+            outgoing.reply_to = settings
+                .accounts
+                .iter()
+                .find(|a| a.id == account_id)
+                .and_then(|a| a.reply_to(outgoing.from.as_ref()));
+        }
+        outgoing
+    }
+
     /// Clears what one account keeps on the device (`clear_kept_mail`).
     fn clear_kept(open: &Open) {
         accounts::clear_kept_mail(&open.store, &*open.client);
@@ -2073,6 +2152,7 @@ pub(crate) mod tests {
             kept: Vec::new(),
             reply: None,
             from: None,
+            reply_to: None,
         };
         // Undo before it leaves: nothing goes.
         let undone = engine
@@ -2161,6 +2241,87 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_aliases_reply_to_and_signature_follow_it() {
+        let engine = engine();
+        let (id, _fake) = fake_account(&engine, "luan@example.com");
+        let first = engine.add_signature(id.clone()).unwrap();
+        let own = engine.add_signature(id.clone()).unwrap();
+        engine
+            .change_settings(|settings| {
+                let account = settings.accounts.iter_mut().find(|a| a.id == id).unwrap();
+                account.set_listed_aliases(
+                    &[settings::Alias {
+                        address: "team@example.com".into(),
+                        reply_to: "desk@example.com".into(),
+                        gmail_signature: "<div>Team</div>".into(),
+                        ..settings::Alias::default()
+                    }],
+                    settings::AliasSource::Gmail,
+                );
+                Ok(())
+            })
+            .unwrap();
+        let alias_of = |engine: &Engine| {
+            engine
+                .accounts()
+                .into_iter()
+                .find(|a| a.id == id)
+                .unwrap()
+                .aliases[0]
+                .clone()
+        };
+        let alias = alias_of(&engine);
+        assert_eq!(alias.reply_to, "desk@example.com");
+        assert!(alias.gmail_signature);
+        let message = |from: Option<&str>| OutgoingMessage {
+            to: "ana@example.com".into(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: "Hello".into(),
+            body: "Hi".into(),
+            html: None,
+            files: Vec::new(),
+            kept: Vec::new(),
+            reply: None,
+            from: from.map(|address| Person {
+                name: String::new(),
+                address: address.into(),
+            }),
+            reply_to: None,
+        };
+        let sent = engine.outgoing(&id, &message(Some("team@example.com")));
+        assert_eq!(sent.reply_to.unwrap().address, "desk@example.com");
+        assert_eq!(engine.outgoing(&id, &message(None)).reply_to, None);
+        // Its own signature, else the account's.
+        let signature = |from: &str| {
+            engine
+                .signature_for(id.clone(), Some(from.into()))
+                .map(|s| s.id)
+        };
+        assert_eq!(signature("team@example.com"), Some(first.clone()));
+        engine
+            .set_alias_signature(
+                id.clone(),
+                "team@example.com".into(),
+                false,
+                Some(own.clone()),
+            )
+            .unwrap();
+        assert_eq!(signature("team@example.com"), Some(own));
+        assert_eq!(signature("luan@example.com"), Some(first.clone()));
+        engine
+            .set_alias_signature(id.clone(), "team@example.com".into(), false, None)
+            .unwrap();
+        assert_eq!(signature("team@example.com"), None);
+        // Gmail's, imported: the alias's own, and no longer offered.
+        let imported = engine
+            .import_gmail_signature(id.clone(), "team@example.com".into())
+            .unwrap();
+        assert_eq!(signature("team@example.com"), Some(imported));
+        assert!(!alias_of(&engine).gmail_signature);
+    }
+
+    #[test]
     fn aliases_are_added_checked_listed_and_removed() {
         let engine = engine();
         let (id, _fake) = fake_account(&engine, "alias@example.com");
@@ -2196,6 +2357,11 @@ pub(crate) mod tests {
             name: "Ana at Work".into(),
             from_gmail: false,
             from_server: false,
+            relay: String::new(),
+            reply_to: String::new(),
+            gmail_default: false,
+            gmail_signature: false,
+            unaligned: false,
         }];
         assert_eq!(aliases(&engine), typed);
         // The fake lists none: the typed one stays.
