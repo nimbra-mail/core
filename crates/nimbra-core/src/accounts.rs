@@ -405,6 +405,7 @@ mod tests {
             oauth: None,
             aliases: Vec::new(),
             jmap: None,
+            own: Default::default(),
         }
     }
 
@@ -681,6 +682,7 @@ mod tests {
                 login: None,
                 username: "a@example.com".into(),
             }),
+            own: Default::default(),
         };
         assert_eq!(account(false, None, false).kind(), Kind::Gmail);
         assert_eq!(

@@ -1396,8 +1396,9 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func foldersOnly(accountId: String) throws  -> Bool
     
     /**
-     * Makes the signature Gmail keeps for the alias `address` one of the account's,
-     * named after the alias, and the alias's own (`Alias.gmail_signature`). Its id. Disk.
+     * Makes the signature Gmail keeps for `address` one of the account's, named after it:
+     * for an alias, the alias's own (`Alias.gmail_signature`); for the account's own
+     * address, the account's default (`Account.gmail_signature`). Its id. Disk.
      */
     func importGmailSignature(accountId: String, address: String) throws  -> String
     
@@ -2602,8 +2603,9 @@ open func foldersOnly(accountId: String)throws  -> Bool  {
 }
     
     /**
-     * Makes the signature Gmail keeps for the alias `address` one of the account's,
-     * named after the alias, and the alias's own (`Alias.gmail_signature`). Its id. Disk.
+     * Makes the signature Gmail keeps for `address` one of the account's, named after it:
+     * for an alias, the alias's own (`Alias.gmail_signature`); for the account's own
+     * address, the account's default (`Account.gmail_signature`). Its id. Disk.
      */
 open func importGmailSignature(accountId: String, address: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -4734,6 +4736,16 @@ public struct Account: Equatable, Hashable {
      * not an API token: Sign in again asks for the password.
      */
     public var jmapPassword: Bool
+    /**
+     * Where replies to mail from the account's own address go (Gmail's reply-to address
+     * for it, sent as Reply-To); empty for the address itself.
+     */
+    public var replyTo: String
+    /**
+     * Gmail keeps a signature for the account's own address that is not one of its
+     * signatures yet (`import_gmail_signature` with the account's address).
+     */
+    public var gmailSignature: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4753,7 +4765,15 @@ public struct Account: Equatable, Hashable {
         /**
          * A JMAP account that signs in with its password (most servers other than Fastmail),
          * not an API token: Sign in again asks for the password.
-         */jmapPassword: Bool = false) {
+         */jmapPassword: Bool = false, 
+        /**
+         * Where replies to mail from the account's own address go (Gmail's reply-to address
+         * for it, sent as Reply-To); empty for the address itself.
+         */replyTo: String = "", 
+        /**
+         * Gmail keeps a signature for the account's own address that is not one of its
+         * signatures yet (`import_gmail_signature` with the account's address).
+         */gmailSignature: Bool = false) {
         self.id = id
         self.email = email
         self.kind = kind
@@ -4761,6 +4781,8 @@ public struct Account: Equatable, Hashable {
         self.aliases = aliases
         self.fastmail = fastmail
         self.jmapPassword = jmapPassword
+        self.replyTo = replyTo
+        self.gmailSignature = gmailSignature
     }
 
     
@@ -4785,7 +4807,9 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
                 isDefault: FfiConverterBool.read(from: &buf), 
                 aliases: FfiConverterSequenceTypeAlias.read(from: &buf), 
                 fastmail: FfiConverterBool.read(from: &buf), 
-                jmapPassword: FfiConverterBool.read(from: &buf)
+                jmapPassword: FfiConverterBool.read(from: &buf), 
+                replyTo: FfiConverterString.read(from: &buf), 
+                gmailSignature: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4797,6 +4821,8 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
         FfiConverterSequenceTypeAlias.write(value.aliases, into: &buf)
         FfiConverterBool.write(value.fastmail, into: &buf)
         FfiConverterBool.write(value.jmapPassword, into: &buf)
+        FfiConverterString.write(value.replyTo, into: &buf)
+        FfiConverterBool.write(value.gmailSignature, into: &buf)
     }
 }
 
@@ -13733,7 +13759,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_folders_only() != 29709) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_import_gmail_signature() != 39333) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_import_gmail_signature() != 22459) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() != 12275) {

@@ -147,6 +147,9 @@ impl Engine {
                     .collect(),
                 fastmail: account.jmap.as_ref().is_some_and(|s| s.is_fastmail()),
                 jmap_password: account.jmap.as_ref().is_some_and(|s| s.uses_password()),
+                reply_to: account.own.reply_to.clone(),
+                gmail_signature: !account.own.gmail_signature.is_empty()
+                    && !settings.has_signature_html(&account.id, &account.own.gmail_signature),
             })
             .collect()
     }
@@ -415,6 +418,7 @@ impl Engine {
             oauth: None,
             aliases: Vec::new(),
             jmap: None,
+            own: Default::default(),
         })
     }
 
@@ -503,6 +507,7 @@ impl Engine {
             oauth: Some(microsoft::PROVIDER.to_string()),
             aliases: Vec::new(),
             jmap: None,
+            own: Default::default(),
         })
     }
 
@@ -552,6 +557,7 @@ impl Engine {
             oauth: None,
             aliases: Vec::new(),
             jmap: None,
+            own: Default::default(),
         })
     }
 
@@ -1361,8 +1367,9 @@ impl Engine {
         })
     }
 
-    /// Makes the signature Gmail keeps for the alias `address` one of the account's,
-    /// named after the alias, and the alias's own (`Alias.gmail_signature`). Its id. Disk.
+    /// Makes the signature Gmail keeps for `address` one of the account's, named after it:
+    /// for an alias, the alias's own (`Alias.gmail_signature`); for the account's own
+    /// address, the account's default (`Account.gmail_signature`). Its id. Disk.
     pub fn import_gmail_signature(&self, account_id: String, address: String) -> Result<String> {
         let mut made = None;
         self.change_settings(|settings| {
@@ -1370,8 +1377,13 @@ impl Engine {
                 .accounts
                 .iter()
                 .find(|a| a.id == account_id)
-                .and_then(|a| a.alias(&address))
-                .map(|a| a.gmail_signature.clone())
+                .and_then(|a| {
+                    if a.email.trim().eq_ignore_ascii_case(address.trim()) {
+                        Some(a.own.gmail_signature.clone())
+                    } else {
+                        a.alias(&address).map(|a| a.gmail_signature.clone())
+                    }
+                })
                 .unwrap_or_default();
             made = settings.import_gmail_signature(&account_id, &address, &html);
             Ok(())
@@ -1688,6 +1700,7 @@ impl Engine {
             oauth: None,
             aliases: Vec::new(),
             jmap: Some(server),
+            own: Default::default(),
         })
     }
 
@@ -1902,6 +1915,7 @@ pub(crate) mod tests {
                     oauth: None,
                     aliases: Vec::new(),
                     jmap: None,
+                    own: Default::default(),
                 });
                 Ok(())
             })
@@ -1938,6 +1952,7 @@ pub(crate) mod tests {
                     oauth: None,
                     aliases: Vec::new(),
                     jmap: None,
+                    own: Default::default(),
                 });
                 Ok(())
             })
@@ -2461,6 +2476,7 @@ pub(crate) mod tests {
                     oauth: None,
                     aliases: Vec::new(),
                     jmap: None,
+                    own: Default::default(),
                 });
                 Ok(())
             })
@@ -2503,6 +2519,7 @@ pub(crate) mod tests {
             oauth: None,
             aliases: Vec::new(),
             jmap: None,
+            own: Default::default(),
         };
         let first = engine
             .keep_account(account(mail::new_account_id().unwrap()))

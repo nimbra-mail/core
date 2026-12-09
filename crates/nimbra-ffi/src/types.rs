@@ -63,6 +63,14 @@ pub struct Account {
     /// not an API token: Sign in again asks for the password.
     #[uniffi(default = false)]
     pub jmap_password: bool,
+    /// Where replies to mail from the account's own address go (Gmail's reply-to address
+    /// for it, sent as Reply-To); empty for the address itself.
+    #[uniffi(default = "")]
+    pub reply_to: String,
+    /// Gmail keeps a signature for the account's own address that is not one of its
+    /// signatures yet (`import_gmail_signature` with the account's address).
+    #[uniffi(default = false)]
+    pub gmail_signature: bool,
 }
 
 /// Another address an account sends from. Mail from it carries it (and its name) in From;
