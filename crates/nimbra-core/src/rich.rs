@@ -14,6 +14,9 @@ use scraper::{ElementRef, Html, Node};
 
 const MAX_BLOCKS: usize = 600;
 const MAX_CHARS: usize = 60_000;
+/// The most paragraphs of a plain-text message: its text is already capped
+/// (`mail::MAX_TEXT_CHARS`), so this only guards against one of empty lines.
+const MAX_TEXT_BLOCKS: usize = 200_000;
 const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -76,7 +79,7 @@ pub fn image_sources(blocks: &[Block]) -> Vec<String> {
 pub fn from_text(paragraphs: Vec<String>) -> Vec<Block> {
     paragraphs
         .into_iter()
-        .take(MAX_BLOCKS)
+        .take(MAX_TEXT_BLOCKS)
         .map(|text| {
             let spans = find_urls(&text)
                 .into_iter()

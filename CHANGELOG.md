@@ -9,6 +9,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 - **`Provider::sent_since`.** After a save over a draft found it gone: whether a message in its thread was sent since the last save, so the draft went out from another device rather than being discarded. Gmail asks the thread; other providers say no.
 
 ### Fixed
+- **Long plain-text messages are kept whole.** A plain-text body was cut at 20,000 characters, so a long one (a server's log, a report sent as text) ended mid-line with nothing to say so. Its text is now kept up to 4,000,000 characters (`mail::MAX_TEXT_CHARS`), in as many blocks as it has paragraphs; the apps decide how much to show at first.
 - **A Gmail draft sent or discarded elsewhere.** A save over it fails with `DraftGone` (Gmail answers 404, or 400 "Message not a draft" once it was sent), and `mail::is_gone` says so. Sending it fails with `DraftGone` too, sending nothing, so a draft already sent elsewhere is never sent twice.
 
 ## [0.1.53] - 2026-12-09

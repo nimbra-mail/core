@@ -1598,9 +1598,10 @@ fn takes_no_room(c: char) -> bool {
     )
 }
 
-/// Splits a message into paragraphs and drops the quoted reply chain.
+/// Splits a message into paragraphs and drops the quoted reply chain. Text past
+/// `MAX_TEXT_CHARS` is left out.
 pub(crate) fn paragraphs(text: &str) -> Vec<String> {
-    let text: String = text.chars().take(MAX_BODY_CHARS).collect();
+    let text: String = text.chars().take(MAX_TEXT_CHARS).collect();
     let mut out = Vec::new();
     let mut current = String::new();
     for line in text.lines() {
@@ -1629,8 +1630,13 @@ pub(crate) fn paragraphs(text: &str) -> Vec<String> {
     }
     out
 }
-/// Cap on how much of one message is rendered.
+/// How much of a message's text a preview is made from.
 pub(crate) const MAX_BODY_CHARS: usize = 20_000;
+
+/// How much of a plain-text message is kept to read: far more than any letter (a
+/// server's log or a long report sent as text), short of one that would only fill memory.
+/// The apps show the first part of a long one and the rest on asking.
+pub(crate) const MAX_TEXT_CHARS: usize = 4_000_000;
 
 /// Keeps short, printable ASCII only, for text that came from outside and is shown in the UI.
 pub(crate) fn sanitize(text: &str) -> String {
@@ -2140,6 +2146,25 @@ pub fn dmarc_domain(results: &str, from_address: &str, receiver: &Receiver) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_plain_text_message_is_kept_whole() {
+        // A server's log: 3,000 lines, about 270,000 characters, and no blank line.
+        let line =
+            "[severity \"CRITICAL\"] [tag \"application-multi\"] [hostname \"example.com\"] ok";
+        let log = vec![line; 3_000].join("\n");
+        assert!(log.len() > 10 * MAX_BODY_CHARS);
+        assert_eq!(paragraphs(&log), std::slice::from_ref(&log));
+        // A thousand short paragraphs, more than an HTML message keeps.
+        let many = vec!["A paragraph."; 1_000].join("\n\n");
+        assert_eq!(crate::rich::from_text(paragraphs(&many)).len(), 1_000);
+    }
+
+    #[test]
+    fn plain_text_stops_at_its_cap() {
+        let text = "a".repeat(MAX_TEXT_CHARS + 10);
+        assert_eq!(paragraphs(&text)[0].len(), MAX_TEXT_CHARS);
+    }
 
     #[test]
     fn people_search_query_is_a_with_word_for_one_address() {
