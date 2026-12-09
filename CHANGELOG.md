@@ -4,6 +4,14 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Gmail's slow-downs are remembered over a relaunch.** An app that calls `quota::keep_slow_downs` (the Mac app does, at start) has each account's last "slow down" from Gmail kept in `gmail-slow-downs.json` in its data folder, by account id, with how many came in a row. Opened again within five minutes, the account's requests start where they left off: the rate still lowered, what is left of the pause and of the background's wait, and no burst. Before, a relaunch went at full speed into a limit Gmail still held. Off by default, so the notification extension still touches no file.
+- **`quota::held_back`** says whether Gmail told an account to slow down in the last minute, so an app can tell a request that waited on Gmail's limit from a slow server.
+- **The log says which of Gmail's limits was hit.** Each "slow down" is logged with its status, a fixed name for the limit (too many requests at once, the account's per-minute limit, `rateLimitExceeded`, the project's quota) and the wait Gmail asked for. Never the server's own text.
+
+### Fixed
+- **The first look through past mail for people no longer runs into Gmail's limit.** `Contacts::scan_step` read up to 3,000 messages at the priority of what someone waits for, racing the list, sync and the background download on a new account until Gmail said to slow down, and holding everything back after. Its requests now go in the background: they give way to the rest and stay out for a while after a slow-down.
+
 ## [0.1.47] - 2026-12-09
 
 ### Breaking

@@ -17,6 +17,11 @@
 //! fill stays out longer each time it happens again (`QUIET`). An account Gmail never
 //! slows down keeps `RATE`.
 //!
+//! A slow-down is remembered over a relaunch (`remember`, `recall`): Nimbra quit and opened
+//! again within `CALM` of one starts where it left off (the rate still low, the pause and
+//! the background's wait what is left of them), not at full speed into a limit Gmail still
+//! holds. Only for an app that asks (`keep_slow_downs`).
+//!
 //! The priority is the calling thread's (`background` sets it for a closure); worker
 //! threads a request spreads over take the priority of the thread that started them
 //! (`current`, `with`).
@@ -220,6 +225,33 @@ impl Bucket {
         }
     }
 
+    /// A bucket as it would be `elapsed` after Gmail said to slow down for the
+    /// `strikes`-th time in a row, made at `now_ms`: empty, the rate down and come back a
+    /// step for each calm minute since, and what is left of the pause and of the
+    /// background's wait. `None` when that was `CALM` or longer ago, or there was none.
+    pub(crate) fn after_limit(now_ms: u64, elapsed: Duration, strikes: usize) -> Option<Self> {
+        if strikes == 0 || elapsed >= CALM {
+            return None;
+        }
+        let strikes = strikes.min(16);
+        let halved = (0..strikes).fold(RATE, |rate, _| (rate / 2.0).max(SLOWEST_RATE));
+        let steps = (elapsed.as_millis() / CALM_STEP.as_millis()) as f64;
+        let left = |wait: Duration| wait.saturating_sub(elapsed).as_millis() as u64;
+        let pause = PAUSES[(strikes - 1).min(PAUSES.len() - 1)];
+        let quiet = QUIET[(strikes - 1).min(QUIET.len() - 1)];
+        Some(Bucket {
+            tokens: 0.0,
+            rate: (halved + steps * RATE_STEP).min(RATE),
+            strikes,
+            paused_until_ms: now_ms + left(pause),
+            quiet_until_ms: now_ms + left(quiet),
+            // The strikes are forgotten a calm `CALM` from here.
+            limited_ms: now_ms,
+            stepped_ms: now_ms,
+            ..Bucket::warming(now_ms)
+        })
+    }
+
     fn refill(&mut self, now_ms: u64) {
         let elapsed = now_ms.saturating_sub(self.at_ms) as f64;
         self.tokens = (self.tokens + elapsed * self.rate / 1000.0).min(CAPACITY);
@@ -325,6 +357,8 @@ pub(crate) struct Quota {
     state: Mutex<State>,
     wake: Condvar,
     started: Instant,
+    /// The account it is for: whose slow-down is remembered over a relaunch.
+    account: String,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -332,14 +366,19 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Quota {
-    fn new() -> Self {
+    fn new(account: &str) -> Self {
+        // A slow-down a moment ago, before Nimbra was opened again, still holds.
+        let bucket = recall(account)
+            .and_then(|(elapsed, strikes)| Bucket::after_limit(0, elapsed, strikes))
+            .unwrap_or_else(|| Bucket::warming(0));
         Quota {
             state: Mutex::new(State {
-                bucket: Bucket::warming(0),
+                bucket,
                 foreground_waiting: 0,
             }),
             wake: Condvar::new(),
             started: Instant::now(),
+            account: account.to_string(),
         }
     }
 
@@ -414,7 +453,12 @@ impl Quota {
     /// long to wait.
     pub(crate) fn slow_down(&self, retry_after: Option<Duration>) {
         let now = self.now_ms();
-        locked(&self.state).bucket.slow_down(now, retry_after);
+        let strikes = {
+            let mut state = locked(&self.state);
+            state.bucket.slow_down(now, retry_after);
+            state.bucket.strikes
+        };
+        remember(&self.account, strikes);
     }
 
     /// How long every request still waits after Gmail said to slow down.
@@ -424,14 +468,140 @@ impl Quota {
     }
 }
 
+impl Quota {
+    /// Whether Gmail said to slow down in the last minute: what holds a request now is
+    /// the account's own limit, not a slow server.
+    fn held_back(&self) -> bool {
+        let now = self.now_ms();
+        let state = locked(&self.state);
+        state.bucket.held_back(now)
+    }
+}
+
+impl Bucket {
+    fn held_back(&self, now_ms: u64) -> bool {
+        self.strikes > 0
+            && (now_ms < self.paused_until_ms
+                || now_ms < self.limited_ms + CALM_STEP.as_millis() as u64)
+    }
+}
+
+/// Whether Gmail said to slow down for `account` in the last minute: a request of it that
+/// took long waited on Gmail's limit, not on a slow server.
+pub fn held_back(account: &str) -> bool {
+    let quota = locked(&QUOTAS).get(account).cloned();
+    quota.is_some_and(|quota| quota.held_back())
+}
+
 static QUOTAS: LazyLock<Mutex<HashMap<String, Arc<Quota>>>> = LazyLock::new(Default::default);
 
 /// The bucket of the account with this id (every connection to it shares one).
 pub(crate) fn of(account: &str) -> Arc<Quota> {
     locked(&QUOTAS)
         .entry(account.to_string())
-        .or_insert_with(|| Arc::new(Quota::new()))
+        .or_insert_with(|| Arc::new(Quota::new(account)))
         .clone()
+}
+
+/// The file the slow-downs are remembered in, over a relaunch (`slow_downs_path`).
+const SLOW_DOWNS: &str = "gmail-slow-downs.json";
+
+/// Whether slow-downs are remembered over a relaunch (`keep_slow_downs`). Off by default:
+/// the notification extension's requests touch no file.
+static KEEPING: AtomicBool = AtomicBool::new(false);
+
+/// Remembers Gmail's slow-downs over a relaunch, in the data folder: for an app, which
+/// opens again, not for the notification extension, which touches no file. Call before
+/// the first request.
+pub fn keep_slow_downs() {
+    KEEPING.store(true, Ordering::Relaxed);
+}
+
+/// One account's last slow-down: when (milliseconds since 1970) and how many in a row.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+struct SlowDown {
+    at_ms: u64,
+    strikes: usize,
+}
+
+/// Writes are one at a time: two accounts slowed down together each keep theirs.
+static REMEMBERING: Mutex<()> = Mutex::new(());
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Notes that Gmail just said to slow down for `account` (`strikes` in a row), for a
+/// relaunch to start from (`recall`). Best effort: a file that cannot be written only
+/// means a relaunch starts at full speed, as before.
+fn remember(account: &str, strikes: usize) {
+    if !KEEPING.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(path) = slow_downs_path() else {
+        return;
+    };
+    let _one = locked(&REMEMBERING);
+    remember_in(&path, account, strikes, unix_ms());
+}
+
+fn remember_in(path: &std::path::Path, account: &str, strikes: usize, now_ms: u64) {
+    let mut all = read_slow_downs(path);
+    // Only the ones that still matter: an old one is forgotten anyway.
+    all.retain(|_, s| now_ms.saturating_sub(s.at_ms) < CALM.as_millis() as u64);
+    all.insert(
+        account.to_string(),
+        SlowDown {
+            at_ms: now_ms,
+            strikes,
+        },
+    );
+    let Ok(text) = serde_json::to_vec(&all) else {
+        return;
+    };
+    let partial = path.with_extension("json.partial");
+    if std::fs::write(&partial, text).is_ok() && std::fs::rename(&partial, path).is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+}
+
+/// How long ago Gmail last said to slow down for `account`, and how many times in a row,
+/// when it was within `CALM` (a relaunch carries on from it).
+fn recall(account: &str) -> Option<(Duration, usize)> {
+    if !KEEPING.load(Ordering::Relaxed) {
+        return None;
+    }
+    recall_in(&slow_downs_path()?, account, unix_ms())
+}
+
+fn recall_in(path: &std::path::Path, account: &str, now_ms: u64) -> Option<(Duration, usize)> {
+    let last = *read_slow_downs(path).get(account)?;
+    // A clock set back reads as just now, not as long ago.
+    let elapsed = Duration::from_millis(now_ms.saturating_sub(last.at_ms));
+    (elapsed < CALM).then_some((elapsed, last.strikes))
+}
+
+/// The slow-downs' file: in the data folder a front end set, else the Mac app's own (as
+/// the settings are).
+fn slow_downs_path() -> Option<std::path::PathBuf> {
+    if let Some(dir) = crate::paths::data_dir() {
+        return Some(dir.join(SLOW_DOWNS));
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(
+        std::path::PathBuf::from(home)
+            .join("Library/Application Support/Nimbra")
+            .join(SLOW_DOWNS),
+    )
+}
+
+fn read_slow_downs(path: &std::path::Path) -> HashMap<String, SlowDown> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// What a Gmail API request costs, in Gmail's quota units, by its method and path.
@@ -755,7 +925,7 @@ mod tests {
 
     #[test]
     fn a_waiting_foreground_request_goes_before_a_background_one() {
-        let quota = Arc::new(Quota::new());
+        let quota = Arc::new(Quota::new("test"));
         // Empty it.
         quota.take(200).unwrap();
         let order = Arc::new(Mutex::new(Vec::new()));
@@ -796,7 +966,7 @@ mod tests {
 
     #[test]
     fn a_held_background_request_gives_up_its_place_at_once() {
-        let quota = Arc::new(Quota::new());
+        let quota = Arc::new(Quota::new("test"));
         quota.take(200).unwrap();
         let hold = Arc::new(AtomicBool::new(false));
         let waiting = {
@@ -821,7 +991,7 @@ mod tests {
 
     #[test]
     fn waiting_for_units_gives_up_at_the_deadline() {
-        let quota = Quota::new();
+        let quota = Quota::new("test");
         quota.take(200).unwrap();
         // The 150 units would take over a second to come back: no waiting past the deadline.
         let asked = Instant::now();
@@ -834,7 +1004,7 @@ mod tests {
             "it did not wait"
         );
         // Units that are there need no waiting: taken whatever the deadline.
-        let fresh = Quota::new();
+        let fresh = Quota::new("test");
         assert!(fresh.take_by(10, Some(Instant::now())).is_ok());
     }
 
@@ -862,5 +1032,78 @@ mod tests {
         assert_eq!(cost_of("POST", &format!("{api}/watch")), 100);
         assert_eq!(cost_of("POST", &format!("{api}/stop")), 50);
         assert_eq!(cost_of("POST", "https://oauth2.googleapis.com/token"), 0);
+    }
+
+    #[test]
+    fn a_relaunch_just_after_a_slow_down_carries_on_from_it() {
+        // Two strikes, 10 s ago: the rate a quarter, the 20 s pause's last 10 s, the
+        // background's 30 s wait's last 20 s, and nothing in the bucket to burst with.
+        let bucket = Bucket::after_limit(0, Duration::from_secs(10), 2).unwrap();
+        assert_eq!(bucket.rate, RATE / 4.0);
+        assert_eq!(bucket.paused_for(0), Duration::from_secs(10));
+        assert_eq!(bucket.quiet_until_ms, 20_000);
+        assert_eq!(bucket.tokens(), 0.0);
+        assert_eq!(bucket.strikes, 2);
+        // Each calm minute since brought the rate back a step.
+        let later = Bucket::after_limit(0, Duration::from_secs(130), 2).unwrap();
+        assert_eq!(later.rate, RATE / 4.0 + 2.0 * RATE_STEP);
+        assert_eq!(later.paused_for(0), Duration::ZERO);
+        // Long enough ago, or none: a fresh start.
+        assert!(Bucket::after_limit(0, CALM, 2).is_none());
+        assert!(Bucket::after_limit(0, Duration::from_secs(1), 0).is_none());
+        // Many strikes stop at the slowest rate.
+        let many = Bucket::after_limit(0, Duration::ZERO, 40).unwrap();
+        assert_eq!(many.rate, SLOWEST_RATE);
+    }
+
+    #[test]
+    fn slow_downs_are_remembered_per_account_for_a_while() {
+        let dir = std::env::temp_dir().join(format!(
+            "nimbra-slow-downs-{}-{}",
+            std::process::id(),
+            unix_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(SLOW_DOWNS);
+        let now = 1_700_000_000_000;
+        assert_eq!(recall_in(&path, "a", now), None, "nothing kept yet");
+        remember_in(&path, "a", 1, now);
+        remember_in(&path, "b", 3, now + 1_000);
+        assert_eq!(
+            recall_in(&path, "a", now + 5_000),
+            Some((Duration::from_secs(5), 1))
+        );
+        assert_eq!(
+            recall_in(&path, "b", now + 1_000),
+            Some((Duration::ZERO, 3))
+        );
+        // Past `CALM`, forgotten; and a later write drops it from the file.
+        let late = now + CALM.as_millis() as u64;
+        assert_eq!(recall_in(&path, "a", late), None);
+        remember_in(&path, "c", 1, late + 2_000);
+        assert!(!read_slow_downs(&path).contains_key("a"));
+        // A clock set back reads as just now.
+        assert_eq!(recall_in(&path, "c", now), Some((Duration::ZERO, 1)));
+        // A broken file is as no file.
+        std::fs::write(&path, b"{not json").unwrap();
+        assert_eq!(recall_in(&path, "c", late), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn held_back_for_a_minute_after_gmail_said_to_slow_down() {
+        let mut bucket = Bucket::new(0);
+        assert!(!bucket.held_back(0));
+        bucket.slow_down(1_000, None);
+        assert!(bucket.held_back(1_000));
+        assert!(bucket.held_back(60_000));
+        assert!(!bucket.held_back(61_001));
+        // A relaunch just after one is held back too.
+        assert!(
+            Bucket::after_limit(0, Duration::from_secs(5), 1)
+                .unwrap()
+                .held_back(0)
+        );
+        assert!(!held_back("never-asked"));
     }
 }

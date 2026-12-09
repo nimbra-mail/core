@@ -502,7 +502,7 @@ impl Contacts {
 
     /// One page of the first look through the account's newest sent, then received, mail.
     /// Says whether there is more to read. Blocking, and a network request: off the main
-    /// thread, and paced by the caller (`SCAN_PAUSE`).
+    /// thread, and paced by the caller (`SCAN_PAUSE`). Its requests go in the background.
     pub fn scan_step(&self, client: &Client) -> Result<bool> {
         let (sent, page) = {
             let state = self.state.lock().unwrap();
@@ -518,7 +518,10 @@ impl Contacts {
                 return Ok(false);
             }
         };
-        let (mets, next) = client.people_page(sent, page.as_deref())?;
+        // In the background (`quota::background`): no one waits for it, so it gives way to
+        // what someone does, and stays out a while after Gmail said to slow down. In the
+        // foreground it raced the list and the fill for Gmail's limit on a new account.
+        let (mets, next) = crate::quota::background(|| client.people_page(sent, page.as_deref()))?;
         let mut state = self.state.lock().unwrap();
         let State { book, me, .. } = &mut *state;
         for met in &mets {
@@ -811,6 +814,8 @@ mod tests {
         received: Vec<Vec<Met>>,
         asked: AtomicUsize,
         fail: bool,
+        /// The priority each page was asked at (`quota::current`).
+        priorities: Arc<std::sync::Mutex<Vec<crate::quota::Priority>>>,
     }
 
     impl Fake {
@@ -928,6 +933,10 @@ mod tests {
             page: Option<&str>,
         ) -> Result<(Vec<Met>, Option<String>)> {
             self.asked.fetch_add(1, Ordering::Relaxed);
+            self.priorities
+                .lock()
+                .unwrap()
+                .push(crate::quota::current());
             if self.fail {
                 anyhow::bail!("offline");
             }
@@ -1399,6 +1408,29 @@ mod tests {
         assert_eq!(
             addresses(&contacts_of(&*client).suggest("new")),
             ["new@example.com"]
+        );
+    }
+
+    #[test]
+    fn the_first_look_asks_in_the_background() {
+        let now = now_ms();
+        let priorities = Arc::default();
+        let fake = Fake {
+            sent: vec![vec![met(me(), &[person("", "s1@example.com")], now, true)]],
+            priorities: Arc::clone(&priorities),
+            ..Fake::default()
+        };
+        let client = wrap(fake, "me@example.com");
+        client.keep_rows_in(&Arc::new(Store::temp()));
+        let contacts = contacts_of(&*client);
+        while contacts.scan_step(&*client).unwrap() {}
+        assert_eq!(crate::quota::current(), crate::quota::Priority::Foreground);
+        let asked = priorities.lock().unwrap().clone();
+        assert!(!asked.is_empty());
+        assert!(
+            asked
+                .iter()
+                .all(|p| *p == crate::quota::Priority::Background)
         );
     }
 

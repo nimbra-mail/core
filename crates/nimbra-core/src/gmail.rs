@@ -827,6 +827,7 @@ impl Client {
                 let asked = retry_after(response.header("Retry-After"));
                 let text = response.into_string().unwrap_or_default();
                 if is_rate_limited(code, &text) {
+                    note_slow_down(code, &text, asked);
                     self.quota.slow_down(asked);
                 }
                 let pause = self.quota.paused_for();
@@ -1312,6 +1313,7 @@ impl Client {
                     if !is_rate_limited(code, &text) {
                         return Ok(None);
                     }
+                    note_slow_down(code, &text, asked);
                     self.quota.slow_down(asked);
                     if retried || self.quota.paused_for() > MOST_WAIT {
                         return Err(api_error(code, &text));
@@ -2450,6 +2452,38 @@ fn is_rate_limited(code: u16, body: &str) -> bool {
         ]
         .iter()
         .any(|marker| body.contains(marker))
+}
+
+/// Which of Gmail's limits a "slow down" answer is about, from its error body: a short
+/// fixed name, never the body's own text.
+fn slow_down_reason(code: u16, body: &str) -> &'static str {
+    if body.contains("concurrent") {
+        "too many requests at once"
+    } else if body.contains("userRateLimitExceeded") {
+        "the account's per-minute limit"
+    } else if body.contains("rateLimitExceeded") {
+        "rateLimitExceeded"
+    } else if body.contains("Quota exceeded") || body.contains("quotaExceeded") {
+        "the project's quota"
+    } else if code == 429 {
+        "429 without a reason"
+    } else {
+        "other"
+    }
+}
+
+/// Logs that Gmail said to slow down, which limit and how long it asked to wait: what a
+/// diagnostics report needs to tell the limits apart. Nothing of the mail, and not the
+/// server's text.
+fn note_slow_down(code: u16, body: &str, asked: Option<Duration>) {
+    let reason = slow_down_reason(code, body);
+    match asked {
+        Some(wait) => eprintln!(
+            "nimbra: Gmail asked to slow down ({code}, {reason}, wait {} s)",
+            wait.as_secs()
+        ),
+        None => eprintln!("nimbra: Gmail asked to slow down ({code}, {reason})"),
+    }
 }
 
 /// A readable error from Gmail's error body.
@@ -4157,6 +4191,21 @@ mod tests {
     #[test]
     fn rate_limits_are_recognised() {
         assert!(is_rate_limited(429, ""));
+        assert_eq!(
+            slow_down_reason(
+                403,
+                r#"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#
+            ),
+            "the account's per-minute limit"
+        );
+        assert_eq!(
+            slow_down_reason(
+                429,
+                r#"{"error":{"errors":[{"reason":"rateLimitExceeded","message":"Too many concurrent requests for user"}]}}"#
+            ),
+            "too many requests at once"
+        );
+        assert_eq!(slow_down_reason(429, ""), "429 without a reason");
         assert_eq!(retry_after(Some("30")), Some(Duration::from_secs(30)));
         assert_eq!(retry_after(Some(" 5 ")), Some(Duration::from_secs(5)));
         assert_eq!(retry_after(Some("Wed, 21 Oct 2015 07:28:00 GMT")), None);
