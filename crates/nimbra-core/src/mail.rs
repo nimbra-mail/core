@@ -1472,6 +1472,10 @@ pub struct Message {
     pub bin: Option<Bin>,
 }
 
+/// The most an empty of Trash or Spam deletes at once (`Provider::empty_bin`): what is past
+/// it is left for the next.
+pub const MOST_EMPTIED: usize = 100_000;
+
 /// Where a message is set aside: Trash or Spam.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Bin {
@@ -1819,6 +1823,43 @@ pub trait Provider: Send + Sync {
     fn send_message(&self, outgoing: &Outgoing) -> Result<()>;
     /// Deletes a thread for good.
     fn delete_thread(&self, id: &str) -> Result<()>;
+    /// Empties Trash or Spam: deletes everything in it for good, every page of it, not
+    /// only what a list has shown. How many it deleted: messages where the provider deletes
+    /// messages, conversations here. Blocking (network), and long for a big folder: never
+    /// on the UI thread. A failure part way leaves the rest where it is.
+    /// - Gmail: lists the folder's messages, 500 a request (5 quota units), and deletes
+    ///   them, 1000 a request (`messages.batchDelete`, 50 units). Needs full mail access
+    ///   ([`NeedsFullAccess`]).
+    /// - IMAP: each Trash or Junk folder's messages flagged deleted and expunged, a SELECT,
+    ///   a STORE and an EXPUNGE each, then the folder read again.
+    /// - JMAP: the mailbox's messages found and destroyed, as many requests as the server's
+    ///   limits need.
+    /// - Others: the conversations listed, page by page, each deleted (`delete_thread`).
+    fn empty_bin(&self, bin: Bin) -> Result<usize> {
+        let view = match bin {
+            Bin::Trash => View::Trash,
+            Bin::Spam => View::Spam,
+        };
+        let mut ids = Vec::new();
+        let mut page: Option<String> = None;
+        loop {
+            let (rows, next) = self.threads_page(view, None, 100, page.as_deref())?;
+            ids.extend(rows.into_iter().map(|row| row.id));
+            match next {
+                Some(next) if ids.len() < MOST_EMPTIED => page = Some(next),
+                _ => break,
+            }
+        }
+        let mut deleted = 0;
+        for id in &ids {
+            match self.delete_thread(id) {
+                // Already gone: deleted all the same.
+                Err(error) if !is_gone(&error) => return Err(error),
+                _ => deleted += 1,
+            }
+        }
+        Ok(deleted)
+    }
     fn labels(&self) -> Result<Vec<Label>>;
     /// Whether the account keeps each message in one folder (Zoho, or a server seen to move
     /// a message it was asked to copy): a label is then a folder a conversation moves to,
@@ -2146,6 +2187,30 @@ pub fn dmarc_domain(results: &str, from_address: &str, receiver: &Receiver) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emptying_a_bin_deletes_every_page_of_it_and_nothing_else() {
+        use crate::testing::Fake;
+        let fake = Fake::new("me@example.com");
+        // More than one page (`empty_bin` lists 100 at a time).
+        for n in 0..150 {
+            fake.add(Fake::thread(&format!("spam{n}"), &["SPAM"], n));
+        }
+        fake.add(Fake::thread("kept", &["INBOX"], 500));
+        fake.add(Fake::thread("trashed", &["TRASH"], 600));
+        assert_eq!(fake.empty_bin(Bin::Spam).unwrap(), 150);
+        let left: Vec<String> = fake
+            .threads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(left.contains(&"kept".to_string()) && left.contains(&"trashed".to_string()));
+        assert_eq!(fake.empty_bin(Bin::Trash).unwrap(), 1);
+        assert_eq!(fake.empty_bin(Bin::Trash).unwrap(), 0);
+    }
 
     #[test]
     fn a_long_plain_text_message_is_kept_whole() {

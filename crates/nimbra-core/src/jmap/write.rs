@@ -338,6 +338,36 @@ impl Client {
         self.destroy(&ids)
     }
 
+    /// Destroys every message in Trash or Spam (`Provider::empty_bin`): the mailbox's
+    /// messages found a read's worth at a time and destroyed, until none is left. How many
+    /// it destroyed. Blocking (network).
+    pub(super) fn destroy_bin(&self, bin: crate::mail::Bin) -> Result<usize> {
+        let session = self.session()?;
+        let role = match bin {
+            crate::mail::Bin::Trash => "trash",
+            crate::mail::Bin::Spam => "junk",
+        };
+        let Some(mailbox) = self.fresh_mailboxes()?.role_id(role).map(str::to_string) else {
+            return Ok(0);
+        };
+        let mut destroyed = 0;
+        // Each round finds the first ones again: what was destroyed is gone from the list.
+        while destroyed < crate::mail::MOST_EMPTIED {
+            let answer = self.call_one(
+                "Email/query",
+                json!({ "accountId": session.account_id, "filter": { "inMailbox": mailbox },
+                    "position": 0, "limit": session.limits.get.max(1) }),
+            )?;
+            let ids = super::ids_in(&answer, "ids");
+            if ids.is_empty() {
+                break;
+            }
+            self.destroy(&ids)?;
+            destroyed += ids.len();
+        }
+        Ok(destroyed)
+    }
+
     /// Destroys messages, as many requests as the server's limits need. Blocking (network).
     pub(super) fn destroy(&self, ids: &[String]) -> Result<()> {
         let session = self.session()?;

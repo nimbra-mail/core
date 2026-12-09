@@ -627,7 +627,7 @@ pub(crate) fn cost_of(method: &str, url: &str) -> u32 {
             }
         }
         ["messages", "send"] | ["drafts", "send"] => 100,
-        ["messages", "batchModify"] => 50,
+        ["messages", "batchModify" | "batchDelete"] => 50,
         ["messages", "import" | "insert"] => 25,
         ["messages", ..] => 5,
         ["threads", _, "modify" | "trash" | "untrash"] => 10,
@@ -1027,6 +1027,7 @@ mod tests {
         assert_eq!(cost_of("POST", &format!("{api}/messages/send")), 100);
         assert_eq!(cost_of("POST", &format!("{api}/threads/abc/modify")), 10);
         assert_eq!(cost_of("DELETE", &format!("{api}/threads/abc")), 20);
+        assert_eq!(cost_of("POST", &format!("{api}/messages/batchDelete")), 50);
         assert_eq!(cost_of("GET", &format!("{api}/labels")), 1);
         assert_eq!(cost_of("GET", &format!("{api}/profile")), 1);
         assert_eq!(cost_of("POST", &format!("{api}/watch")), 100);

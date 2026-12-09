@@ -1147,6 +1147,10 @@ impl Provider for Client {
         self.destroy_thread(id)
     }
 
+    fn empty_bin(&self, bin: crate::mail::Bin) -> Result<usize> {
+        self.destroy_bin(bin)
+    }
+
     fn labels(&self) -> Result<Vec<Label>> {
         Ok(self.fresh_mailboxes()?.labels())
     }

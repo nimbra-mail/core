@@ -738,6 +738,9 @@ impl<P: Provider> Provider for Learning<P> {
     fn delete_thread(&self, id: &str) -> Result<()> {
         self.inner.delete_thread(id)
     }
+    fn empty_bin(&self, bin: crate::mail::Bin) -> Result<usize> {
+        self.inner.empty_bin(bin)
+    }
     fn labels(&self) -> Result<Vec<Label>> {
         self.inner.labels()
     }

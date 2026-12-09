@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::fake::{self, CONTENT, Fake, HOST, ME, Trouble, message};
 use super::mapping::{Mailboxes, search_filter_on};
 use super::*;
-use crate::mail::{Change, DraftGone, HistoryExpired, Outgoing, Provider, ReplyTo};
+use crate::mail::{Bin, Change, DraftGone, HistoryExpired, Outgoing, Provider, ReplyTo};
 
 fn names(calls: &Value) -> Vec<String> {
     calls
@@ -790,6 +790,45 @@ fn a_thread_is_deleted_for_good() {
     assert!(crate::mail::is_gone(
         &client.change(&ana, Change::Star).unwrap_err()
     ));
+}
+
+#[test]
+fn emptying_spam_destroys_every_message_in_it_and_nothing_else() {
+    let fake = Fake::start();
+    let (ana, _, _) = three_threads(&fake);
+    for n in 0..5 {
+        fake.deliver(
+            &message(&format!("s{n}@x.test"), "x@x.test", ME, "Win", "", "."),
+            "junk",
+            &[],
+            10_000 + n,
+        );
+    }
+    let trashed = fake.deliver(
+        &message("t1@x.test", "x@x.test", ME, "Old", "", "."),
+        "trash",
+        &[],
+        20_000,
+    );
+    fake.model().max_get = 2;
+    let client = fake.client();
+    assert_eq!(client.empty_bin(Bin::Spam).unwrap(), 5);
+    let model = fake.model();
+    let junk = model
+        .mailboxes
+        .iter()
+        .find(|b| b.role.as_deref() == Some("junk"))
+        .unwrap()
+        .id
+        .clone();
+    assert!(model.emails.values().all(|e| !e.mailboxes.contains(&junk)));
+    assert!(model.emails.contains_key(&trashed), "Trash is left alone");
+    drop(model);
+    assert!(
+        !mailboxes_of(&fake, &ana).is_empty(),
+        "the inbox is left alone"
+    );
+    assert_eq!(client.empty_bin(Bin::Spam).unwrap(), 0, "nothing left");
 }
 
 #[test]

@@ -1997,6 +1997,68 @@ impl Client {
         Ok(())
     }
 
+    /// Deletes everything in Trash or Spam for good (`Provider::empty_bin`): its messages,
+    /// listed 500 at a time and deleted 1000 at a time. Needs full mail access. How many
+    /// messages it deleted.
+    pub fn empty_bin(&self, bin: Bin) -> Result<usize> {
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct Ids {
+            #[serde(default)]
+            messages: Vec<Id>,
+            next_page_token: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Id {
+            id: String,
+        }
+        let label = match bin {
+            Bin::Trash => "TRASH",
+            Bin::Spam => "SPAM",
+        };
+        let mut ids: Vec<String> = Vec::new();
+        let mut page: Option<String> = None;
+        loop {
+            let mut request = http()
+                .get(&format!("{API}/messages"))
+                .query("labelIds", label)
+                .query("includeSpamTrash", "true")
+                .query("maxResults", "500");
+            if let Some(page) = &page {
+                if page.len() > 512 || !page.chars().all(|c| c.is_ascii_graphic()) {
+                    bail!("unexpected page token");
+                }
+                request = request.query("pageToken", page);
+            }
+            let listing: Ids = self.send(request, None)?;
+            ids.extend(
+                listing
+                    .messages
+                    .into_iter()
+                    .map(|m| m.id)
+                    .filter(|id| is_id(id)),
+            );
+            match listing.next_page_token {
+                Some(next) if ids.len() < MOST_EMPTIED => page = Some(next),
+                _ => break,
+            }
+        }
+        let mut deleted = 0;
+        for part in ids.chunks(1000) {
+            match self.send::<serde_json::Value>(
+                http().post(&format!("{API}/messages/batchDelete")),
+                Some(serde_json::json!({ "ids": part })),
+            ) {
+                Err(error) if error.to_string().to_lowercase().contains("insufficient") => {
+                    return Err(NeedsFullAccess.into());
+                }
+                other => other.map(|_| ())?,
+            }
+            deleted += part.len();
+        }
+        Ok(deleted)
+    }
+
     /// Deletes a thread for good (it does not go to Trash). Needs full mail access.
     pub fn delete_thread(&self, id: &str) -> Result<()> {
         if !is_id(id) {
@@ -2356,6 +2418,9 @@ impl Provider for Client {
     }
     fn delete_thread(&self, id: &str) -> Result<()> {
         Client::delete_thread(self, id)
+    }
+    fn empty_bin(&self, bin: Bin) -> Result<usize> {
+        Client::empty_bin(self, bin)
     }
     fn labels(&self) -> Result<Vec<Label>> {
         Client::labels(self)

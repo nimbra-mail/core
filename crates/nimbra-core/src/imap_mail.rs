@@ -3514,6 +3514,43 @@ impl Provider for Client {
         self.deliver(&raw, &recipients, &message_id)
     }
 
+    fn empty_bin(&self, bin: crate::mail::Bin) -> Result<usize> {
+        let role = match bin {
+            crate::mail::Bin::Trash => Role::Trash,
+            crate::mail::Bin::Spam => Role::Junk,
+        };
+        let (deleted, emptied) = self.with(false, |connection| {
+            let mut deleted = 0;
+            let mut emptied = Vec::new();
+            for folder in self
+                .folders(connection)?
+                .into_iter()
+                .filter(|f| f.role == role)
+            {
+                let mailbox = Self::select(connection, &folder.name)?;
+                if mailbox.exists > 0 {
+                    connection
+                        .session
+                        .store("1:*", "+FLAGS.SILENT (\\Deleted)")?;
+                    connection.session.expunge()?;
+                    deleted += mailbox.exists as usize;
+                }
+                emptied.push(folder);
+            }
+            Ok((deleted, emptied))
+        })?;
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        // Read again, so the feed and the rows have it.
+        self.with(true, |connection| {
+            for folder in &emptied {
+                self.sync_folder(connection, folder)?;
+            }
+            Ok(())
+        })?;
+        self.save();
+        Ok(deleted)
+    }
+
     fn delete_thread(&self, id: &str) -> Result<()> {
         if !is_thread_id(id) {
             bail!("unexpected thread id");
