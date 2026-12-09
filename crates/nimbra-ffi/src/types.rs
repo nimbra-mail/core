@@ -776,6 +776,10 @@ pub struct Preferences {
     pub undo_send_seconds: u32,
     /// Quote the message being answered in a reply.
     pub quote_replies: bool,
+    /// Mark a conversation done once a reply to it, or a forward of it, has been sent. The
+    /// app does it when the send succeeds; the engine only keeps the choice.
+    #[uniffi(default = false)]
+    pub done_after_answer: bool,
     /// Unread mail counts on the app icon.
     pub badge: bool,
     /// New mail notifications play a sound.
@@ -1546,6 +1550,7 @@ impl From<&settings::Settings> for Preferences {
             check_every_seconds: settings.check_every,
             undo_send_seconds: settings.undo_send,
             quote_replies: settings.quote_replies,
+            done_after_answer: settings.done_after_answer,
             badge: settings.dock_badge,
             notification_sound: settings.notify_sound,
             newest_first: settings.newest_first,
@@ -1567,6 +1572,7 @@ impl Preferences {
         settings.check_every = self.check_every_seconds.clamp(10, 24 * 60 * 60);
         settings.undo_send = self.undo_send_seconds.min(60);
         settings.quote_replies = self.quote_replies;
+        settings.done_after_answer = self.done_after_answer;
         settings.dock_badge = self.badge;
         settings.notify_sound = self.notification_sound;
         settings.newest_first = self.newest_first;
@@ -1646,6 +1652,7 @@ mod tests {
         assert!(!preferences.newest_first);
         assert!(preferences.subject_own_line);
         assert_eq!(preferences.text_size, TextSize::Default);
+        assert!(!preferences.done_after_answer);
     }
 
     #[test]
@@ -1664,6 +1671,7 @@ mod tests {
             let mut preferences = Preferences::from(&kept);
             preferences.newest_first = !preferences.newest_first;
             preferences.subject_own_line = !preferences.subject_own_line;
+            preferences.done_after_answer = !preferences.done_after_answer;
             preferences.text_size = size;
             preferences.mark_read = MarkReadChoice::Never;
             preferences.apply_to(&mut kept);

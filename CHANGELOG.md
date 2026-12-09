@@ -9,6 +9,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Added
 - **A thread's unread messages open.** `mail::Message::unread` says a message is not read yet (no copy of it that arrived is seen: the account's own sent copy doesn't count, so mail to oneself is unread until read), from Gmail's UNREAD label, IMAP's \Seen flag or JMAP's `$seen`, and `Row::fill` comes with those `Earlier` messages `expanded`, so a conversation opens on what is new. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **Mark done after answering.** `Settings::done_after_answer`, and `Preferences.doneAfterAnswer` in the Swift API (default off): a conversation is to be marked done once a reply to it, or a forward of it, has been sent. The apps act on it after a send succeeds; the engine only keeps the choice.
 
 ## [0.1.50] - 2026-12-09
 

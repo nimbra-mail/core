@@ -7160,6 +7160,11 @@ public struct Preferences: Equatable, Hashable {
      */
     public var quoteReplies: Bool
     /**
+     * Mark a conversation done once a reply to it, or a forward of it, has been sent. The
+     * app does it when the send succeeds; the engine only keeps the choice.
+     */
+    public var doneAfterAnswer: Bool
+    /**
      * Unread mail counts on the app icon.
      */
     public var badge: Bool
@@ -7207,6 +7212,10 @@ public struct Preferences: Equatable, Hashable {
          * Quote the message being answered in a reply.
          */quoteReplies: Bool, 
         /**
+         * Mark a conversation done once a reply to it, or a forward of it, has been sent. The
+         * app does it when the send succeeds; the engine only keeps the choice.
+         */doneAfterAnswer: Bool = false, 
+        /**
          * Unread mail counts on the app icon.
          */badge: Bool, 
         /**
@@ -7233,6 +7242,7 @@ public struct Preferences: Equatable, Hashable {
         self.checkEverySeconds = checkEverySeconds
         self.undoSendSeconds = undoSendSeconds
         self.quoteReplies = quoteReplies
+        self.doneAfterAnswer = doneAfterAnswer
         self.badge = badge
         self.notificationSound = notificationSound
         self.newestFirst = newestFirst
@@ -7265,6 +7275,7 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
                 checkEverySeconds: FfiConverterUInt32.read(from: &buf), 
                 undoSendSeconds: FfiConverterUInt32.read(from: &buf), 
                 quoteReplies: FfiConverterBool.read(from: &buf), 
+                doneAfterAnswer: FfiConverterBool.read(from: &buf), 
                 badge: FfiConverterBool.read(from: &buf), 
                 notificationSound: FfiConverterBool.read(from: &buf), 
                 newestFirst: FfiConverterBool.read(from: &buf), 
@@ -7283,6 +7294,7 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
         FfiConverterUInt32.write(value.checkEverySeconds, into: &buf)
         FfiConverterUInt32.write(value.undoSendSeconds, into: &buf)
         FfiConverterBool.write(value.quoteReplies, into: &buf)
+        FfiConverterBool.write(value.doneAfterAnswer, into: &buf)
         FfiConverterBool.write(value.badge, into: &buf)
         FfiConverterBool.write(value.notificationSound, into: &buf)
         FfiConverterBool.write(value.newestFirst, into: &buf)
