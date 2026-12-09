@@ -3176,6 +3176,24 @@ impl Provider for Client {
                 *read.entry(entry.message_id.clone()).or_default() |= entry.seen;
             }
         }
+        // Where each message is set aside: Trash when every copy of it is there, Spam when
+        // each is in Trash or Junk with Junk among them (`mail::Message::bin`).
+        let mut bins: HashMap<String, Vec<Role>> = HashMap::new();
+        for (folder, _, entry) in &copies {
+            bins.entry(entry.message_id.clone())
+                .or_default()
+                .push(folder.role);
+        }
+        let bin_of = |message_id: &str| {
+            let roles = bins.get(message_id)?;
+            if roles.iter().any(|r| !matches!(r, Role::Trash | Role::Junk)) {
+                None
+            } else if roles.contains(&Role::Junk) {
+                Some(crate::mail::Bin::Spam)
+            } else {
+                Some(crate::mail::Bin::Trash)
+            }
+        };
         // One copy of each message: not the one in Trash when there is another.
         let mut chosen: BTreeMap<String, (Folder, u32, Entry)> = BTreeMap::new();
         for copy in copies {
@@ -3203,6 +3221,7 @@ impl Provider for Client {
                 }
                 message.own_copy = own.contains(&entry.message_id);
                 message.unread = read.get(&entry.message_id) == Some(&false);
+                message.bin = bin_of(&entry.message_id);
                 messages.push(message);
             }
         }

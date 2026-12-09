@@ -757,6 +757,39 @@ pub(crate) fn by_message<'a>(emails: &'a [Email], trash: Option<&str>) -> Vec<Ve
     groups
 }
 
+/// Where a message is set aside (`mail::Message::bin`): Trash when every mailbox any copy
+/// of it is in is Trash, Spam when each is Trash or Junk with Junk among them. `None` when
+/// a copy is anywhere else.
+pub(crate) fn bin_of(
+    copies: &[&Email],
+    mailboxes: &mapping::Mailboxes,
+) -> Option<crate::mail::Bin> {
+    use crate::mail::Bin;
+    let (trash, junk) = (mailboxes.role_id("trash"), mailboxes.role_id("junk"));
+    let mut bins = copies
+        .iter()
+        .flat_map(|copy| copy.mailbox_ids.iter())
+        .map(|id| {
+            if Some(id.as_str()) == trash {
+                Some(Bin::Trash)
+            } else if Some(id.as_str()) == junk {
+                Some(Bin::Spam)
+            } else {
+                None
+            }
+        })
+        .peekable();
+    bins.peek()?;
+    let bins: Vec<Option<Bin>> = bins.collect();
+    if bins.contains(&None) {
+        None
+    } else if bins.contains(&Some(Bin::Spam)) {
+        Some(Bin::Spam)
+    } else {
+        Some(Bin::Trash)
+    }
+}
+
 /// The messages in a `*/get` answer's list.
 pub(crate) fn emails_in(answer: &Value) -> Vec<Email> {
     answer

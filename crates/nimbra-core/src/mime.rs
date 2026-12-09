@@ -65,6 +65,7 @@ pub fn message(raw: &[u8], message_key: &str, receiver: &mail::Receiver) -> Opti
         // The backend says: Gmail by its labels, IMAP by the mailbox it is in.
         own_copy: false,
         unread: false,
+        bin: None,
         sender: sender_of(&from),
         address: from.address.clone(),
         from,

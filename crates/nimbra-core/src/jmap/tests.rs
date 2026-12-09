@@ -1477,3 +1477,25 @@ fn one_field_takes_the_password_or_an_api_token() {
     // A short or spaced secret is a password only.
     assert!(check_password_or_token(ME, url, "short").is_err());
 }
+
+#[test]
+fn a_message_is_set_aside_only_when_every_copy_is_in_trash_or_junk() {
+    use crate::mail::Bin;
+    let mailboxes = boxes(json!([
+        { "id": "i", "name": "Inbox", "role": "inbox" },
+        { "id": "t", "name": "Trash", "role": "trash" },
+        { "id": "j", "name": "Spam", "role": "junk" },
+    ]));
+    let email = |mailboxes: &[&str]| Email {
+        mailbox_ids: mailboxes.iter().map(|m| m.to_string()).collect(),
+        ..Email::default()
+    };
+    let bin = |copies: &[Email]| bin_of(&copies.iter().collect::<Vec<_>>(), &mailboxes);
+    assert_eq!(bin(&[email(&["t"])]), Some(Bin::Trash));
+    assert_eq!(bin(&[email(&["j"])]), Some(Bin::Spam));
+    assert_eq!(bin(&[email(&["t"]), email(&["j"])]), Some(Bin::Spam));
+    // A copy anywhere else keeps it in the conversation.
+    assert_eq!(bin(&[email(&["t"]), email(&["i"])]), None);
+    assert_eq!(bin(&[email(&["i", "j"])]), None);
+    assert_eq!(bin(&[email(&[])]), None);
+}

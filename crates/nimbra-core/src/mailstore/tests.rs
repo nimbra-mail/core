@@ -318,6 +318,39 @@ fn a_draft_saved_again_with_the_same_snippet_and_count_is_read_again() {
 }
 
 #[test]
+fn a_kept_conversation_shows_in_each_mailbox_what_that_mailbox_shows() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX", "TRASH"], 1_000)]);
+    {
+        let mut threads = fake.threads.lock().unwrap();
+        threads[0].message_count = 2;
+        threads[0].message_labels = vec![vec!["TRASH".into()], vec!["INBOX".into()]];
+    }
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    page(&*fake, &db, View::Trash, None, None, 10).unwrap();
+    // An old message in Trash, and a reply in the inbox.
+    let mut old = fake.thread("a").unwrap().remove(0);
+    old.message_id = "<old@x>".into();
+    old.timestamp_ms = 500;
+    old.bin = Some(crate::mail::Bin::Trash);
+    let mut reply = fake.thread("a").unwrap().remove(0);
+    reply.message_id = "<reply@x>".into();
+    reply.bin = None;
+    assert!(db.keep_thread("a", vec![old, reply]).unwrap());
+    let inbox = db.page(View::Inbox, None, None, 10).unwrap().rows.remove(0);
+    assert!(inbox.loaded);
+    assert_eq!(inbox.thread, None);
+    assert_eq!(inbox.header.message_id, "<reply@x>");
+    assert_eq!(inbox.aside.len(), 1);
+    let trash = db.page(View::Trash, None, None, 10).unwrap().rows.remove(0);
+    assert!(trash.loaded);
+    assert_eq!(trash.header.message_id, "<old@x>");
+    assert!(trash.earlier.is_empty());
+    assert_eq!(trash.aside[0].header.message_id, "<reply@x>");
+    remove_db(&db);
+}
+
+#[test]
 fn a_thread_kept_with_its_messages_opens_from_the_store_until_it_changes() {
     let db = MailStore::temp();
     let fake = fake_with(&[("a", &["INBOX"], 1_000)]);

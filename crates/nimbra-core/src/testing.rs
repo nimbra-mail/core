@@ -270,6 +270,7 @@ impl Provider for Fake {
             authenticity: Default::default(),
             own_copy: summary.labels.iter().any(|l| l == "SENT" || l == "DRAFT"),
             unread: false,
+            bin: crate::mail::Bin::of_labels(&summary.labels),
             delivered_to: Vec::new(),
         }])
     }

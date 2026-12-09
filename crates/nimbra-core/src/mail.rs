@@ -1465,6 +1465,40 @@ pub struct Message {
     /// Not read yet: no copy of it that arrived is (the account's own Sent or Drafts copy never counts).
     /// Set by the backend; a thread opens on these (`listing::Earlier::expanded`).
     pub unread: bool,
+    /// In Trash or Spam (every copy of it, over IMAP and JMAP), else `None`. A conversation
+    /// listed elsewhere sets these aside, as Gmail does, and one listed in Trash or Spam shows
+    /// only those (`listing::Row::fill`).
+    pub bin: Option<Bin>,
+}
+
+/// Where a message is set aside: Trash or Spam.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Bin {
+    Trash,
+    Spam,
+}
+
+impl Bin {
+    /// A message's, from its labels: Trash wins over Spam, as a trashed message is gone.
+    pub fn of_labels(labels: &[String]) -> Option<Bin> {
+        if labels.iter().any(|l| l == "TRASH") {
+            Some(Bin::Trash)
+        } else if labels.iter().any(|l| l == "SPAM") {
+            Some(Bin::Spam)
+        } else {
+            None
+        }
+    }
+
+    /// The messages a mailbox shows of a conversation: Trash its trashed ones, Spam its
+    /// spam, every other mailbox the rest (`None`).
+    pub fn of_view(view: View) -> Option<Bin> {
+        match view.base() {
+            View::Trash => Some(Bin::Trash),
+            View::Spam => Some(Bin::Spam),
+            _ => None,
+        }
+    }
 }
 
 /// `"Mira Kovač" <mira@example.com>` becomes `Mira Kovač`; a bare address stays as is.

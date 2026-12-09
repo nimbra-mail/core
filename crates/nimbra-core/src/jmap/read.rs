@@ -93,6 +93,7 @@ impl Client {
                 let mut arrived = copies.iter().filter(|copy| !mailboxes.own_copy(copy));
                 message.unread = arrived.clone().next().is_some()
                     && arrived.all(|copy| !copy.has(super::mapping::SEEN));
+                message.bin = super::bin_of(&copies, &mailboxes);
                 messages.push(message);
             }
         }

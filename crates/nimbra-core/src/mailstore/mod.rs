@@ -414,7 +414,7 @@ impl MailStore {
                  WHERE t.id = ?1"
             ))?;
             Ok(statement
-                .query_row(params![id], |row| read_row(row, false))
+                .query_row(params![id], |row| read_row(row, false, None))
                 .optional()?)
         })?;
         if let Some((rowid, row)) = &found
@@ -445,7 +445,9 @@ impl MailStore {
                  WHERE search MATCH ?1 ORDER BY t.timestamp_ms DESC, t.rowid DESC LIMIT ?2"
             ))?;
             let rows = statement
-                .query_map(params![matching, count as i64], |row| read_row(row, false))?
+                .query_map(params![matching, count as i64], |row| {
+                    read_row(row, false, None)
+                })?
                 .map(|row| row.map(|(_, row)| row))
                 .collect::<rusqlite::Result<Vec<Row>>>()?;
             Ok(rows)
@@ -1145,7 +1147,7 @@ fn stored_page(
                 floor.thread,
                 count as i64
             ],
-            |row| read_row(row, recipient),
+            |row| read_row(row, recipient, Some(view)),
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let short = found.len() < count;
@@ -1234,14 +1236,22 @@ fn read_stored(row: &rusqlite::Row) -> rusqlite::Result<Kept> {
 }
 
 /// A row as an app lists it, with its messages when they are kept and still current.
-fn read_row(row: &rusqlite::Row, recipient: bool) -> rusqlite::Result<(i64, Row)> {
+/// In `view`, it shows what that mailbox shows of the thread (`Row::place`).
+fn read_row(
+    row: &rusqlite::Row,
+    recipient: bool,
+    view: Option<View>,
+) -> rusqlite::Result<(i64, Row)> {
     let kept = read_stored(row)?;
     let content: Option<(String, i64, Vec<u8>, Option<String>)> =
         match row.get::<_, Option<Vec<u8>>>(19)? {
             Some(data) => Some((row.get(17)?, row.get(18)?, data, row.get(20)?)),
             None => None,
         };
-    let mut listed = Row::from_summary(kept.summary.clone());
+    let mut listed = match view {
+        Some(view) => Row::listed(kept.summary.clone(), view),
+        None => Row::from_summary(kept.summary.clone()),
+    };
     if recipient && let Some((name, address)) = kept.recipient {
         listed.sender = name.clone();
         listed.participants = name;
@@ -1254,8 +1264,13 @@ fn read_row(row: &rusqlite::Row, recipient: bool) -> rusqlite::Result<(i64, Row)
         && count as usize == kept.summary.message_count
         && let Ok(content) = serde_json::from_slice::<Content>(&data)
     {
+        let listed_in = listed.listed_in;
         content.fill(&mut listed);
         listed.html = html;
+        if view.is_some() && listed.listed_in != listed_in {
+            listed.listed_in = listed_in;
+            listed.rearrange();
+        }
     }
     Ok((kept.rowid, listed))
 }
@@ -1449,6 +1464,16 @@ fn now_ms() -> i64 {
 struct Content {
     participants: String,
     earlier: Vec<Earlier>,
+    /// What the row it was kept from set aside (`Row::aside`): it is laid out again for the
+    /// mailbox it is read into.
+    #[serde(default)]
+    aside: Vec<Earlier>,
+    #[serde(default)]
+    listed_in: Option<mail::Bin>,
+    #[serde(default)]
+    latest_sender: String,
+    #[serde(default)]
+    latest_snippet: String,
     body: Vec<Block>,
     reply: Option<(String, mail::ReplyTo)>,
     reply_all: Vec<String>,
@@ -1457,9 +1482,19 @@ struct Content {
 
 impl Content {
     fn of(row: &Row) -> Self {
+        // Kept as it is laid out with what it sets aside put away (`Row::show_aside`).
+        if row.showing_aside {
+            let mut row = row.clone();
+            row.show_aside(false);
+            return Content::of(&row);
+        }
         Content {
             participants: row.participants.clone(),
             earlier: row.earlier.to_vec(),
+            aside: row.aside.to_vec(),
+            listed_in: row.listed_in,
+            latest_sender: row.latest_sender.clone(),
+            latest_snippet: row.latest_snippet.clone(),
             body: row.body.to_vec(),
             reply: row.reply.clone(),
             reply_all: row.reply_all.clone(),
@@ -1474,6 +1509,11 @@ impl Content {
         row.reply = self.reply;
         row.reply_all = self.reply_all;
         row.header = self.header;
+        // Laid out as it was kept: `Row::place` lays it out again for another mailbox.
+        row.aside = self.aside.into();
+        row.listed_in = self.listed_in;
+        row.latest_sender = self.latest_sender;
+        row.latest_snippet = self.latest_snippet;
         row.loaded = true;
     }
 

@@ -121,6 +121,9 @@ pub struct Header {
     /// read.
     #[serde(default)]
     pub delivered_to: Vec<String>,
+    /// In Trash or Spam (`mail::Message::bin`). `None` for a message kept before it was read.
+    #[serde(default)]
+    pub bin: Option<mail::Bin>,
 }
 
 impl Header {
@@ -138,6 +141,7 @@ impl Header {
             authenticity: message.authenticity,
             own_copy: message.own_copy,
             delivered_to: message.delivered_to.clone(),
+            bin: message.bin,
         }
     }
 
@@ -172,6 +176,20 @@ pub struct Earlier {
     /// Its original HTML, if it has one, for the original view.
     #[serde(default)]
     pub html: Option<String>,
+}
+
+impl Earlier {
+    /// A message as a conversation holds it: unread ones open, to be read at once.
+    fn from_message(message: mail::Message) -> Self {
+        Earlier {
+            header: Header::from_message(&message),
+            sender: message.sender,
+            snippet: message.snippet,
+            blocks: message.blocks,
+            html: message.html,
+            expanded: message.unread,
+        }
+    }
 }
 
 /// One thread in a mailbox's list: its row, and once fetched its messages.
@@ -221,6 +239,21 @@ pub struct Row {
     pub labels: Vec<String>,
     /// The account this thread belongs to, when the list mixes accounts (All inboxes).
     pub account: Option<String>,
+    /// Where it is listed: in Trash or Spam a conversation shows only its messages there;
+    /// anywhere else (`None`) it sets those aside, as Gmail does (`Row::place`).
+    pub listed_in: Option<mail::Bin>,
+    /// The messages it sets aside, newest first: "1 deleted message", shown on asking.
+    pub aside: Shared<Vec<Earlier>>,
+    /// Those set aside are shown in place too (`show_aside`), until it is laid out again.
+    #[serde(skip)]
+    pub showing_aside: bool,
+    /// Each message's labels (`Summary::message_labels`), to count what it shows.
+    pub message_labels: Vec<Vec<String>>,
+    /// How many messages the conversation has, those set aside too.
+    pub message_count: usize,
+    /// The latest shown message's sender and snippet, to arrange it again (`place`).
+    pub latest_sender: String,
+    pub latest_snippet: String,
 }
 
 impl Row {
@@ -241,15 +274,142 @@ impl Row {
             unread: summary.unread,
             starred: summary.starred,
             labels: summary.labels,
+            message_labels: summary.message_labels,
+            message_count: summary.message_count,
             ..Row::default()
+        }
+        .counted()
+    }
+
+    /// A row for a thread listed in `view`: in Trash or Spam it shows only its messages
+    /// there (`place`).
+    pub fn listed(summary: Summary, view: View) -> Self {
+        let mut row = Row::from_summary(summary);
+        row.place(view);
+        row
+    }
+
+    /// Lists it in `view`: in Trash or Spam it shows only the messages there, anywhere else
+    /// it sets those aside. Its count, labels and messages follow.
+    pub fn place(&mut self, view: View) {
+        let bin = mail::Bin::of_view(view);
+        if bin == self.listed_in {
+            return;
+        }
+        self.listed_in = bin;
+        *self = std::mem::take(self).counted();
+        if self.loaded {
+            self.rearrange();
         }
     }
 
-    /// Fills in the thread once its messages (oldest first) have been fetched.
-    pub fn fill(&mut self, mut messages: Vec<mail::Message>) {
-        let count = messages.len();
+    /// Lays out the messages it holds again for where it is listed (`listed_in`): after
+    /// they were copied from a row listed elsewhere.
+    pub(crate) fn rearrange(&mut self) {
+        let messages = self.messages();
+        self.arrange(messages);
+    }
+
+    /// Its count, labels, unread and starred from the messages it shows, when each
+    /// message's labels are known; as the thread's otherwise (a row kept before they were).
+    fn counted(mut self) -> Self {
+        let known =
+            !self.message_labels.is_empty() && self.message_labels.len() == self.message_count;
+        let mut count = self.message_count;
+        if known {
+            let mut shown: Vec<&Vec<String>> = self
+                .message_labels
+                .iter()
+                .filter(|labels| mail::Bin::of_labels(labels) == self.listed_in)
+                .collect();
+            if shown.is_empty() {
+                shown = self.message_labels.iter().collect();
+            }
+            count = shown.len();
+            let mut labels: Vec<String> = Vec::new();
+            for label in shown.iter().copied().flatten() {
+                if !labels.contains(label) {
+                    labels.push(label.clone());
+                }
+            }
+            self.unread = labels.iter().any(|l| l == "UNREAD");
+            self.starred = labels.iter().any(|l| l == "STARRED");
+            self.labels = labels;
+        }
+        if self.message_count > 0 {
+            self.thread = (count > 1).then(|| count.to_string());
+        }
+        self
+    }
+
+    /// Fills in the thread once its messages (oldest first) have been fetched: those set
+    /// aside where it is listed (`listed_in`) go to `aside`.
+    pub fn fill(&mut self, messages: Vec<mail::Message>) {
+        let messages = messages.into_iter().map(Earlier::from_message).collect();
+        self.arrange(messages);
+        self.loaded = true;
+    }
+
+    /// Shows the messages it sets aside in place, among the others (`true`), or sets them
+    /// aside again. They stay in `aside` either way.
+    pub fn show_aside(&mut self, show: bool) {
+        if show == self.showing_aside || (show && self.aside.is_empty()) {
+            return;
+        }
+        let messages = self.messages();
+        self.showing_aside = show;
+        self.arrange(messages);
+    }
+
+    /// Every message it holds, oldest first: those shown and those set aside.
+    pub fn messages(&self) -> Vec<Earlier> {
+        let latest =
+            (!self.header.message_id.is_empty() || !self.body.is_empty()).then(|| Earlier {
+                sender: self.latest_sender.clone(),
+                snippet: self.latest_snippet.clone(),
+                blocks: self.body.to_vec(),
+                expanded: false,
+                header: self.header.clone(),
+                html: self.html.clone(),
+            });
+        let mut messages: Vec<Earlier> = self
+            .earlier
+            .iter()
+            .rev()
+            .cloned()
+            .chain(latest)
+            // Shown in place, they are among the others already.
+            .chain(
+                self.aside
+                    .iter()
+                    .rev()
+                    .filter(|_| !self.showing_aside)
+                    .cloned(),
+            )
+            .collect();
+        messages.sort_by_key(|m| m.header.date_ms);
+        messages
+    }
+
+    /// Lays out a conversation's messages (oldest first) for where it is listed: the latest
+    /// shown one is read, the others shown fold above it, the rest are set aside. When none
+    /// would show (messages kept before they said where they are), all do.
+    fn arrange(&mut self, messages: Vec<Earlier>) {
+        let (mut shown, mut aside): (Vec<Earlier>, Vec<Earlier>) = messages
+            .into_iter()
+            .partition(|m| m.header.bin == self.listed_in);
+        if shown.is_empty() {
+            shown = std::mem::take(&mut aside);
+        }
+        if self.showing_aside && !aside.is_empty() {
+            shown.extend(aside.iter().cloned());
+            shown.sort_by_key(|m| m.header.date_ms);
+        } else {
+            self.showing_aside = false;
+        }
+        let count = shown.len();
         let mut senders: Vec<&str> = Vec::new();
-        for message in &messages {
+        for message in &shown {
             if !senders.contains(&message.sender.as_str()) {
                 senders.push(&message.sender);
             }
@@ -259,41 +419,30 @@ impl Row {
         } else {
             senders.join(", ")
         };
-        if let Some(latest) = messages.pop() {
-            self.header = Header::from_message(&latest);
-            self.reply_all = latest.others.clone();
+        if let Some(latest) = shown.pop() {
+            self.reply_all = latest.header.everyone();
             self.reply = self.id.clone().map(|thread_id| {
                 (
-                    latest.address.clone(),
+                    latest.header.from.address.clone(),
                     mail::ReplyTo {
                         thread_id,
-                        message_id: latest.message_id.clone(),
+                        message_id: latest.header.message_id.clone(),
                     },
                 )
             });
+            self.header = latest.header;
             self.html = latest.html;
             self.body = if latest.blocks.is_empty() {
-                rich::from_text(vec![latest.snippet])
+                rich::from_text(vec![latest.snippet.clone()])
             } else {
                 latest.blocks
             }
             .into();
+            self.latest_sender = latest.sender;
+            self.latest_snippet = latest.snippet;
         }
-        self.earlier = messages
-            .into_iter()
-            .rev()
-            .map(|message| Earlier {
-                header: Header::from_message(&message),
-                sender: message.sender,
-                snippet: message.snippet,
-                blocks: message.blocks,
-                html: message.html,
-                // Unread ones open, to be read at once.
-                expanded: message.unread,
-            })
-            .collect::<Vec<_>>()
-            .into();
-        self.loaded = true;
+        self.earlier = shown.into_iter().rev().collect::<Vec<_>>().into();
+        self.aside = aside.into_iter().rev().collect::<Vec<_>>().into();
     }
 
     /// Drops its messages (kept for older threads, or with a snooze): they are downloaded
@@ -303,6 +452,7 @@ impl Row {
             loaded: false,
             body: Default::default(),
             earlier: Default::default(),
+            aside: Default::default(),
             html: None,
             ..self.clone()
         }
@@ -355,6 +505,10 @@ pub fn merge<T: Listed>(cached: &[T], fresh: Vec<T>) -> Vec<T> {
             {
                 mail.body = old.body.clone();
                 mail.earlier = old.earlier.clone();
+                mail.aside = old.aside.clone();
+                mail.showing_aside = old.showing_aside;
+                mail.latest_sender = old.latest_sender.clone();
+                mail.latest_snippet = old.latest_snippet.clone();
                 mail.participants = old.participants.clone();
                 mail.reply = old.reply.clone();
                 mail.header = old.header.clone();
@@ -581,7 +735,7 @@ pub fn apply_updates<T: Listed>(
         if let Some(summary) = summary
             && view.takes(&summary, label_id)
         {
-            list.push(T::from(Row::from_summary(summary)));
+            list.push(T::from(Row::listed(summary, view)));
         }
     }
     sort_newest_first(list);
@@ -610,6 +764,10 @@ pub fn stored(store: &crate::store::Store, view: View, label_id: Option<&str>) -
     }
     let mut rows: Vec<Row> = store.load(&record(view, label_id)).unwrap_or_default();
     crate::blocking::Screen::load(store).drop_rows(view, &mut rows);
+    // Rows kept before they said where they are listed.
+    for row in &mut rows {
+        row.place(view);
+    }
     rows
 }
 
@@ -709,7 +867,10 @@ pub fn refresh(
     }
     let mut threads = page.threads;
     screen.drop_threads(view, &mut threads);
-    let fresh: Vec<Row> = threads.into_iter().map(Row::from_summary).collect();
+    let fresh: Vec<Row> = threads
+        .into_iter()
+        .map(|summary| Row::listed(summary, view))
+        .collect();
     let rows = kept(&merge(&cached, fresh));
     meta.initials = page
         .email
@@ -755,7 +916,7 @@ pub fn more(
     let fresh: Vec<Row> = threads
         .into_iter()
         .filter(|summary| !known.contains(&summary.id))
-        .map(Row::from_summary)
+        .map(|summary| Row::listed(summary, view))
         .collect();
     if !matches!(view, View::Search | View::Every(_)) {
         rows.extend(fresh.iter().cloned());
@@ -791,12 +952,22 @@ pub fn keep_thread(
         match (&filled, messages.take()) {
             (Some(done), _) => {
                 row.participants = done.participants.clone();
-                row.earlier = done.earlier.clone();
-                row.body = done.body.clone();
-                row.reply = done.reply.clone();
-                row.reply_all = done.reply_all.clone();
-                row.html = done.html.clone();
-                row.header = done.header.clone();
+                // The same messages, laid out for where this one is listed.
+                let mut copy = done.clone();
+                let messages = done.messages();
+                copy.listed_in = row.listed_in;
+                copy.showing_aside = false;
+                copy.arrange(messages);
+                row.participants = copy.participants;
+                row.earlier = copy.earlier;
+                row.aside = copy.aside;
+                row.body = copy.body;
+                row.reply = copy.reply;
+                row.reply_all = copy.reply_all;
+                row.html = copy.html;
+                row.header = copy.header;
+                row.latest_sender = copy.latest_sender;
+                row.latest_snippet = copy.latest_snippet;
                 row.loaded = true;
             }
             (None, Some(messages)) => {
@@ -1388,6 +1559,7 @@ mod tests {
             authenticity: Default::default(),
             own_copy: false,
             unread: sender == "Ben",
+            bin: None,
             delivered_to: Vec::new(),
         };
         let mut row = Row::default();
@@ -1407,6 +1579,122 @@ mod tests {
         let kept: Row = serde_json::from_value(serde_json::to_value(&row).unwrap()).unwrap();
         assert!(kept.loaded);
         assert_eq!(kept.earlier[1].html.as_deref(), Some("<p>first</p>"));
+    }
+
+    /// A message of a conversation: `bin` where it is set aside, at `at` ms.
+    fn binned(sender: &str, at: i64, bin: Option<mail::Bin>) -> mail::Message {
+        mail::Message {
+            from: mail::Person {
+                name: sender.into(),
+                address: format!("{}@example.com", sender.to_lowercase()),
+            },
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            reply_to: None,
+            attachments: Vec::new(),
+            unsubscribe: None,
+            address: format!("{}@example.com", sender.to_lowercase()),
+            message_id: format!("<{sender}@x>"),
+            others: Vec::new(),
+            sender: sender.into(),
+            snippet: format!("from {sender}"),
+            timestamp_ms: at,
+            blocks: Vec::new(),
+            html: None,
+            authenticity: Default::default(),
+            own_copy: false,
+            unread: false,
+            bin,
+            delivered_to: Vec::new(),
+        }
+    }
+
+    fn summary_of(labels: &[&[&str]]) -> Summary {
+        let message_labels: Vec<Vec<String>> = labels
+            .iter()
+            .map(|l| l.iter().map(|l| l.to_string()).collect())
+            .collect();
+        let mut all: Vec<String> = Vec::new();
+        for label in message_labels.iter().flatten() {
+            if !all.contains(label) {
+                all.push(label.clone());
+            }
+        }
+        let mut summary = summary("t", &[], 1);
+        summary.message_count = labels.len();
+        summary.labels = all;
+        summary.message_labels = message_labels;
+        summary
+    }
+
+    #[test]
+    fn a_conversation_sets_aside_what_is_in_trash_or_spam_as_gmail_does() {
+        use mail::Bin::{Spam, Trash};
+        // An old message trashed, a reply to it in Spam, a newer one in the inbox.
+        let labels: &[&[&str]] = &[&["TRASH"], &["SPAM", "UNREAD"], &["INBOX"]];
+        let messages = || {
+            vec![
+                binned("Ana", 1, Some(Trash)),
+                binned("Ben", 2, Some(Spam)),
+                binned("Cy", 3, None),
+            ]
+        };
+        // In the inbox: only Cy's, read, counted alone; the other two set aside.
+        let mut inbox = Row::listed(summary_of(labels), View::Inbox);
+        assert_eq!(inbox.thread, None);
+        assert!(!inbox.unread);
+        assert_eq!(inbox.labels, ["INBOX"]);
+        inbox.fill(messages());
+        assert_eq!(inbox.header.from.name, "Cy");
+        assert!(inbox.earlier.is_empty());
+        let aside: Vec<&str> = inbox.aside.iter().map(|m| m.sender.as_str()).collect();
+        assert_eq!(aside, ["Ben", "Ana"]);
+        assert_eq!(inbox.participants, "Cy");
+        // In Spam: only Ben's, unread.
+        let mut spam = Row::listed(summary_of(labels), View::Spam);
+        assert!(spam.unread);
+        spam.fill(messages());
+        assert_eq!(spam.header.from.name, "Ben");
+        assert_eq!(spam.reply.as_ref().unwrap().1.message_id, "<Ben@x>");
+        // In Trash: only Ana's.
+        let mut trash = Row::listed(summary_of(labels), View::Trash);
+        trash.fill(messages());
+        assert_eq!(trash.header.from.name, "Ana");
+        assert_eq!(trash.aside.len(), 2);
+        // The inbox's row moved to Trash lays out the same messages again.
+        inbox.place(View::Trash);
+        assert_eq!(inbox.header.from.name, "Ana");
+        assert_eq!(inbox.latest_snippet, "from Ana");
+        let aside: Vec<&str> = inbox.aside.iter().map(|m| m.sender.as_str()).collect();
+        assert_eq!(aside, ["Cy", "Ben"]);
+        inbox.place(View::Inbox);
+        assert_eq!(inbox.header.from.name, "Cy");
+        assert_eq!(inbox.messages().len(), 3);
+        // Shown on asking, in place, then set aside again.
+        inbox.show_aside(true);
+        let earlier: Vec<&str> = inbox.earlier.iter().map(|m| m.sender.as_str()).collect();
+        assert_eq!(earlier, ["Ben", "Ana"]);
+        assert_eq!(inbox.aside.len(), 2);
+        assert_eq!(inbox.messages().len(), 3);
+        inbox.show_aside(false);
+        assert!(inbox.earlier.is_empty());
+        assert_eq!(inbox.messages().len(), 3);
+    }
+
+    #[test]
+    fn a_conversation_with_nothing_where_it_is_listed_shows_every_message() {
+        // Messages kept before they said where they are, listed in Trash.
+        let mut row = Row::listed(summary_of(&[&[], &[]]), View::Trash);
+        assert_eq!(row.thread.as_deref(), Some("2"));
+        row.fill(vec![binned("Ana", 1, None), binned("Ben", 2, None)]);
+        assert_eq!(row.header.from.name, "Ben");
+        assert_eq!(row.earlier.len(), 1);
+        assert!(row.aside.is_empty());
+        // A row kept before each message's labels were: the thread's count.
+        let mut old = summary_of(&[&["INBOX"], &["TRASH"]]);
+        old.message_labels.clear();
+        assert_eq!(Row::listed(old, View::Inbox).thread.as_deref(), Some("2"));
     }
 
     #[test]

@@ -1622,8 +1622,23 @@ impl Client {
             Change::MarkRead => labels(&[], &["UNREAD"]),
             Change::MarkUnread => labels(&["UNREAD"], &[]),
             Change::Spam => labels(&["SPAM"], &["INBOX"]),
-            Change::NotSpam => labels(&["INBOX"], &["SPAM"]),
+            // Only the messages in Spam: one a conversation set aside elsewhere stays where
+            // it is (a deleted one does not come back), as Gmail's own Not spam does.
+            Change::NotSpam => match self.messages_in(id, "SPAM")? {
+                Some(ids) => return self.modify_messages(&ids, &["INBOX"], &["SPAM"]),
+                None => labels(&["INBOX"], &["SPAM"]),
+            },
             Change::Trash => ("trash", Some(serde_json::json!({}))),
+            // Only the messages in Trash, back to the inbox: one in Spam stays there.
+            Change::Untrash if let Some(ids) = self.messages_in(id, "TRASH")? => {
+                for message in &ids {
+                    self.send::<serde_json::Value>(
+                        http().post(&format!("{API}/messages/{message}/untrash")),
+                        Some(serde_json::json!({})),
+                    )?;
+                }
+                return self.modify_messages(&ids, &["INBOX"], &[]);
+            }
             Change::Untrash => {
                 // Trash also takes a thread out of the inbox, and untrash does not put it
                 // back: restore it to the inbox as a second step.
@@ -1635,6 +1650,48 @@ impl Client {
             }
         };
         self.send::<serde_json::Value>(http().post(&format!("{API}/threads/{id}/{action}")), body)?;
+        Ok(())
+    }
+
+    /// The ids of a thread's messages labelled `label`, when only some of them are: `None`
+    /// when all are, or none (the change is then the whole thread's). Blocking (network).
+    fn messages_in(&self, id: &str, label: &str) -> Result<Option<Vec<String>>> {
+        #[derive(Deserialize, Default)]
+        struct Thread {
+            #[serde(default)]
+            messages: Vec<Message>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Message {
+            id: String,
+            #[serde(default)]
+            label_ids: Vec<String>,
+        }
+        let thread: Thread = self.send(
+            http()
+                .get(&format!("{API}/threads/{id}"))
+                .query("format", "minimal")
+                .query("fields", "messages(id,labelIds)"),
+            None,
+        )?;
+        Ok(some_labelled(
+            thread
+                .messages
+                .into_iter()
+                .map(|m| (m.id, m.label_ids.iter().any(|l| l == label))),
+        ))
+    }
+
+    /// Adds and removes labels on some of a thread's messages (`messages_in`).
+    fn modify_messages(&self, ids: &[String], add: &[&str], remove: &[&str]) -> Result<()> {
+        if !ids.iter().all(|id| is_id(id)) {
+            bail!("unexpected message id");
+        }
+        self.send::<serde_json::Value>(
+            http().post(&format!("{API}/messages/batchModify")),
+            Some(serde_json::json!({ "ids": ids, "addLabelIds": add, "removeLabelIds": remove })),
+        )?;
         Ok(())
     }
 
@@ -2863,6 +2920,13 @@ fn thread_of(outgoing: &Outgoing) -> Result<Option<String>> {
 /// What Gmail charges for a thread's metadata (threads.get), in quota units.
 const THREAD_UNITS: u32 = 10;
 
+/// The messages that are labelled, when only some are (`Client::messages_in`).
+fn some_labelled(messages: impl Iterator<Item = (String, bool)>) -> Option<Vec<String>> {
+    let (labelled, other): (Vec<_>, Vec<_>) = messages.partition(|(_, labelled)| *labelled);
+    (!labelled.is_empty() && !other.is_empty())
+        .then(|| labelled.into_iter().map(|(id, _)| id).collect())
+}
+
 fn is_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
 }
@@ -3046,6 +3110,7 @@ fn message_of(m: &RawMessage) -> Message {
         ),
         own_copy: is_own_copy(&m.label_ids),
         unread: m.label_ids.iter().any(|l| l == "UNREAD"),
+        bin: crate::mail::Bin::of_labels(&m.label_ids),
         delivered_to: crate::mail::delivered_to(
             &m.headers("Delivered-To"),
             &m.headers("X-Original-To"),
@@ -3663,6 +3728,21 @@ mod tests {
             "fields=id%2Cmessages%28snippet%2ClabelIds%2CinternalDate%2Cpayload%2Fheaders%29"
         ));
         assert!(!path.contains([' ', '\r', '\n']));
+    }
+
+    #[test]
+    fn restore_and_not_spam_take_only_the_messages_there_when_others_are_elsewhere() {
+        let of = |messages: &[(&str, bool)]| {
+            some_labelled(messages.iter().map(|(id, l)| (id.to_string(), *l)))
+        };
+        assert_eq!(
+            of(&[("a", true), ("b", false), ("c", true)]),
+            Some(vec!["a".to_string(), "c".to_string()])
+        );
+        // All there, or none: the whole thread's change.
+        assert_eq!(of(&[("a", true), ("b", true)]), None);
+        assert_eq!(of(&[("a", false)]), None);
+        assert_eq!(of(&[]), None);
     }
 
     #[test]

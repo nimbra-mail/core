@@ -447,6 +447,28 @@ pub struct MailMessage {
     /// `Engine::own_picture` for it, else `received` with `authenticity`. False when not
     /// known (a message kept before it was read, until its thread is read again).
     pub own_copy: bool,
+    /// In Trash or Spam, else `None` (also for a message kept before it said). A thread
+    /// shown outside Trash and Spam sets those messages aside ("1 deleted message", shown on
+    /// asking), and one shown in Trash or Spam shows only its messages there: when none
+    /// would show, all do.
+    #[uniffi(default = None)]
+    pub bin: Option<MessageBin>,
+}
+
+/// Where a message is set aside (`MailMessage::bin`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum MessageBin {
+    Trash,
+    Spam,
+}
+
+impl From<mail::Bin> for MessageBin {
+    fn from(bin: mail::Bin) -> Self {
+        match bin {
+            mail::Bin::Trash => MessageBin::Trash,
+            mail::Bin::Spam => MessageBin::Spam,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -1206,30 +1228,33 @@ impl MailMessage {
             unsubscribe: header.unsubscribe.clone(),
             authenticity: header.authenticity.into(),
             own_copy: header.own_copy,
+            bin: header.bin.map(Into::into),
         }
     }
 }
 
 impl From<&listing::Row> for MailThread {
-    /// A thread as kept with its row: the earlier messages, then the latest.
+    /// A thread as kept with its row: every message, oldest first, those it sets aside too
+    /// (`MailMessage::bin` says which).
     fn from(row: &listing::Row) -> Self {
-        let mut messages: Vec<MailMessage> = row
-            .earlier
+        let messages: Vec<MailMessage> = row
+            .messages()
             .iter()
-            .rev()
             .map(|e| {
-                let mut message = MailMessage::kept(&e.header, &e.sender, &e.snippet, &e.blocks);
+                // Kept before the row kept its latest sender and snippet.
+                let sender = Some(e.sender.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| e.header.from.label().to_string());
+                let snippet = if e.snippet.is_empty() && e.header == row.header {
+                    &row.snippet
+                } else {
+                    &e.snippet
+                };
+                let mut message = MailMessage::kept(&e.header, &sender, snippet, &e.blocks);
                 message.html = e.html.clone();
                 message
             })
             .collect();
-        let sender = row.header.from.label().to_string();
-        let mut latest = MailMessage::kept(&row.header, &sender, &row.snippet, &row.body);
-        latest.html = row.html.clone();
-        if !row.reply_all.is_empty() {
-            latest.others = row.reply_all.clone();
-        }
-        messages.push(latest);
         MailThread {
             id: row.id.clone().unwrap_or_default(),
             messages,
@@ -1350,6 +1375,7 @@ impl From<&mail::Message> for MailMessage {
             unsubscribe: message.unsubscribe.clone(),
             authenticity: message.authenticity.into(),
             own_copy: message.own_copy,
+            bin: message.bin.map(Into::into),
         }
     }
 }

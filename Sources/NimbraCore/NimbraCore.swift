@@ -6184,6 +6184,13 @@ public struct MailMessage: Equatable, Hashable {
      * known (a message kept before it was read, until its thread is read again).
      */
     public var ownCopy: Bool
+    /**
+     * In Trash or Spam, else `None` (also for a message kept before it said). A thread
+     * shown outside Trash and Spam sets those messages aside ("1 deleted message", shown on
+     * asking), and one shown in Trash or Spam shows only its messages there: when none
+     * would show, all do.
+     */
+    public var bin: MessageBin?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6219,7 +6226,13 @@ public struct MailMessage: Equatable, Hashable {
          * copy in the IMAP Sent or Drafts mailbox): pass `MailHeld.ownCopy` to
          * `Engine::own_picture` for it, else `received` with `authenticity`. False when not
          * known (a message kept before it was read, until its thread is read again).
-         */ownCopy: Bool) {
+         */ownCopy: Bool, 
+        /**
+         * In Trash or Spam, else `None` (also for a message kept before it said). A thread
+         * shown outside Trash and Spam sets those messages aside ("1 deleted message", shown on
+         * asking), and one shown in Trash or Spam shows only its messages there: when none
+         * would show, all do.
+         */bin: MessageBin? = nil) {
         self.from = from
         self.to = to
         self.cc = cc
@@ -6238,6 +6251,7 @@ public struct MailMessage: Equatable, Hashable {
         self.unsubscribe = unsubscribe
         self.authenticity = authenticity
         self.ownCopy = ownCopy
+        self.bin = bin
     }
 
     
@@ -6273,7 +6287,8 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
                 attachments: FfiConverterSequenceTypeAttachmentInfo.read(from: &buf), 
                 unsubscribe: FfiConverterOptionString.read(from: &buf), 
                 authenticity: FfiConverterTypeAuthenticity.read(from: &buf), 
-                ownCopy: FfiConverterBool.read(from: &buf)
+                ownCopy: FfiConverterBool.read(from: &buf), 
+                bin: FfiConverterOptionTypeMessageBin.read(from: &buf)
         )
     }
 
@@ -6296,6 +6311,7 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.unsubscribe, into: &buf)
         FfiConverterTypeAuthenticity.write(value.authenticity, into: &buf)
         FfiConverterBool.write(value.ownCopy, into: &buf)
+        FfiConverterOptionTypeMessageBin.write(value.bin, into: &buf)
     }
 }
 
@@ -10701,6 +10717,75 @@ public func FfiConverterTypeMarkReadChoice_lift(_ buf: RustBuffer) throws -> Mar
 
 
 
+/**
+ * Where a message is set aside (`MailMessage::bin`).
+ */
+
+public enum MessageBin: Equatable, Hashable {
+    
+    case trash
+    case spam
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension MessageBin: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMessageBin: FfiConverterRustBuffer {
+    typealias SwiftType = MessageBin
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MessageBin {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .trash
+        
+        case 2: return .spam
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: MessageBin, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .trash:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .spam:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMessageBin_lift(_ buf: RustBuffer) throws -> MessageBin {
+    return try FfiConverterTypeMessageBin.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMessageBin_lower(_ value: MessageBin) -> RustBuffer {
+    return FfiConverterTypeMessageBin.lower(value)
+}
+
+
+
 public 
 enum NimbraError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
@@ -12575,6 +12660,30 @@ fileprivate struct FfiConverterOptionTypeDiscovery: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeDiscovery.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMessageBin: FfiConverterRustBuffer {
+    typealias SwiftType = MessageBin?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMessageBin.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMessageBin.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

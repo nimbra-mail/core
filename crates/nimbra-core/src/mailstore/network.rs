@@ -53,7 +53,10 @@ pub fn page(
     let Some(name) = stored_name(view, label_id) else {
         let (threads, next) = client.threads_page(view, label_id, count, cursor)?;
         return Ok(Page {
-            rows: threads.into_iter().map(Row::from_summary).collect(),
+            rows: threads
+                .into_iter()
+                .map(|summary| Row::listed(summary, view))
+                .collect(),
             more: next.is_some(),
             cursor: next,
             fetched: true,
@@ -140,7 +143,7 @@ fn past_window(
         for summary in threads {
             let shown = rows.iter().any(|r| r.id.as_ref() == Some(&summary.id));
             if !listed.contains(&summary.id) && !shown {
-                rows.push(Row::from_summary(summary));
+                rows.push(Row::listed(summary, view));
             }
         }
         token = next;

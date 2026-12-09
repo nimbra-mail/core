@@ -4,6 +4,16 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **`mail::Message` has a new field, `bin`.** A struct literal needs it.
+- **`MailThread` from a kept row has every message.** Those its mailbox sets aside are included, oldest first, each with its `bin`.
+
+### Added
+- **Messages in Trash or Spam are set aside, as Gmail does.** `mail::Message::bin` (and `MailMessage.bin` in the Swift API) says a message is in Trash or Spam: from Gmail's labels, over IMAP when every copy is in Trash or Junk, over JMAP when every copy's mailboxes are. A conversation listed outside Trash and Spam no longer shows or counts those messages: `Row::fill` puts them in `Row::aside` ("1 deleted message", for the apps to show on asking). One listed in Trash or Spam shows only its messages there, and when none would show, all do. `Row::listed` and `Row::place` say where a row is listed, and its count, labels, unread and starred follow the messages it shows. Thanks, [kwinchester531](https://github.com/kwinchester531), for the report.
+
+### Fixed
+- **Restore and Not spam leave the rest of a Gmail conversation alone.** They acted on the whole conversation, so marking a reply not spam also brought back an older message deleted from it. They now act on the conversation's messages in Trash or Spam only. Thanks, [kwinchester531](https://github.com/kwinchester531), for the report.
+
 ## [0.1.51] - 2026-12-09
 
 ### Breaking
