@@ -4,6 +4,13 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **`Provider::draft_exists`.** Whether Drafts still has a draft, for a composer to find out that it was sent or discarded elsewhere. Gmail asks with a light request; other providers read the draft.
+- **`Provider::sent_since`.** After a save over a draft found it gone: whether a message in its thread was sent since the last save, so the draft went out from another device rather than being discarded. Gmail asks the thread; other providers say no.
+
+### Fixed
+- **A Gmail draft sent or discarded elsewhere.** A save over it fails with `DraftGone` (Gmail answers 404, or 400 "Message not a draft" once it was sent), and `mail::is_gone` says so. Sending it fails with `DraftGone` too, sending nothing, so a draft already sent elsewhere is never sent twice.
+
 ## [0.1.53] - 2026-12-09
 
 ### Added

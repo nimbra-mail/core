@@ -327,10 +327,15 @@ impl Provider for Fake {
             reply: out.reply,
         })
     }
-    /// Over a draft that is gone it fails as Gmail does (404). Each save is a new message;
-    /// one that is not a reply is in a new thread too.
+    /// Over a draft that is gone (sent or discarded) it fails with `DraftGone`, as Gmail's
+    /// does. Each save is a new message; one that is not a reply is in a new thread too.
     fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         self.online()?;
+        if let Some(id) = id
+            && !locked(&self.drafts).contains_key(id)
+        {
+            return Err(crate::mail::DraftGone.into());
+        }
         let serial = self.serial.fetch_add(1, Ordering::SeqCst);
         let id = id
             .map(String::from)
@@ -349,6 +354,9 @@ impl Provider for Fake {
     }
     fn send_draft(&self, id: &str, outgoing: &Outgoing) -> Result<()> {
         self.online()?;
+        if !locked(&self.drafts).contains_key(id) {
+            return Err(crate::mail::DraftGone.into());
+        }
         locked(&self.drafts).remove(id);
         locked(&self.draft_threads).remove(id);
         locked(&self.sent).push(outgoing.clone());

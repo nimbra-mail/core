@@ -23,9 +23,9 @@ impl std::fmt::Display for HistoryExpired {
 
 impl std::error::Error for HistoryExpired {}
 
-/// The thread has no draft in the account's Drafts (`Provider::draft_for_thread`), or the
-/// draft asked for by its id is not there (`Provider::draft`): it was sent, discarded or
-/// moved to Trash.
+/// The thread has no draft in the account's Drafts (`Provider::draft_for_thread`), the
+/// draft asked for by its id is not there (`Provider::draft`), or a save over it found it
+/// gone (`Provider::save_draft`, Gmail): it was sent, discarded or moved to Trash.
 #[derive(Debug)]
 pub struct DraftGone;
 
@@ -389,9 +389,10 @@ impl std::error::Error for Answered {}
 
 /// Whether what was asked for is not on the server (sent or deleted, say).
 pub fn is_gone(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<Answered>()
-        .is_some_and(|e| e.code == 404)
+    error.is::<DraftGone>()
+        || error
+            .downcast_ref::<Answered>()
+            .is_some_and(|e| e.code == 404)
 }
 
 /// For the step that sends: Gmail failing (5xx, or giving up on waiting) does not say that
@@ -1790,6 +1791,22 @@ pub trait Provider: Send + Sync {
     fn send_draft(&self, id: &str, outgoing: &Outgoing) -> Result<()>;
     /// Keeps a message that was not sent as a draft (over `id`, or new if that is gone).
     fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft>;
+    /// After a save over a draft failed with [`DraftGone`]: whether a message in its thread
+    /// was sent at or after `since_ms` (the last save, in milliseconds since 1970), so the
+    /// draft was sent elsewhere rather than discarded. Blocking (network for Gmail; other
+    /// providers keep their drafts as they are saved and say no).
+    fn sent_since(&self, _thread_id: &str, _since_ms: i64) -> Result<bool> {
+        Ok(false)
+    }
+    /// Whether Drafts still has the draft `id` (it may have been sent or discarded
+    /// elsewhere). Blocking (network). Reads the draft unless the provider has a lighter way.
+    fn draft_exists(&self, id: &str) -> Result<bool> {
+        match self.draft(id) {
+            Ok(_) => Ok(true),
+            Err(error) if is_gone(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
     /// Sends a draft as it is saved.
     fn send_saved_draft(&self, id: &str) -> Result<()>;
     fn delete_draft(&self, id: &str) -> Result<()>;

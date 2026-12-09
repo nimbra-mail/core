@@ -718,6 +718,12 @@ impl<P: Provider> Provider for Learning<P> {
     fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         self.inner.keep_as_draft(id, outgoing)
     }
+    fn sent_since(&self, thread_id: &str, since_ms: i64) -> Result<bool> {
+        self.inner.sent_since(thread_id, since_ms)
+    }
+    fn draft_exists(&self, id: &str) -> Result<bool> {
+        self.inner.draft_exists(id)
+    }
     fn send_saved_draft(&self, id: &str) -> Result<()> {
         self.inner.send_saved_draft(id)
     }

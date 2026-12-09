@@ -1683,6 +1683,44 @@ impl Client {
         ))
     }
 
+    /// Whether a message in the thread was sent at or after `since_ms` (milliseconds since
+    /// 1970): a draft that went from Drafts was sent then, from another device or Gmail on
+    /// the web, rather than discarded. Blocking (network).
+    pub fn sent_since(&self, thread_id: &str, since_ms: i64) -> Result<bool> {
+        #[derive(Deserialize, Default)]
+        struct Thread {
+            #[serde(default)]
+            messages: Vec<Message>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Message {
+            #[serde(default)]
+            label_ids: Vec<String>,
+            #[serde(default)]
+            internal_date: String,
+        }
+        if !is_id(thread_id) {
+            bail!("unexpected thread id");
+        }
+        let thread: Thread = self.send(
+            http()
+                .get(&format!("{API}/threads/{thread_id}"))
+                .query("format", "minimal")
+                .query("fields", "messages(labelIds,internalDate)"),
+            None,
+        )?;
+        Ok(sent_after(
+            thread.messages.iter().map(|m| {
+                (
+                    m.label_ids.iter().any(|l| l == "SENT"),
+                    m.internal_date.parse().unwrap_or(0),
+                )
+            }),
+            since_ms,
+        ))
+    }
+
     /// Adds and removes labels on some of a thread's messages (`messages_in`).
     fn modify_messages(&self, ids: &[String], add: &[&str], remove: &[&str]) -> Result<()> {
         if !ids.iter().all(|id| is_id(id)) {
@@ -1802,8 +1840,17 @@ impl Client {
     /// Saves what is in the composer as a Gmail draft: a new one, or over an existing one.
     /// Where it is now, from Gmail's answer: a new message each time, and for a draft that
     /// is not a reply often a new thread (Gmail threads a message only with the reply
-    /// headers that such a draft has none of).
+    /// headers that such a draft has none of). Over a draft that is no longer one (sent or
+    /// discarded elsewhere) it fails with [`DraftGone`] (`gone_draft`).
     pub fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
+        self.save_draft_as_asked(id, outgoing)
+            .map_err(|error| match id {
+                Some(_) => gone_draft(error),
+                None => error,
+            })
+    }
+
+    fn save_draft_as_asked(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         let extra = self.kept_files(outgoing)?;
         let raw = outgoing.to_rfc822(true, &extra)?;
         let thread_id = thread_of(outgoing)?;
@@ -1853,12 +1900,34 @@ impl Client {
 
     /// Sends an edited draft: saves the edits over it, then asks Gmail to send that draft,
     /// which also removes it from Drafts. Runs only when the user presses Send.
+    /// Fails with [`DraftGone`], sending nothing, when the draft was sent or discarded
+    /// elsewhere: sending it as a new message could send it twice.
     pub fn send_draft(&self, id: &str, outgoing: &Outgoing) -> Result<()> {
         outgoing.recipients()?;
         let saved = self
             .save_draft(Some(id), outgoing)
             .map_err(before_sending)?;
         self.send_saved_draft(&saved.id)
+    }
+
+    /// Whether Drafts still has the draft `id`: a light request, for a composer to find out
+    /// that its draft was sent or discarded elsewhere. Blocking (network).
+    pub fn draft_exists(&self, id: &str) -> Result<bool> {
+        if !is_draft_id(id) {
+            bail!("unexpected draft id");
+        }
+        let found = self.send::<serde_json::Value>(
+            http()
+                .get(&format!("{API}/drafts/{id}"))
+                .query("format", "minimal")
+                .query("fields", "id"),
+            None,
+        );
+        match found {
+            Ok(_) => Ok(true),
+            Err(error) if is_gone(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Keeps a message that was not sent as a draft: over the one it had or, if that is
@@ -2270,6 +2339,12 @@ impl Provider for Client {
     fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         Client::keep_as_draft(self, id, outgoing)
     }
+    fn sent_since(&self, thread_id: &str, since_ms: i64) -> Result<bool> {
+        Client::sent_since(self, thread_id, since_ms)
+    }
+    fn draft_exists(&self, id: &str) -> Result<bool> {
+        Client::draft_exists(self, id)
+    }
     fn send_saved_draft(&self, id: &str) -> Result<()> {
         Client::send_saved_draft(self, id)
     }
@@ -2467,6 +2542,24 @@ struct SavedMessage {
 
 /// Where a saved draft is, from Gmail's answer. Its message and thread are left empty when
 /// they are not ids (the draft is still saved, and found again by its id).
+/// A failed save over a draft, as [`DraftGone`] when the draft is no longer one: Gmail
+/// answers 404 once it is discarded, and 400 "Message not a draft" once it was sent.
+fn gone_draft(error: anyhow::Error) -> anyhow::Error {
+    let gone = error.downcast_ref::<Answered>().is_some_and(|answer| {
+        answer.code == 404
+            || (answer.code == 400 && answer.text.to_lowercase().contains("not a draft"))
+    });
+    if gone { DraftGone.into() } else { error }
+}
+
+/// Whether any of a thread's messages, as (in Sent, when in ms), was sent at or after
+/// `since_ms`.
+fn sent_after(messages: impl IntoIterator<Item = (bool, i64)>, since_ms: i64) -> bool {
+    messages
+        .into_iter()
+        .any(|(sent, at)| sent && at >= since_ms)
+}
+
 fn saved_draft(saved: Saved) -> Result<SavedDraft> {
     if !is_draft_id(&saved.id) {
         bail!("unexpected draft id");
@@ -4011,6 +4104,36 @@ mod tests {
         assert_eq!((odd.message_id.as_str(), odd.thread_id.as_str()), ("", ""));
         // A draft id that is not one is refused.
         assert!(saved_draft(serde_json::from_str(r#"{"id":"r 5/.."}"#).unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_save_over_a_draft_sent_or_discarded_elsewhere_is_draft_gone() {
+        let answer = |code, text: &str| -> anyhow::Error {
+            Answered {
+                code,
+                text: text.into(),
+                from: Some("Gmail"),
+            }
+            .into()
+        };
+        // Sent elsewhere: Gmail no longer takes it as a draft.
+        assert!(gone_draft(answer(400, "Message not a draft")).is::<DraftGone>());
+        // Discarded elsewhere.
+        assert!(gone_draft(answer(404, "Requested entity was not found.")).is::<DraftGone>());
+        // Anything else stays what it was: offline, or a draft Gmail refused for itself.
+        assert!(!gone_draft(answer(400, "Invalid To header")).is::<DraftGone>());
+        assert!(!gone_draft(answer(500, "Backend Error")).is::<DraftGone>());
+        assert!(!gone_draft(Offline.into()).is::<DraftGone>());
+    }
+
+    #[test]
+    fn a_draft_counts_as_sent_only_for_a_message_sent_since_its_last_save() {
+        let saved_at = 1_000;
+        // A new message's thread: the draft went out from another device after the save.
+        assert!(sent_after([(true, 1_500)], saved_at));
+        // A reply's thread: only the earlier replies were sent; the draft was discarded.
+        assert!(!sent_after([(true, 200), (false, 900)], saved_at));
+        assert!(!sent_after(Vec::<(bool, i64)>::new(), saved_at));
     }
 
     #[test]
