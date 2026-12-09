@@ -2540,8 +2540,6 @@ struct SavedMessage {
     thread_id: String,
 }
 
-/// Where a saved draft is, from Gmail's answer. Its message and thread are left empty when
-/// they are not ids (the draft is still saved, and found again by its id).
 /// A failed save over a draft, as [`DraftGone`] when the draft is no longer one: Gmail
 /// answers 404 once it is discarded, and 400 "Message not a draft" once it was sent.
 fn gone_draft(error: anyhow::Error) -> anyhow::Error {
@@ -2560,6 +2558,8 @@ fn sent_after(messages: impl IntoIterator<Item = (bool, i64)>, since_ms: i64) ->
         .any(|(sent, at)| sent && at >= since_ms)
 }
 
+/// Where a saved draft is, from Gmail's answer. Its message and thread are left empty when
+/// they are not ids (the draft is still saved, and found again by its id).
 fn saved_draft(saved: Saved) -> Result<SavedDraft> {
     if !is_draft_id(&saved.id) {
         bail!("unexpected draft id");
