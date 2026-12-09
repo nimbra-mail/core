@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **What an alias's signature follows.** The Swift engine's `aliasSignature` says whether an alias starts with its account's default or with its own signature (or none), so a picker can show the choice even when its own is the account's default too.
+
 ## [0.1.49] - 2026-12-09
 
 ### Breaking

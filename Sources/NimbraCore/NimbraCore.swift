@@ -1180,6 +1180,14 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func addSignature(accountId: String) throws  -> String
     
     /**
+     * What was chosen for the alias `address` (`set_alias_signature`): its account's
+     * default, or its own signature or none. A chosen signature that is gone or no longer
+     * the account's reads as following the account, as `signature_for` uses it. Memory
+     * only.
+     */
+    func aliasSignature(accountId: String, address: String)  -> AliasSignatureChoice
+    
+    /**
      * Done, star, read and the like. Offline, it waits in the account's queue and is made
      * once the server can be reached (`catch_up`), as on the Mac. Network.
      */
@@ -2135,6 +2143,23 @@ open func addSignature(accountId: String)throws  -> String  {
     uniffi_nimbra_ffi_fn_method_engine_add_signature(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What was chosen for the alias `address` (`set_alias_signature`): its account's
+     * default, or its own signature or none. A chosen signature that is gone or no longer
+     * the account's reads as following the account, as `signature_for` uses it. Memory
+     * only.
+     */
+open func aliasSignature(accountId: String, address: String) -> AliasSignatureChoice  {
+    return try!  FfiConverterTypeAliasSignatureChoice_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_alias_signature(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),uniffiCallStatus
     )
 })
 }
@@ -4986,6 +5011,75 @@ public func FfiConverterTypeAlias_lift(_ buf: RustBuffer) throws -> Alias {
 #endif
 @Sendable public func FfiConverterTypeAlias_lower(_ value: Alias) -> RustBuffer {
     return FfiConverterTypeAlias.lower(value)
+}
+
+
+/**
+ * The signature chosen for an alias (`alias_signature`).
+ */
+public struct AliasSignatureChoice: Equatable, Hashable {
+    /**
+     * It starts with its account's default (`signature_id` is then `None`).
+     */
+    public var followsAccount: Bool
+    /**
+     * Its own: this signature, or `None` for no signature.
+     */
+    public var signatureId: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * It starts with its account's default (`signature_id` is then `None`).
+         */followsAccount: Bool, 
+        /**
+         * Its own: this signature, or `None` for no signature.
+         */signatureId: String?) {
+        self.followsAccount = followsAccount
+        self.signatureId = signatureId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AliasSignatureChoice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAliasSignatureChoice: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AliasSignatureChoice {
+        return
+            try AliasSignatureChoice(
+                followsAccount: FfiConverterBool.read(from: &buf), 
+                signatureId: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AliasSignatureChoice, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.followsAccount, into: &buf)
+        FfiConverterOptionString.write(value.signatureId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAliasSignatureChoice_lift(_ buf: RustBuffer) throws -> AliasSignatureChoice {
+    return try FfiConverterTypeAliasSignatureChoice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAliasSignatureChoice_lower(_ value: AliasSignatureChoice) -> RustBuffer {
+    return FfiConverterTypeAliasSignatureChoice.lower(value)
 }
 
 
@@ -13667,6 +13761,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_add_signature() != 16943) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_alias_signature() != 57237) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_apply() != 56858) {

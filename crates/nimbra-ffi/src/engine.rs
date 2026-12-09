@@ -1348,6 +1348,35 @@ impl Engine {
         })
     }
 
+    /// What was chosen for the alias `address` (`set_alias_signature`): its account's
+    /// default, or its own signature or none. A chosen signature that is gone or no longer
+    /// the account's reads as following the account, as `signature_for` uses it. Memory
+    /// only.
+    pub fn alias_signature(&self, account_id: String, address: String) -> AliasSignatureChoice {
+        let settings = locked(&self.settings);
+        let follows = AliasSignatureChoice {
+            follows_account: true,
+            signature_id: None,
+        };
+        match settings.alias_signature_choice(&account_id, &address) {
+            None => follows,
+            Some(settings::AliasSignature::None) => AliasSignatureChoice {
+                follows_account: false,
+                signature_id: None,
+            },
+            Some(settings::AliasSignature::Own(id)) => {
+                if settings.signatures_of(&account_id).any(|s| s.id == id) {
+                    AliasSignatureChoice {
+                        follows_account: false,
+                        signature_id: Some(id.to_string()),
+                    }
+                } else {
+                    follows
+                }
+            }
+        }
+    }
+
     /// The signature mail from the alias `address` starts with: `follow_account` for its
     /// account's default, else `signature_id` (`None`: no signature). Disk.
     pub fn set_alias_signature(
@@ -2314,6 +2343,30 @@ pub(crate) mod tests {
                 .map(|s| s.id)
         };
         assert_eq!(signature("team@example.com"), Some(first.clone()));
+        let follows = AliasSignatureChoice {
+            follows_account: true,
+            signature_id: None,
+        };
+        assert_eq!(
+            engine.alias_signature(id.clone(), "team@example.com".into()),
+            follows
+        );
+        // Its own, even when it is the account's default too.
+        engine
+            .set_alias_signature(
+                id.clone(),
+                "team@example.com".into(),
+                false,
+                Some(first.clone()),
+            )
+            .unwrap();
+        assert_eq!(
+            engine.alias_signature(id.clone(), "TEAM@example.com".into()),
+            AliasSignatureChoice {
+                follows_account: false,
+                signature_id: Some(first.clone())
+            }
+        );
         engine
             .set_alias_signature(
                 id.clone(),
@@ -2328,6 +2381,13 @@ pub(crate) mod tests {
             .set_alias_signature(id.clone(), "team@example.com".into(), false, None)
             .unwrap();
         assert_eq!(signature("team@example.com"), None);
+        assert_eq!(
+            engine.alias_signature(id.clone(), "team@example.com".into()),
+            AliasSignatureChoice {
+                follows_account: false,
+                signature_id: None
+            }
+        );
         // Gmail's, imported: the alias's own, and no longer offered.
         let imported = engine
             .import_gmail_signature(id.clone(), "team@example.com".into())

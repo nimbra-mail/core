@@ -130,6 +130,15 @@ impl Alias {
     }
 }
 
+/// The signature chosen for an alias (`alias_signature`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AliasSignatureChoice {
+    /// It starts with its account's default (`signature_id` is then `None`).
+    pub follows_account: bool,
+    /// Its own: this signature, or `None` for no signature.
+    pub signature_id: Option<String>,
+}
+
 /// A sign-in started in the browser: open `url` in `ASWebAuthenticationSession`, then
 /// hand the address it came back to to the matching `finish_*_sign_in` with `id`.
 #[derive(uniffi::Record)]
