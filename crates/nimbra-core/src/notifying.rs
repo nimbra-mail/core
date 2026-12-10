@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::mail::{self, Summary};
-use crate::settings::MarkRead;
+use crate::settings::{BadgeCount, MarkRead};
 use crate::store::Store;
 
 /// New mail named in notifications of its own; the rest are summed up in one.
@@ -68,6 +68,34 @@ pub fn inbox_badge(
         })
 }
 
+/// The Dock icon's number: `inbox_badge`, and with `BadgeCount::AllFolders` each connected
+/// account's unread in its own folders and labels outside the inbox (`elsewhere`, by account
+/// id, the shown one's too: `mail::Provider::unread_elsewhere`). A conversation in the inbox
+/// is never in `elsewhere`, so none is counted twice.
+pub fn badge(
+    count: BadgeCount,
+    shown: &str,
+    shown_unread: Option<u32>,
+    account_unread: &HashMap<String, u32>,
+    elsewhere: &HashMap<String, u32>,
+    connected: impl Fn(&str) -> bool,
+) -> u32 {
+    let inboxes = inbox_badge(shown, shown_unread, account_unread, &connected);
+    if count == BadgeCount::Inbox {
+        return inboxes;
+    }
+    elsewhere
+        .iter()
+        .filter(|(id, _)| {
+            if id.as_str() == shown {
+                shown_unread.is_some()
+            } else {
+                connected(id)
+            }
+        })
+        .fold(inboxes, |sum, (_, unread)| sum.saturating_add(*unread))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +125,83 @@ mod tests {
         let others = unread(&[("b", 3), ("c", 4)]);
         assert_eq!(inbox_badge("a", None, &others, |id| id == "c"), 4);
         assert_eq!(inbox_badge("a", None, &HashMap::new(), |_| true), 0);
+    }
+
+    #[test]
+    fn every_folder_adds_each_connected_accounts_own_folders_once() {
+        let inboxes = unread(&[("b", 3), ("c", 4)]);
+        let elsewhere = unread(&[("", 2), ("b", 5), ("c", 6)]);
+        let connected = |id: &str| id == "b";
+        // Inbox only: the folders are never added.
+        let inbox_only = badge(
+            BadgeCount::Inbox,
+            "",
+            Some(1),
+            &inboxes,
+            &elsewhere,
+            connected,
+        );
+        assert_eq!(inbox_only, 4);
+        // Every folder: the shown one's 2 and b's 5; c is signed out.
+        let every = badge(
+            BadgeCount::AllFolders,
+            "",
+            Some(1),
+            &inboxes,
+            &elsewhere,
+            connected,
+        );
+        assert_eq!(every, 1 + 3 + 2 + 5);
+        // The shown account not connected: neither its inbox nor its folders.
+        let away = badge(
+            BadgeCount::AllFolders,
+            "",
+            None,
+            &inboxes,
+            &elsewhere,
+            connected,
+        );
+        assert_eq!(away, 3 + 5);
+        // Not known yet: nothing added.
+        let empty = HashMap::new();
+        assert_eq!(
+            badge(
+                BadgeCount::AllFolders,
+                "",
+                Some(1),
+                &inboxes,
+                &empty,
+                connected
+            ),
+            4
+        );
+        let huge = unread(&[("b", u32::MAX)]);
+        assert_eq!(
+            badge(BadgeCount::AllFolders, "a", Some(1), &empty, &huge, |_| {
+                true
+            }),
+            u32::MAX
+        );
+    }
+
+    #[test]
+    fn blocked_mail_is_never_in_the_unread_elsewhere() {
+        let fake = crate::testing::Fake::new("me@example.com");
+        *fake.labels.lock().unwrap() = vec![
+            mail::Label::new("Label_1", "Work"),
+            mail::Label::new("Label_2", "Spark/Blocked"),
+        ];
+        for (id, labels) in [
+            ("t1", &["Label_1", "UNREAD"][..]),
+            ("t2", &["Label_2", "UNREAD"]),
+            ("t3", &["Label_1", "Label_2", "UNREAD"]),
+            ("t4", &["INBOX", "Label_1", "UNREAD"]),
+        ] {
+            fake.add(crate::testing::Fake::thread(id, labels, 1));
+        }
+        let client: Arc<mail::Client> = fake.clone();
+        // Only t1: t2 and t3 were put away in Blocked, t4 is the inbox's.
+        assert_eq!(crate::listing::unread_elsewhere(&*client), Some(1));
     }
 
     #[test]

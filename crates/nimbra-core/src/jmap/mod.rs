@@ -1193,4 +1193,8 @@ impl Provider for Client {
     fn counts(&self, label_ids: &[String]) -> HashMap<String, (u32, u32)> {
         self.count_labels(label_ids).unwrap_or_default()
     }
+
+    fn unread_elsewhere(&self) -> Result<u32> {
+        self.count_elsewhere()
+    }
 }

@@ -771,6 +771,9 @@ impl<P: Provider> Provider for Learning<P> {
     fn counts(&self, label_ids: &[String]) -> HashMap<String, (u32, u32)> {
         self.inner.counts(label_ids)
     }
+    fn unread_elsewhere(&self) -> Result<u32> {
+        self.inner.unread_elsewhere()
+    }
     fn people_page(&self, sent: bool, page: Option<&str>) -> Result<(Vec<Met>, Option<String>)> {
         self.inner.people_page(sent, page)
     }
@@ -938,6 +941,9 @@ mod tests {
         }
         fn counts(&self, _: &[String]) -> HashMap<String, (u32, u32)> {
             HashMap::new()
+        }
+        fn unread_elsewhere(&self) -> Result<u32> {
+            Ok(0)
         }
         fn people_page(
             &self,

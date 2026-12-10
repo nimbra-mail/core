@@ -1538,3 +1538,52 @@ fn a_message_is_set_aside_only_when_every_copy_is_in_trash_or_junk() {
     assert_eq!(bin(&[email(&["i", "j"])]), None);
     assert_eq!(bin(&[email(&[])]), None);
 }
+
+#[test]
+fn the_unread_elsewhere_are_the_users_own_mailboxes_unread_not_in_the_inbox() {
+    let fake = Fake::start();
+    let client = fake.client();
+    // No mailbox of the user's own: nothing to count, and nothing asked.
+    assert_eq!(client.unread_elsewhere().unwrap(), 0);
+    let mail = |n: u32| {
+        message(
+            &format!("e{n}@x.test"),
+            "Ana <ana@x.test>",
+            ME,
+            "Hi",
+            "",
+            "Body",
+        )
+    };
+    {
+        let mut model = fake.model();
+        for (id, name) in [("U1", "Work"), ("U2", "Receipts"), ("U3", "Blocked")] {
+            model.mailboxes.push(fake::Box_ {
+                id: id.into(),
+                name: name.into(),
+                parent: None,
+                role: None,
+            });
+        }
+        model.mailbox_state += 1;
+        let (inbox, spam, trash) = (model.role("inbox"), model.role("junk"), model.role("trash"));
+        let own = |id: &str| id.to_string();
+        // Counted: unread in Work, unread in Receipts, unread in both (once).
+        model.add(mail(1).as_bytes(), &[own("U1")], &[], 1_000);
+        model.add(mail(2).as_bytes(), &[own("U2")], &[], 2_000);
+        model.add(mail(3).as_bytes(), &[own("U1"), own("U2")], &[], 3_000);
+        // Not counted: read, also in the inbox (the inbox's count has it), only in the
+        // inbox, in Spam, in Trash.
+        model.add(mail(4).as_bytes(), &[own("U1")], &["$seen"], 4_000);
+        model.add(mail(5).as_bytes(), &[own("U1"), inbox.clone()], &[], 5_000);
+        model.add(mail(6).as_bytes(), &[inbox], &[], 6_000);
+        model.add(mail(7).as_bytes(), &[own("U2"), spam.clone()], &[], 7_000);
+        model.add(mail(8).as_bytes(), &[spam], &[], 8_000);
+        model.add(mail(9).as_bytes(), &[trash], &[], 9_000);
+        // Nor what was put away in Blocked, even with another of the user's mailboxes.
+        model.add(mail(10).as_bytes(), &[own("U3")], &[], 10_000);
+        model.add(mail(11).as_bytes(), &[own("U3"), own("U1")], &[], 11_000);
+    }
+    let client = fake.client();
+    assert_eq!(client.unread_elsewhere().unwrap(), 3);
+}

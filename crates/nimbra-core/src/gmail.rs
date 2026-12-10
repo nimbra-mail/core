@@ -42,6 +42,39 @@ const API_PATH: &str = "/gmail/v1/users/me";
 const UPLOAD: &str = "https://gmail.googleapis.com/upload/gmail/v1/users/me";
 /// Sidebar unread counts stop here (20 pages of thread ids).
 const COUNT_CAP: u32 = 10_000;
+/// Unread conversations in the user's own labels that are not in the inbox
+/// (`Provider::unread_elsewhere`), in Gmail's search words: Spam and Trash are left out of a
+/// search unless asked for, and the user's own Sent and Drafts are left out here. Gmail's
+/// IMAP servers take the same words (X-GM-RAW). The Blocked label is left out too
+/// (`elsewhere_query`).
+pub(crate) const UNREAD_ELSEWHERE: &str = "is:unread has:userlabels -in:inbox -in:sent -in:drafts";
+
+/// `UNREAD_ELSEWHERE` without the labels named `leave_out` (the Blocked label: what is in
+/// it is put away, never counted). Gmail searches a label by its name in lower case, with
+/// a hyphen for each space or slash ("Spark/Blocked" is `label:spark-blocked`).
+pub(crate) fn elsewhere_query<'a>(leave_out: impl IntoIterator<Item = &'a str>) -> String {
+    let mut query = UNREAD_ELSEWHERE.to_string();
+    for name in leave_out {
+        let term: String = name
+            .trim()
+            .to_lowercase()
+            .chars()
+            .map(|c| {
+                if c.is_whitespace() || c == '/' {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .collect();
+        if !term.is_empty() {
+            query.push_str(" -label:");
+            query.push_str(&term);
+        }
+    }
+    query
+}
 /// The user's labels counted for the sidebar (`Client::counts`), the first in the list.
 const LABELS_COUNTED: usize = 8;
 /// Read, archive and label (no permanent delete), plus the basic profile (name and photo)
@@ -2365,6 +2398,25 @@ impl Client {
     /// or the unread ones in the inbox that carry the label (Gmail has no count for two labels
     /// together). Neither counts Spam or Trash, as their lists do not. Stops at COUNT_CAP.
     fn thread_count(&self, label_id: &str) -> Result<u32> {
+        self.count_pages(|page| count_page_request(label_id, page))
+    }
+
+    /// Unread threads in the user's own labels and not in the inbox, Blocked left out
+    /// (`elsewhere_query`), from thread ids. Stops at COUNT_CAP. Blocking (network: the label
+    /// list, 1 quota unit, and a request per 500).
+    pub fn unread_elsewhere(&self) -> Result<u32> {
+        let labels = self.labels()?;
+        let blocked = labels
+            .iter()
+            .filter(|l| crate::blocking::is_label(&l.name))
+            .map(|l| l.name.as_str());
+        let query = elsewhere_query(blocked);
+        self.count_pages(|page| elsewhere_page_request(&query, page))
+    }
+
+    /// The threads a paged list of ids holds, page by page (`request` builds each from its
+    /// page token). Stops at COUNT_CAP.
+    fn count_pages(&self, request: impl Fn(Option<&str>) -> Result<ureq::Request>) -> Result<u32> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Page {
@@ -2375,8 +2427,7 @@ impl Client {
         let mut count = 0u32;
         let mut token: Option<String> = None;
         loop {
-            let request = count_page_request(label_id, token.as_deref())?;
-            let page: Page = self.send(request, None)?;
+            let page: Page = self.send(request(token.as_deref())?, None)?;
             count += page.threads.len() as u32;
             match page.next_page_token {
                 Some(next) if count < COUNT_CAP => token = Some(next),
@@ -2619,6 +2670,9 @@ impl Provider for Client {
     }
     fn counts(&self, label_ids: &[String]) -> HashMap<String, (u32, u32)> {
         Client::counts(self, label_ids)
+    }
+    fn unread_elsewhere(&self) -> Result<u32> {
+        Client::unread_elsewhere(self)
     }
 }
 
@@ -3333,13 +3387,28 @@ fn count_page_request(label_id: &str, page: Option<&str>) -> Result<ureq::Reques
             request = request.query("labelIds", label_id);
         }
     }
-    if let Some(page) = page {
-        if page.len() > 512 || !page.chars().all(|c| c.is_ascii_graphic()) {
-            bail!("unexpected page token");
-        }
-        request = request.query("pageToken", page);
+    paged(request, page)
+}
+
+/// A page of the thread ids `query` finds (`Client::unread_elsewhere`).
+fn elsewhere_page_request(query: &str, page: Option<&str>) -> Result<ureq::Request> {
+    let request = http()
+        .get(&format!("{API}/threads"))
+        .query("maxResults", "500")
+        .query("fields", "threads/id,nextPageToken")
+        .query("q", query);
+    paged(request, page)
+}
+
+/// `request` asking for the page at `page`, a token Gmail gave (checked first).
+fn paged(request: ureq::Request, page: Option<&str>) -> Result<ureq::Request> {
+    let Some(page) = page else {
+        return Ok(request);
+    };
+    if page.len() > 512 || !page.chars().all(|c| c.is_ascii_graphic()) {
+        bail!("unexpected page token");
     }
-    Ok(request)
+    Ok(request.query("pageToken", page))
 }
 
 /// The answer to `count_request`.
@@ -3932,6 +4001,50 @@ mod tests {
         }
         let url = count_page_request("DRAFT", None).unwrap().url().to_string();
         assert!(!url.contains("includeSpamTrash"));
+    }
+
+    #[test]
+    fn the_unread_elsewhere_are_counted_from_a_search_of_the_users_own_labels() {
+        let query = elsewhere_query(["Blocked"]);
+        let request = elsewhere_page_request(&query, Some("next")).unwrap();
+        assert_eq!(request.method(), "GET");
+        let url = request.request_url().unwrap();
+        assert!(url.as_url().path().ends_with("/gmail/v1/users/me/threads"));
+        assert_eq!(crate::quota::cost_of("GET", request.url()), 10);
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let want = [
+            ("maxResults", "500"),
+            ("fields", "threads/id,nextPageToken"),
+            (
+                "q",
+                "is:unread has:userlabels -in:inbox -in:sent -in:drafts -label:blocked",
+            ),
+            ("pageToken", "next"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        assert_eq!(pairs, want);
+        // Spam and Trash stay out: never asked to include them.
+        assert!(!request.url().contains("includeSpamTrash"));
+        assert!(elsewhere_page_request(&query, Some("a b")).is_err());
+    }
+
+    #[test]
+    fn the_blocked_label_is_left_out_by_its_search_name() {
+        let base = "is:unread has:userlabels -in:inbox -in:sent -in:drafts";
+        assert_eq!(elsewhere_query([]), base);
+        assert_eq!(
+            elsewhere_query(["Spark/Blocked", " Blocked "]),
+            format!("{base} -label:spark-blocked -label:blocked")
+        );
+        // Nothing that could change the search's meaning gets in with a name.
+        assert_eq!(
+            elsewhere_query(["Blocked\" OR x"]),
+            format!("{base} -label:blocked-or-x")
+        );
     }
 
     #[test]

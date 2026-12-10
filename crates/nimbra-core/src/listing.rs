@@ -1194,6 +1194,13 @@ pub fn inbox_unread(client: &mail::Client) -> u32 {
     mailbox_count(client, View::Inbox, None)
 }
 
+/// The unread threads in an account's own folders and labels and not in its inbox (the
+/// badge, with `BadgeCount::AllFolders`); `None` when the server could not be asked, so the
+/// last number is kept. Blocking (network).
+pub fn unread_elsewhere(client: &mail::Client) -> Option<u32> {
+    client.unread_elsewhere().ok()
+}
+
 /// A row of `account`'s, for a list that mixes accounts.
 pub fn of_account<T: Listed>(summary: Summary, account: &str) -> T {
     let mut row = Row::from_summary(summary);

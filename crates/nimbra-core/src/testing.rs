@@ -439,4 +439,24 @@ impl Provider for Fake {
             })
             .collect()
     }
+    /// Unread threads with one of `labels` (the user's own) and none of the inbox, Spam,
+    /// Trash, Sent, Drafts or Blocked.
+    fn unread_elsewhere(&self) -> Result<u32> {
+        self.online()?;
+        let labels = locked(&self.labels);
+        let (blocked, own): (Vec<&Label>, Vec<&Label>) = labels
+            .iter()
+            .partition(|l| crate::blocking::is_label(&l.name));
+        let own: Vec<&str> = own.iter().map(|l| l.id.as_str()).collect();
+        let mut away = vec!["INBOX", "SPAM", "TRASH", "SENT", "DRAFT"];
+        away.extend(blocked.iter().map(|l| l.id.as_str()));
+        let threads = locked(&self.threads);
+        let count = threads
+            .iter()
+            .filter(|t| t.unread)
+            .filter(|t| t.labels.iter().any(|l| own.contains(&l.as_str())))
+            .filter(|t| !t.labels.iter().any(|l| away.contains(&l.as_str())))
+            .count();
+        Ok(count as u32)
+    }
 }

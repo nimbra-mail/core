@@ -85,6 +85,9 @@ pub struct Settings {
     pub welcomed: bool,
     /// The Dock icon shows the inbox's unread count.
     pub dock_badge: bool,
+    /// What the Dock icon's count counts: the inboxes' unread, or the user's own folders'
+    /// and labels' too.
+    pub badge_count: BadgeCount,
     /// The size of mail text in the reader (the Mac app sizes its list and HTML view by it too).
     pub reader_text: TextSize,
     /// Count launches anonymously (`usage.rs`).
@@ -159,6 +162,18 @@ pub struct Signature {
     /// in all of them.
     #[serde(default)]
     pub shared: bool,
+}
+
+/// What the Dock icon's count counts (`notifying::badge`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BadgeCount {
+    /// Unread conversations in every account's inbox.
+    #[default]
+    Inbox,
+    /// And the unread in the user's own folders and labels that are not in the inbox
+    /// (`mail::Provider::unread_elsewhere`). Saved as "allfolders".
+    AllFolders,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -645,6 +660,7 @@ impl Default for Settings {
             notify_sound: true,
             welcomed: false,
             dock_badge: true,
+            badge_count: BadgeCount::Inbox,
             reader_text: TextSize::Default,
             usage_counts: true,
             auto_update: true,
@@ -1922,6 +1938,20 @@ mod tests {
             settings.import_gmail_signature("g", "b@example.com", "  "),
             None
         );
+    }
+
+    #[test]
+    fn the_badge_counts_the_inboxes_unless_every_folder_was_chosen() {
+        let old: Settings = serde_json::from_str(r#"{"dock_badge":true}"#).unwrap();
+        assert_eq!(old.badge_count, BadgeCount::Inbox);
+        let settings = Settings {
+            badge_count: BadgeCount::AllFolders,
+            ..Settings::default()
+        };
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(saved.contains(r#""badge_count":"allfolders""#));
+        let back: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.badge_count, BadgeCount::AllFolders);
     }
 
     #[test]

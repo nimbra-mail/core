@@ -1893,6 +1893,11 @@ pub trait Provider: Send + Sync {
     fn relabel(&self, id: &str, add: &[&str], remove: &[&str]) -> Result<()>;
     /// Unread and total threads for these label ids (for the sidebar).
     fn counts(&self, label_ids: &[String]) -> std::collections::HashMap<String, (u32, u32)>;
+    /// Unread conversations in the user's own folders or labels that are not also in the
+    /// inbox: what the Dock badge adds to the inboxes' unread when it counts every folder
+    /// (`settings::BadgeCount::AllFolders`). Never Spam, Trash, Sent, Drafts, Archive or All
+    /// Mail. Blocking (network).
+    fn unread_elsewhere(&self) -> Result<u32>;
     /// A page of the newest messages' people, in Sent (`sent`) or of the mail that came in,
     /// and where the next page starts: only the headers that name people. Nothing where
     /// the provider has no way to ask.

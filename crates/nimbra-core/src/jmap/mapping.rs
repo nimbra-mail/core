@@ -240,6 +240,38 @@ impl Mailboxes {
         counts
     }
 
+    /// The unread in the user's own mailboxes (those with no role) and not in the inbox,
+    /// Spam, Trash or Blocked (`Provider::unread_elsewhere`): the `Email/query` filter, or `None`
+    /// when the account has no mailbox of its own.
+    pub(crate) fn elsewhere_filter(&self) -> Option<Value> {
+        if !self.all.iter().any(|m| m.role.is_none()) {
+            return None;
+        }
+        let roled: Vec<&str> = self
+            .all
+            .iter()
+            .filter(|m| m.role.is_some())
+            .map(|m| m.id.as_str())
+            .collect();
+        // The inbox counts its own; Spam, Trash and Blocked are put away.
+        let away: Vec<&str> = ["inbox", "junk", "trash"]
+            .into_iter()
+            .filter_map(|role| self.role_id(role))
+            .chain(
+                self.all
+                    .iter()
+                    .filter(|m| m.role.is_none() && crate::blocking::is_label(&m.name))
+                    .map(|m| m.id.as_str()),
+            )
+            .collect();
+        let mut conditions = vec![
+            json!({ "notKeyword": "$seen" }),
+            json!({ "inMailboxOtherThan": roled }),
+        ];
+        conditions.extend(self.none_of(&away));
+        Some(json!({ "operator": "AND", "conditions": conditions }))
+    }
+
     /// In none of these mailboxes.
     fn none_of(&self, ids: &[&str]) -> Option<Value> {
         let conditions: Vec<Value> = ids.iter().map(|id| json!({ "inMailbox": id })).collect();

@@ -242,6 +242,25 @@ impl Client {
         }))
     }
 
+    /// Unread conversations in the user's own mailboxes and not in the inbox, counted by
+    /// the server (`Provider::unread_elsewhere`). Blocking (network: the mailboxes, if not
+    /// known, and one `Email/query`).
+    pub(super) fn count_elsewhere(&self) -> Result<u32> {
+        let Some(filter) = self.mailboxes()?.elsewhere_filter() else {
+            return Ok(0);
+        };
+        let answer = self.call_one(
+            "Email/query",
+            json!({ "accountId": self.account_id()?, "filter": filter,
+                "collapseThreads": true, "calculateTotal": true, "limit": 1 }),
+        )?;
+        let total = answer
+            .get("total")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| anyhow!("The mail server did not count the unread."))?;
+        Ok(u32::try_from(total).unwrap_or(u32::MAX))
+    }
+
     /// The newest messages of Sent or the inbox, a page at a time (`page` is how many came
     /// before): only who they were from and to, and when. Blocking (network: one request).
     pub(super) fn people(

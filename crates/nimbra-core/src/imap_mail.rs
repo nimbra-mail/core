@@ -3719,6 +3719,76 @@ impl Provider for Client {
         });
         result.unwrap_or_default()
     }
+
+    /// The user's own folders' unread (STATUS UNSEEN, as threads where they are indexed):
+    /// a message is in one folder, so none is counted twice. The inbox, Sent, Drafts, Trash,
+    /// Junk and Archive are not the user's own, and Blocked's mail is put away. On Gmail's
+    /// servers a message is in the folder of each of its labels, so there it is one search
+    /// of All Mail instead.
+    fn unread_elsewhere(&self) -> Result<u32> {
+        self.with(true, |connection| {
+            if self.servers.is_gmail() {
+                let Some(all) = self.folder(connection, Role::All)? else {
+                    return Ok(0);
+                };
+                let hierarchy = self.hierarchy.lock().unwrap().clone();
+                let names: Vec<String> = self
+                    .folders(connection)?
+                    .iter()
+                    .filter(|f| f.role == Role::Label)
+                    .map(|f| hierarchy.path(&f.name))
+                    .filter(|name| crate::blocking::is_label(name))
+                    .collect();
+                let query = crate::gmail::elsewhere_query(names.iter().map(String::as_str));
+                let criteria = gmail_search(&query)?;
+                let uids = Self::search_uids(connection, &all, &criteria)?;
+                return Ok(threads_of(&uids, |uid| self.thread_of(&all.name, uid)));
+            }
+            let folders = self.folders(connection)?;
+            let hierarchy = self.hierarchy.lock().unwrap().clone();
+            // The Blocked folder's mail is put away: never counted.
+            let own = folders
+                .iter()
+                .filter(|f| f.role == Role::Label)
+                .filter(|f| !crate::blocking::is_label(&hierarchy.path(&f.name)));
+            let mut unread = 0u32;
+            for folder in own {
+                if connection.selected.as_deref() == Some(folder.name.as_str()) {
+                    // STATUS is not for the selected folder (RFC 3501).
+                    connection.selected = None;
+                    let _ = connection.session.close();
+                }
+                let Ok(status) = connection.session.status(&folder.name, "(UNSEEN)") else {
+                    continue;
+                };
+                let unseen = status.unseen.unwrap_or(0);
+                if unseen > 0 {
+                    let threads = unread_threads(
+                        self.state.lock().unwrap().folders.get(&folder.name),
+                        unseen,
+                    );
+                    unread = unread.saturating_add(threads);
+                }
+            }
+            Ok(unread)
+        })
+    }
+}
+
+/// How many threads these messages are in: one each where the index knows its thread
+/// (`thread`), and a thread of its own for each message not indexed yet.
+fn threads_of(uids: &HashSet<u32>, thread: impl Fn(u32) -> Option<String>) -> u32 {
+    let mut threads = HashSet::new();
+    let mut unknown = 0u32;
+    for &uid in uids {
+        match thread(uid) {
+            Some(id) => {
+                threads.insert(id);
+            }
+            None => unknown += 1,
+        }
+    }
+    (threads.len() as u32).saturating_add(unknown)
 }
 
 // ------------------------------------------------------------------ helpers
@@ -5938,6 +6008,27 @@ mod tests {
         // index reaches: four threads.
         assert_eq!(unread_threads(Some(&known), 6), 4);
         assert_eq!(unread_threads(None, 6), 6);
+    }
+
+    #[test]
+    fn messages_found_count_once_per_thread_and_unindexed_ones_each() {
+        let uids: HashSet<u32> = [1, 2, 3, 4, 5].into();
+        // 1 and 2 are thread a, 3 is b; 4 and 5 are not indexed yet.
+        let thread = |uid: u32| match uid {
+            1 | 2 => Some("a".to_string()),
+            3 => Some("b".to_string()),
+            _ => None,
+        };
+        assert_eq!(threads_of(&uids, thread), 4);
+        assert_eq!(threads_of(&HashSet::new(), thread), 0);
+    }
+
+    #[test]
+    fn gmails_servers_search_the_unread_elsewhere_in_gmails_own_words() {
+        assert_eq!(
+            gmail_search(&crate::gmail::elsewhere_query(["Blocked"])).unwrap(),
+            "X-GM-RAW \"is:unread has:userlabels -in:inbox -in:sent -in:drafts -label:blocked\""
+        );
     }
 
     #[test]
