@@ -82,7 +82,7 @@ the XCFramework, so that iOS can depend on the package by URL and checksum witho
 [CONTRIBUTING.md](CONTRIBUTING.md) has how to work on it and the commit style
 ([Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)). Found a security problem? Report it
 privately: see [SECURITY.md](SECURITY.md).
-Questions or ideas? Talk to us on [Discord](https://discord.gg/PrwU5TmgMx).
+Questions or ideas? Talk to us on [Discord](https://nimbra.me/discord).
 
 ## License
 

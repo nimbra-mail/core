@@ -14,6 +14,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Changed
 - The README calls Nimbra an email client.
+- The README's Discord link goes through nimbra.me/discord.
 
 ### Fixed
 - **Gmail fetches a row once when two lists ask at once.** A row another list (the search panel and the list itself, say) is fetching already is waited for, not fetched again.
