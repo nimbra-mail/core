@@ -206,7 +206,8 @@ impl Engine {
 
     /// Back online (or `pending_work` said so): makes the changes that waited, in order,
     /// then sends the messages that waited. Fails as offline while the server cannot be
-    /// reached. Network.
+    /// reached. One the server answers but never takes is set aside after a few tries
+    /// (`outbox::TRIES`): a change is counted as made, a message goes to Drafts. Network.
     pub fn catch_up(&self, account_id: String) -> Result<CatchUpResult> {
         let open = self.connect(&account_id)?;
         let changes = outbox::load(&open.store).changes;
@@ -214,7 +215,13 @@ impl Engine {
             .get(&account_id)
             .cloned()
             .unwrap_or_default();
-        let done = outbox::catch_up(&*open.client, &changes, &queue)?;
+        let mut stuck = locked(&self.stuck)
+            .get(&account_id)
+            .cloned()
+            .unwrap_or_default();
+        let done = outbox::catch_up(&*open.client, &changes, &queue, &mut stuck);
+        locked(&self.stuck).insert(account_id.clone(), stuck);
+        let done = done?;
         let left = outbox::drop_caught_up(&open.store, done.changes)?;
         let mut waiting = locked(&self.waiting);
         if let Some(queue) = waiting.get_mut(&account_id) {

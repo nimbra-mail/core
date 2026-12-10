@@ -1837,7 +1837,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
     /**
      * Back online (or `pending_work` said so): makes the changes that waited, in order,
      * then sends the messages that waited. Fails as offline while the server cannot be
-     * reached. Network.
+     * reached. One the server answers but never takes is set aside after a few tries
+     * (`outbox::TRIES`): a change is counted as made, a message goes to Drafts. Network.
      */
     func catchUp(accountId: String) throws  -> CatchUpResult
     
@@ -3542,7 +3543,8 @@ open func cancelScheduled(accountId: String, draftId: String)throws   {try rustC
     /**
      * Back online (or `pending_work` said so): makes the changes that waited, in order,
      * then sends the messages that waited. Fails as offline while the server cannot be
-     * reached. Network.
+     * reached. One the server answers but never takes is set aside after a few tries
+     * (`outbox::TRIES`): a change is counted as made, a message goes to Drafts. Network.
      */
 open func catchUp(accountId: String)throws  -> CatchUpResult  {
     return try  FfiConverterTypeCatchUpResult_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -14171,7 +14173,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_cancel_scheduled() != 22653) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_catch_up() != 39880) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_catch_up() != 11260) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_pending_work() != 54464) {

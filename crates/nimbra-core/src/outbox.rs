@@ -21,6 +21,11 @@ pub const RECORD: &str = "outbox";
 /// How long to wait before checking again whether the server can be reached.
 pub const RETRY_EVERY: Duration = Duration::from_secs(15);
 
+/// How many catch-ups in a row may stop at the same change or message while the server
+/// answers before it is set aside: about a minute (`RETRY_EVERY`). Without a limit, one
+/// request a server keeps dropping would hold the account offline for good.
+pub const TRIES: u32 = 4;
+
 /// The longest a sent message can still be taken back.
 pub const LONGEST_UNDO: Duration = Duration::from_secs(60);
 
@@ -48,10 +53,50 @@ pub fn queue(store: &Store, thread_id: &str, change: mail::Change) -> anyhow::Re
     Ok(())
 }
 
+/// Catch-ups in a row that stopped at what waited first although the server answered, and
+/// why the last one did. The app keeps one for each account, in memory: a relaunch counts
+/// afresh.
+#[derive(Clone, Debug, Default)]
+pub struct Stuck {
+    tries: u32,
+    why: Option<String>,
+}
+
+impl Stuck {
+    /// How many catch-ups in a row stopped there.
+    pub fn tries(&self) -> u32 {
+        self.tries
+    }
+
+    /// Why the last one stopped, while it still waits.
+    pub fn why(&self) -> Option<&str> {
+        self.why.as_deref()
+    }
+
+    /// One more catch-up stopped at the first thing waiting: whether to set it aside now.
+    fn stopped(&mut self, done: &CaughtUp, error: &anyhow::Error) -> bool {
+        // It got further than last time: what stopped it is new.
+        if done.changes > 0 || done.sent > 0 || !done.kept.is_empty() {
+            self.tries = 0;
+        }
+        self.tries += 1;
+        self.why = Some(format!("{error:#}"));
+        self.tries >= TRIES
+    }
+
+    /// It went through, or was set aside: the next thing starts counting afresh.
+    fn clear(&mut self) {
+        *self = Stuck::default();
+    }
+}
+
 /// What a catch-up got done.
 #[derive(Default)]
 pub struct CaughtUp {
+    /// Changes taken out of the queue, those set aside included.
     pub changes: usize,
+    /// Of those, the ones set aside: the server answered, but never to them (`TRIES`).
+    pub set_aside: usize,
     pub sent: usize,
     /// Not sent by itself: the subject, whether it may have arrived all the same, and
     /// whether Drafts has it.
@@ -59,17 +104,29 @@ pub struct CaughtUp {
 }
 
 /// Sends what waited for the connection, in order. Blocking.
+///
+/// `stuck` is the account's count of catch-ups that stopped while the server answered
+/// (`Stuck`): a change it never takes is set aside after `TRIES`, and so is a message,
+/// which goes to Drafts.
 pub fn catch_up(
     client: &mail::Client,
     changes: &[(String, mail::Change)],
     queue: &[Arc<Job>],
+    stuck: &mut Stuck,
 ) -> anyhow::Result<CaughtUp> {
     // Is the server reachable again?
     client.profile()?;
     let mut done = CaughtUp::default();
     for (id, change) in changes {
         match client.change(id, *change) {
-            Err(error) if error.is::<mail::Offline>() => return Ok(done),
+            Err(error) if error.is::<mail::Offline>() => {
+                if !stuck.stopped(&done, &error) {
+                    return Ok(done);
+                }
+                stuck.clear();
+                done.changes += 1;
+                done.set_aside += 1;
+            }
             // Anything else (the thread is gone, say) is dropped.
             _ => done.changes += 1,
         }
@@ -78,15 +135,28 @@ pub fn catch_up(
         match job.send() {
             None => {}
             Some(Ok(())) => done.sent += 1,
-            Some(Err(_)) => {
+            Some(Err(error)) => {
                 let unsure = match job.stage() {
-                    Stage::Held => break, // still offline
+                    // Still offline, unless the server answered and this never goes.
+                    Stage::Held => {
+                        if !stuck.stopped(&done, &error) {
+                            return Ok(done);
+                        }
+                        // To Drafts, or it waits on: never lost.
+                        if !job.to_drafts() {
+                            return Ok(done);
+                        }
+                        stuck.clear();
+                        done.kept.push((job.subject(), false, true));
+                        continue;
+                    }
                     stage => stage == Stage::Unsure,
                 };
                 done.kept.push((job.subject(), unsure, job.to_drafts()));
             }
         }
     }
+    stuck.clear();
     Ok(done)
 }
 
@@ -252,13 +322,86 @@ mod tests {
         queue(&store, "gone", mail::Change::Star).unwrap();
         fake.offline
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(catch_up(&*client, &load(&store).changes, &[]).is_err());
+        assert!(catch_up(&*client, &load(&store).changes, &[], &mut Stuck::default()).is_err());
         fake.offline
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        let done = catch_up(&*client, &load(&store).changes, &[]).unwrap();
+        let done = catch_up(&*client, &load(&store).changes, &[], &mut Stuck::default()).unwrap();
         assert_eq!(done.changes, 2, "one that cannot be made is dropped");
         assert!(!drop_caught_up(&store, done.changes).unwrap());
         assert!(!fake.labels_of("a").contains(&"INBOX".to_string()));
+    }
+
+    #[test]
+    fn a_change_the_server_never_takes_is_set_aside_after_a_few_tries() {
+        let fake = crate::testing::Fake::new("me@example.com");
+        fake.add(crate::testing::Fake::thread("a", &["INBOX"], 1));
+        fake.add(crate::testing::Fake::thread("b", &["INBOX"], 2));
+        let client: Arc<mail::Client> = fake.clone();
+        let store = Store::temp();
+        queue(&store, "a", mail::Change::Archive).unwrap();
+        queue(&store, "b", mail::Change::Archive).unwrap();
+        fake.unreachable_threads.lock().unwrap().push("a".into());
+        let mut stuck = Stuck::default();
+        for tried in 1..TRIES {
+            let done = catch_up(&*client, &load(&store).changes, &[], &mut stuck).unwrap();
+            assert_eq!(done.changes, 0, "it waits while there are tries left");
+            assert_eq!(stuck.tries(), tried);
+            assert!(stuck.why().unwrap().contains("closed the connection"));
+        }
+        let done = catch_up(&*client, &load(&store).changes, &[], &mut stuck).unwrap();
+        assert_eq!((done.changes, done.set_aside), (2, 1));
+        assert!(!drop_caught_up(&store, done.changes).unwrap());
+        assert!(
+            !fake.labels_of("b").contains(&"INBOX".to_string()),
+            "the next one is made"
+        );
+        assert_eq!((stuck.tries(), stuck.why()), (0, None));
+    }
+
+    #[test]
+    fn being_offline_is_never_counted_as_stuck() {
+        let fake = crate::testing::Fake::new("me@example.com");
+        fake.add(crate::testing::Fake::thread("a", &["INBOX"], 1));
+        let client: Arc<mail::Client> = fake.clone();
+        let store = Store::temp();
+        queue(&store, "a", mail::Change::Archive).unwrap();
+        fake.offline
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut stuck = Stuck::default();
+        for _ in 0..TRIES * 2 {
+            assert!(catch_up(&*client, &load(&store).changes, &[], &mut stuck).is_err());
+        }
+        assert_eq!(stuck.tries(), 0, "the server never answered");
+        assert_eq!(load(&store).changes.len(), 1, "nothing set aside");
+    }
+
+    #[test]
+    fn a_message_that_never_goes_while_the_server_answers_moves_to_drafts() {
+        let fake = crate::testing::Fake::new("me@example.com");
+        let client: Arc<mail::Client> = fake.clone();
+        let store = Arc::new(Store::temp());
+        let mail = QueuedMail {
+            draft_id: None,
+            outgoing: mail::Outgoing {
+                to: "ana@example.com".into(),
+                subject: "Hello".into(),
+                ..mail::Outgoing::default()
+            },
+        };
+        let job = Job::new("me".into(), 1, client.clone(), Some(store), mail).unwrap();
+        fake.sending_unreachable
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut stuck = Stuck::default();
+        for _ in 1..TRIES {
+            let done = catch_up(&*client, &[], std::slice::from_ref(&job), &mut stuck).unwrap();
+            assert!(done.kept.is_empty() && done.sent == 0);
+            assert_eq!(job.stage(), Stage::Held, "it still waits");
+        }
+        let done = catch_up(&*client, &[], std::slice::from_ref(&job), &mut stuck).unwrap();
+        assert_eq!(done.kept, vec![("Hello".to_string(), false, true)]);
+        assert_eq!(job.stage(), Stage::Over, "out of the queue");
+        assert!(fake.sent.lock().unwrap().is_empty(), "never sent");
+        assert_eq!(fake.drafts.lock().unwrap().len(), 1, "in Drafts");
     }
 
     #[test]

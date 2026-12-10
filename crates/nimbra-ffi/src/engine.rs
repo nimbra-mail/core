@@ -67,6 +67,8 @@ pub struct Engine {
     pub(crate) sends: Mutex<u64>,
     /// Messages that wait for the connection, by account: sent by `catch_up`.
     pub(crate) waiting: Mutex<HashMap<String, Vec<Arc<sending::Job>>>>,
+    /// Each account's catch-ups that stopped while its server answered (`outbox::Stuck`).
+    pub(crate) stuck: Mutex<HashMap<String, nimbra_core::outbox::Stuck>>,
     /// Brand logos, kept once for every account (`Store::open_shared`), opened on first use.
     brands: Mutex<Option<Arc<Store>>>,
     /// Sender pictures, the same way (`avatars`).
@@ -112,6 +114,7 @@ impl Engine {
             pending: Mutex::new(HashMap::new()),
             sends: Mutex::new(0),
             waiting: Mutex::new(HashMap::new()),
+            stuck: Mutex::new(HashMap::new()),
             brands: Mutex::new(None),
             avatars: Mutex::new(None),
             system: Mutex::new(None),

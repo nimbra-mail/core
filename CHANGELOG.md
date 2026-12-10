@@ -4,6 +4,15 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- **One change or message a server never takes no longer holds an account offline.** A catch-up that stops at the same change or message while the server answers (it dropped that one request, say, and only that one) sets it aside after `outbox::TRIES` tries in a row, about a minute: a change is counted as made and the queue goes on, and a message goes to Drafts (`CaughtUp::kept`) and waits on if Drafts cannot be reached. Until then the account stayed offline for good while its mail listed fine. A catch-up that finds the server unreachable is never counted. In the Swift API, `catchUp` does the same, with nothing new to call.
+
+### Added
+- `outbox::Stuck`, each account's count of such catch-ups and why the last one stopped (`why`), for a log or a report; `outbox::TRIES`; and `CaughtUp::set_aside`, the changes set aside (counted in `changes` too).
+
+### Breaking
+- `outbox::catch_up` takes the account's `&mut outbox::Stuck`, kept by the app in memory.
+
 ## [0.1.56] - 2026-12-10
 
 ### Added

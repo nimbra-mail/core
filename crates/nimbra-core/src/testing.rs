@@ -43,6 +43,11 @@ pub struct Fake {
     pub draft_threads: Mutex<HashMap<String, String>>,
     /// Everything fails as offline.
     pub offline: AtomicBool,
+    /// Changes to these threads fail as offline while the server answers the rest (a
+    /// server that drops the connection on one request).
+    pub unreachable_threads: Mutex<Vec<String>>,
+    /// Sending fails as offline while the server answers the rest (its SMTP server, say).
+    pub sending_unreachable: AtomicBool,
     /// `wait_for_change` says there was one.
     pub changed: AtomicBool,
     serial: AtomicU64,
@@ -61,6 +66,8 @@ impl Fake {
             drafts: Mutex::new(HashMap::new()),
             draft_threads: Mutex::new(HashMap::new()),
             offline: AtomicBool::new(false),
+            unreachable_threads: Mutex::new(Vec::new()),
+            sending_unreachable: AtomicBool::new(false),
             changed: AtomicBool::new(false),
             serial: AtomicU64::new(0),
         })
@@ -281,6 +288,9 @@ impl Provider for Fake {
     }
     fn change(&self, id: &str, change: Change) -> Result<()> {
         self.online()?;
+        if locked(&self.unreachable_threads).iter().any(|t| t == id) {
+            return Err(anyhow!(Offline).context("the server closed the connection"));
+        }
         locked(&self.asked).push((id.to_string(), format!("{change:?}")));
         let (add, remove): (&[&str], &[&str]) = match change {
             Change::Archive => (&[], &["INBOX"]),
@@ -383,6 +393,9 @@ impl Provider for Fake {
     }
     fn send_message(&self, outgoing: &Outgoing) -> Result<()> {
         self.online()?;
+        if self.sending_unreachable.load(Ordering::SeqCst) {
+            return Err(anyhow!(Offline).context("the mail server closed the connection"));
+        }
         locked(&self.sent).push(outgoing.clone());
         Ok(())
     }
