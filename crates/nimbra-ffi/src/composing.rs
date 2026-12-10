@@ -58,6 +58,7 @@ impl Engine {
                 sender: &sender,
                 header: &row.header,
                 body: &row.body,
+                html: None,
                 reply_to: row.reply.as_ref().map(|(_, reply)| reply.clone()),
                 fallback_to: None,
                 fallback_all: &[],

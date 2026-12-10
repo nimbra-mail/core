@@ -179,6 +179,9 @@ pub struct Source<'a> {
     pub sender: &'a str,
     pub header: &'a Header,
     pub body: &'a [Block],
+    /// The message's own HTML, as kept when it was read (its embedded pictures as `data:`
+    /// URLs): a forward carries it as it was (`Answered::quoted_html`).
+    pub html: Option<&'a str>,
     pub reply_to: Option<ReplyTo>,
     /// For sample data, which has no real headers.
     pub fallback_to: Option<String>,
@@ -197,6 +200,10 @@ pub struct Answered {
     pub bcc: Vec<String>,
     /// The earlier message, as text, folded under what is written and added when sent.
     pub quoted: Option<String>,
+    /// A forward of a message with HTML: the forwarded message as it was, cleaned
+    /// (`signature::clean_message`), in Gmail's forward block (`class="gmail_quote"`, which
+    /// `own_html` finds again), to go under what is written in place of `quoted`'s text.
+    pub quoted_html: Option<String>,
     /// The files that go along (a forward's).
     pub kept: Vec<Attachment>,
     pub reply: Option<ReplyTo>,
@@ -272,6 +279,33 @@ pub fn answer(
         if !to.is_empty() {
             quoted.push(format!("To: {to}"));
         }
+        let quoted_html = source
+            .html
+            .map(crate::signature::clean_message)
+            .filter(|html| !html.trim().is_empty())
+            .map(|html| {
+                let (name, address) = (&header.from.name, &header.from.address);
+                let from = match (name.is_empty(), address.is_empty()) {
+                    (_, true) => format!("<b>{}</b>", escape(source.sender)),
+                    (true, false) => escape(address),
+                    (false, false) => format!(
+                        "<b>{}</b> &lt;{}&gt;",
+                        escape(name),
+                        escape(address)
+                    ),
+                };
+                let mut intro = format!("---------- Forwarded message ---------<br>From: {from}<br>");
+                if !when.is_empty() {
+                    intro.push_str(&format!("Date: {}<br>", escape(when)));
+                }
+                intro.push_str(&format!("Subject: {}<br>", escape(source.subject)));
+                if !to.is_empty() {
+                    intro.push_str(&format!("To: {}<br>", escape(&to)));
+                }
+                format!(
+                    "<div class=\"gmail_quote\"><div dir=\"ltr\" class=\"gmail_attr\">{intro}</div><br><br>{html}</div>"
+                )
+            });
         quoted.push(String::new());
         quoted.extend(body);
         return Answered {
@@ -280,6 +314,7 @@ pub fn answer(
             cc: Vec::new(),
             bcc: Vec::new(),
             quoted: Some(quoted.join("\n").trim_end().to_string()),
+            quoted_html,
             kept: header.attachments.clone(),
             reply: None,
         };
@@ -377,6 +412,7 @@ pub fn answer(
         cc,
         bcc,
         quoted: quote_replies.then(|| quoted.join("\n").trim_end().to_string()),
+        quoted_html: None,
         kept: Vec::new(),
         reply: source.reply_to.clone(),
     }
@@ -592,6 +628,7 @@ mod tests {
             sender: "Ana",
             header: &header,
             body: &body,
+            html: None,
             reply_to: None,
             fallback_to: None,
             fallback_all: &[],
@@ -622,6 +659,7 @@ mod tests {
             sender: "Me",
             header: &sent,
             body: &body,
+            html: None,
             reply_to: None,
             fallback_to: None,
             fallback_all: &[],
@@ -645,6 +683,7 @@ mod tests {
             sender: "Me",
             header: &sent_bcc,
             body: &body,
+            html: None,
             reply_to: None,
             fallback_to: None,
             fallback_all: &[],
@@ -671,6 +710,7 @@ mod tests {
             sender: "Me",
             header: &note,
             body: &body,
+            html: None,
             reply_to: None,
             fallback_to: None,
             fallback_all: &[],
@@ -715,6 +755,7 @@ mod tests {
             sender: "Ana",
             header: &header,
             body: &body,
+            html: None,
             reply_to: None,
             fallback_to: None,
             fallback_all: &[],
@@ -812,6 +853,7 @@ mod tests {
             sender: "Ana",
             header: &header,
             body: &body,
+            html: None,
             reply_to: None,
             fallback_to: None,
             fallback_all: &[],
@@ -822,5 +864,67 @@ mod tests {
         let quoted = forward.quoted.unwrap();
         assert!(quoted.starts_with("---------- Forwarded message ----------\nFrom: Ana <ana@example.com>\nDate: Tue\nSubject: Plan"));
         assert_eq!(forward.kept.len(), 1);
+    }
+
+    #[test]
+    fn a_forward_of_html_mail_carries_it_as_it_was() {
+        let header = Header {
+            from: crate::mail::Person {
+                name: "Ana <&>".into(),
+                address: "ana@example.com".into(),
+            },
+            ..Header::default()
+        };
+        let body = crate::rich::from_text(vec!["Sale".into()]);
+        let mut source = Source {
+            subject: "Sale <today>",
+            sender: "Ana",
+            header: &header,
+            body: &body,
+            html: Some(
+                "<head><style>p{}</style></head><body><h1 style=\"color:#c00\">Sale</h1><script>x()</script></body>",
+            ),
+            reply_to: None,
+            fallback_to: None,
+            fallback_all: &[],
+        };
+        let forward = answer(Answer::Forward, &source, &["me@example.com"], "Tue", true);
+        let html = forward.quoted_html.unwrap();
+        assert_eq!(
+            html,
+            "<div class=\"gmail_quote\"><div dir=\"ltr\" class=\"gmail_attr\">\
+             ---------- Forwarded message ---------<br>From: <b>Ana &lt;&amp;&gt;</b> \
+             &lt;ana@example.com&gt;<br>Date: Tue<br>Subject: Sale &lt;today&gt;<br></div>\
+             <br><br><div class=\"nimbra-forwarded\">\
+             <h1 style=\"color:#c00\">Sale</h1></div></div>"
+        );
+        // The text stays for the plain part and the folded preview.
+        assert!(forward.quoted.unwrap().ends_with("Sale"));
+        // Sent under what is written, and found again when the draft is saved.
+        let sent = message_html_quoting("<div>FYI</div>", None, &html);
+        assert_eq!(
+            own_html(&sent).as_deref(),
+            Some("<div dir=\"ltr\"><div>FYI</div></div><br>")
+        );
+        // Without HTML (or with nothing left of it), a forward is text as before.
+        source.html = None;
+        assert!(
+            answer(Answer::Forward, &source, &[""], "", true)
+                .quoted_html
+                .is_none()
+        );
+        source.html = Some("<script>x()</script>");
+        assert!(
+            answer(Answer::Forward, &source, &[""], "", true)
+                .quoted_html
+                .is_none()
+        );
+        // A reply never has one.
+        source.html = Some("<b>x</b>");
+        assert!(
+            answer(Answer::Reply, &source, &[""], "", true)
+                .quoted_html
+                .is_none()
+        );
     }
 }

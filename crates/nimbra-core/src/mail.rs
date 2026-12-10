@@ -635,6 +635,72 @@ pub fn random_hex(bytes: usize) -> Result<String> {
 }
 
 /// Appends `data` base64-encoded in 76-character lines.
+/// A picture kept in outgoing HTML as a `data:` URL, sent as an inline part.
+struct Picture {
+    cid: String,
+    mime: &'static str,
+    bytes: Vec<u8>,
+}
+
+/// `html` with each `src="data:image/…;base64,…"` (PNG, JPEG, GIF or WebP; how a read
+/// message's embedded pictures are kept, and so a forward's) pointing at an inline part
+/// (`cid:`) instead, and those parts: Gmail and Outlook show no `data:` images in mail.
+/// The same picture twice is one part. One that does not decode is left as it was.
+fn embedded_pictures(html: &str) -> Result<(String, Vec<Picture>)> {
+    use base64::engine::general_purpose::STANDARD;
+    const PREFIX: &str = "src=\"data:image/";
+    if !html.contains(PREFIX) {
+        return Ok((html.to_string(), Vec::new()));
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut pictures: Vec<(String, Picture)> = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find(PREFIX) {
+        let value_start = at + "src=\"".len();
+        let Some(len) = rest[value_start..].find('"') else {
+            break;
+        };
+        let url = &rest[value_start..value_start + len];
+        let decoded = url
+            .strip_prefix("data:image/")
+            .and_then(|r| r.split_once(";base64,"))
+            .and_then(|(kind, data)| {
+                let mime = match kind.to_ascii_lowercase().as_str() {
+                    "png" => "image/png",
+                    "jpeg" | "jpg" => "image/jpeg",
+                    "gif" => "image/gif",
+                    "webp" => "image/webp",
+                    _ => return None,
+                };
+                Some((mime, STANDARD.decode(data).ok()?))
+            });
+        out.push_str(&rest[..value_start]);
+        match decoded {
+            Some((mime, bytes)) => {
+                let cid = match pictures.iter().find(|(seen, _)| seen == url) {
+                    Some((_, picture)) => picture.cid.clone(),
+                    None => {
+                        let cid = format!("{}@nimbra", random_hex(12)?);
+                        let picture = Picture {
+                            cid: cid.clone(),
+                            mime,
+                            bytes,
+                        };
+                        pictures.push((url.to_string(), picture));
+                        cid
+                    }
+                };
+                out.push_str("cid:");
+                out.push_str(&cid);
+            }
+            None => out.push_str(url),
+        }
+        rest = &rest[value_start + len..];
+    }
+    out.push_str(rest);
+    Ok((out, pictures.into_iter().map(|(_, p)| p).collect()))
+}
+
 pub(crate) fn push_base64(message: &mut String, data: &[u8]) {
     use base64::engine::general_purpose::STANDARD;
     let encoded = STANDARD.encode(data);
@@ -710,7 +776,16 @@ impl Outgoing {
             Err(error) => return Err(error),
         };
         let files: Vec<&OutgoingFile> = self.files.iter().chain(extra).collect();
-        let size: u64 = files.iter().map(|f| f.bytes.len() as u64).sum();
+        // Pictures kept in the HTML itself (a forwarded message's) go as inline parts.
+        let (html, pictures) = match &self.html {
+            Some(html) => {
+                let (html, pictures) = embedded_pictures(html)?;
+                (Some(html), pictures)
+            }
+            None => (None, Vec::new()),
+        };
+        let size: u64 = files.iter().map(|f| f.bytes.len() as u64).sum::<u64>()
+            + pictures.iter().map(|p| p.bytes.len() as u64).sum::<u64>();
         if size > ATTACHMENT_LIMIT {
             bail!("Attachments are over Gmail’s 25 MB limit.");
         }
@@ -740,7 +815,7 @@ impl Outgoing {
         message.push_str("MIME-Version: 1.0\r\n");
         let text = self.body.replace("\r\n", "\n").replace('\n', "\r\n");
         let body_part = |message: &mut String| -> Result<()> {
-            match &self.html {
+            match &html {
                 Some(html) => {
                     let boundary = format!("alt-{}", random_hex(12)?);
                     message.push_str(&format!(
@@ -751,9 +826,32 @@ impl Outgoing {
                     message.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
                     push_base64(message, text.as_bytes());
                     message.push_str(&format!("--{boundary}\r\n"));
+                    // With pictures: the HTML and its pictures together (multipart/related).
+                    let related = if pictures.is_empty() {
+                        None
+                    } else {
+                        Some(format!("rel-{}", random_hex(12)?))
+                    };
+                    if let Some(related) = &related {
+                        message.push_str(&format!(
+                            "Content-Type: multipart/related; boundary=\"{related}\"\r\n\r\n"
+                        ));
+                        message.push_str(&format!("--{related}\r\n"));
+                    }
                     message.push_str("Content-Type: text/html; charset=UTF-8\r\n");
                     message.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
                     push_base64(message, html.as_bytes());
+                    if let Some(related) = &related {
+                        for picture in &pictures {
+                            message.push_str(&format!("--{related}\r\n"));
+                            message.push_str(&format!("Content-Type: {}\r\n", picture.mime));
+                            message.push_str("Content-Transfer-Encoding: base64\r\n");
+                            message.push_str(&format!("Content-ID: <{}>\r\n", picture.cid));
+                            message.push_str("Content-Disposition: inline\r\n\r\n");
+                            push_base64(message, &picture.bytes);
+                        }
+                        message.push_str(&format!("--{related}--\r\n"));
+                    }
                     message.push_str(&format!("--{boundary}--\r\n"));
                 }
                 None => {
@@ -2208,6 +2306,57 @@ pub fn dmarc_domain(results: &str, from_address: &str, receiver: &Receiver) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_in_the_html_go_as_inline_parts_and_read_back() {
+        use base64::engine::general_purpose::STANDARD;
+        let png = STANDARD.encode([137u8, 80, 78, 71, 1, 2, 3]);
+        let gif = STANDARD.encode(b"GIF89a-x");
+        let mail = Outgoing {
+            to: "ana@example.com".into(),
+            subject: "Fwd: Sale".into(),
+            body: "Sale".into(),
+            html: Some(format!(
+                "<p>Sale</p><img src=\"data:image/png;base64,{png}\">\
+                 <img src=\"data:image/gif;base64,{gif}\"><img src=\"data:image/png;base64,{png}\">\
+                 <img src=\"data:image/png;base64,!!\">"
+            )),
+            ..Outgoing::default()
+        };
+        let raw = mail.to_rfc822(false, &[]).unwrap();
+        let text = String::from_utf8(raw.clone()).unwrap();
+        assert!(text.contains("Content-Type: multipart/related; boundary=\"rel-"));
+        // One part per picture (the same one twice is one part), each with its Content-ID.
+        assert_eq!(text.matches("Content-Disposition: inline").count(), 2);
+        assert_eq!(text.matches("Content-ID: <").count(), 2);
+        assert!(
+            text.contains("Content-Type: image/png\r\n")
+                && text.contains("Content-Type: image/gif\r\n")
+        );
+        // The HTML points at them; a picture that does not decode stays as it was.
+        let (html, pictures) = embedded_pictures(mail.html.as_deref().unwrap()).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert_eq!(html.matches("src=\"cid:").count(), 3);
+        assert!(html.contains("data:image/png;base64,!!"));
+        assert_eq!(pictures[0].bytes, [137u8, 80, 78, 71, 1, 2, 3]);
+        // Read back (a draft or the sent copy), the pictures show again.
+        let receiver = Receiver::Imap("imap.example.net".into());
+        let read = crate::mime::message(&raw, "k", &receiver).unwrap();
+        let shown = read.html.unwrap();
+        assert!(
+            shown.contains(&format!("data:image/png;base64,{png}")),
+            "{shown}"
+        );
+        assert!(!shown.contains("cid:") || shown.contains("!!"));
+        assert!(read.attachments.is_empty());
+        // Without pictures, a formatted message is as before.
+        let plain = Outgoing {
+            html: Some("<b>x</b>".into()),
+            ..mail.clone()
+        };
+        let text = String::from_utf8(plain.to_rfc822(false, &[]).unwrap()).unwrap();
+        assert!(!text.contains("multipart/related"));
+    }
 
     #[test]
     fn emptying_a_bin_deletes_every_page_of_it_and_nothing_else() {

@@ -21,6 +21,11 @@ pub const HTML_LIMIT: usize = 20 * 1024;
 const INPUT_LIMIT: usize = 256 * 1024;
 /// Elements nested deeper than this are flattened to their text.
 const MAX_DEPTH: usize = 48;
+/// A forwarded message's limits (`clean_message`): mail is longer and nests deeper (tables
+/// in tables) than a signature, and keeps its own pictures.
+const MESSAGE_INPUT_LIMIT: usize = 4 * 1024 * 1024;
+const MESSAGE_LIMIT: usize = 2 * 1024 * 1024;
+const MESSAGE_DEPTH: usize = 128;
 
 /// Dropped with everything inside them.
 const DROPPED: &[&str] = &[
@@ -138,8 +143,62 @@ const SIMPLE: &[&str] = &[
     "code",
 ];
 
+/// Kept in a forwarded message as well (`Profile::Message`): table columns and captions.
+const MESSAGE_KEPT: &[&str] = &["colgroup", "col", "caption"];
+
 /// Elements with no end tag.
-const VOID: &[&str] = &["br", "hr", "img"];
+const VOID: &[&str] = &["br", "hr", "img", "col"];
+
+/// Kept in a forwarded message's styles as well, with the same value check: what email
+/// templates lean on. `background` only with a plain value (never `url(`, which the value
+/// check refuses), and Outlook's own `mso-` properties.
+const MESSAGE_STYLE_PROPERTIES: &[&str] = &[
+    "background",
+    "font",
+    "float",
+    "clear",
+    "text-indent",
+    "text-shadow",
+    "box-shadow",
+    "list-style",
+    "list-style-type",
+    "list-style-position",
+    "opacity",
+    "overflow",
+    "overflow-x",
+    "overflow-y",
+    "table-layout",
+    "word-break",
+    "word-wrap",
+    "overflow-wrap",
+    "box-sizing",
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "border-bottom-left-radius",
+    "border-bottom-right-radius",
+    "border-top-color",
+    "border-right-color",
+    "border-bottom-color",
+    "border-left-color",
+    "border-top-style",
+    "border-right-style",
+    "border-bottom-style",
+    "border-left-style",
+    "border-top-width",
+    "border-right-width",
+    "border-bottom-width",
+    "border-left-width",
+    "direction",
+    "font-variant-numeric",
+    "-webkit-text-size-adjust",
+    "-ms-text-size-adjust",
+];
+
+/// The class a forwarded message's own styles are kept to (`clean_message`): they style
+/// what it holds, never what is written above it.
+const FORWARDED: &str = "nimbra-forwarded";
+/// The most of a forwarded message's style sheet that is kept, after cleaning.
+const CSS_LIMIT: usize = 256 * 1024;
 
 /// Inline style properties that are kept (with a value `style_value` accepts).
 const STYLE_PROPERTIES: &[&str] = &[
@@ -196,11 +255,46 @@ enum Profile {
     Display,
     /// Saved from the formatted text editor: only what that editor keeps.
     Simple,
+    /// A message being forwarded: as `Full`, with larger limits, and its own pictures
+    /// (`data:` images, which is how a message's embedded images are kept when read).
+    Message,
 }
 
 /// The signature's HTML with everything unsafe or unknown taken out (see the module notes).
 pub fn clean(html: &str) -> String {
     sanitize(html, Profile::Full)
+}
+
+/// A message from someone else, as it goes out in a forward: the same allowlist as a
+/// signature (no scripts, styles, frames, forms, handlers, classes or ids; links to
+/// `http`, `https` and `mailto` only), with room for a whole message and its embedded
+/// pictures (`data:image/png|jpeg|gif|webp;base64`). A whole document is fine: its head is
+/// left out and its body kept. Empty when it is over 4 MB.
+pub fn clean_message(html: &str) -> String {
+    if html.len() > MESSAGE_INPUT_LIMIT {
+        return String::new();
+    }
+    let body = sanitize(html, Profile::Message);
+    if body.trim().is_empty() {
+        return String::new();
+    }
+    // Its style sheets, cleaned rule by rule and kept to the message (`clean_css`).
+    let document = Html::parse_document(html);
+    let sheets = scraper::Selector::parse("style").expect("a valid selector");
+    let mut css = String::new();
+    for sheet in document.select(&sheets) {
+        css.push_str(&clean_css(&sheet.text().collect::<String>()));
+        if css.len() > CSS_LIMIT {
+            css.clear();
+            break;
+        }
+    }
+    let style = if css.is_empty() {
+        String::new()
+    } else {
+        format!("<style>{css}</style>")
+    };
+    format!("<div class=\"{FORWARDED}\">{style}{body}</div>")
 }
 
 /// What the formatted text editor wrote, kept to what that editor can load again: WebKit
@@ -519,7 +613,11 @@ impl Text {
 // ------------------------------------------------------------------ cleaning
 
 fn sanitize(html: &str, profile: Profile) -> String {
-    if html.len() > INPUT_LIMIT {
+    let (input_limit, limit, max_depth) = match profile {
+        Profile::Message => (MESSAGE_INPUT_LIMIT, MESSAGE_LIMIT, MESSAGE_DEPTH),
+        _ => (INPUT_LIMIT, HTML_LIMIT, MAX_DEPTH),
+    };
+    if html.len() > input_limit {
         return String::new();
     }
     let fragment = Html::parse_fragment(html);
@@ -527,7 +625,7 @@ fn sanitize(html: &str, profile: Profile) -> String {
     let mut steps = Vec::new();
     push_children(&mut steps, fragment.root_element(), 0);
     // Room kept for the end tags still to be written once the limit is reached.
-    let budget = HTML_LIMIT - 1024;
+    let budget = limit - 1024;
     while let Some(step) = steps.pop() {
         match step {
             Step::Leave(name, _) => {
@@ -548,9 +646,10 @@ fn sanitize(html: &str, profile: Profile) -> String {
                 }
                 let allowed = match profile {
                     Profile::Simple => SIMPLE.contains(&name),
+                    Profile::Message => KEPT.contains(&name) || MESSAGE_KEPT.contains(&name),
                     _ => KEPT.contains(&name),
                 };
-                let kept = (allowed && depth < MAX_DEPTH)
+                let kept = (allowed && depth < max_depth)
                     .then(|| open_tag(name, element.value(), profile))
                     .flatten();
                 let Some(tag) = kept else {
@@ -566,7 +665,12 @@ fn sanitize(html: &str, profile: Profile) -> String {
                 if VOID.contains(&name) {
                     continue;
                 }
-                let Some(name) = KEPT.iter().find(|k| **k == name).copied() else {
+                let Some(name) = KEPT
+                    .iter()
+                    .chain(MESSAGE_KEPT)
+                    .find(|k| **k == name)
+                    .copied()
+                else {
                     continue;
                 };
                 steps.push(Step::Leave(name, None));
@@ -600,7 +704,13 @@ fn cut(text: &str, room: usize) -> &str {
 /// an image, dropped.
 fn open_tag(name: &str, element: &scraper::node::Element, profile: Profile) -> Option<String> {
     if name == "img" {
-        let src = element.attr("src").and_then(|s| safe_url(s, false))?;
+        let src = element.attr("src").and_then(|s| {
+            if profile == Profile::Message {
+                safe_image_data(s).or_else(|| safe_url(s, false))
+            } else {
+                safe_url(s, false)
+            }
+        })?;
         let alt = element.attr("alt").unwrap_or("").trim();
         if profile == Profile::Display {
             // A placeholder that keeps the address and size, for `for_display_with` to
@@ -633,7 +743,10 @@ fn open_tag(name: &str, element: &scraper::node::Element, profile: Profile) -> O
                 tag.push_str(&format!(" {attr}=\"{value}\""));
             }
         }
-        push_style(&mut tag, element);
+        if profile == Profile::Message {
+            push_names(&mut tag, element);
+        }
+        push_style(&mut tag, element, profile);
         tag.push('>');
         return Some(tag);
     }
@@ -650,8 +763,11 @@ fn open_tag(name: &str, element: &scraper::node::Element, profile: Profile) -> O
                 "align" => matches!(value, "left" | "right" | "center" | "justify"),
                 "valign" => matches!(value, "top" | "middle" | "bottom" | "baseline"),
                 "width" | "height" => {
-                    matches!(name, "table" | "td" | "th" | "hr") && dimension(value)
+                    (matches!(name, "table" | "td" | "th" | "hr")
+                        || matches!(name, "col" | "colgroup") && profile == Profile::Message)
+                        && dimension(value)
                 }
+                "span" => matches!(name, "col" | "colgroup") && digits(value),
                 "border" | "cellpadding" | "cellspacing" => name == "table" && digits(value),
                 "colspan" | "rowspan" => matches!(name, "td" | "th") && digits(value),
                 "bgcolor" => matches!(name, "table" | "tr" | "td" | "th") && color(value),
@@ -672,16 +788,171 @@ fn open_tag(name: &str, element: &scraper::node::Element, profile: Profile) -> O
                 tag.push_str(&format!(" {attr}=\"{}\"", escape_attr(value)));
             }
         }
-        push_style(&mut tag, element);
+        if profile == Profile::Message {
+            push_names(&mut tag, element);
+        }
+        push_style(&mut tag, element, profile);
     }
     tag.push('>');
     Some(tag)
 }
 
-fn push_style(tag: &mut String, element: &scraper::node::Element) {
-    if let Some(style) = element.attr("style").and_then(clean_style) {
+fn push_style(tag: &mut String, element: &scraper::node::Element, profile: Profile) {
+    if let Some(style) = element.attr("style").and_then(|s| clean_style(s, profile)) {
         tag.push_str(&format!(" style=\"{}\"", escape_attr(&style)));
     }
+}
+
+/// A forwarded message's classes and id, which its own style sheet uses: plain names only,
+/// and never one of the app's (`gmail_`, `nimbra-`), which mark the quote block.
+fn push_names(tag: &mut String, element: &scraper::node::Element) {
+    let plain = |name: &&str| {
+        !name.is_empty()
+            && name.len() <= 64
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && !name.to_ascii_lowercase().starts_with("gmail_")
+            && !name.to_ascii_lowercase().starts_with("nimbra-")
+    };
+    let classes: Vec<&str> = element
+        .attr("class")
+        .unwrap_or("")
+        .split_ascii_whitespace()
+        .filter(plain)
+        .take(16)
+        .collect();
+    if !classes.is_empty() {
+        tag.push_str(&format!(" class=\"{}\"", classes.join(" ")));
+    }
+    if let Some(id) = element.attr("id").map(str::trim).filter(|id| plain(id)) {
+        tag.push_str(&format!(" id=\"{id}\""));
+    }
+}
+
+/// A forwarded message's style sheet, kept to its own rules: each rule's declarations
+/// through `clean_style`, its selectors plain and scoped to the message
+/// (`.nimbra-forwarded …`; `body` and `html` are the message itself), and `@media` with a
+/// plain query. Every other at-rule (`@import`, `@font-face` and the like), escapes,
+/// comments and anything that cannot be read as a rule go.
+fn clean_css(css: &str) -> String {
+    // Comments out first, so none can hide the end of a rule.
+    let mut text = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        text.push_str(&rest[..start]);
+        rest = match rest[start + 2..].find("*/") {
+            Some(end) => &rest[start + 2 + end + 2..],
+            None => "",
+        };
+    }
+    text.push_str(rest);
+    // `<!--` and `-->` around a sheet (Outlook's) mean nothing in CSS; any other `<` could
+    // end the style element, so the sheet goes.
+    let text = text.replace("<!--", "").replace("-->", "");
+    if text.contains('\\') || text.contains('<') {
+        return String::new();
+    }
+    clean_rules(&text, 0)
+}
+
+/// The rules in `css` (a sheet, or what an `@media` holds), cleaned.
+fn clean_rules(css: &str, depth: usize) -> String {
+    let mut out = String::new();
+    let mut rest = css.trim_start();
+    while !rest.is_empty() {
+        let Some(open) = rest.find('{') else {
+            break;
+        };
+        let prelude = rest[..open].trim();
+        // Its block, to the brace that closes it.
+        let mut level = 0;
+        let mut close = None;
+        for (i, c) in rest[open..].char_indices() {
+            match c {
+                '{' => level += 1,
+                '}' => {
+                    level -= 1;
+                    if level == 0 {
+                        close = Some(open + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
+            break;
+        };
+        let block = &rest[open + 1..close];
+        rest = rest[close + 1..].trim_start();
+        // A statement at-rule (`@import …;`) before this rule goes, and the rule with it.
+        if prelude.contains(';') {
+            let after = prelude.rsplit(';').next().unwrap_or("").trim();
+            if after.is_empty() || after.starts_with('@') {
+                continue;
+            }
+            let rule = clean_rule(after, block);
+            out.push_str(&rule);
+            continue;
+        }
+        if let Some(query) = prelude.strip_prefix('@') {
+            let Some(query) = query
+                .strip_prefix("media")
+                .filter(|_| depth == 0)
+                .map(str::trim)
+            else {
+                continue;
+            };
+            let plain = query.len() <= 200
+                && query
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " ():,.-".contains(c));
+            let inner = clean_rules(block, depth + 1);
+            if plain && !inner.is_empty() {
+                out.push_str(&format!("@media {query}{{{inner}}}"));
+            }
+            continue;
+        }
+        out.push_str(&clean_rule(prelude, block));
+    }
+    out
+}
+
+/// One rule: its plain selectors, scoped to the message, and its declarations.
+fn clean_rule(selectors: &str, declarations: &str) -> String {
+    if declarations.contains('{') {
+        return String::new();
+    }
+    let scoped: Vec<String> = selectors
+        .split(',')
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 300
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " .#-_>+~*:()[]=\"'".contains(c))
+        })
+        .map(|s| {
+            let lower = s.to_ascii_lowercase();
+            for root in ["html body", "body", "html", ":root"] {
+                if lower == root {
+                    return format!(".{FORWARDED}");
+                }
+                if lower.starts_with(&format!("{root} ")) {
+                    return format!(".{FORWARDED} {}", s[root.len()..].trim_start());
+                }
+            }
+            format!(".{FORWARDED} {s}")
+        })
+        .collect();
+    let Some(style) = clean_style(declarations, Profile::Message) else {
+        return String::new();
+    };
+    if scoped.is_empty() {
+        return String::new();
+    }
+    format!("{}{{{style}}}", scoped.join(","))
 }
 
 /// A link (`http`, `https` or `mailto`) or an image source (`http` or `https`), written
@@ -696,9 +967,29 @@ fn safe_url(value: &str, link: bool) -> Option<String> {
     (ok && url.as_str().len() <= 2048).then(|| url.to_string())
 }
 
-/// An inline style kept to plain properties whose values cannot load or run anything.
-fn clean_style(style: &str) -> Option<String> {
-    if style.len() > 2000 {
+/// A picture kept in the message itself: `data:image/png|jpeg|gif|webp;base64,` and
+/// base64 only (never SVG, which can hold script).
+fn safe_image_data(value: &str) -> Option<String> {
+    let value = value.trim();
+    let rest = value
+        .get(..5)?
+        .eq_ignore_ascii_case("data:")
+        .then(|| &value[5..])?;
+    let (kind, data) = rest.split_once(',')?;
+    let kind = kind.to_ascii_lowercase();
+    let ok = ["png", "jpeg", "jpg", "gif", "webp"]
+        .iter()
+        .any(|t| kind == format!("image/{t};base64"));
+    let base64 = |c: char| c.is_ascii_alphanumeric() || "+/=".contains(c);
+    (ok && !data.is_empty() && data.chars().all(base64)).then(|| format!("data:{kind},{data}"))
+}
+
+/// An inline style kept to plain properties whose values cannot load or run anything. In
+/// a forwarded message a few more properties (`MESSAGE_STYLE_PROPERTIES`) and
+/// `!important` are kept too.
+fn clean_style(style: &str, profile: Profile) -> Option<String> {
+    let message = profile == Profile::Message;
+    if style.len() > if message { 8000 } else { 2000 } {
         return None;
     }
     let kept: Vec<String> = style
@@ -707,8 +998,17 @@ fn clean_style(style: &str) -> Option<String> {
             let (property, value) = declaration.split_once(':')?;
             let property = property.trim().to_ascii_lowercase();
             let value = value.trim();
-            (STYLE_PROPERTIES.contains(&property.as_str()) && style_value(value))
-                .then(|| format!("{property}:{value}"))
+            let (value, important) = match value.to_ascii_lowercase().strip_suffix("!important") {
+                Some(_) if message => (value[..value.len() - 10].trim_end(), " !important"),
+                _ => (value, ""),
+            };
+            let known = STYLE_PROPERTIES.contains(&property.as_str())
+                || message
+                    && (MESSAGE_STYLE_PROPERTIES.contains(&property.as_str())
+                        || property.starts_with("mso-")
+                            && property.len() <= 40
+                            && property.chars().all(|c| c.is_ascii_lowercase() || c == '-'));
+            (known && style_value(value)).then(|| format!("{property}:{value}{important}"))
         })
         .collect();
     (!kept.is_empty()).then(|| kept.join(";"))
@@ -844,6 +1144,127 @@ mod tests {
         for needle in needles {
             assert!(!lower.contains(needle), "{needle:?} is in {html:?}");
         }
+    }
+
+    #[test]
+    fn a_forwarded_newsletter_keeps_its_template_styles_scoped_to_it() {
+        let html = "<html><head><style>\
+            @import url(https://evil.test/x.css);\
+            @font-face{font-family:X;src:url(https://evil.test/f.woff)}\
+            /* a comment } body{display:none} */\
+            body{margin:0;background:#f4f4f4}\
+            .btn{background:#e11d48 !important;color:#fff;padding:12px 24px;border-radius:6px}\
+            .hero{background:url(https://track.test/p.gif);color:#111}\
+            @media screen and (max-width:600px){.col{width:100% !important;float:none}}\
+            @media (prefers-color-scheme: dark){body{background:#111}}\
+            a:hover,#top > td{text-decoration:underline}\
+            </style></head><body>\
+            <table class=\"wrap gmail_quote nimbra-quote\" id=\"top\"><colgroup><col width=\"200\"><col span=\"2\"></colgroup>\
+            <caption>Order</caption><tr><td class=\"col\" style=\"background:#fff;font:14px/20px Arial, sans-serif;color:#333 !important;mso-line-height-rule:exactly;position:fixed\">\
+            <a class=\"btn\" href=\"https://shop.test\">Buy</a></td></tr></table></body></html>";
+        let out = clean_message(html);
+        let (style, body) = out.split_once("</style>").unwrap();
+        assert_eq!(
+            style,
+            "<div class=\"nimbra-forwarded\"><style>\
+             .nimbra-forwarded{margin:0;background:#f4f4f4}\
+             .nimbra-forwarded .btn{background:#e11d48 !important;color:#fff;padding:12px 24px;border-radius:6px}\
+             .nimbra-forwarded .hero{color:#111}\
+             @media screen and (max-width:600px){.nimbra-forwarded .col{width:100% !important;float:none}}\
+             @media (prefers-color-scheme: dark){.nimbra-forwarded{background:#111}}\
+             .nimbra-forwarded a:hover,.nimbra-forwarded #top > td{text-decoration:underline}"
+        );
+        assert!(body.starts_with(
+            "<table class=\"wrap\" id=\"top\"><colgroup><col width=\"200\"><col span=\"2\"></colgroup>\
+             <caption>Order</caption><tbody><tr><td class=\"col\" style=\"background:#fff;\
+             font:14px/20px Arial, sans-serif;color:#333 !important;mso-line-height-rule:exactly\">"
+        ), "{body}");
+        has_no(
+            &out,
+            &[
+                "evil",
+                "track.test",
+                "url(",
+                "display:none",
+                "position",
+                "@import",
+                "@font-face",
+                "gmail_quote",
+                "nimbra-quote",
+            ],
+        );
+        // Nothing in a sheet can end it early or escape.
+        assert_eq!(clean_css("a{color:red}</style><script>x()</script>"), "");
+        assert_eq!(clean_css("a{color:\\72 ed}"), "");
+        // Outlook's sheet, in an HTML comment: kept, and its @page rule left out.
+        assert_eq!(
+            clean_css(
+                "<!--\np.MsoNormal{margin:0cm;font-family:\"Calibri\",sans-serif}\n@page WordSection1{size:612pt}\n-->"
+            ),
+            ".nimbra-forwarded p.MsoNormal{margin:0cm;font-family:\"Calibri\",sans-serif}"
+        );
+        assert_eq!(clean_css("<!-- a{color:red} --><b>"), "");
+        assert_eq!(
+            clean_css("a{color:red;}}b{{color:blue}"),
+            ".nimbra-forwarded a{color:red}"
+        );
+        // A signature keeps its strict rules.
+        has_no(
+            &clean("<p class=\"x\" style=\"background:#fff;color:red !important\">x</p>"),
+            &["class", "background:", "important", "color"],
+        );
+    }
+
+    #[test]
+    fn a_forwarded_message_keeps_its_look_and_pictures_and_nothing_unsafe() {
+        let html = "<html><head><title>T</title><style>p{color:red}</style>\
+            <script>alert(1)</script></head><body>\
+            <table width=\"600\" bgcolor=\"#ffffff\" style=\"border-collapse:collapse\"><tr>\
+            <td style=\"color:#333;padding:8px;background:url(https://x.test/t.png)\">\
+            <a href=\"https://shop.test/a\" onclick=\"x()\">Shop</a>\
+            <img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"Logo\" width=\"40\">\
+            <img src=\"https://cdn.test/hero.jpg\">\
+            <img src=\"data:image/svg+xml;base64,PHN2Zz4=\">\
+            <img src=\"data:text/html;base64,PGI+\">\
+            <img src=\"x\" onerror=\"alert(1)\">\
+            <a href=\"javascript:alert(1)\">bad</a>\
+            </td></tr></table><form><input value=\"secret\"></form></body></html>";
+        let out = clean_message(html);
+        assert!(
+            out.starts_with(
+                "<div class=\"nimbra-forwarded\"><style>.nimbra-forwarded p{color:red}</style>\
+                 <table bgcolor=\"#ffffff\" width=\"600\""
+            ),
+            "{out}"
+        );
+        assert!(out.contains("style=\"border-collapse:collapse\""));
+        assert!(out.contains("<td style=\"color:#333;padding:8px\">"));
+        assert!(out.contains("<a href=\"https://shop.test/a\">Shop</a>"));
+        assert!(out.contains(
+            "<img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"Logo\" width=\"40\">"
+        ));
+        assert!(out.contains("<img src=\"https://cdn.test/hero.jpg\">"));
+        assert!(out.contains("bad"));
+        has_no(
+            &out,
+            &[
+                "<title",
+                "script",
+                "alert",
+                "onclick",
+                "svg",
+                "text/html",
+                "url(",
+                "<form",
+                "<input",
+                "secret",
+                "javascript",
+            ],
+        );
+        // A signature still takes no data: pictures, and a message is not cut at 20 KB.
+        assert!(!clean("<img src=\"data:image/png;base64,iVBORw0KGgo=\">").contains("img"));
+        let long = "<p>words</p>".repeat(5_000);
+        assert!(clean_message(&long).contains(&long));
     }
 
     #[test]
