@@ -4,7 +4,7 @@
   <img src=".github/assets/showcase.png" alt="One mail engine, every app: Nimbra's mail engine in Rust, one core for Mac, iPhone and Android. The nimbra-core card lists what is inside (providers, the encrypted store, sending, snooze, blocked senders, address suggestions, brand logos, signatures and preferences), between the Mac app using the Rust crate and the Swift and Kotlin bindings for the phones." />
 </p>
 
-Nimbra's mail engine, without any UI: Gmail, Microsoft and IMAP/SMTP accounts, MIME, server discovery, the
+The mail engine behind the Nimbra email client, without any UI: Gmail, Microsoft and IMAP/SMTP accounts, MIME, server discovery, the
 encrypted on-device store, sending (undo send and send later), snooze and reminders, blocked senders, address
 suggestions, people search and the `with:` search word, Apple Contacts (handed over by the app), sender and
 account pictures (Apple Contacts, BIMI, Gravatar, website icons and Google's copy of them), signatures and preferences. Both Nimbra apps run it: the macOS app ([desktop](https://github.com/nimbra-mail/desktop))
