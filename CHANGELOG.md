@@ -4,6 +4,16 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Forward as an attachment: `composing::Answer::ForwardAsAttachment`, `Message::key`, `Header::key` and `mail::ORIGINAL`.** A forward that carries the message exactly as it arrived, as a `message/rfc822` attachment named after its subject (`Attachment::original`, "Message.eml" without one), its own files inside it and nothing quoted; a message without a key is forwarded as before. `Message::key` and `Header::key` are the provider's id of the message (Gmail's message id, the IMAP or JMAP key), kept in the mail store and empty for a message kept before. `Provider::download` with the attachment id `mail::ORIGINAL` gives the raw message (Gmail asks for `format=raw`; IMAP and JMAP read it as they do for attachments), so a draft and a sent forward fetch it as they fetch kept files. A message attached goes as it is (`7bit`, or `8bit` for UTF-8, line ends made CRLF), never base64 as RFC 2046 asks; one that cannot (bytes that are not UTF-8, a line over 998 octets) goes as an `application/octet-stream` file. In the Swift API: `AnswerKind.forwardAsAttachment` and `MailMessage.key`.
+
+### Fixed
+- **A forwarded newsletter stays centred.** Widths and heights in a forwarded message are read the way browsers read them, so `102.5`, `102,5`, `100%;` and `560px` are kept (as `102.5`, `102`, `100%` and `560`) instead of dropped: a newsletter whose product pictures were `width="102.5"` showed them at full size and shifted right of centre. What is written out is only digits, one point and a `%`, as before.
+- **A forwarded message keeps its page background.** The body's `bgcolor`, or its `background-color` or `background` style, goes on the forwarded part when it is a plain colour; a picture or anything else is left out.
+
+### Breaking
+- `mail::Message` and `listing::Header` have a new field, `key`; `composing::Answer` has a new variant, `ForwardAsAttachment`. In the Swift API, `MailMessage` has a new field, `key`, and `AnswerKind` a new case, `forwardAsAttachment`. Code that writes out a `Header` in full (the desktop app's sample data) needs `key` too.
+
 ## [0.1.55] - 2026-12-10
 
 ### Added

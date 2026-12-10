@@ -303,6 +303,16 @@ fn the_accounts_own_copy_is_kept_with_its_thread() {
 }
 
 #[test]
+fn a_messages_key_is_kept_with_its_thread() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("k", &["INBOX"], 1_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    db.keep_thread("k", fake.thread("k").unwrap()).unwrap();
+    assert_eq!(db.thread("k").unwrap().unwrap().header.key, "k-1");
+    remove_db(&db);
+}
+
+#[test]
 fn a_draft_saved_again_with_the_same_snippet_and_count_is_read_again() {
     let db = MailStore::temp();
     let fake = fake_with(&[("d", &["DRAFT"], 1_000)]);

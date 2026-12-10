@@ -249,6 +249,7 @@ impl Provider for Fake {
             address: format!("{id}@example.com"),
         };
         Ok(vec![Message {
+            key: format!("{id}-1"),
             from: from.clone(),
             to: vec![Person {
                 name: String::new(),

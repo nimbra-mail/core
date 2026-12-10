@@ -415,6 +415,10 @@ pub struct TextBlock {
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct MailMessage {
+    /// The provider's id of the message (Gmail's message id, the IMAP or JMAP key), as its
+    /// attachments' `message_id`. Empty for a message kept by an earlier version, until its
+    /// thread is read again.
+    pub key: String,
     pub from: Person,
     pub to: Vec<Person>,
     pub cc: Vec<Person>,
@@ -564,6 +568,9 @@ pub enum AnswerKind {
     Reply,
     ReplyAll,
     Forward,
+    /// A forward with the message attached as it arrived (an `.eml`, `message/rfc822`),
+    /// its own files inside it. A message without a `key` is forwarded as `Forward` is.
+    ForwardAsAttachment,
 }
 
 /// What a reply or forward starts with (`Engine::start_answer`).
@@ -1206,6 +1213,7 @@ impl From<&listing::Row> for ThreadRow {
 impl MailMessage {
     fn kept(header: &listing::Header, sender: &str, snippet: &str, blocks: &[rich::Block]) -> Self {
         MailMessage {
+            key: header.key.clone(),
             from: (&header.from).into(),
             to: header.to.iter().map(Person::from).collect(),
             cc: header.cc.iter().map(Person::from).collect(),
@@ -1353,6 +1361,7 @@ pub(crate) fn plain_text(blocks: &[rich::Block]) -> String {
 impl From<&mail::Message> for MailMessage {
     fn from(message: &mail::Message) -> Self {
         MailMessage {
+            key: message.key.clone(),
             from: (&message.from).into(),
             to: message.to.iter().map(Person::from).collect(),
             cc: message.cc.iter().map(Person::from).collect(),

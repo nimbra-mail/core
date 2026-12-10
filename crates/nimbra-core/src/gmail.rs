@@ -1770,12 +1770,33 @@ impl Client {
         }
     }
 
-    /// Downloads one attachment's bytes.
+    /// Downloads one attachment's bytes, or with `mail::ORIGINAL` the whole message as it
+    /// arrived (`format=raw`).
     pub fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
         #[derive(Deserialize)]
         struct Body {
             #[serde(default)]
             data: String,
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            raw: String,
+        }
+        if attachment_id == crate::mail::ORIGINAL {
+            if !is_id(message_id) {
+                bail!("unexpected message id");
+            }
+            let message: Raw = self.send(
+                http().get(&format!("{API}/messages/{message_id}?format=raw")),
+                None,
+            )?;
+            if message.raw.is_empty() {
+                bail!("Gmail gave no message.");
+            }
+            return URL_SAFE_NO_PAD
+                .decode(message.raw.trim_end_matches('='))
+                .context("reading the message");
         }
         if !is_id(message_id) || !is_attachment_id(attachment_id) {
             bail!("unexpected attachment id");
@@ -3479,6 +3500,7 @@ impl Part {
 /// One message of a thread as the apps show it (`Client::thread`).
 fn message_of(m: &RawMessage) -> Message {
     Message {
+        key: m.id.clone(),
         from: person(m.header("From")),
         to: people(m.header("To")),
         cc: people(m.header("Cc")),

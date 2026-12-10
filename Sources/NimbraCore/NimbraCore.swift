@@ -1113,7 +1113,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * subject, who it goes to (never the account itself nor one of its aliases, each once;
      * reply-all keeps Cc and, on the account's own message, Bcc where they were), the
      * earlier message quoted (a reply only when Quote replies is on), the files a forward
-     * carries, the account's default signature, and the address it is from (the alias the
+     * carries (a forward as an attachment: the message itself, as an `.eml`, and nothing
+     * quoted), the account's default signature, and the address it is from (the alias the
      * message was sent to, else the account's own). `date_text` is that message's date as the app writes
      * it (it goes into "On …, … wrote:"). From the device when the thread is kept with its
      * messages, else fetched (network) and kept.
@@ -1363,7 +1364,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func discoverServers(email: String) throws  -> Discovery
     
     /**
-     * An attachment's content. Network.
+     * An attachment's content; with the attachment id `nimbra-original` (the file a
+     * forward as an attachment keeps), the whole message as it arrived. Network.
      */
     func downloadAttachment(accountId: String, messageId: String, attachmentId: String) throws  -> Data
     
@@ -2007,7 +2009,8 @@ public convenience init(config: EngineConfig, dataDir: String, cacheDir: String,
      * subject, who it goes to (never the account itself nor one of its aliases, each once;
      * reply-all keeps Cc and, on the account's own message, Bcc where they were), the
      * earlier message quoted (a reply only when Quote replies is on), the files a forward
-     * carries, the account's default signature, and the address it is from (the alias the
+     * carries (a forward as an attachment: the message itself, as an `.eml`, and nothing
+     * quoted), the account's default signature, and the address it is from (the alias the
      * message was sent to, else the account's own). `date_text` is that message's date as the app writes
      * it (it goes into "On …, … wrote:"). From the device when the thread is kept with its
      * messages, else fetched (network) and kept.
@@ -2526,7 +2529,8 @@ open func discoverServers(email: String)throws  -> Discovery  {
 }
     
     /**
-     * An attachment's content. Network.
+     * An attachment's content; with the attachment id `nimbra-original` (the file a
+     * forward as an attachment keeps), the whole message as it arrived. Network.
      */
 open func downloadAttachment(accountId: String, messageId: String, attachmentId: String)throws  -> Data  {
     return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -6134,6 +6138,12 @@ public func FfiConverterTypeLabelCount_lift(_ buf: RustBuffer) throws -> LabelCo
 
 
 public struct MailMessage: Equatable, Hashable {
+    /**
+     * The provider's id of the message (Gmail's message id, the IMAP or JMAP key), as its
+     * attachments' `message_id`. Empty for a message kept by an earlier version, until its
+     * thread is read again.
+     */
+    public var key: String
     public var from: Person
     public var to: [Person]
     public var cc: [Person]
@@ -6194,7 +6204,12 @@ public struct MailMessage: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(from: Person, to: [Person], cc: [Person], 
+    public init(
+        /**
+         * The provider's id of the message (Gmail's message id, the IMAP or JMAP key), as its
+         * attachments' `message_id`. Empty for a message kept by an earlier version, until its
+         * thread is read again.
+         */key: String, from: Person, to: [Person], cc: [Person], 
         /**
          * Who it went to unseen: only ever on the account's own messages (Sent). Empty for a
          * message kept before 0.1.5.
@@ -6233,6 +6248,7 @@ public struct MailMessage: Equatable, Hashable {
          * asking), and one shown in Trash or Spam shows only its messages there: when none
          * would show, all do.
          */bin: MessageBin? = nil) {
+        self.key = key
         self.from = from
         self.to = to
         self.cc = cc
@@ -6270,6 +6286,7 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MailMessage {
         return
             try MailMessage(
+                key: FfiConverterString.read(from: &buf), 
                 from: FfiConverterTypePerson.read(from: &buf), 
                 to: FfiConverterSequenceTypePerson.read(from: &buf), 
                 cc: FfiConverterSequenceTypePerson.read(from: &buf), 
@@ -6293,6 +6310,7 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: MailMessage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
         FfiConverterTypePerson.write(value.from, into: &buf)
         FfiConverterSequenceTypePerson.write(value.to, into: &buf)
         FfiConverterSequenceTypePerson.write(value.cc, into: &buf)
@@ -9427,6 +9445,11 @@ public enum AnswerKind: Equatable, Hashable {
     case reply
     case replyAll
     case forward
+    /**
+     * A forward with the message attached as it arrived (an `.eml`, `message/rfc822`),
+     * its own files inside it. A message without a `key` is forwarded as `Forward` is.
+     */
+    case forwardAsAttachment
 
 
 
@@ -9454,6 +9477,8 @@ public struct FfiConverterTypeAnswerKind: FfiConverterRustBuffer {
         
         case 3: return .forward
         
+        case 4: return .forwardAsAttachment
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -9472,6 +9497,10 @@ public struct FfiConverterTypeAnswerKind: FfiConverterRustBuffer {
         
         case .forward:
             writeInt(&buf, Int32(3))
+        
+        
+        case .forwardAsAttachment:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -13860,7 +13889,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_dnsresolver_txt() != 24438) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_start_answer() != 3383) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_start_answer() != 54773) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_account_photo() != 65432) {
@@ -13956,7 +13985,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_discover_servers() != 32236) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_download_attachment() != 23628) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_download_attachment() != 15596) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_draft() != 61053) {

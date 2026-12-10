@@ -710,6 +710,33 @@ pub(crate) fn push_base64(message: &mut String, data: &[u8]) {
     }
 }
 
+/// The longest line a message may have, without its CRLF (RFC 5322).
+const LINE_LIMIT: usize = 998;
+
+/// A whole message (`message/rfc822`) as it can go in a part as it is: its encoding
+/// ("7bit", or "8bit" for UTF-8) and its text with every line ending CRLF. `None` when
+/// it cannot: bytes that are not UTF-8, a NUL, a lone CR, a line over 998 octets, or a
+/// line that would end the part early (`boundary`).
+fn message_as_is(bytes: &[u8], boundary: &str) -> Option<(&'static str, String)> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let ending = format!("--{boundary}");
+    let mut out = String::with_capacity(text.len() + text.len() / 32 + 2);
+    for line in text.split_inclusive('\n') {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.len() > LINE_LIMIT || line.contains(['\0', '\r']) || line.starts_with(&ending) {
+            return None;
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let encoding = if out.is_ascii() { "7bit" } else { "8bit" };
+    Some((encoding, out))
+}
+
 /// RFC 2231 file name parameter value: percent-encoded UTF-8.
 pub(crate) fn encode_filename(name: &str) -> String {
     name.bytes()
@@ -885,14 +912,31 @@ impl Outgoing {
                 } else {
                     "application/octet-stream"
                 };
+                // A message goes as it is (RFC 2046 has no base64 for message/rfc822), or,
+                // when its bytes cannot, as a plain file.
+                let whole = (mime == "message/rfc822")
+                    .then(|| message_as_is(&file.bytes, &boundary))
+                    .flatten();
+                let mime = match whole {
+                    None if mime == "message/rfc822" => "application/octet-stream",
+                    _ => mime,
+                };
                 let encoded = encode_filename(&name);
                 message.push_str(&format!("--{boundary}\r\n"));
                 message.push_str(&format!("Content-Type: {mime}; name*=UTF-8''{encoded}\r\n"));
                 message.push_str(&format!(
                     "Content-Disposition: attachment; filename*=UTF-8''{encoded}\r\n"
                 ));
-                message.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
-                push_base64(&mut message, &file.bytes);
+                match whole {
+                    Some((encoding, text)) => {
+                        message.push_str(&format!("Content-Transfer-Encoding: {encoding}\r\n\r\n"));
+                        message.push_str(&text);
+                    }
+                    None => {
+                        message.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
+                        push_base64(&mut message, &file.bytes);
+                    }
+                }
             }
             message.push_str(&format!("--{boundary}--\r\n"));
         }
@@ -1081,6 +1125,32 @@ pub struct Attachment {
     pub name: String,
     pub mime: String,
     pub size: u64,
+}
+
+/// The attachment id that stands for a whole message as it arrived: `Provider::download`
+/// gives its raw bytes (RFC 5322), for forwarding it as an attachment.
+pub const ORIGINAL: &str = "nimbra-original";
+
+impl Attachment {
+    /// The whole message `message_key` (`Message::key`) as an attachment, `message/rfc822`
+    /// named after its subject ("Message.eml" when it has none). Its size is not known
+    /// until it is downloaded.
+    pub fn original(message_key: &str, subject: &str) -> Attachment {
+        let subject = clean_header(subject);
+        let subject = subject.trim();
+        let name = if subject.is_empty() {
+            "Message".to_string()
+        } else {
+            safe_file_name(subject)
+        };
+        Attachment {
+            message_id: message_key.to_string(),
+            attachment_id: ORIGINAL.to_string(),
+            name: format!("{name}.eml"),
+            mime: "message/rfc822".to_string(),
+            size: 0,
+        }
+    }
 }
 
 pub(crate) fn person(value: &str) -> Person {
@@ -1534,6 +1604,9 @@ pub struct Met {
 }
 
 pub struct Message {
+    /// The provider's id of the message: Gmail's message id, the IMAP or JMAP key that
+    /// `Provider::download` takes.
+    pub key: String,
     pub from: Person,
     pub to: Vec<Person>,
     pub cc: Vec<Person>,
@@ -1899,7 +1972,7 @@ pub trait Provider: Send + Sync {
     }
     /// A thread's messages, oldest first.
     fn thread(&self, id: &str) -> Result<Vec<Message>>;
-    /// An attachment's content.
+    /// An attachment's content; with `ORIGINAL`, the whole message as it arrived.
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>>;
     /// Archives, trashes, stars, marks read… a thread.
     fn change(&self, id: &str, change: Change) -> Result<()>;
@@ -2356,6 +2429,128 @@ mod tests {
         };
         let text = String::from_utf8(plain.to_rfc822(false, &[]).unwrap()).unwrap();
         assert!(!text.contains("multipart/related"));
+    }
+
+    #[test]
+    fn a_whole_message_attachment_is_named_after_its_subject() {
+        let original = Attachment::original("18c2f", "Plan: Q3/Q4");
+        assert_eq!(original.message_id, "18c2f");
+        assert_eq!(original.attachment_id, ORIGINAL);
+        assert_eq!(original.name, "Plan_ Q3_Q4.eml");
+        assert_eq!(original.mime, "message/rfc822");
+        assert_eq!(original.size, 0);
+        assert_eq!(Attachment::original("k", "").name, "Message.eml");
+        assert_eq!(Attachment::original("k", " \r\n ").name, "Message.eml");
+        assert_eq!(Attachment::original("k", "..\\a\nb").name, "_a b.eml");
+        assert_eq!(
+            Attachment::original("k", "\u{202E}fdp.exe").name,
+            "fdp.exe.eml"
+        );
+        assert!(Attachment::original("k", &"x".repeat(500)).name.len() <= 124);
+    }
+
+    /// A forward with `inner` attached as a whole message, and the message it builds.
+    fn forward_with(inner: &[u8]) -> (String, Vec<u8>) {
+        let mail = Outgoing {
+            to: "ben@example.com".into(),
+            subject: "Fwd: Inner".into(),
+            body: "FYI".into(),
+            ..Outgoing::default()
+        };
+        let original = Attachment::original("k", "Inner");
+        let file = OutgoingFile {
+            name: original.name,
+            mime: original.mime,
+            bytes: inner.to_vec(),
+        };
+        let raw = mail.to_rfc822(false, &[file]).unwrap();
+        (String::from_utf8_lossy(&raw).into_owned(), raw)
+    }
+
+    #[test]
+    fn a_forwarded_message_goes_as_it_is_and_reads_back_whole() {
+        let inner = "From: Ana <ana@example.com>\nTo: me@example.com\nSubject: Inner\n\
+                     Message-ID: <inner@example.com>\nContent-Type: text/plain\n\nHello there.\n";
+        let (text, raw) = forward_with(inner.as_bytes());
+        assert!(text.contains(
+            "Content-Type: message/rfc822; name*=UTF-8''Inner.eml\r\n\
+             Content-Disposition: attachment; filename*=UTF-8''Inner.eml\r\n\
+             Content-Transfer-Encoding: 7bit\r\n\r\n"
+        ));
+        // As it was, its line ends CRLF.
+        let crlf = inner.replace('\n', "\r\n");
+        assert!(text.contains(&crlf));
+        let receiver = Receiver::Imap("imap.example.net".into());
+        let read = crate::mime::message(&raw, "k", &receiver).unwrap();
+        assert_eq!(read.key, "k");
+        assert_eq!(read.attachments.len(), 1, "{text}");
+        let attached = &read.attachments[0];
+        assert_eq!(attached.name, "Inner.eml");
+        assert_eq!(attached.mime, "message/rfc822");
+        let bytes = crate::mime::attachment(&raw, &attached.attachment_id).unwrap();
+        let again = crate::mime::message(&bytes, "i", &receiver).unwrap();
+        assert_eq!(again.message_id, "<inner@example.com>");
+        assert_eq!(again.from.address, "ana@example.com");
+        assert_eq!(again.snippet, "Hello there.");
+    }
+
+    #[test]
+    fn a_forwarded_message_in_utf8_goes_as_8bit() {
+        let inner = "From: ana@example.com\r\nSubject: Grüße\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nGrüße aus Wien\r\n";
+        let (text, raw) = forward_with(inner.as_bytes());
+        assert!(text.contains("Content-Type: message/rfc822;"));
+        assert!(text.contains("Content-Transfer-Encoding: 8bit\r\n\r\n"));
+        assert!(text.contains(inner));
+        let read = crate::mime::message(&raw, "k", &Receiver::Gmail).unwrap();
+        let bytes = crate::mime::attachment(&raw, &read.attachments[0].attachment_id).unwrap();
+        let again = crate::mime::message(&bytes, "i", &Receiver::Gmail).unwrap();
+        assert_eq!(again.snippet, "Grüße aus Wien");
+    }
+
+    #[test]
+    fn a_forwarded_message_that_cannot_go_as_it_is_goes_as_a_file() {
+        let long = format!("From: a@example.com\r\n\r\n{}\r\n", "x".repeat(999));
+        for inner in [
+            b"From: a@example.com\r\n\r\nLatin-1 \xe9t\xe9\r\n".to_vec(),
+            long.into_bytes(),
+            b"From: a@example.com\r\n\r\nlone\rcarriage\r\n".to_vec(),
+            b"From: a@example.com\r\n\r\nnul\0\r\n".to_vec(),
+        ] {
+            let (text, raw) = forward_with(&inner);
+            assert!(!text.contains("message/rfc822"), "{text}");
+            assert!(text.contains(
+                "Content-Type: application/octet-stream; name*=UTF-8''Inner.eml\r\n\
+                 Content-Disposition: attachment; filename*=UTF-8''Inner.eml\r\n\
+                 Content-Transfer-Encoding: base64\r\n"
+            ));
+            // The whole message is 7-bit, and the file reads back byte for byte.
+            assert!(raw.is_ascii());
+            let read = crate::mime::message(&raw, "k", &Receiver::Gmail).unwrap();
+            assert_eq!(
+                crate::mime::attachment(&raw, &read.attachments[0].attachment_id).unwrap(),
+                inner
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_goes_as_it_is_only_when_nothing_in_it_can_break_the_part() {
+        assert_eq!(
+            message_as_is(b"a\nb", "b1"),
+            Some(("7bit", "a\r\nb\r\n".to_string()))
+        );
+        assert_eq!(
+            message_as_is("é\r\n".as_bytes(), "b1"),
+            Some(("8bit", "é\r\n".to_string()))
+        );
+        let edge = format!("{}\r\n", "x".repeat(998));
+        assert_eq!(
+            message_as_is(edge.as_bytes(), "b1").map(|(e, _)| e),
+            Some("7bit")
+        );
+        assert_eq!(message_as_is(b"", "b1"), None);
+        assert_eq!(message_as_is(b"a\r\n--b1--\r\n", "b1"), None);
+        assert_eq!(message_as_is(b"\xff", "b1"), None);
     }
 
     #[test]

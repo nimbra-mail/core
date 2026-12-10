@@ -96,6 +96,10 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Shared<T> {
 /// What a message says about itself, for the header of a message being read.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Header {
+    /// The provider's id of the message (`mail::Message::key`). Empty for a message kept by
+    /// an earlier version, until its thread is read again.
+    #[serde(default)]
+    pub key: String,
     pub from: mail::Person,
     pub to: Vec<mail::Person>,
     pub cc: Vec<mail::Person>,
@@ -129,6 +133,7 @@ pub struct Header {
 impl Header {
     pub fn from_message(message: &mail::Message) -> Self {
         Header {
+            key: message.key.clone(),
             from: message.from.clone(),
             to: message.to.clone(),
             cc: message.cc.clone(),
@@ -1529,6 +1534,22 @@ mod tests {
     }
 
     #[test]
+    fn a_messages_key_is_kept_and_empty_when_kept_before() {
+        let old: Header = serde_json::from_str(
+            r#"{"from":{"name":"","address":"me@example.com"},"to":[],"cc":[],"reply_to":null,
+                "date_ms":0,"attachments":[],"unsubscribe":null,"message_id":"<1@x>"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.key, "");
+        let keyed = Header {
+            key: "18c2f".into(),
+            ..Header::default()
+        };
+        let again: Header = serde_json::from_str(&serde_json::to_string(&keyed).unwrap()).unwrap();
+        assert_eq!(again.key, "18c2f");
+    }
+
+    #[test]
     fn whether_a_message_is_the_accounts_own_copy_is_kept_and_false_when_kept_before() {
         // As kept by a version before `own_copy`: not the user's own, until read again.
         let old: Header = serde_json::from_str(
@@ -1548,6 +1569,7 @@ mod tests {
     #[test]
     fn a_fetched_thread_keeps_every_messages_html() {
         let message = |sender: &str, html: Option<&str>| mail::Message {
+            key: String::new(),
             from: mail::Person::default(),
             to: Vec::new(),
             cc: Vec::new(),
@@ -1591,6 +1613,7 @@ mod tests {
     /// A message of a conversation: `bin` where it is set aside, at `at` ms.
     fn binned(sender: &str, at: i64, bin: Option<mail::Bin>) -> mail::Message {
         mail::Message {
+            key: String::new(),
             from: mail::Person {
                 name: sender.into(),
                 address: format!("{}@example.com", sender.to_lowercase()),

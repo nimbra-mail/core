@@ -919,7 +919,8 @@ impl Engine {
 
     // -------------------------------------------------------------- reading
 
-    /// An attachment's content. Network.
+    /// An attachment's content; with the attachment id `nimbra-original` (the file a
+    /// forward as an attachment keeps), the whole message as it arrived. Network.
     pub fn download_attachment(
         &self,
         account_id: String,

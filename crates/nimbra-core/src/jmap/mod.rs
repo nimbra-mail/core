@@ -1097,6 +1097,9 @@ impl Provider for Client {
 
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
         let raw = self.raw(message_id)?;
+        if attachment_id == crate::mail::ORIGINAL {
+            return Ok(raw.to_vec());
+        }
         crate::mime::attachment(&raw, attachment_id)
             .ok_or_else(|| anyhow!("That attachment is not in the message any more."))
     }

@@ -171,6 +171,10 @@ pub enum Answer {
     Reply,
     ReplyAll,
     Forward,
+    /// A forward with the message as it arrived attached (`mail::Attachment::original`),
+    /// in place of it quoted under what is written. A message without a key
+    /// (`Header::key`) is forwarded as `Forward` is.
+    ForwardAsAttachment,
 }
 
 /// The message a reply or forward is about.
@@ -221,13 +225,16 @@ pub fn answer(
     when: &str,
     quote_replies: bool,
 ) -> Answered {
+    if kind == Answer::ForwardAsAttachment && source.header.key.is_empty() {
+        return answer(Answer::Forward, source, own, when, quote_replies);
+    }
     let own: Vec<&str> = own
         .iter()
         .map(|a| a.as_ref().trim())
         .filter(|a| !a.is_empty())
         .collect();
     let own = own.as_slice();
-    let prefix = if kind == Answer::Forward {
+    let prefix = if matches!(kind, Answer::Forward | Answer::ForwardAsAttachment) {
         "Fwd: "
     } else {
         "Re: "
@@ -242,6 +249,14 @@ pub fn answer(
         format!("{prefix}{}", source.subject)
     };
     let header = source.header;
+    if kind == Answer::ForwardAsAttachment {
+        // Its own files are in it.
+        return Answered {
+            subject,
+            kept: vec![Attachment::original(&header.key, source.subject)],
+            ..Answered::default()
+        };
+    }
     let from = if header.from.address.is_empty() {
         source.sender.to_string()
     } else if header.from.name.is_empty() {
@@ -926,5 +941,71 @@ mod tests {
                 .quoted_html
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_forward_as_an_attachment_carries_the_message_as_it_arrived() {
+        let mut header = header();
+        header.key = "18c2f".into();
+        header.attachments.push(Attachment {
+            message_id: "18c2f".into(),
+            attachment_id: "a".into(),
+            name: "plan.pdf".into(),
+            mime: "application/pdf".into(),
+            size: 3,
+        });
+        let body = crate::rich::from_text(vec!["See attached.".into()]);
+        let source = Source {
+            subject: "Plan: Q3/Q4",
+            sender: "Ana",
+            header: &header,
+            body: &body,
+            html: Some("<p>See attached.</p>"),
+            reply_to: None,
+            fallback_to: None,
+            fallback_all: &[],
+        };
+        let forward = answer(
+            Answer::ForwardAsAttachment,
+            &source,
+            &["me@example.com"],
+            "Tue",
+            true,
+        );
+        assert_eq!(forward.subject, "Fwd: Plan: Q3/Q4");
+        assert!(forward.to.is_empty() && forward.cc.is_empty() && forward.bcc.is_empty());
+        assert!(forward.quoted.is_none() && forward.quoted_html.is_none());
+        assert!(forward.reply.is_none());
+        // Its own files are inside it, not beside it.
+        assert_eq!(
+            forward.kept,
+            [Attachment {
+                message_id: "18c2f".into(),
+                attachment_id: crate::mail::ORIGINAL.into(),
+                name: "Plan_ Q3_Q4.eml".into(),
+                mime: "message/rfc822".into(),
+                size: 0,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_message_without_a_key_is_forwarded_as_text() {
+        let header = header();
+        let body = crate::rich::from_text(vec!["Hi".into()]);
+        let source = Source {
+            subject: "Fwd: Hi",
+            sender: "Ana",
+            header: &header,
+            body: &body,
+            html: None,
+            reply_to: None,
+            fallback_to: None,
+            fallback_all: &[],
+        };
+        let forward = answer(Answer::ForwardAsAttachment, &source, &[""], "", true);
+        assert_eq!(forward.subject, "Fwd: Hi");
+        assert!(forward.quoted.unwrap().contains("Subject: Fwd: Hi"));
+        assert!(forward.kept.is_empty());
     }
 }

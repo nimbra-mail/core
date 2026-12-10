@@ -14,7 +14,8 @@ impl Engine {
     /// subject, who it goes to (never the account itself nor one of its aliases, each once;
     /// reply-all keeps Cc and, on the account's own message, Bcc where they were), the
     /// earlier message quoted (a reply only when Quote replies is on), the files a forward
-    /// carries, the account's default signature, and the address it is from (the alias the
+    /// carries (a forward as an attachment: the message itself, as an `.eml`, and nothing
+    /// quoted), the account's default signature, and the address it is from (the alias the
     /// message was sent to, else the account's own). `date_text` is that message's date as the app writes
     /// it (it goes into "On …, … wrote:"). From the device when the thread is kept with its
     /// messages, else fetched (network) and kept.
@@ -52,6 +53,7 @@ impl Engine {
                 AnswerKind::Reply => Answer::Reply,
                 AnswerKind::ReplyAll => Answer::ReplyAll,
                 AnswerKind::Forward => Answer::Forward,
+                AnswerKind::ForwardAsAttachment => Answer::ForwardAsAttachment,
             },
             &composing::Source {
                 subject: &row.subject,

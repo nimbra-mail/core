@@ -61,6 +61,7 @@ pub fn message(raw: &[u8], message_key: &str, receiver: &mail::Receiver) -> Opti
     let results = crate::mail::provider_results(&authentication_results(&parsed), receiver);
     let authenticity = crate::mail::authenticity(&results, &from.address, receiver);
     Some(Message {
+        key: message_key.to_string(),
         authenticity,
         // The backend says: Gmail by its labels, IMAP by the mailbox it is in.
         own_copy: false,

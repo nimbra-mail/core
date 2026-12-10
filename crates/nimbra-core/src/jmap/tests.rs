@@ -664,6 +664,12 @@ fn a_thread_is_read_from_its_raw_mail_with_its_attachments() {
         .download(&file.message_id, &file.attachment_id)
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&bytes).trim(), "the notes");
+    // The whole message, as it arrived, for a forward as an attachment.
+    assert_eq!(messages[0].key, file.message_id);
+    let whole = client
+        .download(&messages[0].key, crate::mail::ORIGINAL)
+        .unwrap();
+    assert_eq!(whole, raw.as_bytes());
 }
 
 // ------------------------------------------------------------------ writes

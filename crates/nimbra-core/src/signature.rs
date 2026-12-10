@@ -269,7 +269,8 @@ pub fn clean(html: &str) -> String {
 /// signature (no scripts, styles, frames, forms, handlers, classes or ids; links to
 /// `http`, `https` and `mailto` only), with room for a whole message and its embedded
 /// pictures (`data:image/png|jpeg|gif|webp;base64`). A whole document is fine: its head is
-/// left out and its body kept. Empty when it is over 4 MB.
+/// left out and its body kept, its plain background colour on the wrapper. Empty when it
+/// is over 4 MB.
 pub fn clean_message(html: &str) -> String {
     if html.len() > MESSAGE_INPUT_LIMIT {
         return String::new();
@@ -294,7 +295,31 @@ pub fn clean_message(html: &str) -> String {
     } else {
         format!("<style>{css}</style>")
     };
-    format!("<div class=\"{FORWARDED}\">{style}{body}</div>")
+    let background = scraper::Selector::parse("body")
+        .ok()
+        .and_then(|body| document.select(&body).next())
+        .and_then(|body| page_background(body.value()))
+        .map(|colour| format!(" style=\"background-color:{colour}\""))
+        .unwrap_or_default();
+    format!("<div class=\"{FORWARDED}\"{background}>{style}{body}</div>")
+}
+
+/// The page's background, from the body's `background-color` or `background` style or
+/// its `bgcolor`, when it is a plain colour (`color`): never a picture or anything else.
+fn page_background(body: &scraper::node::Element) -> Option<String> {
+    let styled = body.attr("style").and_then(|style| {
+        style
+            .split(';')
+            .filter_map(|declaration| {
+                let (property, value) = declaration.split_once(':')?;
+                let property = property.trim().to_ascii_lowercase();
+                matches!(property.as_str(), "background" | "background-color").then(|| value.trim())
+            })
+            .next_back()
+            .map(str::to_string)
+    });
+    let colour = styled.or_else(|| body.attr("bgcolor").map(|v| v.trim().to_string()))?;
+    color(&colour).then_some(colour)
 }
 
 /// What the formatted text editor wrote, kept to what that editor can load again: WebKit
@@ -343,7 +368,7 @@ pub fn for_display_with(html: &str, image: impl Fn(&str) -> Option<String>) -> S
                     label.replace('"', "&quot;")
                 ));
                 for (data_attr, attr_name) in [("data-w", "width"), ("data-h", "height")] {
-                    if let Some(value) = attr(data_attr).filter(|v| dimension(v)) {
+                    if let Some(value) = attr(data_attr).and_then(|v| dimension(&v)) {
                         out.push_str(&format!(" {attr_name}=\"{value}\""));
                     }
                 }
@@ -722,7 +747,7 @@ fn open_tag(name: &str, element: &scraper::node::Element, profile: Profile) -> O
                 escape_attr(&src)
             );
             for (attr, data) in [("width", "data-w"), ("height", "data-h")] {
-                if let Some(value) = element.attr(attr).filter(|v| dimension(v)) {
+                if let Some(value) = element.attr(attr).and_then(dimension) {
                     tag.push_str(&format!(" {data}=\"{value}\""));
                 }
             }
@@ -739,7 +764,7 @@ fn open_tag(name: &str, element: &scraper::node::Element, profile: Profile) -> O
             ));
         }
         for attr in ["width", "height", "border"] {
-            if let Some(value) = element.attr(attr).filter(|v| dimension(v)) {
+            if let Some(value) = element.attr(attr).and_then(dimension) {
                 tag.push_str(&format!(" {attr}=\"{value}\""));
             }
         }
@@ -758,15 +783,20 @@ fn open_tag(name: &str, element: &scraper::node::Element, profile: Profile) -> O
     if profile != Profile::Simple {
         for (attr, value) in element.attrs() {
             let value = value.trim();
+            if matches!(attr, "width" | "height") {
+                // Written as read (`dimension`), never as it came.
+                if (matches!(name, "table" | "td" | "th" | "hr")
+                    || matches!(name, "col" | "colgroup") && profile == Profile::Message)
+                    && let Some(value) = dimension(value)
+                {
+                    tag.push_str(&format!(" {attr}=\"{value}\""));
+                }
+                continue;
+            }
             let ok = match attr {
                 "dir" => matches!(value, "ltr" | "rtl" | "auto"),
                 "align" => matches!(value, "left" | "right" | "center" | "justify"),
                 "valign" => matches!(value, "top" | "middle" | "bottom" | "baseline"),
-                "width" | "height" => {
-                    (matches!(name, "table" | "td" | "th" | "hr")
-                        || matches!(name, "col" | "colgroup") && profile == Profile::Message)
-                        && dimension(value)
-                }
                 "span" => matches!(name, "col" | "colgroup") && digits(value),
                 "border" | "cellpadding" | "cellspacing" => name == "table" && digits(value),
                 "colspan" | "rowspan" => matches!(name, "td" | "th") && digits(value),
@@ -1045,13 +1075,32 @@ fn digits(value: &str) -> bool {
     !value.is_empty() && value.len() <= 4 && value.chars().all(|c| c.is_ascii_digit())
 }
 
-/// "120", "120px" or "50%".
-fn dimension(value: &str) -> bool {
-    let number = value
-        .strip_suffix("px")
-        .or_else(|| value.strip_suffix('%'))
-        .unwrap_or(value);
-    digits(number)
+/// A width or height read the way browsers read one (HTML's rules for parsing dimension
+/// values), as it is written out: leading spaces skipped, then digits, a "." and more
+/// digits, then a "%". Anything after is ignored, so "120px" is "120", "102,5" is "102"
+/// and "100%;" is "100%". `None` when it starts with no digit, or has more than 4 digits
+/// before the point. At most 2 digits after the point are kept.
+fn dimension(value: &str) -> Option<String> {
+    let rest = value.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+    let whole: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if whole.is_empty() || whole.len() > 4 {
+        return None;
+    }
+    let mut rest = &rest[whole.len()..];
+    let mut out = whole;
+    if let Some(after) = rest.strip_prefix('.') {
+        let fraction: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        rest = &after[fraction.len()..];
+        let fraction = fraction[..fraction.len().min(2)].trim_end_matches('0');
+        if !fraction.is_empty() {
+            out.push('.');
+            out.push_str(fraction);
+        }
+    }
+    if rest.starts_with('%') {
+        out.push('%');
+    }
+    Some(out)
 }
 
 /// "#a0a0ff", "#fff" or a colour's name.
@@ -1306,7 +1355,7 @@ mod tests {
         );
         assert_eq!(
             out,
-            "<img src=\"https://cdn.example.com/logo.png\" alt=\"Logo\" width=\"120\" height=\"40px\">"
+            "<img src=\"https://cdn.example.com/logo.png\" alt=\"Logo\" width=\"120\" height=\"40\">"
         );
         // A link anywhere else keeps its text and stops being a link.
         for href in [
@@ -1520,6 +1569,102 @@ mod tests {
         // What it shows is what is kept.
         assert_eq!(to_text(&lines), to_text(html));
         assert_eq!(source_lines("a < b"), "a < b");
+    }
+
+    #[test]
+    fn a_dimension_is_read_the_way_browsers_read_it() {
+        let read = |v: &str| dimension(v);
+        assert_eq!(read("120").as_deref(), Some("120"));
+        assert_eq!(read("120px").as_deref(), Some("120"));
+        assert_eq!(read("50%").as_deref(), Some("50%"));
+        assert_eq!(read("102.5").as_deref(), Some("102.5"));
+        assert_eq!(read("102,5").as_deref(), Some("102"));
+        assert_eq!(read("100%;").as_deref(), Some("100%"));
+        assert_eq!(read("560px").as_deref(), Some("560"));
+        assert_eq!(read(" 12").as_deref(), Some("12"));
+        assert_eq!(read("1e3").as_deref(), Some("1"));
+        assert_eq!(read("33.333%").as_deref(), Some("33.33%"));
+        assert_eq!(read("10.").as_deref(), Some("10"));
+        assert_eq!(read("10.50").as_deref(), Some("10.5"));
+        assert_eq!(read("0").as_deref(), Some("0"));
+        for nothing in ["auto", "", "abc", "-5", ".5", "+5", "12345", "\"12", "%"] {
+            assert_eq!(read(nothing), None, "{nothing:?}");
+        }
+    }
+
+    #[test]
+    fn a_forwarded_newsletter_keeps_decimal_and_sloppy_widths_so_it_stays_centred() {
+        let tile = "<td width=\"102,5\"><img src=\"https://cdn.test/p.png\" width=\"102.5\" height=\"102.5\" alt=\"P\"></td>";
+        let html = format!(
+            "<html><body><table width=\"100%;\" align=\"center\"><tr><td align=\"center\">\
+             <table width=\"560px\" align=\"center\"><tr>{tile}{tile}{tile}{tile}</tr></table>\
+             </td></tr></table></body></html>"
+        );
+        let out = clean_message(&html);
+        assert!(
+            out.contains("<table align=\"center\" width=\"100%\">"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<table align=\"center\" width=\"560\">"),
+            "{out}"
+        );
+        assert_eq!(out.matches("<td width=\"102\">").count(), 4, "{out}");
+        assert_eq!(
+            out.matches(
+                "<img src=\"https://cdn.test/p.png\" alt=\"P\" width=\"102.5\" height=\"102.5\">"
+            )
+            .count(),
+            4,
+            "{out}"
+        );
+        has_no(&out, &["102,5", "100%;", "560px"]);
+    }
+
+    #[test]
+    fn a_picture_placeholder_keeps_its_size_as_read() {
+        let shown =
+            for_display("<img src=\"https://x.co/l.png\" width=\" 40.5px\" height=\"auto\">");
+        assert!(shown.contains(" data-w=\"40.5\""), "{shown}");
+        assert!(!shown.contains("data-h"), "{shown}");
+    }
+
+    #[test]
+    fn a_forwarded_message_keeps_its_page_background_and_only_a_plain_colour() {
+        let wrapper = |html: &str| {
+            let out = clean_message(html);
+            out[..out.find('>').unwrap() + 1].to_string()
+        };
+        assert_eq!(
+            wrapper("<body bgcolor=\"#f4f4f4\"><p>x</p></body>"),
+            "<div class=\"nimbra-forwarded\" style=\"background-color:#f4f4f4\">"
+        );
+        assert_eq!(
+            wrapper(
+                "<body bgcolor=\"#fff\" style=\"margin:0; Background-Color: white\"><p>x</p></body>"
+            ),
+            "<div class=\"nimbra-forwarded\" style=\"background-color:white\">"
+        );
+        assert_eq!(
+            wrapper("<body style=\"background:#eeeeee\"><p>x</p></body>"),
+            "<div class=\"nimbra-forwarded\" style=\"background-color:#eeeeee\">"
+        );
+        for body in [
+            "<body style=\"background:url(https://track.test/p.gif)\">",
+            "<body style=\"background:#fff url(https://track.test/p.gif)\">",
+            "<body bgcolor=\"red;position:fixed\">",
+            "<body bgcolor=\"#fff\\\" onload=\\\"x()\">",
+            "<body style=\"background-color:expression(alert(1))\">",
+            "<body bgcolor=\"rgb(1,2,3)\">",
+            "<body background=\"https://x.test/bg.png\">",
+            "<body>",
+        ] {
+            assert_eq!(
+                wrapper(&format!("{body}<p>x</p></body>")),
+                "<div class=\"nimbra-forwarded\">",
+                "{body}"
+            );
+        }
     }
 
     #[test]
