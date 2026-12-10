@@ -104,6 +104,11 @@ pub struct Settings {
     /// `zoom`, which keeps it to a step.
     #[serde(default = "full_size")]
     pub interface_zoom: u16,
+    /// The language the app speaks, by its locale id ("de", "pt-BR"); None follows the
+    /// system's. An id the app does not know reads as None there, so a newer version's
+    /// languages never break an older one.
+    #[serde(default)]
+    pub language: Option<String>,
     /// "Keep mail on this Mac for": how long each account's mail database keeps mail and
     /// how far back the background fill goes (`MailStore::set_window` with it). One year
     /// unless chosen (settings kept before it too).
@@ -681,6 +686,7 @@ impl Default for Settings {
             auto_update: true,
             last_version: String::new(),
             interface_zoom: full_size(),
+            language: None,
             keep_mail: crate::mailstore::Window::default(),
             avatar_sources: crate::avatars::normalize(&[]),
             notification_pictures: true,
@@ -1326,6 +1332,19 @@ mod tests {
         // Kept before label colours: none.
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(old.label_colors.is_empty());
+    }
+
+    #[test]
+    fn the_language_follows_the_system_unless_chosen() {
+        let kept_before: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(kept_before.language, None);
+        let chosen = Settings {
+            language: Some("pt-BR".into()),
+            ..Settings::default()
+        };
+        let back: Settings =
+            serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(back.language.as_deref(), Some("pt-BR"));
     }
 
     #[test]

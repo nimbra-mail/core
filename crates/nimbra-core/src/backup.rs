@@ -206,6 +206,7 @@ preferences! {
     theme: ThemeChoice,
     theme_colors: ThemeColors,
     interface_zoom: u16,
+    language: Option<String>,
     reader_text: TextSize,
     newest_first: bool,
     subject_own_line: bool,
@@ -235,6 +236,11 @@ impl Preferences {
             .min_by_key(|step| step.abs_diff(settings.interface_zoom))
             .unwrap_or(100);
         settings.avatar_sources = crate::avatars::normalize(&settings.avatar_sources);
+        // A locale id ("de", "pt-BR"), or the system's: never anything else from a file.
+        settings.language = settings.language.take().filter(|id| {
+            (2..=16).contains(&id.len())
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
         settings.collapsed = names(&settings.collapsed, MAX_LIST);
         settings.sidebar_hidden = names(&settings.sidebar_hidden, MAX_LIST);
         if let Some(orders) = &self.sidebar_order {
@@ -704,6 +710,7 @@ mod tests {
                 "check_every": 1,
                 "undo_send": 999,
                 "interface_zoom": 1000,
+                "language": "<script>",
                 // A choice from a newer version leaves the setting as it is.
                 "theme": "sepia",
                 "mark_read": "never",
@@ -726,6 +733,7 @@ mod tests {
         assert_eq!(into.check_every, 10);
         assert_eq!(into.undo_send, 30);
         assert_eq!(into.interface_zoom, 125);
+        assert_eq!(into.language, None, "not a locale id");
         assert_eq!(into.theme, Settings::default().theme);
         assert_eq!(into.mark_read, MarkRead::Never);
         assert_eq!(into.collapsed, ["labels"]);

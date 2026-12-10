@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **`Settings::language`, the language the app speaks.** A locale id ("de", "pt-BR"), or None to follow the system's (settings kept before it read as None).
+
 ## [0.1.57] - 2026-12-10
 
 ### Fixed
