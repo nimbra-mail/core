@@ -1704,6 +1704,11 @@ pub trait Provider: Send + Sync {
     fn forget_rows(&self);
     /// Takes up the rows kept in the account's store, and keeps them there from now on.
     fn keep_rows_in(&self, store: &std::sync::Arc<crate::store::Store>);
+    /// Looks in the account's mail store for the rows of threads that have not moved since
+    /// they were listed, before fetching them, and keeps the rows it fetches there
+    /// (`MailStore::listed`): a search of older mail then costs the list alone. Nothing for
+    /// a provider whose rows cost nothing more to list.
+    fn keep_listed_in(&self, _db: &std::sync::Arc<crate::mailstore::MailStore>) {}
     /// What changed since a point in the change feed.
     fn history(&self, start: &str) -> Result<Changes>;
     /// Waits up to `timeout` for the server to say something changed, and says whether it

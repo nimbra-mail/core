@@ -630,6 +630,9 @@ impl<P: Provider> Provider for Learning<P> {
         self.inner.keep_rows_in(store);
         self.contacts.attach(store);
     }
+    fn keep_listed_in(&self, db: &Arc<crate::mailstore::MailStore>) {
+        self.inner.keep_listed_in(db);
+    }
     fn history(&self, start: &str) -> Result<Changes> {
         self.inner.history(start)
     }

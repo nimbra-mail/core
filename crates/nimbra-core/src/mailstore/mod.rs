@@ -278,10 +278,21 @@ impl MailStore {
 
     /// Runs `look` on a read connection, after the writes handed over before. Blocking.
     pub fn read<R>(&self, look: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
+        self.read_after_writes(true, look)
+    }
+
+    /// `read`, but `after_writes` false reads what the database has now, without waiting
+    /// for the writes handed over before: for a shortcut, which must never wait behind the
+    /// fill's writes. Blocking.
+    fn read_after_writes<R>(
+        &self,
+        after_writes: bool,
+        look: impl FnOnce(&Connection) -> Result<R>,
+    ) -> Result<R> {
         if self.closed.load(Ordering::SeqCst) {
             bail!("the mail database is closed");
         }
-        if !ON_WRITER.get() {
+        if after_writes && !ON_WRITER.get() {
             let asked = locked(&self.tickets.counts).0;
             if !self.tickets.wait_for(asked, READ_WAIT) {
                 eprintln!("nimbra: read the mail database before the writer got to it");
@@ -338,7 +349,7 @@ impl MailStore {
         self.write_soon(|tx| {
             tx.execute_batch(
                 "DELETE FROM search; DELETE FROM members; DELETE FROM contents;
-                 DELETE FROM threads; DELETE FROM mailboxes;
+                 DELETE FROM threads; DELETE FROM mailboxes; DELETE FROM listed;
                  DELETE FROM state WHERE key <> 'imported';",
             )?;
             Ok(())
@@ -549,6 +560,7 @@ impl MailStore {
             if let Some(cutoff) = window_of(tx)?.cutoff_ms(now_ms()) {
                 prune_window(tx, cutoff)?;
             }
+            prune_listed(tx)?;
             prune_contents(tx, content_bytes)
         })
     }
@@ -562,6 +574,8 @@ pub const CONTENT_BUDGET: u64 = 1 << 30;
 pub(crate) const PAST_WINDOW: &str = "past:";
 /// Drafts are kept whatever their age.
 const NOT_A_DRAFT: &str = "labels NOT LIKE '%\"DRAFT\"%'";
+/// `NOT_A_DRAFT` for a listed row, whose labels are inside its JSON.
+const NOT_A_DRAFT_ROW: &str = "row NOT LIKE '%\"DRAFT\"%'";
 
 fn window_of(db: &Connection) -> Result<Window> {
     Ok(get_value(db, WINDOW)?.unwrap_or_default())
@@ -579,6 +593,10 @@ fn in_window(summary: &Summary, cutoff: Option<i64>) -> bool {
 }
 
 fn prune_window(tx: &Transaction, cutoff: i64) -> Result<()> {
+    tx.execute(
+        &format!("DELETE FROM listed WHERE timestamp_ms < ?1 AND {NOT_A_DRAFT_ROW}"),
+        params![cutoff],
+    )?;
     tx.execute(
         &format!(
             "DELETE FROM search WHERE rowid IN
@@ -848,6 +866,7 @@ const LEFT_SPAM_AND_TRASH: &str = "left_spam_and_trash";
 /// version, so a database tidied this way still opens in those versions.
 fn tidy(connection: &mut Connection) -> Result<()> {
     keep_attachments(connection)?;
+    keep_listed(connection)?;
     if get_value::<bool>(connection, LEFT_SPAM_AND_TRASH)?.is_some() {
         return Ok(());
     }
@@ -871,6 +890,23 @@ fn keep_attachments(connection: &mut Connection) -> Result<()> {
     if !has {
         connection.execute("ALTER TABLE threads ADD COLUMN attachments INTEGER", [])?;
     }
+    Ok(())
+}
+
+/// Adds the `listed` table (`MailStore::listed`) to a database made before it was. A
+/// table older versions do not name, so the database still opens in them.
+fn keep_listed(connection: &mut Connection) -> Result<()> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS listed (
+           id TEXT NOT NULL,
+           recipient INTEGER NOT NULL,
+           version TEXT NOT NULL,
+           timestamp_ms INTEGER NOT NULL,
+           row TEXT NOT NULL,
+           PRIMARY KEY (id, recipient)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS listed_time ON listed (timestamp_ms DESC);",
+    )?;
     Ok(())
 }
 
@@ -1166,6 +1202,80 @@ fn stored_page(
     })
 }
 
+// ---------------------------------------------------------------- listed rows
+
+/// The most rows `listed` keeps: past it, the oldest go (`prune`).
+const MOST_LISTED: i64 = 20_000;
+
+impl MailStore {
+    /// The rows a provider listed for these threads (`recipient`: named as Sent and Drafts
+    /// name them), each with the version it was listed at (`keep_listed_soon`), in the
+    /// order asked: what the provider need not fetch again while the thread has not moved.
+    /// Rows handed over a moment ago may not be read yet. Blocking (disk).
+    pub fn listed(&self, keys: &[(String, bool)]) -> Result<Vec<Option<(String, Summary)>>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A shortcut: what is kept now, never waiting behind the writer.
+        self.read_after_writes(false, |db| {
+            let mut statement = db.prepare_cached(
+                "SELECT version, row FROM listed WHERE id = ?1 AND recipient = ?2",
+            )?;
+            keys.iter()
+                .map(|(id, recipient)| {
+                    let found = statement
+                        .query_row(params![id, recipient], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                        })
+                        .optional()?;
+                    Ok(found.and_then(|(version, row)| {
+                        Some((version, serde_json::from_str(&row).ok()?))
+                    }))
+                })
+                .collect()
+        })
+    }
+
+    /// Keeps rows a provider listed, each `(id, recipient, version, row)`, after the
+    /// writes handed over before, and returns at once. Rows older than the window are not
+    /// kept, as no other mail of theirs is.
+    pub fn keep_listed_soon(&self, rows: Vec<(String, bool, String, Summary)>) {
+        if rows.is_empty() {
+            return;
+        }
+        self.write_soon(move |tx| {
+            let cutoff = cutoff_of(tx)?;
+            let mut statement = tx.prepare_cached(
+                "INSERT OR REPLACE INTO listed (id, recipient, version, timestamp_ms, row)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (id, recipient, version, summary) in &rows {
+                if in_window(summary, cutoff) {
+                    let row = serde_json::to_string(summary)?;
+                    statement.execute(params![
+                        id,
+                        recipient,
+                        version,
+                        summary.timestamp_ms,
+                        row
+                    ])?;
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Keeps `listed` to its newest `MOST_LISTED`.
+fn prune_listed(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "DELETE FROM listed WHERE (id, recipient) IN
+         (SELECT id, recipient FROM listed ORDER BY timestamp_ms DESC LIMIT -1 OFFSET ?1)",
+        params![MOST_LISTED],
+    )?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------- threads
 
 /// The columns a thread is read with (`read_row`), its content's beside them.
@@ -1377,15 +1487,19 @@ fn delete_thread(tx: &Transaction, id: &str) -> Result<()> {
         tx.execute("DELETE FROM search WHERE rowid = ?1", params![rowid])?;
         tx.execute("DELETE FROM threads WHERE rowid = ?1", params![rowid])?;
     }
+    tx.execute("DELETE FROM listed WHERE id = ?1", params![id])?;
     Ok(())
 }
 
-/// What the search index has of a thread: its subject, its people and its text.
+/// What the search index has of a thread: its subject, its people (each message's sender
+/// too, so that a `with:` search finds a thread they wrote to before its last message) and
+/// its text.
 fn index(tx: &Transaction, rowid: i64) -> Result<()> {
     let (subject, people, snippet, data): (String, String, String, Option<Vec<u8>>) = tx
         .query_row(
             "SELECT t.subject, t.sender || ' ' || t.sender_address || ' ' ||
-                coalesce(t.recipient, '') || ' ' || coalesce(t.recipient_address, ''),
+                coalesce(t.recipient, '') || ' ' || coalesce(t.recipient_address, '') || ' ' ||
+                t.senders,
                 t.snippet, c.data
          FROM threads t LEFT JOIN contents c ON c.thread = t.rowid WHERE t.rowid = ?1",
             params![rowid],
@@ -1546,12 +1660,17 @@ impl Content {
 }
 
 /// Builds an FTS5 query from the words typed: each a quoted string (quotes doubled), any
-/// word starting so, all of them. Never the words as syntax.
+/// word starting so, all of them; a `with:` word (`mail::people_search_query`), its
+/// address among the thread's people. Never the words as syntax.
 fn fts_query(query: &str) -> Option<String> {
+    let quoted = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
     let words: Vec<String> = query
         .split_whitespace()
         .take(SEARCH_WORDS)
-        .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
+        .map(|word| match mail::with_address(word) {
+            Some(Ok(address)) => format!("people : {}", quoted(address)),
+            _ => format!("{}*", quoted(word)),
+        })
         .collect();
     (!words.is_empty()).then(|| words.join(" "))
 }

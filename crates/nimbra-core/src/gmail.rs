@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -27,6 +27,7 @@ use sha2::{Digest, Sha256};
 use crate::gmail_batch;
 use crate::http::agent as http;
 use crate::mail::*;
+use crate::mailstore::MailStore;
 use crate::settings::{Alias, AliasSource};
 use crate::store::Store;
 
@@ -582,6 +583,13 @@ pub struct Client {
     rows: Mutex<HashMap<(String, bool), (String, Summary)>>,
     /// Where the newest of them are kept over a relaunch: the account's encrypted store.
     rows_kept_in: Mutex<Option<Arc<Store>>>,
+    /// Where every one of them inside the window is kept: the account's mail store, looked
+    /// in for what memory does not have (`keep_listed_in`).
+    listed_in: Mutex<Option<Arc<MailStore>>>,
+    /// Rows being fetched now, so that a list asking for one of them waits for that fetch
+    /// instead of fetching it again (`rows_of`), and their end.
+    fetching: Mutex<HashSet<(String, bool)>>,
+    fetched: Condvar,
     /// The account's share of Gmail's rate limit, which every request takes its cost from
     /// first (`quota.rs`).
     quota: Arc<crate::quota::Quota>,
@@ -601,6 +609,9 @@ impl Client {
             writes: AtomicU64::new(0),
             rows: Mutex::new(HashMap::new()),
             rows_kept_in: Mutex::new(None),
+            listed_in: Mutex::new(None),
+            fetching: Mutex::new(HashSet::new()),
+            fetched: Condvar::new(),
         }
     }
 
@@ -927,6 +938,56 @@ impl Client {
         *self.rows_kept_in.lock().unwrap() = Some(store.clone());
     }
 
+    /// Looks in the account's mail store for rows memory does not have, and keeps the rows
+    /// fetched there from now on (`Provider::keep_listed_in`).
+    pub fn keep_listed_in(&self, db: &Arc<MailStore>) {
+        *self.listed_in.lock().unwrap() = Some(db.clone());
+    }
+
+    /// The rows the mail store has of `threads` at their versions, put where `rows` has
+    /// none (and in memory too). Blocking (disk).
+    fn listed_rows(&self, threads: &[ListedThread], rows: &mut [Option<Summary>], recipient: bool) {
+        let Some(db) = self.listed_in.lock().unwrap().clone() else {
+            return;
+        };
+        let open: Vec<usize> = (0..threads.len()).filter(|&k| rows[k].is_none()).collect();
+        let keys: Vec<(String, bool)> = open
+            .iter()
+            .map(|&k| (threads[k].id.clone(), recipient))
+            .collect();
+        // The store is a shortcut: when it cannot be read, Gmail is asked.
+        let Ok(found) = db.listed(&keys) else {
+            return;
+        };
+        for (k, found) in open.into_iter().zip(found) {
+            let thread = &threads[k];
+            let version = Self::row_version(&thread.history_id);
+            if let Some((kept, row)) = found
+                && !version.is_empty()
+                && kept == version
+                && row.senders.len() == row.message_count
+            {
+                self.keep_row(&thread.id, &thread.history_id, recipient, &row);
+                rows[k] = Some(row);
+            }
+        }
+    }
+
+    /// Keeps freshly fetched rows in the mail store too, at their versions.
+    fn keep_listed(&self, fetched: Vec<(String, String, Summary)>, recipient: bool) {
+        let Some(db) = self.listed_in.lock().unwrap().clone() else {
+            return;
+        };
+        let rows = fetched
+            .into_iter()
+            .filter_map(|(id, version, row)| {
+                let version = Self::row_version(&version);
+                (!version.is_empty()).then_some((id, recipient, version, row))
+            })
+            .collect();
+        db.keep_listed_soon(rows);
+    }
+
     /// Saves the newest rows. Blocking.
     fn save_rows(&self) {
         const KEPT_ROWS: usize = 600;
@@ -1166,33 +1227,121 @@ impl Client {
         let recipient = matches!(view, View::Sent | View::Drafts);
         let threads = listing.threads;
 
-        // Rows of threads that have not moved are kept; the others are fetched, all of
-        // them in one batch request.
+        // Rows of threads that have not moved are kept, in memory or in the mail store;
+        // the others are fetched, all of them in one batch request.
         let mut rows: Vec<Option<Summary>> = threads
             .iter()
             .map(|t| self.kept_row(&t.id, &t.history_id, recipient))
             .collect();
-        let changed: Vec<String> = threads
+        self.listed_rows(&threads, &mut rows, recipient);
+        let changed: Vec<&ListedThread> = threads
             .iter()
             .zip(&rows)
             .filter(|(_, row)| row.is_none())
-            .map(|(t, _)| t.id.clone())
+            .map(|(t, _)| t)
             .collect();
         if !changed.is_empty() {
-            let mut fetched = self.summaries(&changed, recipient)?.into_iter();
-            for (thread, row) in threads.iter().zip(rows.iter_mut()) {
-                if row.is_some() {
-                    continue;
-                }
+            let mut fetched = self.rows_of(&changed, recipient)?.into_iter();
+            for row in rows.iter_mut().filter(|row| row.is_none()) {
                 // A thread gone since it was listed is left out of the page.
-                if let Some(Some(summary)) = fetched.next() {
-                    self.keep_row(&thread.id, &thread.history_id, recipient, &summary);
-                    *row = Some(summary);
-                }
+                *row = fetched.next().flatten();
             }
             self.save_rows();
         }
         Ok((rows.into_iter().flatten().collect(), next))
+    }
+
+    /// Fresh rows of listed threads, in their order (`None`: gone), kept in memory and in
+    /// the mail store at the versions listed. A row another list is fetching already is
+    /// waited for, not fetched again: the list and the search panel asking at once cost
+    /// one fetch. Blocking (network).
+    fn rows_of(&self, threads: &[&ListedThread], recipient: bool) -> Result<Vec<Option<Summary>>> {
+        // Which of them this call fetches; the others are being fetched.
+        let (mine, theirs): (Vec<&ListedThread>, Vec<&ListedThread>) = {
+            let mut fetching = self.fetching.lock().unwrap();
+            threads
+                .iter()
+                .partition(|t| fetching.insert((t.id.clone(), recipient)))
+        };
+        let mut found: HashMap<&str, Option<Summary>> = HashMap::new();
+        if !mine.is_empty() {
+            // Let go of them however the fetch ends, and wake whoever waits for them.
+            struct Done<'a>(&'a Client, Vec<(String, bool)>);
+            impl Drop for Done<'_> {
+                fn drop(&mut self) {
+                    let mut fetching = self.0.fetching.lock().unwrap();
+                    for key in &self.1 {
+                        fetching.remove(key);
+                    }
+                    drop(fetching);
+                    self.0.fetched.notify_all();
+                }
+            }
+            let _done = Done(
+                self,
+                mine.iter().map(|t| (t.id.clone(), recipient)).collect(),
+            );
+            let ids: Vec<String> = mine.iter().map(|t| t.id.clone()).collect();
+            let rows = self.summaries(&ids, recipient)?;
+            let mut kept = Vec::new();
+            for (thread, row) in mine.iter().zip(rows) {
+                if let Some(row) = &row {
+                    self.keep_row(&thread.id, &thread.history_id, recipient, row);
+                    kept.push((thread.id.clone(), thread.history_id.clone(), row.clone()));
+                }
+                found.insert(&thread.id, row);
+            }
+            self.keep_listed(kept, recipient);
+        }
+        if !theirs.is_empty() {
+            self.wait_for_fetches(&theirs, recipient)?;
+            let missed: Vec<&ListedThread> = theirs
+                .iter()
+                .copied()
+                .filter(|t| {
+                    let row = self.kept_row(&t.id, &t.history_id, recipient);
+                    let hit = row.is_some();
+                    found.insert(&t.id, row);
+                    !hit
+                })
+                .collect();
+            // Fetched at another version, gone, or the fetch failed: asked here.
+            if !missed.is_empty() {
+                let ids: Vec<String> = missed.iter().map(|t| t.id.clone()).collect();
+                let rows = self.summaries(&ids, recipient)?;
+                let mut kept = Vec::new();
+                for (thread, row) in missed.iter().zip(rows) {
+                    if let Some(row) = &row {
+                        self.keep_row(&thread.id, &thread.history_id, recipient, row);
+                        kept.push((thread.id.clone(), thread.history_id.clone(), row.clone()));
+                    }
+                    found.insert(&thread.id, row);
+                }
+                self.keep_listed(kept, recipient);
+            }
+        }
+        Ok(threads
+            .iter()
+            .map(|t| found.remove(t.id.as_str()).flatten())
+            .collect())
+    }
+
+    /// Waits until no other call is fetching these rows, at most a request's time (and
+    /// never past the connection's deadline). Blocking.
+    fn wait_for_fetches(&self, threads: &[&ListedThread], recipient: bool) -> Result<()> {
+        let until = Instant::now() + self.timeout(HTTP_TIMEOUT)?;
+        let mut fetching = self.fetching.lock().unwrap();
+        while threads
+            .iter()
+            .any(|t| fetching.contains(&(t.id.clone(), recipient)))
+        {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            fetching = self.fetched.wait_timeout(fetching, left).unwrap().0;
+        }
+        Ok(())
     }
 
     /// Fresh rows of several threads, in the order given: each its row, or `None` when the
@@ -2335,6 +2484,9 @@ impl Provider for Client {
     }
     fn keep_rows_in(&self, store: &Arc<Store>) {
         Client::keep_rows_in(self, store)
+    }
+    fn keep_listed_in(&self, db: &Arc<MailStore>) {
+        Client::keep_listed_in(self, db)
     }
     fn people_page(&self, sent: bool, page: Option<&str>) -> Result<(Vec<Met>, Option<String>)> {
         Client::people_page(self, sent, page)
@@ -4015,6 +4167,93 @@ mod tests {
         .err()
         .unwrap();
         assert!(error.to_string().starts_with("Gmail error 500"));
+    }
+
+    fn listed_thread(id: &str, history_id: &str) -> ListedThread {
+        ListedThread {
+            id: id.into(),
+            history_id: history_id.into(),
+        }
+    }
+
+    #[test]
+    fn rows_the_mail_store_has_at_their_version_are_not_fetched_again() {
+        let db = MailStore::temp();
+        let client = Client::new(
+            Config::new("id", None).unwrap(),
+            "r".into(),
+            "listed".into(),
+        );
+        client.keep_listed_in(&db);
+        let now = crate::contacts::now_ms();
+        let row = |id: &str| crate::testing::Fake::thread(id, &["INBOX"], now);
+        client.keep_listed(
+            vec![
+                ("a".into(), "7".into(), row("a")),
+                ("b".into(), "9".into(), row("b")),
+                // Without a version it could never be known current.
+                ("c".into(), String::new(), row("c")),
+            ],
+            false,
+        );
+        // The rows are handed to the store's writer: waited for here.
+        db.read(|_| Ok(())).unwrap();
+        let threads = [
+            listed_thread("a", "7"),
+            listed_thread("b", "10"),
+            listed_thread("c", ""),
+            listed_thread("d", "1"),
+        ];
+        let mut rows = vec![None, None, None, None];
+        client.listed_rows(&threads, &mut rows, false);
+        let found: Vec<bool> = rows.iter().map(Option::is_some).collect();
+        // "b" moved since it was kept; "d" never was.
+        assert_eq!(found, [true, false, false, false]);
+        assert_eq!(rows[0].as_ref().unwrap().subject, row("a").subject);
+        // Taken into memory, for the next page.
+        assert!(client.kept_row("a", "7", false).is_some());
+        // Named as Sent and Drafts name them, it is another row.
+        let mut rows = vec![None];
+        client.listed_rows(&threads[..1], &mut rows, true);
+        assert!(rows[0].is_none());
+        // A row memory has already is left as it is.
+        let mut rows = vec![Some(row("x"))];
+        client.listed_rows(&threads[..1], &mut rows, false);
+        assert_eq!(rows[0].as_ref().unwrap().id, "x");
+    }
+
+    #[test]
+    fn a_row_another_list_is_fetching_is_waited_for() {
+        let client = Arc::new(Client::new(
+            Config::new("id", None).unwrap(),
+            "r".into(),
+            "fetching".into(),
+        ));
+        client.fetching.lock().unwrap().insert(("a".into(), false));
+        let other = client.clone();
+        let fetch = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let row = crate::testing::Fake::thread("a", &["INBOX"], 1);
+            other.keep_row("a", "7", false, &row);
+            other
+                .fetching
+                .lock()
+                .unwrap()
+                .remove(&("a".to_string(), false));
+            other.fetched.notify_all();
+        });
+        let started = Instant::now();
+        let thread = listed_thread("a", "7");
+        client.wait_for_fetches(&[&thread], false).unwrap();
+        assert!(started.elapsed() < HTTP_TIMEOUT);
+        assert!(client.kept_row("a", "7", false).is_some());
+        fetch.join().unwrap();
+        // Nothing being fetched: no wait at all.
+        let started = Instant::now();
+        client
+            .wait_for_fetches(&[&listed_thread("b", "1")], false)
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_millis(20));
     }
 
     /// Requests for one 30-thread page of a mailbox whose rows are all new, before and

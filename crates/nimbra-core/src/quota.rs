@@ -4,12 +4,15 @@
 //! allows (250 units a second per user; a thread's row is 10, a page of the list 10, the
 //! change feed 2).
 //!
-//! Two priorities. Foreground (what someone is waiting for: a page of the list, a thread
+//! Three priorities. Foreground (what someone is waiting for: a page of the list, a thread
 //! opened, sync, sending and changes) takes units as soon as there are enough. Background
 //! (the fill, `background`) takes them only while no foreground request is waiting, never
 //! leaves fewer than `BACKGROUND_FLOOR` in the bucket, and stops for a while after Gmail
 //! said to slow down. So a foreground request never waits behind the fill for more than
-//! the time its own cost takes to come back.
+//! the time its own cost takes to come back. Interactive (a search being typed,
+//! `interactive`) is to the foreground what the foreground is to the background: while one
+//! waits, no other request takes units, so a search goes first once the bucket has its
+//! cost. Gmail's pause after a slow-down still holds it, as every request.
 //!
 //! When Gmail says to slow down all the same (another app on the account, or a lower
 //! limit than ours), the bucket learns: every request waits a moment (`PAUSES`), the
@@ -82,6 +85,20 @@ pub enum Priority {
     Foreground,
     /// No one is: the background fill.
     Background,
+    /// Someone is waiting on this request alone, now: a search being typed. Everything
+    /// else gives way to it.
+    Interactive,
+}
+
+impl Priority {
+    /// Its place among the priorities: a request gives way to any waiting at a higher one.
+    fn rank(self) -> usize {
+        match self {
+            Priority::Background => 0,
+            Priority::Foreground => 1,
+            Priority::Interactive => 2,
+        }
+    }
 }
 
 /// What the calling thread's requests are: their priority, and for the background, the
@@ -134,6 +151,12 @@ pub fn background<R>(work: impl FnOnce() -> R) -> R {
     with(Priority::Background, work)
 }
 
+/// Runs `work` with its requests ahead of everything else (`Priority::Interactive`): for
+/// a search someone is typing.
+pub fn interactive<R>(work: impl FnOnce() -> R) -> R {
+    with(Priority::Interactive, work)
+}
+
 /// `background`, and while `hold` is set its requests do not wait for units: one waiting
 /// gives up its place at once and fails with `Held` (a fill paused or stopped).
 pub fn background_unless<R>(hold: &Arc<AtomicBool>, work: impl FnOnce() -> R) -> R {
@@ -167,7 +190,7 @@ enum Stop {
 /// (`batch_size`) or, when it cannot be, charged this much.
 fn most(priority: Priority) -> f64 {
     match priority {
-        Priority::Foreground => CAPACITY,
+        Priority::Foreground | Priority::Interactive => CAPACITY,
         Priority::Background => CAPACITY - BACKGROUND_FLOOR,
     }
 }
@@ -272,31 +295,31 @@ impl Bucket {
     }
 
     /// Takes `cost` units for a request at `priority` when it may go now (`None`), or says
-    /// how long to wait before asking again. `foreground_waiting`: a foreground request is
-    /// waiting, so the background may not take any.
+    /// how long to wait before asking again. `higher_waiting`: a request of a higher
+    /// priority is waiting, so this one may not take any.
     pub(crate) fn try_take(
         &mut self,
         now_ms: u64,
         cost: u32,
         priority: Priority,
-        foreground_waiting: bool,
+        higher_waiting: bool,
     ) -> Option<Duration> {
         self.refill(now_ms);
         // Gmail said to slow down: everything waits, the background longest.
         let until_ms = match priority {
-            Priority::Foreground => self.paused_until_ms,
+            Priority::Foreground | Priority::Interactive => self.paused_until_ms,
             Priority::Background => self.paused_until_ms.max(self.quiet_until_ms),
         };
         if now_ms < until_ms {
             return Some(Duration::from_millis(until_ms - now_ms));
         }
+        if higher_waiting {
+            return Some(RECHECK);
+        }
         let cost = f64::from(cost).min(most(priority));
         let needed = match priority {
-            Priority::Foreground => cost,
+            Priority::Foreground | Priority::Interactive => cost,
             Priority::Background => {
-                if foreground_waiting {
-                    return Some(RECHECK);
-                }
                 if now_ms < self.background_next_ms {
                     return Some(Duration::from_millis(self.background_next_ms - now_ms));
                 }
@@ -348,8 +371,15 @@ impl Bucket {
 
 struct State {
     bucket: Bucket,
-    /// Foreground requests waiting for units.
-    foreground_waiting: usize,
+    /// Requests waiting for units, by priority (`Priority::rank`).
+    waiting: [usize; 3],
+}
+
+impl State {
+    /// Whether a request of a priority above `priority` is waiting.
+    fn higher_waiting(&self, priority: Priority) -> bool {
+        self.waiting[priority.rank() + 1..].iter().any(|&n| n > 0)
+    }
 }
 
 /// One account's bucket, shared by every connection to it.
@@ -374,7 +404,7 @@ impl Quota {
         Quota {
             state: Mutex::new(State {
                 bucket,
-                foreground_waiting: 0,
+                waiting: [0; 3],
             }),
             wake: Condvar::new(),
             started: Instant::now(),
@@ -412,13 +442,11 @@ impl Quota {
             return Err(Stop::Held);
         }
         let mut state = locked(&self.state);
-        if priority == Priority::Foreground {
-            state.foreground_waiting += 1;
-        }
+        state.waiting[priority.rank()] += 1;
         let taken = loop {
-            let waiting = state.foreground_waiting > 0;
+            let higher = state.higher_waiting(priority);
             let now = self.now_ms();
-            match state.bucket.try_take(now, cost, priority, waiting) {
+            match state.bucket.try_take(now, cost, priority, higher) {
                 None => break Ok(()),
                 Some(_) if held() => break Err(Stop::Held),
                 // The units would come too late: nothing is taken.
@@ -440,11 +468,9 @@ impl Quota {
                 }
             }
         };
-        if priority == Priority::Foreground {
-            state.foreground_waiting -= 1;
-        }
+        state.waiting[priority.rank()] -= 1;
         drop(state);
-        // A background request waiting behind this one may go now.
+        // A request waiting behind this one may go now.
         self.wake.notify_all();
         taken
     }
@@ -643,6 +669,53 @@ mod tests {
     use super::*;
 
     const ROW: u32 = 10;
+
+    #[test]
+    fn a_search_being_typed_goes_before_everything_else() {
+        let mut bucket = Bucket::new(0);
+        // While one waits, a foreground request gives way, as the background does.
+        assert_eq!(
+            bucket.try_take(0, ROW, Priority::Foreground, true),
+            Some(RECHECK)
+        );
+        assert_eq!(
+            bucket.try_take(0, ROW, Priority::Background, true),
+            Some(RECHECK)
+        );
+        // It takes the whole bucket if it needs to, as the foreground may.
+        assert_eq!(bucket.try_take(0, 200, Priority::Interactive, false), None);
+        assert_eq!(
+            batch_size(Priority::Interactive, ROW),
+            batch_size(Priority::Foreground, ROW)
+        );
+        // Gmail's pause holds it as every request.
+        bucket.slow_down(1_000, None);
+        assert_eq!(
+            bucket.try_take(1_000, ROW, Priority::Interactive, false),
+            Some(PAUSES[0])
+        );
+        // Who gives way to whom.
+        let mut state = State {
+            bucket: Bucket::new(0),
+            waiting: [0; 3],
+        };
+        state.waiting[Priority::Interactive.rank()] = 1;
+        assert!(state.higher_waiting(Priority::Foreground));
+        assert!(state.higher_waiting(Priority::Background));
+        assert!(!state.higher_waiting(Priority::Interactive));
+        state.waiting = [0; 3];
+        state.waiting[Priority::Foreground.rank()] = 1;
+        assert!(!state.higher_waiting(Priority::Interactive));
+        assert!(!state.higher_waiting(Priority::Foreground));
+        assert!(state.higher_waiting(Priority::Background));
+    }
+
+    #[test]
+    fn interactive_sets_the_priority_for_its_work_alone() {
+        assert_eq!(current(), Priority::Foreground);
+        assert_eq!(interactive(current), Priority::Interactive);
+        assert_eq!(current(), Priority::Foreground);
+    }
 
     #[test]
     fn a_full_bucket_lets_a_burst_go_then_makes_it_wait() {

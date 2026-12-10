@@ -396,11 +396,82 @@ fn search_finds_words_in_the_subject_people_and_text() {
         db.search(odd, 10).unwrap();
     }
     assert!(db.search("   ", 10).unwrap().is_empty());
+    // A `with:` word finds the threads its address was in, as a whole address.
+    assert_eq!(ids(&db.search("with:a@example.com", 10).unwrap()), ["a"]);
+    assert_eq!(
+        ids(&db.search("WITH:\"B@Example.com\"", 10).unwrap()),
+        ["b"]
+    );
+    assert_eq!(
+        ids(&db.search("with:a@example.com invoice", 10).unwrap()),
+        ["a"]
+    );
+    assert!(db.search("with:a@example.com body", 10).unwrap().is_empty());
+    assert!(db.search("with:example.com", 10).unwrap().is_empty());
     // A deleted thread is not found.
     fake.threads.lock().unwrap().retain(|t| t.id != "a");
     changed(&fake, &["a"]);
     sync(&*fake, &db, &[]).unwrap();
     assert!(db.search("invoice", 10).unwrap().is_empty());
+    remove_db(&db);
+}
+
+#[test]
+fn a_with_search_finds_who_wrote_before_the_last_message() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
+    fake.threads.lock().unwrap()[0]
+        .senders
+        .insert(0, "ana@example.org".into());
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert_eq!(ids(&db.search("with:ana@example.org", 10).unwrap()), ["a"]);
+    remove_db(&db);
+}
+
+#[test]
+fn listed_rows_go_with_the_window_and_when_kept_mail_is_cleared() {
+    let db = MailStore::temp();
+    db.set_window(Window::Everything).unwrap();
+    let now = now_ms();
+    let listed = |id: &str, at: i64, labels: &[&str]| {
+        (
+            id.to_string(),
+            false,
+            "v1".to_string(),
+            Fake::thread(id, labels, at),
+        )
+    };
+    let keys = |ids: &[&str]| -> Vec<(String, bool)> {
+        ids.iter().map(|id| (id.to_string(), false)).collect()
+    };
+    // `listed` reads what is kept now: the writes handed over are waited for first.
+    let found = |db: &MailStore, ids: &[&str]| -> Vec<bool> {
+        db.read(|_| Ok(())).unwrap();
+        db.listed(&keys(ids))
+            .unwrap()
+            .iter()
+            .map(Option::is_some)
+            .collect()
+    };
+    db.keep_listed_soon(vec![
+        listed("new", now, &["INBOX"]),
+        listed("old", now - 400 * DAY, &["INBOX"]),
+        listed("draft", now - 800 * DAY, &["DRAFT"]),
+    ]);
+    assert_eq!(
+        found(&db, &["new", "old", "draft", "none"]),
+        [true, true, true, false]
+    );
+    let (version, row) = db.listed(&keys(&["new"])).unwrap().remove(0).unwrap();
+    assert_eq!((version.as_str(), row.id.as_str()), ("v1", "new"));
+    // A shorter window takes what is older, but drafts.
+    db.set_window(Window::OneYear).unwrap();
+    assert_eq!(found(&db, &["new", "old", "draft"]), [true, false, true]);
+    // Older than the window: not kept in the first place.
+    db.keep_listed_soon(vec![listed("older", now - 500 * DAY, &["INBOX"])]);
+    assert_eq!(found(&db, &["older"]), [false]);
+    db.clear_soon();
+    assert_eq!(found(&db, &["new", "draft"]), [false, false]);
     remove_db(&db);
 }
 
