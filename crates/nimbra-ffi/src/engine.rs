@@ -2677,6 +2677,7 @@ pub(crate) mod tests {
             latest: "9".into(),
             threads: (0..5).map(|i| format!("n{i}")).collect(),
             new_unread_inbox: (0..5).map(|i| format!("n{i}")).collect(),
+            ..Default::default()
         };
         let news = engine
             .check_for_changes(id.clone(), Some(first.cursor))

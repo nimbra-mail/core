@@ -196,6 +196,18 @@ impl Mailboxes {
 
     /// Whether a message is the user's own copy of what they wrote: in Sent or Drafts, or a
     /// draft anywhere.
+    /// Whether a message is mail filed away (`Changes::new_unread_elsewhere`): in one of
+    /// the user's own mailboxes (no role, not Blocked) and not in the inbox, Spam or Trash.
+    /// Read or unread is the caller's to ask.
+    pub(crate) fn filed(&self, email: &Email) -> bool {
+        let in_role = |role: &str| self.role_id(role).is_some_and(|id| email.is_in(id));
+        let own = email.mailbox_ids.iter().any(|id| {
+            self.get(id)
+                .is_some_and(|m| m.role.is_none() && !crate::blocking::is_label(&m.name))
+        });
+        own && !["inbox", "junk", "trash"].iter().any(|role| in_role(role))
+    }
+
     pub(crate) fn own_copy(&self, email: &Email) -> bool {
         email.has(DRAFT)
             || ["sent", "drafts"]

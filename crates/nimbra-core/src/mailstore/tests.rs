@@ -41,7 +41,7 @@ fn changed(fake: &Fake, threads: &[&str]) {
     *fake.changes.lock().unwrap() = Changes {
         latest: "2".into(),
         threads: threads.iter().map(|t| t.to_string()).collect(),
-        new_unread_inbox: Vec::new(),
+        ..Default::default()
     };
 }
 

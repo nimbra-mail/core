@@ -289,8 +289,8 @@ struct State {
     folders: HashMap<String, Indexed>,
     /// The feed's position.
     seq: u64,
-    /// Changes: position, thread, and whether it was an unread message arriving in the inbox.
-    log: VecDeque<(u64, String, bool)>,
+    /// Changes: position, thread, and whether it was an unread message arriving (`Arrival`).
+    log: VecDeque<(u64, String, Arrival)>,
     /// Where a thread's messages were before Trash or Spam, to put them back: kept by
     /// thread before `kept_from` was, and still read for a thread trashed then.
     origins: HashMap<String, Vec<String>>,
@@ -385,10 +385,9 @@ impl State {
         }
     }
 
-    fn note(&mut self, thread: &str, new_unread_inbox: bool) {
+    fn note(&mut self, thread: &str, arrival: Arrival) {
         self.seq += 1;
-        self.log
-            .push_back((self.seq, thread.to_string(), new_unread_inbox));
+        self.log.push_back((self.seq, thread.to_string(), arrival));
         while self.log.len() > LOG_KEEP {
             self.log.pop_front();
         }
@@ -689,6 +688,52 @@ impl Look {
     }
 }
 
+/// What a change in the feed is to notifications: an unread message arriving in the inbox,
+/// or in one of the user's own folders (`Changes::new_unread_elsewhere`), or neither. Kept
+/// as the index was before, `true` and `false`, so an index saved then is read as it is;
+/// filed mail is kept as "elsewhere".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Arrival {
+    No,
+    Inbox,
+    Elsewhere,
+}
+
+impl Serialize for Arrival {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Arrival::No => serializer.serialize_bool(false),
+            Arrival::Inbox => serializer.serialize_bool(true),
+            Arrival::Elsewhere => serializer.serialize_str("elsewhere"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Arrival {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Flag(bool),
+            Word(String),
+        }
+        Ok(match Saved::deserialize(deserializer)? {
+            Saved::Flag(true) => Arrival::Inbox,
+            Saved::Word(word) if word == "elsewhere" => Arrival::Elsewhere,
+            _ => Arrival::No,
+        })
+    }
+}
+
+/// On Gmail's servers, whether a message is in the inbox too (its X-GM-LABELS): it is new
+/// there, not filed away.
+fn in_gmail_inbox(entry: &Entry) -> bool {
+    entry
+        .labels
+        .as_ref()
+        .is_some_and(|labels| labels.iter().any(|l| l == "INBOX"))
+}
+
 /// A folder last looked at then (seconds since 1970) is due another look by now: never
 /// looked at, `SLOW_SYNC` gone by, or a clock that went back.
 fn looked_long_ago(synced: Option<u64>, now: u64) -> bool {
@@ -861,6 +906,9 @@ pub struct Client {
     /// (`Watch::heard`): while it listens and has announced none since, the inbox is as
     /// it was, and a look for changes need not open it.
     inbox_heard: Mutex<Option<u64>>,
+    /// The user's own folders are looked at each time for new mail too, not only every
+    /// `SLOW_SYNC` (`Provider::watch_elsewhere`): mail filed there notifies.
+    elsewhere: std::sync::atomic::AtomicBool,
 }
 
 /// How many messages the last few searches found in all the folders they looked in
@@ -1023,6 +1071,7 @@ impl Client {
             writes: AtomicU64::new(0),
             watch: Arc::default(),
             inbox_heard: Mutex::new(None),
+            elsewhere: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1378,8 +1427,10 @@ impl Client {
                     .filter(|uid| *uid >= known.uid_next)
                     .collect();
                 came = uids.len();
+                let filing = self.files_mail(folder);
                 for (uid, entry) in self.fetch_rows(connection, &folder.name, &uids)? {
-                    let arrival = folder.role == Role::Inbox && !entry.seen;
+                    let arrival = !entry.seen
+                        && (folder.role == Role::Inbox || (filing && !in_gmail_inbox(&entry)));
                     touched.push((entry.thread.clone(), arrival));
                     known.messages.insert(uid, entry);
                 }
@@ -1454,7 +1505,12 @@ impl Client {
         let mut noted = HashSet::new();
         for (thread, arrival) in touched {
             if noted.insert((thread.clone(), arrival)) {
-                state.note(&thread, arrival);
+                let kind = match (arrival, folder.role) {
+                    (false, _) => Arrival::No,
+                    (true, Role::Inbox) => Arrival::Inbox,
+                    (true, _) => Arrival::Elsewhere,
+                };
+                state.note(&thread, kind);
             }
         }
         Ok(())
@@ -1544,7 +1600,7 @@ impl Client {
                 }
             }
             for thread in touched {
-                state.note(&thread, false);
+                state.note(&thread, Arrival::No);
             }
         }
     }
@@ -1890,6 +1946,34 @@ impl Client {
             .collect();
         rows.sort_by_key(|row| std::cmp::Reverse(row.timestamp_ms));
         rows
+    }
+
+    /// Whether `folder` has had mail since it was indexed: its UIDNEXT (STATUS, one line,
+    /// no SELECT) is past the index's. Unknown (a failed STATUS) is no.
+    fn mail_came(&self, connection: &mut Connection, folder: &Folder) -> bool {
+        if connection.selected.as_deref() == Some(folder.name.as_str()) {
+            // STATUS is not for the selected folder (RFC 3501).
+            connection.selected = None;
+            let _ = connection.session.close();
+        }
+        let Ok(status) = connection.session.status(&folder.name, "(UIDNEXT)") else {
+            return false;
+        };
+        let known = self
+            .state
+            .lock()
+            .unwrap()
+            .folders
+            .get(&folder.name)
+            .map_or(0, |k| k.uid_next);
+        status.uid_next.is_some_and(|next| next > known)
+    }
+
+    /// Whether an unread message arriving in `folder` is mail filed away
+    /// (`Changes::new_unread_elsewhere`): the folder is one of the user's own, not Blocked.
+    fn files_mail(&self, folder: &Folder) -> bool {
+        folder.role == Role::Label
+            && !crate::blocking::is_label(&self.hierarchy.lock().unwrap().path(&folder.name))
     }
 
     /// The thread a message in the index is in.
@@ -2629,7 +2713,7 @@ impl Client {
             }
             Ok(())
         })?;
-        self.state.lock().unwrap().note(thread, false);
+        self.state.lock().unwrap().note(thread, Arrival::No);
         self.save();
         Ok(())
     }
@@ -2837,7 +2921,13 @@ impl Client {
                     listening: heard.is_some(),
                     quiet,
                 };
-                if look.wanted() {
+                // Watched for filed mail: looked at when new mail came (its UIDNEXT moved).
+                let wanted = look.wanted()
+                    || (indexed
+                        && self.elsewhere.load(std::sync::atomic::Ordering::Relaxed)
+                        && self.files_mail(folder)
+                        && self.mail_came(connection, folder));
+                if wanted {
                     self.sync_folder(connection, folder)?;
                     if folder.role == Role::Inbox {
                         *self.inbox_heard.lock().unwrap() = heard;
@@ -2960,15 +3050,29 @@ impl Provider for Client {
             if !changes.threads.contains(thread) {
                 changes.threads.push(thread.clone());
             }
-            if *arrival && !changes.new_unread_inbox.contains(thread) {
-                changes.new_unread_inbox.push(thread.clone());
+            let list = match arrival {
+                Arrival::No => continue,
+                Arrival::Inbox => &mut changes.new_unread_inbox,
+                Arrival::Elsewhere => &mut changes.new_unread_elsewhere,
+            };
+            if !list.contains(thread) {
+                list.push(thread.clone());
             }
         }
+        // Once: new in the inbox too, it is the inbox's.
+        let inbox = &changes.new_unread_inbox;
+        changes.new_unread_elsewhere.retain(|t| !inbox.contains(t));
         Ok(changes)
     }
 
     /// Starts the IDLE thread the first time, where the server can IDLE (as the main
     /// connection found: before it is open, nothing is known and this returns at once).
+    /// Each look asks the user's own folders for new mail too (STATUS UIDNEXT), while on.
+    fn watch_elsewhere(&self, on: bool) {
+        self.elsewhere
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn wait_for_change(&self, timeout: Duration) -> bool {
         let mut state = self.watch.state.lock().unwrap();
         if state.can_idle != Some(true) || state.off || state.stop {
@@ -6685,6 +6789,49 @@ mod tests {
     }
 
     #[test]
+    fn a_feed_kept_before_filed_mail_reads_as_it_was() {
+        let saved = r#"[[1,"t1",false],[2,"t2",true],[3,"t3","elsewhere"],[4,"t4","later"]]"#;
+        let log: VecDeque<(u64, String, Arrival)> = serde_json::from_str(saved).unwrap();
+        let kinds: Vec<Arrival> = log.iter().map(|(_, _, a)| *a).collect();
+        // An unknown word from a newer version is no arrival, not a broken index.
+        assert_eq!(
+            kinds,
+            [Arrival::No, Arrival::Inbox, Arrival::Elsewhere, Arrival::No]
+        );
+        // Kept as before: older versions still read the inbox's.
+        let kept = serde_json::to_string(&log).unwrap();
+        assert_eq!(
+            kept,
+            r#"[[1,"t1",false],[2,"t2",true],[3,"t3","elsewhere"],[4,"t4",false]]"#
+        );
+    }
+
+    #[test]
+    fn only_the_users_own_folders_file_mail_and_gmails_inbox_is_the_inboxs() {
+        let client = offline_client();
+        let folder = |name: &str, role| Folder {
+            name: name.into(),
+            role,
+        };
+        assert!(client.files_mail(&folder("Receipts", Role::Label)));
+        assert!(!client.files_mail(&folder("Blocked", Role::Label)));
+        for role in [
+            Role::Inbox,
+            Role::Junk,
+            Role::Trash,
+            Role::Sent,
+            Role::Archive,
+        ] {
+            assert!(!client.files_mail(&folder("X", role)));
+        }
+        let mut labelled = entry("<a@x>", "t1", 1, false);
+        labelled.labels = Some(vec!["Work".into()]);
+        assert!(!in_gmail_inbox(&labelled));
+        labelled.labels = Some(vec!["INBOX".into(), "Work".into()]);
+        assert!(in_gmail_inbox(&labelled));
+    }
+
+    #[test]
     fn an_index_kept_before_its_format_is_indexed_afresh_and_its_feed_expires() {
         // Kept by a version that read `dmarc_domain` from whatever header came first, which
         // a sender can write: it must not stand for a pass.
@@ -6698,7 +6845,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        old.note("t1", false);
+        old.note("t1", Arrival::No);
         old.origins.insert("t2".into(), vec!["INBOX".into()]);
         let mut kept = serde_json::to_value(&old).unwrap();
         kept.as_object_mut().unwrap().remove("format");

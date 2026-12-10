@@ -1977,7 +1977,7 @@ mod tests {
         *fake.changes.lock().unwrap() = mail::Changes {
             latest: "2".into(),
             threads: vec!["c".into(), "a".into()],
-            new_unread_inbox: Vec::new(),
+            ..Default::default()
         };
         let second = refresh(&*client, &store, View::Inbox, None).unwrap();
         assert!(!second.relisted);
@@ -2055,7 +2055,7 @@ mod tests {
         *fake.changes.lock().unwrap() = mail::Changes {
             latest: "5".into(),
             threads: vec!["new".into(), "t60".into(), "t61".into()],
-            new_unread_inbox: Vec::new(),
+            ..Default::default()
         };
         let synced = refresh(&*client, &store, View::Inbox, None).unwrap();
         assert!(!synced.relisted);

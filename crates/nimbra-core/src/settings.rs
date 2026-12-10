@@ -28,6 +28,8 @@ pub struct Settings {
         std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     /// Notify about new mail in the inbox.
     pub notifications: bool,
+    /// Which new mail notifies: the inboxes', or the user's own folders' and labels' too.
+    pub notify_about: NotifyAbout,
     /// Open mail in its original formatting (the web view) rather than the reader.
     pub original_view: bool,
     /// Show remote images in the original view.
@@ -162,6 +164,18 @@ pub struct Signature {
     /// in all of them.
     #[serde(default)]
     pub shared: bool,
+}
+
+/// Which new mail notifies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotifyAbout {
+    /// Unread mail arriving in an inbox (`mail::Changes::new_unread_inbox`).
+    #[default]
+    Inbox,
+    /// And in the user's own folders and labels (`mail::Changes::new_unread_elsewhere`).
+    /// Saved as "allfolders".
+    AllFolders,
 }
 
 /// What the Dock icon's count counts (`notifying::badge`).
@@ -661,6 +675,7 @@ impl Default for Settings {
             welcomed: false,
             dock_badge: true,
             badge_count: BadgeCount::Inbox,
+            notify_about: NotifyAbout::Inbox,
             reader_text: TextSize::Default,
             usage_counts: true,
             auto_update: true,
@@ -1944,6 +1959,9 @@ mod tests {
     fn the_badge_counts_the_inboxes_unless_every_folder_was_chosen() {
         let old: Settings = serde_json::from_str(r#"{"dock_badge":true}"#).unwrap();
         assert_eq!(old.badge_count, BadgeCount::Inbox);
+        assert_eq!(old.notify_about, NotifyAbout::Inbox);
+        let every: Settings = serde_json::from_str(r#"{"notify_about":"allfolders"}"#).unwrap();
+        assert_eq!(every.notify_about, NotifyAbout::AllFolders);
         let settings = Settings {
             badge_count: BadgeCount::AllFolders,
             ..Settings::default()

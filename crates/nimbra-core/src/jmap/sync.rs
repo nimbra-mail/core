@@ -175,7 +175,8 @@ impl Client {
     /// created, changed or gone, read a page of changes at a time until the server has no
     /// more. A point the server can no longer go from (`cannotCalculateChanges`) is
     /// `HistoryExpired`, and the app lists its mailboxes afresh. A thread with a new unread
-    /// message in the inbox (not the user's own) is in `new_unread_inbox`. Changes to the
+    /// message in the inbox (not the user's own) is in `new_unread_inbox`, one in the user's
+    /// own mailboxes and not the inbox in `new_unread_elsewhere`. Changes to the
     /// mailboxes themselves (a label renamed elsewhere) drop the ones kept, to be fetched
     /// again. Blocking (network: one request per page of changes).
     pub(super) fn changes_since(&self, start: &str) -> Result<Changes> {
@@ -243,6 +244,11 @@ impl Client {
                         && !mailboxes.own_copy(email);
                     if arrived {
                         add(&mut changes.new_unread_inbox, &email.thread_id);
+                    } else if !email.has(mapping::SEEN)
+                        && !mailboxes.own_copy(email)
+                        && mailboxes.filed(email)
+                    {
+                        add(&mut changes.new_unread_elsewhere, &email.thread_id);
                     }
                 }
                 for email in &moved {
@@ -286,6 +292,9 @@ impl Client {
         if boxes_changed {
             *self.mailboxes.lock().unwrap() = None;
         }
+        // Once: new in the inbox too, it is the inbox's.
+        let inbox = &changes.new_unread_inbox;
+        changes.new_unread_elsewhere.retain(|t| !inbox.contains(t));
         self.save_index();
         changes.latest = since;
         Ok(changes)

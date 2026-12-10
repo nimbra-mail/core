@@ -774,6 +774,9 @@ impl<P: Provider> Provider for Learning<P> {
     fn unread_elsewhere(&self) -> Result<u32> {
         self.inner.unread_elsewhere()
     }
+    fn watch_elsewhere(&self, on: bool) {
+        self.inner.watch_elsewhere(on)
+    }
     fn people_page(&self, sent: bool, page: Option<&str>) -> Result<(Vec<Met>, Option<String>)> {
         self.inner.people_page(sent, page)
     }

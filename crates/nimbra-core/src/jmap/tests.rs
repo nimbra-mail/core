@@ -1587,3 +1587,49 @@ fn the_unread_elsewhere_are_the_users_own_mailboxes_unread_not_in_the_inbox() {
     let client = fake.client();
     assert_eq!(client.unread_elsewhere().unwrap(), 3);
 }
+
+#[test]
+fn the_feed_names_new_unread_mail_filed_in_the_users_own_mailboxes() {
+    let fake = Fake::start();
+    {
+        let mut model = fake.model();
+        for (id, name) in [("U1", "Work"), ("U3", "Blocked")] {
+            model.mailboxes.push(fake::Box_ {
+                id: id.into(),
+                name: name.into(),
+                parent: None,
+                role: None,
+            });
+        }
+        model.mailbox_state += 1;
+    }
+    let client = fake.client();
+    let (_, point) = client.profile().unwrap();
+    let mail = |n: u32| {
+        message(
+            &format!("f{n}@x.test"),
+            "Ana <ana@x.test>",
+            ME,
+            &format!("F{n}"),
+            "",
+            "!",
+        )
+    };
+    let (filed, inbox_too) = {
+        let mut model = fake.model();
+        let (inbox, sent, spam) = (model.role("inbox"), model.role("sent"), model.role("junk"));
+        let own = |id: &str| id.to_string();
+        let filed = model.add(mail(1).as_bytes(), &[own("U1")], &[], 1_000);
+        let both = model.add(mail(2).as_bytes(), &[own("U1"), inbox], &[], 2_000);
+        // Never: read, the user's own sent copy, Spam, Blocked.
+        model.add(mail(3).as_bytes(), &[own("U1")], &["$seen"], 3_000);
+        model.add(mail(4).as_bytes(), &[own("U1"), sent], &[], 4_000);
+        model.add(mail(5).as_bytes(), &[own("U1"), spam], &[], 5_000);
+        model.add(mail(6).as_bytes(), &[own("U3")], &[], 6_000);
+        let thread = |id: &str| model.emails[id].thread.clone();
+        (thread(&filed), thread(&both))
+    };
+    let changes = client.history(&point).unwrap();
+    assert_eq!(changes.new_unread_inbox, [inbox_too]);
+    assert_eq!(changes.new_unread_elsewhere, [filed]);
+}

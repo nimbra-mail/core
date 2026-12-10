@@ -46,6 +46,12 @@ pub struct Changes {
     pub threads: Vec<String>,
     /// Threads that received a new unread message in the inbox (for notifications).
     pub new_unread_inbox: Vec<String>,
+    /// Threads that received a new unread message in one of the user's own folders or
+    /// labels and not in the inbox (for notifications, when they are wanted for every
+    /// folder): never Spam, Trash, Sent, Drafts or Archive, and none of `new_unread_inbox`'s.
+    /// Blocked senders' are here like any: the app's screen puts them away
+    /// (`notifying::new_mail`).
+    pub new_unread_elsewhere: Vec<String>,
 }
 
 impl View {
@@ -1717,6 +1723,11 @@ pub trait Provider: Send + Sync {
     fn wait_for_change(&self, _timeout: std::time::Duration) -> bool {
         false
     }
+    /// Whether new mail in the user's own folders is wanted as soon as it comes
+    /// (`Changes::new_unread_elsewhere`, for notifications), not only when the provider
+    /// next looks at those folders. IMAP then asks each of them for new mail on every look;
+    /// Gmail and JMAP report it anyway. Not blocking.
+    fn watch_elsewhere(&self, _on: bool) {}
     /// A page of a mailbox's threads, newest first, and where the next page starts.
     fn threads_page(
         &self,

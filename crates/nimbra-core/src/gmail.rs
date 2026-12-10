@@ -1203,6 +1203,10 @@ impl Client {
                         changes
                             .new_unread_inbox
                             .push(added.message.thread_id.clone());
+                    } else if filed_unread(labels) {
+                        changes
+                            .new_unread_elsewhere
+                            .push(added.message.thread_id.clone());
                     }
                 }
                 let touched = record.messages.iter().chain(
@@ -1233,6 +1237,10 @@ impl Client {
                     let mut seen = std::collections::HashSet::new();
                     changes
                         .new_unread_inbox
+                        .retain(|thread| seen.insert(thread.clone()));
+                    // Once, and not again when it is new in the inbox too.
+                    changes
+                        .new_unread_elsewhere
                         .retain(|thread| seen.insert(thread.clone()));
                     if changes.latest.is_empty() {
                         changes.latest = start.to_string();
@@ -3649,6 +3657,19 @@ struct RawLabelColor {
     background_color: String,
 }
 
+/// Whether a message just added is unread in one of the user's own labels and nowhere
+/// Gmail keeps for itself (the inbox, Spam, Trash, Sent, Drafts): mail a filter filed away
+/// (`Changes::new_unread_elsewhere`). The user's labels are the only ids that start
+/// "Label_".
+fn filed_unread(labels: &[String]) -> bool {
+    let has = |l: &str| labels.iter().any(|x| x == l);
+    has("UNREAD")
+        && !["INBOX", "SPAM", "TRASH", "SENT", "DRAFT"]
+            .iter()
+            .any(|l| has(l))
+        && labels.iter().any(|l| l.starts_with("Label_"))
+}
+
 /// The user's own labels in a listing (not Gmail's system ones), by name, each with its
 /// background colour if it has one.
 fn user_labels(listing: LabelListing) -> Vec<Label> {
@@ -5366,6 +5387,64 @@ mod tests {
         let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "e4".into());
         let changes = client.history("5").unwrap();
         assert_eq!(changes.new_unread_inbox, ["t1", "t2", "t3"]);
+        assert!(changes.new_unread_elsewhere.is_empty());
         assert_eq!(changes.latest, "9");
+    }
+
+    #[test]
+    fn mail_a_filter_files_in_a_label_is_new_elsewhere_once() {
+        let labels = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(filed_unread(&labels(&["Label_1", "UNREAD"])));
+        assert!(filed_unread(&labels(&[
+            "Label_1",
+            "CATEGORY_UPDATES",
+            "UNREAD"
+        ])));
+        // Read, in the inbox (counted there), or only Gmail's own.
+        assert!(!filed_unread(&labels(&["Label_1"])));
+        assert!(!filed_unread(&labels(&["INBOX", "Label_1", "UNREAD"])));
+        assert!(!filed_unread(&labels(&["CATEGORY_UPDATES", "UNREAD"])));
+        assert!(!filed_unread(&labels(&["IMPORTANT", "STARRED", "UNREAD"])));
+        for away in ["SPAM", "TRASH", "SENT", "DRAFT"] {
+            assert!(
+                !filed_unread(&labels(&[away, "Label_1", "UNREAD"])),
+                "{away}"
+            );
+        }
+
+        use crate::fetching::serve::{Reply, Server};
+        crate::oauth::memory_keychain::install();
+        let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
+        server.reply(
+            "/token",
+            Reply::json(
+                200,
+                &serde_json::json!({"access_token": "fresh", "expires_in": 3600}),
+            ),
+        );
+        let added = |id: &str, labels: &[&str]| {
+            serde_json::json!({"messagesAdded": [{"message": {"threadId": id,
+                "labelIds": labels}}]})
+        };
+        let page = serde_json::json!({
+            "history": [
+                added("f1", &["Label_1", "UNREAD"]),
+                added("f1", &["Label_1", "UNREAD"]),
+                added("both", &["Label_2", "UNREAD"]),
+                added("both", &["INBOX", "UNREAD"]),
+                added("junk", &["SPAM", "Label_1", "UNREAD"]),
+            ],
+            "historyId": "12",
+        });
+        server.handle(move |asked| {
+            asked
+                .path
+                .starts_with("/gmail/v1/users/me/history?")
+                .then(|| Reply::json(200, &page))
+        });
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "e5".into());
+        let changes = client.history("5").unwrap();
+        assert_eq!(changes.new_unread_inbox, ["both"]);
+        assert_eq!(changes.new_unread_elsewhere, ["f1"]);
     }
 }

@@ -349,6 +349,7 @@ mod tests {
             latest: "9".into(),
             threads: vec!["filtered".into()],
             new_unread_inbox: vec!["filtered".into()],
+            ..Default::default()
         };
         let news = engine
             .check_for_changes(id.clone(), Some(first.cursor))

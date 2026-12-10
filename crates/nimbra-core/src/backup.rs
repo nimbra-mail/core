@@ -23,8 +23,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::settings::{
-    AliasSource, AvatarSourceSetting, BadgeCount, MarkRead, SIGNATURES_PER_ACCOUNT, Settings,
-    Signature, TextSize, ThemeChoice, ThemeColors, ZOOM_STEPS,
+    AliasSource, AvatarSourceSetting, BadgeCount, MarkRead, NotifyAbout, SIGNATURES_PER_ACCOUNT,
+    Settings, Signature, TextSize, ThemeChoice, ThemeColors, ZOOM_STEPS,
 };
 
 /// What the file says it is, so another JSON file is never taken for one.
@@ -195,6 +195,7 @@ macro_rules! preferences {
 
 preferences! {
     notifications: bool,
+    notify_about: NotifyAbout,
     notify_sound: bool,
     notification_pictures: bool,
     dock_badge: bool,
