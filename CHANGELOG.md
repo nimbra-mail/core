@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+- **Two larger interface sizes, 150% and 175%.** `ZOOM_STEPS` now ends in 150 and 175 (an array of six), so `Settings::zoom` keeps a saved 150 or 175, and a larger value turns into 175 instead of 125. An app can offer fewer where the larger ones would not fit the screen.
+
 ### Added
 - **`tls::CertificateProblem`, for a certificate the user can still decide on.** A certificate that checks out but is for other names (a user's own alias for a hosting company's server, such as DreamHost's) is `OtherName`, with the names it is for; `tls::names_to_try` turns them into host names to offer, and the one picked is checked again like any other. A server on this computer (`tls::is_local`: `127.0.0.1`, `::1`, `localhost`, such as Proton Mail Bridge) whose certificate no authority signed is `Local`, with its SHA-256 fingerprint. Thanks, [dapperfu](https://github.com/dapperfu), for the report.
 
