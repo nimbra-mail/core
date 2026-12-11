@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- **A plain part that holds HTML no longer previews its CSS.** `snippet` and `plain_snippet` left the contents of `<style>` and `<script>` blocks and `<!-- … -->` comments in a plain part's preview, so mail from a webmail editor that starts with a `<style>` block showed its CSS in the list. They are now left out, as in an HTML part. Thanks, [temp](https://github.com/temp), for the report.
+
 ## [0.1.59] - 2026-12-11
 
 ### Added
