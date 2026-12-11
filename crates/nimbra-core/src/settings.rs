@@ -119,6 +119,11 @@ pub struct Settings {
     pub avatar_sources: Vec<AvatarSourceSetting>,
     /// New-mail notifications show the sender's picture. On unless turned off.
     pub notification_pictures: bool,
+    /// The buttons on new-mail notifications, in `NotificationAction::ALL`'s order: Archive
+    /// and Mark as Read unless chosen. Change it through `set_notification_action`; one a
+    /// newer version added reads as missing.
+    #[serde(deserialize_with = "known_actions")]
+    pub notification_actions: Vec<NotificationAction>,
     /// Picture lookups ask 1.1.1.1 over HTTPS rather than the network's resolver. On
     /// unless turned off.
     pub secure_dns: bool,
@@ -181,6 +186,38 @@ pub enum NotifyAbout {
     /// And in the user's own folders and labels (`mail::Changes::new_unread_elsewhere`).
     /// Saved as "allfolders".
     AllFolders,
+}
+
+/// A button on new-mail notifications (`Settings::notification_actions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotificationAction {
+    Archive,
+    /// Saved as "markread".
+    MarkRead,
+    /// Moves the message to Trash.
+    Trash,
+}
+
+impl NotificationAction {
+    /// Every button, in the order notifications show them.
+    pub const ALL: [Self; 3] = [Self::Archive, Self::MarkRead, Self::Trash];
+}
+
+/// The notification buttons kept, without any this version does not know (a newer one's)
+/// or twice, in `NotificationAction::ALL`'s order.
+fn known_actions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<NotificationAction>, D::Error> {
+    let kept: Vec<serde_json::Value> = Deserialize::deserialize(deserializer)?;
+    let kept: Vec<NotificationAction> = kept
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect();
+    Ok(NotificationAction::ALL
+        .into_iter()
+        .filter(|action| kept.contains(action))
+        .collect())
 }
 
 /// What the Dock icon's count counts (`notifying::badge`).
@@ -690,6 +727,7 @@ impl Default for Settings {
             keep_mail: crate::mailstore::Window::default(),
             avatar_sources: crate::avatars::normalize(&[]),
             notification_pictures: true,
+            notification_actions: vec![NotificationAction::Archive, NotificationAction::MarkRead],
             secure_dns: true,
             label_colors: Default::default(),
         }
@@ -723,6 +761,20 @@ impl Settings {
         crate::private_net::Route {
             secure_dns: self.secure_dns,
         }
+    }
+
+    /// Shows `action` on new-mail notifications, or not, keeping `NotificationAction::ALL`'s
+    /// order.
+    pub fn set_notification_action(&mut self, action: NotificationAction, on: bool) {
+        let mut kept = std::mem::take(&mut self.notification_actions);
+        kept.retain(|a| *a != action);
+        if on {
+            kept.push(action);
+        }
+        self.notification_actions = NotificationAction::ALL
+            .into_iter()
+            .filter(|a| kept.contains(a))
+            .collect();
     }
 
     pub fn set_avatar_sources(&mut self, sources: &[AvatarSourceSetting]) {
@@ -1332,6 +1384,33 @@ mod tests {
         // Kept before label colours: none.
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(old.label_colors.is_empty());
+    }
+
+    #[test]
+    fn notifications_offer_archive_and_mark_read_unless_chosen() {
+        use NotificationAction::*;
+        let kept_before: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(kept_before.notification_actions, vec![Archive, MarkRead]);
+        let mut settings = Settings::default();
+        settings.set_notification_action(Trash, true);
+        settings.set_notification_action(Archive, false);
+        settings.set_notification_action(Archive, true);
+        assert_eq!(
+            settings.notification_actions,
+            vec![Archive, MarkRead, Trash]
+        );
+        settings.set_notification_action(MarkRead, false);
+        let back: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(back.notification_actions, vec![Archive, Trash]);
+        // A newer version's button, and one kept twice, are left out; none at all is kept.
+        let newer: Settings = serde_json::from_str(
+            r#"{"notification_actions":["snooze","trash","archive","trash"]}"#,
+        )
+        .unwrap();
+        assert_eq!(newer.notification_actions, vec![Archive, Trash]);
+        let none: Settings = serde_json::from_str(r#"{"notification_actions":[]}"#).unwrap();
+        assert!(none.notification_actions.is_empty());
     }
 
     #[test]

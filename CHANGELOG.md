@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **`Settings::notification_actions`, the buttons on new-mail notifications.** Archive, Mark as Read and the new Trash (`NotificationAction`), in a fixed order, changed through `set_notification_action`. Settings kept before it read as Archive and Mark as Read, and a button a newer version adds is skipped.
+
 ## [0.1.58] - 2026-12-11
 
 ### Added
