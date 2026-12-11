@@ -112,6 +112,10 @@ pub struct Header {
     pub unsubscribe: Option<String>,
     /// The RFC 5322 Message-ID, to reply to this message specifically.
     pub message_id: String,
+    /// Its References, oldest first, for a reply's (`mail::ReplyTo::references`). Empty for
+    /// a message kept before they were, until its thread is read again.
+    #[serde(default)]
+    pub references: Vec<String>,
     /// Whether its sender is vouched for (`mail::authenticity`). `Unknown` for a message
     /// kept before it was read.
     #[serde(default)]
@@ -143,6 +147,7 @@ impl Header {
             attachments: message.attachments.clone(),
             unsubscribe: message.unsubscribe.clone(),
             message_id: message.message_id.clone(),
+            references: message.references.clone(),
             authenticity: message.authenticity,
             own_copy: message.own_copy,
             delivered_to: message.delivered_to.clone(),
@@ -432,6 +437,7 @@ impl Row {
                     mail::ReplyTo {
                         thread_id,
                         message_id: latest.header.message_id.clone(),
+                        references: latest.header.references.clone(),
                     },
                 )
             });
@@ -1579,6 +1585,7 @@ mod tests {
             unsubscribe: None,
             address: String::new(),
             message_id: String::new(),
+            references: Vec::new(),
             others: Vec::new(),
             sender: sender.into(),
             snippet: format!("from {sender}"),
@@ -1626,6 +1633,7 @@ mod tests {
             unsubscribe: None,
             address: format!("{}@example.com", sender.to_lowercase()),
             message_id: format!("<{sender}@x>"),
+            references: Vec::new(),
             others: Vec::new(),
             sender: sender.into(),
             snippet: format!("from {sender}"),

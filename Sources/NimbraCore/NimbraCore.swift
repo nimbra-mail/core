@@ -7780,15 +7780,25 @@ public struct ReplyRef: Equatable, Hashable {
      * Message-ID of the message being answered.
      */
     public var messageId: String
+    /**
+     * The answered message's own References, oldest first, for the reply's: pass back the
+     * ones `Engine` gave with this reference.
+     */
+    public var references: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(threadId: String, 
         /**
          * Message-ID of the message being answered.
-         */messageId: String) {
+         */messageId: String, 
+        /**
+         * The answered message's own References, oldest first, for the reply's: pass back the
+         * ones `Engine` gave with this reference.
+         */references: [String] = []) {
         self.threadId = threadId
         self.messageId = messageId
+        self.references = references
     }
 
     
@@ -7808,13 +7818,15 @@ public struct FfiConverterTypeReplyRef: FfiConverterRustBuffer {
         return
             try ReplyRef(
                 threadId: FfiConverterString.read(from: &buf), 
-                messageId: FfiConverterString.read(from: &buf)
+                messageId: FfiConverterString.read(from: &buf), 
+                references: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
     public static func write(_ value: ReplyRef, into buf: inout [UInt8]) {
         FfiConverterString.write(value.threadId, into: &buf)
         FfiConverterString.write(value.messageId, into: &buf)
+        FfiConverterSequenceString.write(value.references, into: &buf)
     }
 }
 

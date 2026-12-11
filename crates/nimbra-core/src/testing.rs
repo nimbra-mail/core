@@ -269,6 +269,7 @@ impl Provider for Fake {
             unsubscribe: None,
             address: from.address.clone(),
             message_id: format!("<{id}@example.com>"),
+            references: Vec::new(),
             others: Vec::new(),
             sender: summary.sender.clone(),
             snippet: summary.snippet.clone(),

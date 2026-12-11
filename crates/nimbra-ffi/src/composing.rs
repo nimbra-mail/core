@@ -80,6 +80,7 @@ impl Engine {
             reply: answered.reply.map(|reply| ReplyRef {
                 thread_id: reply.thread_id,
                 message_id: reply.message_id,
+                references: reply.references,
             }),
             signature,
             from,

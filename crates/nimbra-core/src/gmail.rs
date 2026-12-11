@@ -2043,6 +2043,10 @@ impl Client {
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
             reply: is_message_id(&in_reply_to).then(|| ReplyTo {
                 thread_id: thread_id.to_string(),
+                references: crate::mime::answered_references(
+                    crate::mail::message_ids(message.header("References")),
+                    &in_reply_to,
+                ),
                 message_id: in_reply_to,
             }),
         })
@@ -3527,6 +3531,9 @@ fn message_of(m: &RawMessage) -> Message {
         sender: sender_name(m.header("From")),
         address: address_of(m.header("From")),
         message_id: m.header("Message-ID").trim().to_string(),
+        references: crate::mail::capped_references(crate::mail::message_ids(
+            m.header("References"),
+        )),
         others: people(m.header("To"))
             .into_iter()
             .chain(people(m.header("Cc")))
@@ -4741,6 +4748,7 @@ mod tests {
         message.reply = Some(crate::mail::ReplyTo {
             thread_id: "18c2f".into(),
             message_id: "<m1@example.com>".into(),
+            references: Vec::new(),
         });
         assert_eq!(thread_of(&message).unwrap().as_deref(), Some("18c2f"));
         // Written from another account: no Gmail thread, still a reply for whoever gets it.
@@ -4867,11 +4875,58 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_keeps_the_threads_references() {
+        // Issue 377: a reply deep in a thread named only its parent, so it lost the root.
+        let mut mail = outgoing("ana@example.com", "Re: Inquiry");
+        mail.reply = Some(ReplyTo {
+            thread_id: "t".into(),
+            message_id: "<C@outlook.com>".into(),
+            references: vec!["<A@me.example>".into(), "<B@me.example>".into()],
+        });
+        let text = String::from_utf8(mail.to_rfc822(false, &[]).unwrap()).unwrap();
+        let (headers, _) = text.split_once("\r\n\r\n").unwrap();
+        assert!(headers.contains("In-Reply-To: <C@outlook.com>\r\n"));
+        assert!(
+            headers
+                .contains("References: <A@me.example>\r\n <B@me.example>\r\n <C@outlook.com>\r\n")
+        );
+        assert_eq!(
+            crate::mime::headers(headers.as_bytes()).unwrap().references,
+            ["<A@me.example>", "<B@me.example>", "<C@outlook.com>"]
+        );
+
+        // Malformed or repeated IDs are left out, and the answered one comes last.
+        let reply = mail.reply.as_mut().unwrap();
+        reply.references = vec![
+            "<C@outlook.com>".into(),
+            "<A@me.example>".into(),
+            "<a>\r\nBcc: evil@x.co".into(),
+            "<A@me.example>".into(),
+        ];
+        assert_eq!(
+            reply.references_header(),
+            ["<A@me.example>", "<C@outlook.com>"]
+        );
+
+        // Without a chain it is the parent alone, as before.
+        reply.references.clear();
+        assert_eq!(reply.references_header(), ["<C@outlook.com>"]);
+
+        // A very long chain keeps the root and the closest.
+        reply.references = (0..300).map(|i| format!("<{i}@x>")).collect();
+        let chain = reply.references_header();
+        assert_eq!(chain.len(), crate::mail::MAX_REFERENCES);
+        assert_eq!(chain.first().unwrap(), "<0@x>");
+        assert_eq!(chain.last().unwrap(), "<C@outlook.com>");
+    }
+
+    #[test]
     fn outgoing_mail_cannot_inject_headers() {
         let mut mail = outgoing("ana@example.com", "Hi\r\nBcc: evil@example.com");
         mail.reply = Some(ReplyTo {
             thread_id: "18c2f0a9b7d3e4f1".into(),
             message_id: "<abc@mail.example.com>".into(),
+            references: Vec::new(),
         });
         let text = String::from_utf8(mail.to_rfc822(false, &[]).unwrap()).unwrap();
         let (headers, body) = text.split_once("\r\n\r\n").unwrap();

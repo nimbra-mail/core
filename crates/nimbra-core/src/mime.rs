@@ -19,8 +19,6 @@ use crate::mail::{
 type Parsed<'a> = mail_parser::Message<'a>;
 
 const SNIPPET_CHARS: usize = 200;
-/// A list row needs the first and the latest few, not a whole long chain.
-const MAX_REFERENCES: usize = 200;
 
 /// The headers a thread and its list row are built from.
 pub struct Headers {
@@ -84,6 +82,7 @@ pub fn message(raw: &[u8], message_key: &str, receiver: &mail::Receiver) -> Opti
             .into_iter()
             .next()
             .unwrap_or_default(),
+        references: crate::mail::capped_references(ids(parsed.header("References"))),
         // HTML is read through the blocks: the text converter marks up bold and links.
         snippet: match first_plain(&parsed) {
             Some(text) => preview(text),
@@ -129,6 +128,7 @@ pub fn draft(raw: &[u8], draft_id: &str, message_key: &str, thread_id: &str) -> 
         html: html_of(&parsed),
         reply: in_reply_to.map(|message_id| ReplyTo {
             thread_id: thread_id.to_string(),
+            references: answered_references(ids(parsed.header("References")), &message_id),
             message_id,
         }),
     })
@@ -140,13 +140,8 @@ pub fn headers(raw_header_bytes: &[u8]) -> Option<Headers> {
     if parsed.parts.first()?.headers.is_empty() {
         return None;
     }
-    let mut references = ids(parsed.header("References"));
-    if references.len() > MAX_REFERENCES {
-        // The first names the thread's root; the last are the closest.
-        let tail = references.split_off(references.len() - (MAX_REFERENCES - 1));
-        references.truncate(1);
-        references.extend(tail);
-    }
+    // The first names the thread's root; the last are the closest.
+    let references = crate::mail::capped_references(ids(parsed.header("References")));
     Some(Headers {
         message_id: ids(parsed.header("Message-ID"))
             .into_iter()
@@ -509,6 +504,15 @@ fn parse(raw: &[u8]) -> Option<Parsed<'_>> {
     MessageParser::default()
         .parse(raw)
         .filter(|parsed| !parsed.parts.is_empty())
+}
+
+/// The answered message's References, from a saved reply's own: those, less the answered
+/// message's ID at their end.
+pub(crate) fn answered_references(mut references: Vec<String>, answered: &str) -> Vec<String> {
+    if references.last().is_some_and(|last| last == answered) {
+        references.pop();
+    }
+    references
 }
 
 /// Message-IDs in a header, each in angle brackets; malformed ones are dropped.
@@ -1081,6 +1085,7 @@ mod tests {
              Bcc: secret@example.com\n\
              Subject: Re: Plan\n\
              In-Reply-To: <orig.1@example.com>\n\
+             References: <root@example.com> <orig.1@example.com>\n\
              \n\
              Sounds good.\n\
              \n\
@@ -1099,6 +1104,8 @@ mod tests {
             (reply.thread_id.as_str(), reply.message_id.as_str()),
             ("t9", "<orig.1@example.com>")
         );
+        // The answered message's own chain, for the reply's when it is sent.
+        assert_eq!(reply.references, ["<root@example.com>"]);
         assert!(mail::addresses(&d.to).is_ok());
 
         assert_eq!(d.from.unwrap().address, "me@example.com");

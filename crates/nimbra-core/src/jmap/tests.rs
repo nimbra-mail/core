@@ -1021,6 +1021,7 @@ fn a_message_is_sent_in_one_request_and_filed_in_sent() {
     message.reply = Some(ReplyTo {
         thread_id: String::new(),
         message_id: "<a1@x.test>".into(),
+        references: Vec::new(),
     });
     client.send_message(&message).unwrap();
     let model = fake.model();
