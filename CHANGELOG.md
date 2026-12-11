@@ -4,14 +4,15 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
-### Changed
-- **Two larger interface sizes, 150% and 175%.** `ZOOM_STEPS` now ends in 150 and 175 (an array of six), so `Settings::zoom` keeps a saved 150 or 175, and a larger value turns into 175 instead of 125. An app can offer fewer where the larger ones would not fit the screen.
+### Breaking
+- **An account's nickname and colour: `AccountRef::nickname` and `AccountRef::color`.** Two new public fields, so an `AccountRef` written as a struct literal needs them. `set_nickname` keeps a nickname as the sender name is kept (one line, trimmed), and `shown_name` gives it, or the address when there is none; `set_color` takes one of `label_colors::PALETTE` or none. Both are kept in backups, and settings kept before them read as none.
+- **`Server::certificate`, a certificate the user trusted for a server on this computer.** A new public field, so a `Server` written as a struct literal needs it (or use `Server::new`). Set with `Server::trusting`; that one certificate is then taken (`tls::connect_trusting`, `tls::secure_trusting`), and any other is refused again. It is never used for a host that is not on this computer, whose certificate is always checked against the authorities. Settings kept before it read as none.
 
 ### Added
 - **`tls::CertificateProblem`, for a certificate the user can still decide on.** A certificate that checks out but is for other names (a user's own alias for a hosting company's server, such as DreamHost's) is `OtherName`, with the names it is for; `tls::names_to_try` turns them into host names to offer, and the one picked is checked again like any other. A server on this computer (`tls::is_local`: `127.0.0.1`, `::1`, `localhost`, such as Proton Mail Bridge) whose certificate no authority signed is `Local`, with its SHA-256 fingerprint. Thanks, [dapperfu](https://github.com/dapperfu), for the report.
 
-### Breaking
-- **`Server::certificate`, a certificate the user trusted for a server on this computer.** A new public field, so a `Server` written as a struct literal needs it (or use `Server::new`). Set with `Server::trusting`; that one certificate is then taken (`tls::connect_trusting`, `tls::secure_trusting`), and any other is refused again. It is never used for a host that is not on this computer, whose certificate is always checked against the authorities. Settings kept before it read as none.
+### Changed
+- **Two larger interface sizes, 150% and 175%.** `ZOOM_STEPS` now ends in 150 and 175 (an array of six), so `Settings::zoom` keeps a saved 150 or 175, and a larger value turns into 175 instead of 125. An app can offer fewer where the larger ones would not fit the screen.
 
 ### Fixed
 - **A plain part that holds HTML no longer previews its CSS.** `snippet` and `plain_snippet` left the contents of `<style>` and `<script>` blocks and `<!-- … -->` comments in a plain part's preview, so mail from a webmail editor that starts with a `<style>` block showed its CSS in the list. They are now left out, as in an HTML part. Thanks, [temp](https://github.com/temp), for the report.

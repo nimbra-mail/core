@@ -414,6 +414,8 @@ impl Engine {
             }
         };
         self.keep_account(AccountRef {
+            nickname: String::new(),
+            color: None,
             id: account,
             email,
             name: String::new(),
@@ -503,6 +505,8 @@ impl Engine {
                 .ok_or_else(|| NimbraError::invalid("That account was removed meanwhile."));
         }
         self.keep_account(AccountRef {
+            nickname: String::new(),
+            color: None,
             id,
             email,
             name: String::new(),
@@ -553,6 +557,8 @@ impl Engine {
         let id = mail::new_account_id()?;
         servers::store_password(&id, &password)?;
         self.keep_account(AccountRef {
+            nickname: String::new(),
+            color: None,
             id,
             email,
             name: String::new(),
@@ -1726,6 +1732,8 @@ impl Engine {
         let id = mail::new_account_id()?;
         jmap::store_token(&id, secret)?;
         self.keep_account(AccountRef {
+            nickname: String::new(),
+            color: None,
             id,
             email,
             name: String::new(),
@@ -1941,6 +1949,8 @@ pub(crate) mod tests {
         engine
             .change_settings(|settings| {
                 settings.accounts.push(AccountRef {
+                    nickname: String::new(),
+                    color: None,
                     id: id.clone(),
                     email: email.to_string(),
                     name: String::new(),
@@ -1970,6 +1980,8 @@ pub(crate) mod tests {
         engine
             .change_settings(|settings| {
                 settings.accounts.push(AccountRef {
+                    nickname: String::new(),
+                    color: None,
                     id: id.clone(),
                     email: email.to_string(),
                     name: String::new(),
@@ -2533,6 +2545,8 @@ pub(crate) mod tests {
         engine
             .change_settings(|settings| {
                 settings.accounts.push(AccountRef {
+                    nickname: String::new(),
+                    color: None,
                     id: id.clone(),
                     email: "pw@example.com".into(),
                     name: String::new(),
@@ -2576,6 +2590,8 @@ pub(crate) mod tests {
     fn the_same_address_is_kept_once_however_many_adds_finish() {
         let engine = engine();
         let account = |id: String| AccountRef {
+            nickname: String::new(),
+            color: None,
             id,
             email: "race@example.com".into(),
             name: String::new(),
