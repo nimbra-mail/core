@@ -4,6 +4,8 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+## [0.1.60] - 2026-12-11
+
 ### Breaking
 - **An account's nickname and colour: `AccountRef::nickname` and `AccountRef::color`.** Two new public fields, so an `AccountRef` written as a struct literal needs them. `set_nickname` keeps a nickname as the sender name is kept (one line, trimmed), and `shown_name` gives it, or the address when there is none; `set_color` takes one of `label_colors::PALETTE` or none. Both are kept in backups, and settings kept before them read as none.
 - **`Server::certificate`, a certificate the user trusted for a server on this computer.** A new public field, so a `Server` written as a struct literal needs it (or use `Server::new`). Set with `Server::trusting`; that one certificate is then taken (`tls::connect_trusting`, `tls::secure_trusting`), and any other is refused again. It is never used for a host that is not on this computer, whose certificate is always checked against the authorities. Settings kept before it read as none.
