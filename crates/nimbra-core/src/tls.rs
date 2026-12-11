@@ -2,7 +2,17 @@
 //! root certificates.
 //!
 //! Certificates are always checked, against the host name asked for. There is no setting
-//! to turn that off.
+//! to turn that off. Two cases leave the choice to the user, and say what it is
+//! (`CertificateProblem`):
+//! - A certificate that checks out but is for other names (a host name that is the user's
+//!   own alias for a hosting company's server, whose certificate names the company's): the
+//!   names are given, for the app to offer one. It is then reached under that name, and
+//!   checked as any other.
+//! - A server on this computer (`127.0.0.1`, `::1`, `localhost`: a bridge such as Proton
+//!   Mail Bridge), whose certificate no authority signed: its SHA-256 fingerprint is given.
+//!   The user can trust that one certificate (`Server::certificate`), and only it is taken
+//!   from then on; any other is refused again. A fingerprint kept for any other host is
+//!   never used: a connection that leaves the computer is checked as above, always.
 //!
 //! The key exchange is post-quantum where the server supports it: X25519MLKEM768 (X25519 and
 //! ML-KEM together) is offered first, then X25519, P-256 and P-384, and the server picks one
@@ -18,9 +28,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{
+    CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore,
+    SignatureScheme, StreamOwned,
+};
 
 use crate::mail::Offline;
 
@@ -42,6 +57,22 @@ fn config(post_quantum: bool) -> Arc<ClientConfig> {
 }
 
 fn make_config(post_quantum: bool) -> Arc<ClientConfig> {
+    Arc::new(
+        ClientConfig::builder_with_provider(Arc::new(provider(post_quantum)))
+            .with_safe_default_protocol_versions()
+            .expect("aws-lc-rs supports the default TLS versions")
+            .with_root_certificates(roots())
+            .with_no_client_auth(),
+    )
+}
+
+/// The authorities certificates are checked against.
+fn roots() -> Arc<RootCertStore> {
+    static ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
+    ROOTS.get_or_init(|| Arc::new(make_roots())).clone()
+}
+
+fn make_roots() -> RootCertStore {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     // Development builds only: one more root (a test server's own CA) from
@@ -56,11 +87,128 @@ fn make_config(post_quantum: bool) -> Arc<ClientConfig> {
             }
         }
     }
+    roots
+}
+
+/// A certificate Nimbra did not take where the user can still decide (see the module).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CertificateProblem {
+    /// The certificate checks out, but for these other names, not `host`: DNS names as
+    /// the certificate has them, lowercase, a wildcard (`*.example.com`) kept as it is.
+    OtherName { host: String, names: Vec<String> },
+    /// A server on this computer (`is_local`) whose certificate no authority signed, or not
+    /// the one trusted for it: the SHA-256 fingerprint of the one it showed, in hex.
+    Local { host: String, fingerprint: String },
+}
+
+impl std::fmt::Display for CertificateProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CertificateProblem::OtherName { host, names } => write!(
+                f,
+                "{host}’s certificate is for {}, so Nimbra did not connect.",
+                names.join(", ")
+            ),
+            CertificateProblem::Local { host, fingerprint } => write!(
+                f,
+                "The certificate of the server on this computer ({host}) is not trusted \
+                 (SHA-256 {fingerprint}), so Nimbra did not connect."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CertificateProblem {}
+
+/// A host on this computer: loopback addresses and `localhost`. Nothing sent to one leaves
+/// the computer.
+pub fn is_local(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// A certificate's SHA-256 fingerprint, as `CertificateProblem::Local` and
+/// `Server::certificate` have it: lowercase hex.
+fn fingerprint(certificate: &CertificateDer<'_>) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(certificate.as_ref())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The check for a server on this computer: the certificate an authority signed for its
+/// name, as for any server, or the one the user trusted (`trusted`, a fingerprint). Any
+/// other is refused, and its fingerprint kept (`seen`) to say which it was.
+#[derive(Debug)]
+struct LocalVerifier {
+    usual: Arc<WebPkiServerVerifier>,
+    trusted: Option<String>,
+    seen: Mutex<Option<String>>,
+}
+
+impl ServerCertVerifier for LocalVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let shown = fingerprint(end_entity);
+        if self.trusted.as_deref() == Some(shown.as_str()) {
+            return Ok(ServerCertVerified::assertion());
+        }
+        let checked = self.usual.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        );
+        if checked.is_err() {
+            *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(shown);
+        }
+        checked
+    }
+
+    // The handshake's own signatures are checked as for any server: the certificate trusted
+    // is only worth anything if the server holds its key.
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.usual.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.usual.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.usual.supported_verify_schemes()
+    }
+}
+
+/// The client settings for a server on this computer, with ML-KEM offered or not.
+fn local_config(verifier: &Arc<LocalVerifier>, post_quantum: bool) -> Arc<ClientConfig> {
     Arc::new(
         ClientConfig::builder_with_provider(Arc::new(provider(post_quantum)))
             .with_safe_default_protocol_versions()
             .expect("aws-lc-rs supports the default TLS versions")
-            .with_root_certificates(roots)
+            .dangerous()
+            .with_custom_certificate_verifier(verifier.clone())
             .with_no_client_auth(),
     )
 }
@@ -131,19 +279,65 @@ pub fn tcp(host: &str, port: u16) -> Result<TcpStream> {
 /// ready for the handshake (a new one, or one where STARTTLS was just agreed). It is called
 /// a second time when the handshake with ML-KEM fails, for the try without it.
 pub fn secure(host: &str, open: impl FnMut() -> Result<TcpStream>) -> Result<TlsStream> {
+    secure_trusting(host, None, open)
+}
+
+/// `secure`, for a server whose certificate the user trusted (`trusted`, its fingerprint:
+/// `Server::certificate`). Used only when the server is on this computer (`is_local`).
+pub fn secure_trusting(
+    host: &str,
+    trusted: Option<&str>,
+    open: impl FnMut() -> Result<TcpStream>,
+) -> Result<TlsStream> {
     let name = ServerName::try_from(host.to_string()).context("unexpected server name")?;
+    let local = is_local(host).then(|| {
+        Arc::new(LocalVerifier {
+            usual: WebPkiServerVerifier::builder_with_provider(roots(), Arc::new(provider(false)))
+                .build()
+                .expect("Mozilla's roots are valid"),
+            trusted: trusted.map(str::to_ascii_lowercase),
+            seen: Mutex::new(None),
+        })
+    });
     with_fallback(&host.to_ascii_lowercase(), open, |tcp, post_quantum| {
-        handshake(tcp, name.clone(), post_quantum)
+        let config = match &local {
+            Some(verifier) => local_config(verifier, post_quantum),
+            None => config(post_quantum),
+        };
+        handshake(tcp, name.clone(), config)
     })
     .map_err(|failure| match failure {
         Failure::Open(error) => error,
-        Failure::Handshake(error) => handshake_error(error, host),
+        Failure::Handshake(error) => {
+            let seen = local.as_ref().and_then(|verifier| {
+                verifier
+                    .seen
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+            });
+            match seen {
+                Some(fingerprint) if is_certificate(&error) => {
+                    anyhow::Error::new(CertificateProblem::Local {
+                        host: host.to_string(),
+                        fingerprint,
+                    })
+                }
+                _ => handshake_error(error, host),
+            }
+        }
     })
 }
 
 /// TLS from the first byte.
 pub fn connect(host: &str, port: u16) -> Result<TlsStream> {
     secure(host, || tcp(host, port))
+}
+
+/// TLS from the first byte, to a server whose certificate the user may have trusted
+/// (`secure_trusting`).
+pub fn connect_trusting(host: &str, port: u16, trusted: Option<&str>) -> Result<TlsStream> {
+    secure_trusting(host, trusted, || tcp(host, port))
 }
 
 enum Failure {
@@ -186,9 +380,9 @@ fn with_fallback<S, T>(
 fn handshake(
     tcp: TcpStream,
     name: ServerName<'static>,
-    post_quantum: bool,
+    config: Arc<ClientConfig>,
 ) -> io::Result<TlsStream> {
-    let connection = ClientConnection::new(config(post_quantum), name)
+    let connection = ClientConnection::new(config, name)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     tcp.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let mut stream = StreamOwned::new(connection, tcp);
@@ -214,12 +408,73 @@ fn is_certificate(error: &io::Error) -> bool {
 
 fn handshake_error(error: io::Error, host: &str) -> anyhow::Error {
     match rustls_error(&error) {
+        Some(rustls::Error::InvalidCertificate(CertificateError::NotValidForNameContext {
+            presented,
+            ..
+        })) if !presented_names(presented).is_empty() => {
+            anyhow::Error::new(CertificateProblem::OtherName {
+                host: host.to_string(),
+                names: presented_names(presented),
+            })
+        }
         Some(rustls::Error::InvalidCertificate(why)) => anyhow!(
             "{host}’s certificate could not be verified ({why:?}), so Nimbra did not connect."
         ),
         Some(other) => anyhow!("A secure connection to {host} could not be made ({other})."),
         None => anyhow!(Offline).context(format!("connecting securely to {host}: {error}")),
     }
+}
+
+/// The DNS names a certificate presented, lowercase, without IP addresses or anything that
+/// is not a plain name (an optional `*.` in front). rustls gives each as it debug-prints
+/// it (`DnsName("*.example.com")`, `IpAddress(…)`); a bare name is taken too.
+fn presented_names(presented: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in presented {
+        let name = name.trim();
+        let name = name
+            .strip_prefix("DnsName(\"")
+            .and_then(|rest| rest.strip_suffix("\")"))
+            .unwrap_or(name)
+            .to_ascii_lowercase();
+        let plain = name.strip_prefix("*.").unwrap_or(&name);
+        if name.parse::<std::net::IpAddr>().is_err()
+            && crate::servers::is_host(plain)
+            && plain.contains('.')
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// Host names to reach a server by from the names its certificate is for
+/// (`CertificateProblem::OtherName`), the likeliest first: each name as it is, and for a
+/// wildcard (`*.example.com`) the name with `kind` in its place (`imap`, `smtp`), then
+/// `host`'s own first label, then `mail`. The certificate is checked again for whichever
+/// is used.
+pub fn names_to_try(names: &[String], host: &str, kind: &str) -> Vec<String> {
+    let first = host.split('.').next().unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |name: String| {
+        if name != host && crate::servers::is_host(&name) && !out.contains(&name) {
+            out.push(name);
+        }
+    };
+    for name in names {
+        match name.strip_prefix("*.") {
+            Some(base) => {
+                for label in [kind, first, "mail"] {
+                    if !label.is_empty() {
+                        add(format!("{label}.{base}"));
+                    }
+                }
+            }
+            None => add(name.clone()),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -366,6 +621,161 @@ mod tests {
         );
         assert!(matches!(result, Err(Failure::Handshake(e)) if is_certificate(&e)));
         assert_eq!(tries, [true]);
+    }
+
+    /// A server on 127.0.0.1 with a certificate of its own, as Proton Mail Bridge has (a
+    /// self-signed CA used as the server's certificate): serves one handshake, then a byte.
+    /// The certificate and key are for these tests only (`testdata/`).
+    fn local_server() -> (u16, std::thread::JoinHandle<()>) {
+        use rustls::pki_types::PrivateKeyDer;
+        use rustls::pki_types::pem::PemObject as _;
+        use std::io::Write as _;
+        let cert =
+            CertificateDer::from_pem_slice(include_bytes!("../testdata/local-server.crt")).unwrap();
+        let key =
+            PrivateKeyDer::from_pem_slice(include_bytes!("../testdata/local-server.key")).unwrap();
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(provider(true)))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+                .unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let serving = std::thread::spawn(move || {
+            // One connection per try: the client may try twice (without ML-KEM).
+            for stream in listener.incoming().take(2) {
+                let Ok(tcp) = stream else { return };
+                let connection = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut tls = StreamOwned::new(connection, tcp);
+                if tls.write_all(b"*").and_then(|()| tls.flush()).is_ok() {
+                    return;
+                }
+            }
+        });
+        (port, serving)
+    }
+
+    const LOCAL_FINGERPRINT: &str =
+        "af5dff95cf02e54f8d11ae3ceaf0302ef4de928f617fc59a9fae31a4376a4bca";
+
+    #[test]
+    fn a_server_on_this_computer_with_its_own_certificate_says_which() {
+        let (port, serving) = local_server();
+        let error = connect_trusting("127.0.0.1", port, None).err().unwrap();
+        assert_eq!(
+            error.downcast_ref::<CertificateProblem>(),
+            Some(&CertificateProblem::Local {
+                host: "127.0.0.1".into(),
+                fingerprint: LOCAL_FINGERPRINT.into(),
+            })
+        );
+        drop(serving);
+    }
+
+    #[test]
+    fn its_certificate_once_trusted_is_taken() {
+        let (port, serving) = local_server();
+        let mut stream =
+            connect_trusting("127.0.0.1", port, Some(&LOCAL_FINGERPRINT.to_uppercase())).unwrap();
+        let mut byte = [0u8; 1];
+        stream.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"*");
+        serving.join().unwrap();
+    }
+
+    #[test]
+    fn another_certificate_than_the_one_trusted_is_refused() {
+        let (port, serving) = local_server();
+        let error = connect_trusting("127.0.0.1", port, Some(&"0".repeat(64)))
+            .err()
+            .unwrap();
+        assert!(matches!(
+            error.downcast_ref::<CertificateProblem>(),
+            Some(CertificateProblem::Local { fingerprint, .. }) if fingerprint == LOCAL_FINGERPRINT
+        ));
+        drop(serving);
+    }
+
+    #[test]
+    fn a_trusted_certificate_counts_only_on_this_computer() {
+        assert!(is_local("127.0.0.1"));
+        assert!(is_local("127.0.0.2"));
+        assert!(is_local("::1"));
+        assert!(is_local("[::1]"));
+        assert!(is_local("LocalHost"));
+        assert!(!is_local("192.168.1.10"));
+        assert!(!is_local("localhost.example.com"));
+        assert!(!is_local("mail.example.com"));
+    }
+
+    #[test]
+    fn a_certificate_for_other_names_says_which() {
+        let error = io::Error::new(
+            io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(CertificateError::NotValidForNameContext {
+                expected: ServerName::try_from("mail.example.org").unwrap(),
+                // As rustls gives them (DreamHost's, with an address and repeats added).
+                presented: vec![
+                    "DnsName(\"*.DreamHost.com\")".into(),
+                    "DnsName(\"dreamhost.com\")".into(),
+                    "IpAddress(10.0.0.1)".into(),
+                    "10.0.0.1".into(),
+                    "*.dreamhost.com".into(),
+                    "DnsName(\"bad name\")".into(),
+                ],
+            }),
+        );
+        let error = handshake_error(error, "mail.example.org");
+        assert_eq!(
+            error.downcast_ref::<CertificateProblem>(),
+            Some(&CertificateProblem::OtherName {
+                host: "mail.example.org".into(),
+                names: vec!["*.dreamhost.com".into(), "dreamhost.com".into()],
+            })
+        );
+    }
+
+    #[test]
+    fn names_to_try_put_the_kind_of_server_first() {
+        let names = vec!["*.dreamhost.com".to_string(), "dreamhost.com".to_string()];
+        assert_eq!(
+            names_to_try(&names, "mail.example.org", "imap"),
+            ["imap.dreamhost.com", "mail.dreamhost.com", "dreamhost.com"]
+        );
+        assert_eq!(
+            names_to_try(&names, "smtp.example.org", "smtp"),
+            ["smtp.dreamhost.com", "mail.dreamhost.com", "dreamhost.com"]
+        );
+        // The host asked for is never offered back.
+        assert_eq!(
+            names_to_try(&["mail.example.org".into()], "mail.example.org", "imap"),
+            Vec::<String>::new()
+        );
+    }
+
+    /// Live: a hosting company's server reached under another name (as a user's own alias
+    /// for it would be) says the names its certificate is for. Run with
+    /// `cargo test -p nimbra-core live_other_name -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the network"]
+    fn live_other_name() {
+        let error = secure("mail.example.org", || tcp("imap.dreamhost.com", 993))
+            .err()
+            .unwrap();
+        let Some(CertificateProblem::OtherName { names, .. }) = error.downcast_ref() else {
+            panic!("{error:#}");
+        };
+        println!("{names:?}");
+        assert!(names.contains(&"*.dreamhost.com".to_string()));
+        let to_try = names_to_try(names, "mail.example.org", "imap");
+        assert_eq!(
+            to_try.first().map(String::as_str),
+            Some("imap.dreamhost.com")
+        );
+        assert!(connect(&to_try[0], 993).is_ok());
     }
 
     /// Live: which key exchange real mail servers agree to. Run with
