@@ -732,7 +732,7 @@ mod tests {
         backup.apply(&mut into);
         assert_eq!(into.check_every, 10);
         assert_eq!(into.undo_send, 30);
-        assert_eq!(into.interface_zoom, 125);
+        assert_eq!(into.interface_zoom, 175);
         assert_eq!(into.language, None, "not a locale id");
         assert_eq!(into.theme, Settings::default().theme);
         assert_eq!(into.mark_read, MarkRead::Never);

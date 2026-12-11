@@ -141,8 +141,9 @@ pub struct AvatarSourceSetting {
     pub enabled: bool,
 }
 
-/// The interface sizes on offer, in percent.
-pub const ZOOM_STEPS: [u16; 4] = [90, 100, 110, 125];
+/// The interface sizes on offer, in percent. The app may offer fewer where the larger ones
+/// would not fit the screen.
+pub const ZOOM_STEPS: [u16; 6] = [90, 100, 110, 125, 150, 175];
 
 fn full_size() -> u16 {
     100
@@ -1479,9 +1480,12 @@ mod tests {
         };
         assert_eq!(Settings::default().zoom(), 1.);
         assert_eq!(with(125).zoom(), 1.25);
+        assert_eq!(with(150).zoom(), 1.5);
+        assert_eq!(with(175).zoom(), 1.75);
         assert_eq!(with(90).zoom(), 0.9);
         // Saved by hand, or by a later version with other steps: the nearest one.
-        assert_eq!(with(300).zoom(), 1.25);
+        assert_eq!(with(300).zoom(), 1.75);
+        assert_eq!(with(140).zoom(), 1.5);
         assert_eq!(with(0).zoom(), 0.9);
         assert_eq!(with(104).zoom(), 1.);
         // A settings file from before the option opens at full size.
