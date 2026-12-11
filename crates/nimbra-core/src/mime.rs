@@ -318,7 +318,7 @@ fn is_html_document(text: &str) -> bool {
 /// text version spells out each link's address, where its HTML version shows only words.
 /// Lines drawn with characters (`-----`, `=====`, `* *`) are no words either.
 fn plain_preview(text: &str, text_version: bool) -> String {
-    let text = without_tags(without_stray_headers(text));
+    let text = without_tags(&without_hidden(without_stray_headers(text)));
     let text = if text_version {
         without_links(&text)
     } else {
@@ -419,6 +419,48 @@ fn without_stray_headers(text: &str) -> &str {
         rest = after;
     }
     text
+}
+
+/// A plain part's text without what HTML hides: `<style>` and `<script>` blocks and
+/// `<!-- … -->` comments, which some webmail editors put at the top of a "plain" part
+/// that is HTML. One cut off at the end of the fetched text goes to the end.
+fn without_hidden(text: &str) -> String {
+    // ASCII lowercasing keeps every byte where it is, so its offsets hold in `text`.
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(found) = lower.get(at..).and_then(|rest| rest.find('<')) {
+        let start = at + found;
+        let rest = lower.get(start..).unwrap_or_default();
+        // Where the hidden part ends, from `start`: past `-->`, or past the `>` of its
+        // closing tag (`</style>`, `</style >`).
+        let end = if rest.starts_with("<!--") {
+            Some(rest.find("-->").map_or(rest.len(), |end| end + 3))
+        } else {
+            ["style", "script"].into_iter().find_map(|name| {
+                let after = rest.get(1..)?.strip_prefix(name)?;
+                let is_tag = after.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/');
+                is_tag.then(|| {
+                    rest.find(&format!("</{name}"))
+                        .and_then(|close| Some(close + rest.get(close..)?.find('>')? + 1))
+                        .unwrap_or(rest.len())
+                })
+            })
+        };
+        match end {
+            Some(end) => {
+                out.push_str(text.get(at..start).unwrap_or_default());
+                out.push(' ');
+                at = start + end;
+            }
+            None => {
+                out.push_str(text.get(at..=start).unwrap_or_default());
+                at = start + 1;
+            }
+        }
+    }
+    out.push_str(text.get(at..).unwrap_or_default());
+    out
 }
 
 /// A plain part's text without the HTML tags some senders leave in it (a link around a
@@ -1228,6 +1270,28 @@ mod tests {
                 "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"x\">\
                  <html><head><style>p{color:red}</style></head><body><p>Hello there</p>"
             )),
+            "Hello there"
+        );
+        // A plain part that is HTML without a page around it: what HTML hides stays out
+        // (a webmail editor's styles, a script, comments), whether or not it is the text
+        // version, and with no Content-Type at all.
+        let froala = "<style>.fr-emoticon.fr-emoticon-img { background-repeat: no-repeat \
+                      !important; }</style><!-- a note --><p>Hello</p>\
+                      <SCRIPT type=\"x\">var a = 1 < 2;</script >there";
+        assert_eq!(snippet(&text_version(froala)), "Hello there");
+        assert_eq!(
+            snippet(&crlf(&format!("Subject: x\n\n{froala}"))),
+            "Hello there"
+        );
+        // Cut off inside one at the end of the fetched text; a tag that only starts like
+        // one (`<styles>`) is any other tag.
+        assert_eq!(
+            snippet(&crlf("Subject: x\n\nHello <style>p { color: re")),
+            "Hello"
+        );
+        assert_eq!(snippet(&crlf("Subject: x\n\nHello <!-- n")), "Hello");
+        assert_eq!(
+            snippet(&crlf("Subject: x\n\n<styles>Hello</styles> there")),
             "Hello there"
         );
         // A plain message shows its links as written.
