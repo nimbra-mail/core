@@ -326,6 +326,15 @@ pub struct AccountRef {
     /// replaced at every refresh, as its aliases are.
     #[serde(default, skip_serializing_if = "OwnSendAs::is_empty")]
     pub own: OwnSendAs,
+    /// What the user calls the account ("Work"), shown instead of its address where
+    /// accounts are listed (the sidebar); empty shows the address. Never sent: mail goes
+    /// out with `name`. Set with `set_nickname`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub nickname: String,
+    /// The account's colour (`#rrggbb`, one of `label_colors::PALETTE`), which tints what is
+    /// selected while it is shown; None for the app's own. Set with `set_color`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// What Gmail keeps for an account's own address in "Send mail as", as `Alias` has for
@@ -470,6 +479,29 @@ impl AccountRef {
     /// alias's name is: one line, no control characters, not too long, trimmed.
     pub fn set_name(&mut self, name: &str) {
         self.name = alias_name(name);
+    }
+
+    /// Sets what the account is called where accounts are listed, kept as its name is (one
+    /// line, no control characters, not too long, trimmed); empty shows the address.
+    pub fn set_nickname(&mut self, nickname: &str) {
+        self.nickname = alias_name(nickname);
+    }
+
+    /// The account as listed: its nickname, else its address.
+    pub fn shown_name(&self) -> &str {
+        if self.nickname.is_empty() {
+            &self.email
+        } else {
+            &self.nickname
+        }
+    }
+
+    /// Sets the account's colour: one of `label_colors::PALETTE`, or None for the app's
+    /// own. Anything else is taken as None.
+    pub fn set_color(&mut self, color: Option<&str>) {
+        self.color = color
+            .and_then(crate::label_colors::normalize)
+            .filter(|c| crate::label_colors::PALETTE.iter().any(|(_, p)| p == c));
     }
 
     /// Who a message is from, for `Outgoing::from`: the alias it was written from
@@ -1347,6 +1379,8 @@ mod tests {
 
     fn three() -> Settings {
         let account = |id: &str| AccountRef {
+            nickname: String::new(),
+            color: None,
             id: id.into(),
             email: format!("{id}@example.com"),
             name: String::new(),
@@ -1471,6 +1505,36 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_account_is_listed_by_its_nickname_else_its_address() {
+        let mut account = gmail_account();
+        assert_eq!(account.shown_name(), account.email);
+        account.set_nickname("  Work\nstuff ");
+        assert_eq!(account.shown_name(), "Work stuff");
+        account.set_nickname("   ");
+        assert_eq!(account.shown_name(), account.email);
+        // Kept only when set: an older settings file reads as none.
+        assert!(
+            !serde_json::to_string(&account)
+                .unwrap()
+                .contains("nickname")
+        );
+    }
+
+    #[test]
+    fn an_accounts_colour_is_one_of_the_palette() {
+        let mut account = gmail_account();
+        account.set_color(Some(" #FB4C2F "));
+        assert_eq!(account.color.as_deref(), Some("#fb4c2f"));
+        account.set_color(Some("#123456"));
+        assert_eq!(account.color, None, "not one of the palette");
+        account.set_color(Some("red"));
+        assert_eq!(account.color, None);
+        account.set_color(Some("#4a86e8"));
+        account.set_color(None);
+        assert_eq!(account.color, None);
+    }
 
     #[test]
     fn the_zoom_is_always_one_of_the_steps() {
@@ -1641,6 +1705,8 @@ mod tests {
         Settings {
             accounts: vec![
                 AccountRef {
+                    nickname: String::new(),
+                    color: None,
                     id: String::new(),
                     email: "a@example.com".into(),
                     name: String::new(),
@@ -1651,6 +1717,8 @@ mod tests {
                     own: Default::default(),
                 },
                 AccountRef {
+                    nickname: String::new(),
+                    color: None,
                     id: "bbbbbbbbbbbb".into(),
                     email: "b@example.com".into(),
                     name: String::new(),
@@ -1811,6 +1879,8 @@ mod tests {
 
     fn gmail_account() -> AccountRef {
         AccountRef {
+            nickname: String::new(),
+            color: None,
             id: "g".into(),
             email: "luan@gmail.com".into(),
             name: String::new(),
@@ -2223,6 +2293,8 @@ mod tests {
 
     fn jmap(id: &str) -> AccountRef {
         AccountRef {
+            nickname: String::new(),
+            color: None,
             id: id.into(),
             email: format!("{id}@fastmail.com"),
             name: String::new(),

@@ -398,6 +398,8 @@ mod tests {
 
     fn account(id: &str, email: &str) -> AccountRef {
         AccountRef {
+            nickname: String::new(),
+            color: None,
             id: id.into(),
             email: email.into(),
             name: String::new(),
@@ -671,6 +673,8 @@ mod tests {
     #[test]
     fn every_kind_of_account_is_told_apart() {
         let account = |servers: bool, oauth: Option<&str>, jmap: bool| AccountRef {
+            nickname: String::new(),
+            color: None,
             id: "a".into(),
             email: "a@example.com".into(),
             name: String::new(),

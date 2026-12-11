@@ -100,6 +100,12 @@ pub struct AccountBackup {
     /// The name its mail goes out with (`AccountRef::name`).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// What it is called where accounts are listed (`AccountRef::nickname`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub nickname: String,
+    /// Its colour (`AccountRef::color`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     /// The default account.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub default: bool,
@@ -316,6 +322,8 @@ pub fn export(settings: &Settings, app: BTreeMap<String, serde_json::Value>) -> 
             AccountBackup {
                 email: account.email.clone(),
                 name: account.name.clone(),
+                nickname: account.nickname.clone(),
+                color: account.color.clone(),
                 default: Some(id) == default,
                 aliases: account
                     .aliases
@@ -490,6 +498,8 @@ impl Backup {
         for (account, id) in &matched {
             if let Some(local) = settings.accounts.iter_mut().find(|a| a.id == *id) {
                 local.set_name(&account.name);
+                local.set_nickname(&account.nickname);
+                local.set_color(account.color.as_deref());
                 local.aliases.retain(|a| a.source != AliasSource::Typed);
                 for alias in account.aliases.iter().take(MAX_ALIASES) {
                     // One that is not an address, or is there already, is passed over.
@@ -539,6 +549,8 @@ mod tests {
 
     fn account(id: &str, email: &str) -> AccountRef {
         AccountRef {
+            nickname: String::new(),
+            color: None,
             id: id.into(),
             email: email.into(),
             name: String::new(),
@@ -594,6 +606,27 @@ mod tests {
     fn round_trip(from: &Settings, into: &mut Settings) -> Plan {
         let bytes = export(from, BTreeMap::new()).unwrap();
         Backup::read(&bytes).unwrap().apply(into)
+    }
+
+    #[test]
+    fn an_accounts_nickname_and_colour_come_back() {
+        let mut from = set_up();
+        from.accounts[0].set_nickname("Work");
+        from.accounts[0].set_color(Some("#4A86E8"));
+        let mut into = Settings {
+            accounts: vec![
+                account("x1", "ana@example.com"),
+                account("x2", "bo@example.com"),
+            ],
+            ..Settings::default()
+        };
+        into.accounts[1].set_nickname("Old");
+        round_trip(&from, &mut into);
+        assert_eq!(into.accounts[0].nickname, "Work");
+        assert_eq!(into.accounts[0].color.as_deref(), Some("#4a86e8"));
+        // The file's account had none: that is what it is set to.
+        assert_eq!(into.accounts[1].nickname, "");
+        assert_eq!(into.accounts[1].color, None);
     }
 
     #[test]
