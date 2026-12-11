@@ -82,15 +82,23 @@ fn open(
     server.check()?;
     let mut session = match server.security {
         Security::Tls => {
-            let mut session = Session::new(tls::connect(&server.host, server.port)?);
+            let mut session = Session::new(tls::connect_trusting(
+                &server.host,
+                server.port,
+                server.certificate.as_deref(),
+            )?);
             session.greeting().map_err(mail::before_sending)?;
             session
         }
-        Security::StartTls => Session::new(tls::secure(&server.host, || {
-            let mut plain = Session::new(tls::tcp(&server.host, server.port)?);
-            start_tls(&mut plain).map_err(mail::before_sending)?;
-            Ok(plain.stream)
-        })?),
+        Security::StartTls => Session::new(tls::secure_trusting(
+            &server.host,
+            server.certificate.as_deref(),
+            || {
+                let mut plain = Session::new(tls::tcp(&server.host, server.port)?);
+                start_tls(&mut plain).map_err(mail::before_sending)?;
+                Ok(plain.stream)
+            },
+        )?),
     };
     let extensions =
         signed_in(&mut session, server, username, secret).map_err(mail::before_sending)?;

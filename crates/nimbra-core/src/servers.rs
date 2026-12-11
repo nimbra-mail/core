@@ -34,6 +34,12 @@ pub struct Server {
     pub host: String,
     pub port: u16,
     pub security: Security,
+    /// The SHA-256 fingerprint (hex) of a certificate the user trusted for a server on this
+    /// computer, such as Proton Mail Bridge's (`tls::CertificateProblem::Local`). Used only
+    /// while `host` is on this computer (`tls::is_local`); any other host's certificate is
+    /// always checked against the authorities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
 }
 
 impl Server {
@@ -42,7 +48,14 @@ impl Server {
             host: host.trim().trim_end_matches('.').to_ascii_lowercase(),
             port,
             security,
+            certificate: None,
         }
+    }
+
+    /// This server, trusting the certificate with this fingerprint (`certificate`).
+    pub fn trusting(mut self, fingerprint: &str) -> Self {
+        self.certificate = Some(fingerprint.trim().to_ascii_lowercase());
+        self
     }
 
     pub(crate) fn is_gmail_smtp(&self) -> bool {

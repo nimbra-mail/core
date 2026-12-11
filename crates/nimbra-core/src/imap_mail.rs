@@ -44,7 +44,7 @@ use crate::mail::{
     Offline, Outgoing, OutgoingFile, Person, Provider, RateLimited, SavedDraft, SearchCount,
     SignedOut, Summary, View,
 };
-use crate::servers::{Secret, Security, Servers};
+use crate::servers::{Secret, Security, Server, Servers};
 use crate::store::Store;
 use crate::tls::{self, TlsStream};
 
@@ -3955,8 +3955,10 @@ fn hedged<T: Send + 'static>(
 fn secure_stream(servers: &Servers) -> Result<TlsStream> {
     let server = &servers.imap;
     match server.security {
-        Security::Tls => tls::connect(&server.host, server.port),
-        Security::StartTls => starttls(&server.host, server.port),
+        Security::Tls => {
+            tls::connect_trusting(&server.host, server.port, server.certificate.as_deref())
+        }
+        Security::StartTls => starttls(server),
     }
 }
 
@@ -4290,8 +4292,11 @@ fn idle_session(
 
 /// IMAP on a plain connection made secure with STARTTLS before anything else. A server
 /// that does not take it is refused.
-fn starttls(host: &str, port: u16) -> Result<TlsStream> {
-    tls::secure(host, || plain_starttls(host, port))
+fn starttls(server: &Server) -> Result<TlsStream> {
+    let (host, port) = (server.host.as_str(), server.port);
+    tls::secure_trusting(host, server.certificate.as_deref(), || {
+        plain_starttls(host, port)
+    })
 }
 
 /// A plain connection where the server just agreed to STARTTLS, ready for the handshake.

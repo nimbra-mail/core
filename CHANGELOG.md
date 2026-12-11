@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **`tls::CertificateProblem`, for a certificate the user can still decide on.** A certificate that checks out but is for other names (a user's own alias for a hosting company's server, such as DreamHost's) is `OtherName`, with the names it is for; `tls::names_to_try` turns them into host names to offer, and the one picked is checked again like any other. A server on this computer (`tls::is_local`: `127.0.0.1`, `::1`, `localhost`, such as Proton Mail Bridge) whose certificate no authority signed is `Local`, with its SHA-256 fingerprint. Thanks, [dapperfu](https://github.com/dapperfu), for the report.
+
+### Breaking
+- **`Server::certificate`, a certificate the user trusted for a server on this computer.** A new public field, so a `Server` written as a struct literal needs it (or use `Server::new`). Set with `Server::trusting`; that one certificate is then taken (`tls::connect_trusting`, `tls::secure_trusting`), and any other is refused again. It is never used for a host that is not on this computer, whose certificate is always checked against the authorities. Settings kept before it read as none.
+
 ### Fixed
 - **A plain part that holds HTML no longer previews its CSS.** `snippet` and `plain_snippet` left the contents of `<style>` and `<script>` blocks and `<!-- … -->` comments in a plain part's preview, so mail from a webmail editor that starts with a `<style>` block showed its CSS in the list. They are now left out, as in an HTML part. Thanks, [temp](https://github.com/temp), for the report.
 
