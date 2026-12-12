@@ -124,6 +124,12 @@ pub struct Settings {
     /// newer version added reads as missing.
     #[serde(deserialize_with = "known_actions")]
     pub notification_actions: Vec<NotificationAction>,
+    /// The buttons a conversation's row in the list shows under the pointer, in
+    /// `RowButton::ALL`'s order and at most `MAX_ROW_BUTTONS`: Done, Snooze and Remind me
+    /// unless chosen. Change it through `set_row_button`; one a newer version added reads as
+    /// missing.
+    #[serde(deserialize_with = "known_row_buttons")]
+    pub row_buttons: Vec<RowButton>,
     /// Picture lookups ask 1.1.1.1 over HTTPS rather than the network's resolver. On
     /// unless turned off.
     pub secure_dns: bool,
@@ -218,6 +224,59 @@ fn known_actions<'de, D: serde::Deserializer<'de>>(
     Ok(NotificationAction::ALL
         .into_iter()
         .filter(|action| kept.contains(action))
+        .collect())
+}
+
+/// A button on a conversation's row in the list (`Settings::row_buttons`), acting on that
+/// conversation alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RowButton {
+    /// Mark done (Move to inbox where it is done already).
+    Done,
+    Snooze,
+    /// Remind me if there is no reply.
+    Remind,
+    /// Mark as read or unread, whichever it is not.
+    Read,
+    /// Star or unstar.
+    Star,
+    /// Move to Trash.
+    Trash,
+    /// Report spam.
+    Spam,
+}
+
+impl RowButton {
+    /// Every button, in the order a row shows them.
+    pub const ALL: [Self; 7] = [
+        Self::Done,
+        Self::Snooze,
+        Self::Remind,
+        Self::Read,
+        Self::Star,
+        Self::Trash,
+        Self::Spam,
+    ];
+}
+
+/// The most buttons a row shows: more would cover its sender and subject.
+pub const MAX_ROW_BUTTONS: usize = 4;
+
+/// The row buttons kept, without any this version does not know (a newer one's) or twice,
+/// in `RowButton::ALL`'s order, at most `MAX_ROW_BUTTONS`.
+fn known_row_buttons<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<RowButton>, D::Error> {
+    let kept: Vec<serde_json::Value> = Deserialize::deserialize(deserializer)?;
+    let kept: Vec<RowButton> = kept
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect();
+    Ok(RowButton::ALL
+        .into_iter()
+        .filter(|button| kept.contains(button))
+        .take(MAX_ROW_BUTTONS)
         .collect())
 }
 
@@ -761,6 +820,7 @@ impl Default for Settings {
             avatar_sources: crate::avatars::normalize(&[]),
             notification_pictures: true,
             notification_actions: vec![NotificationAction::Archive, NotificationAction::MarkRead],
+            row_buttons: vec![RowButton::Done, RowButton::Snooze, RowButton::Remind],
             secure_dns: true,
             label_colors: Default::default(),
         }
@@ -808,6 +868,26 @@ impl Settings {
             .into_iter()
             .filter(|a| kept.contains(a))
             .collect();
+    }
+
+    /// Shows `button` on the list's rows, or not, keeping `RowButton::ALL`'s order. Turning
+    /// one on when `MAX_ROW_BUTTONS` are shown already does nothing; whether it is shown
+    /// after is returned.
+    pub fn set_row_button(&mut self, button: RowButton, on: bool) -> bool {
+        let shown = self.row_buttons.contains(&button);
+        if on && !shown && self.row_buttons.len() >= MAX_ROW_BUTTONS {
+            return false;
+        }
+        let mut kept = std::mem::take(&mut self.row_buttons);
+        kept.retain(|b| *b != button);
+        if on {
+            kept.push(button);
+        }
+        self.row_buttons = RowButton::ALL
+            .into_iter()
+            .filter(|b| kept.contains(b))
+            .collect();
+        on
     }
 
     pub fn set_avatar_sources(&mut self, sources: &[AvatarSourceSetting]) {
@@ -1419,6 +1499,33 @@ mod tests {
         // Kept before label colours: none.
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(old.label_colors.is_empty());
+    }
+
+    #[test]
+    fn rows_show_done_snooze_and_remind_unless_chosen() {
+        use RowButton::*;
+        let kept_before: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(kept_before.row_buttons, vec![Done, Snooze, Remind]);
+        let mut settings = Settings::default();
+        assert!(settings.set_row_button(Trash, true));
+        assert!(!settings.set_row_button(Remind, false));
+        assert!(settings.set_row_button(Star, true));
+        assert_eq!(settings.row_buttons, vec![Done, Snooze, Star, Trash]);
+        // Four is the most: a fifth is refused, and nothing changes.
+        assert!(!settings.set_row_button(Spam, true));
+        assert_eq!(settings.row_buttons, vec![Done, Snooze, Star, Trash]);
+        let back: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(back.row_buttons, vec![Done, Snooze, Star, Trash]);
+        // A newer version's button, one kept twice and more than four are left out; none
+        // at all is kept.
+        let newer: Settings = serde_json::from_str(
+            r#"{"row_buttons":["label","spam","trash","done","trash","read","star"]}"#,
+        )
+        .unwrap();
+        assert_eq!(newer.row_buttons, vec![Done, Read, Star, Trash]);
+        let none: Settings = serde_json::from_str(r#"{"row_buttons":[]}"#).unwrap();
+        assert!(none.row_buttons.is_empty());
     }
 
     #[test]
