@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **`Settings::reader_images`, whether the reader shows images.** A new public field, so a `Settings` written out field by field needs it (`..Default::default()` covers it). On by default and kept in backups; off, the app leaves images out for plain reading.
+
 ## [0.1.61] - 2026-12-12
 
 ### Breaking
