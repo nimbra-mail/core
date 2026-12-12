@@ -96,6 +96,19 @@ impl Tickets {
     }
 }
 
+/// What an account's mail database keeps (`MailStore::kept`): for Settings to show beside
+/// its size on disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeptMail {
+    /// Conversations kept.
+    pub threads: u64,
+    /// The messages in them, as the server counts them.
+    pub messages: u64,
+    /// The oldest kept conversation's time, in milliseconds since the epoch; `None` when
+    /// nothing is kept.
+    pub oldest_ms: Option<i64>,
+}
+
 /// One account's mail database.
 pub struct MailStore {
     path: PathBuf,
@@ -344,16 +357,55 @@ impl MailStore {
     }
 
     /// Forgets every thread kept (Settings › clear kept mail), after the writes handed over
-    /// before. The database and its key stay.
+    /// before, and gives the space back: the file is rebuilt at its new size and the
+    /// write-ahead log emptied, so a clear frees what it says. The database and its key stay.
     pub fn clear_soon(&self) {
-        self.write_soon(|tx| {
-            tx.execute_batch(
-                "DELETE FROM search; DELETE FROM members; DELETE FROM contents;
-                 DELETE FROM threads; DELETE FROM mailboxes; DELETE FROM listed;
-                 DELETE FROM state WHERE key <> 'imported';",
+        self.hand_over(Box::new(|connection| {
+            let cleared = in_transaction(connection, |tx| {
+                tx.execute_batch(
+                    "DELETE FROM search; DELETE FROM members; DELETE FROM contents;
+                     DELETE FROM threads; DELETE FROM mailboxes; DELETE FROM listed;
+                     DELETE FROM state WHERE key <> 'imported';",
+                )?;
+                Ok(())
+            });
+            if let Err(error) = cleared {
+                eprintln!(
+                    "nimbra: clearing the mail database failed: {}",
+                    error.root_cause()
+                );
+                return;
+            }
+            // Outside a transaction, which VACUUM cannot run in. A reader still holding the
+            // log only keeps the checkpoint from emptying it this time.
+            if let Err(error) = compact(connection) {
+                eprintln!("nimbra: compacting the mail database failed: {error}");
+            }
+        }));
+    }
+
+    /// What the database keeps: its threads, their messages, and the oldest thread's
+    /// time. Blocking (disk).
+    pub fn kept(&self) -> Result<KeptMail> {
+        self.read(|db| {
+            let (threads, messages, oldest_ms) = db.query_row(
+                "SELECT count(*), coalesce(sum(message_count), 0), min(timestamp_ms)
+                 FROM threads",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                    ))
+                },
             )?;
-            Ok(())
-        });
+            Ok(KeptMail {
+                threads: threads.max(0) as u64,
+                messages: messages.max(0) as u64,
+                oldest_ms,
+            })
+        })
     }
 
     // ------------------------------------------------------------ state
@@ -732,6 +784,13 @@ fn connect(path: &Path, key: &DbKey, writer: bool) -> Result<Connection> {
         connection.pragma_update(None, "query_only", true)?;
     }
     Ok(connection)
+}
+
+/// Rebuilds the file without its free pages, then folds the write-ahead log in and
+/// truncates it.
+fn compact(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute_batch("VACUUM;")?;
+    connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
 
 fn in_transaction<R>(

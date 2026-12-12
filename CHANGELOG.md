@@ -4,7 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **`MailStore::kept` and `mailstore::KeptMail`: what an account's mail database keeps.** Its conversations, the messages in them as the server counts them, and the oldest conversation's time, for an app's settings to show beside the account's size.
+- **`Store::size_on_disk`: how many bytes an account takes.** Its records and its mail database with the database's write-ahead log, links not followed.
+
 ### Fixed
+- **Clearing kept mail frees the space.** `MailStore::clear_soon` deleted every row but left the file at its size, so clearing gave no space back. The database is now rebuilt without its free pages (`VACUUM`) and its write-ahead log emptied right after the clear, on its writer, so Settings › clear kept mail (and `accounts::clear_kept_mail`, `Engine::clear_kept_mail` in Swift) frees what it says.
 - **Long sign-ins are saved on Windows.** Windows' Credential Manager keeps at most 2560 bytes a credential, so a Microsoft 365 work account's refresh token was refused ("longer than platform limit of 2560 chars"). A Google or Microsoft sign-in too long for one credential is now saved in parts (`secret_store::save`, `load`, `forget`); one that fits is saved whole, as before, so saved sign-ins still read.
 
 ## [0.1.62] - 2026-12-12
