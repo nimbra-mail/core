@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **`mail::ReplyTo::references`, `mail::Message::references` and `listing::Header::references`.** New public fields, so a struct literal of these needs them. A message's References header is read (Gmail, IMAP, JMAP, Microsoft), kept in its header, and handed to the reply made from it; a saved reply keeps its own when it is opened again. Headers kept before this read as none, until their thread is read again. `ReplyRef::references` in the Swift API defaults to empty, so Swift code that makes a `ReplyRef` keeps working.
+
+### Fixed
+- **A reply keeps the thread's References.** A reply's References header held only the answered message's Message-ID, so a reply deep in a thread lost the thread's root: Nimbra over IMAP, and other clients that thread by References, put it in a conversation of its own. It is now the answered message's References followed by its Message-ID (RFC 5322 3.6.4), one ID a line, keeping the root and the closest 199 in a very long chain. Thanks, [ju-li](https://github.com/ju-li), for the report.
+
 ## [0.1.60] - 2026-12-11
 
 ### Breaking

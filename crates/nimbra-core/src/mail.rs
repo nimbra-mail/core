@@ -755,6 +755,49 @@ pub struct ReplyTo {
     pub thread_id: String,
     /// Message-ID of the message being answered.
     pub message_id: String,
+    /// The answered message's own References, oldest first: the reply's are these and its
+    /// Message-ID, so the reply keeps the thread's root (RFC 5322 3.6.4). Empty where it is
+    /// not known (a message kept before this was, until its thread is read again).
+    #[serde(default)]
+    pub references: Vec<String>,
+}
+
+/// The most Message-IDs a References header keeps: the thread's root and the closest.
+pub(crate) const MAX_REFERENCES: usize = 200;
+
+/// Message-IDs in the text of a References or In-Reply-To header, oldest first, each in
+/// angle brackets; malformed ones are dropped.
+pub(crate) fn message_ids(text: &str) -> Vec<String> {
+    text.split('<')
+        .skip(1)
+        .filter_map(|part| part.split_once('>'))
+        .map(|(id, _)| format!("<{}>", id.trim()))
+        .filter(|id| id.len() > 2 && is_message_id(id))
+        .collect()
+}
+
+/// At most `MAX_REFERENCES`: the first (the thread's root) and the last (the closest).
+pub(crate) fn capped_references(mut references: Vec<String>) -> Vec<String> {
+    if references.len() > MAX_REFERENCES {
+        let tail = references.split_off(references.len() - (MAX_REFERENCES - 1));
+        references.truncate(1);
+        references.extend(tail);
+    }
+    references
+}
+
+impl ReplyTo {
+    /// The reply's References: the answered message's own, then its Message-ID.
+    pub(crate) fn references_header(&self) -> Vec<String> {
+        let mut chain: Vec<String> = Vec::new();
+        for id in &self.references {
+            if is_message_id(id) && *id != self.message_id && !chain.contains(id) {
+                chain.push(id.clone());
+            }
+        }
+        chain.push(self.message_id.clone());
+        capped_references(chain)
+    }
 }
 
 impl Outgoing {
@@ -837,7 +880,11 @@ impl Outgoing {
             && is_message_id(&reply.message_id)
         {
             message.push_str(&format!("In-Reply-To: {}\r\n", reply.message_id));
-            message.push_str(&format!("References: {}\r\n", reply.message_id));
+            // One ID a line: a long chain stays within the line limit.
+            message.push_str(&format!(
+                "References: {}\r\n",
+                reply.references_header().join("\r\n ")
+            ));
         }
         message.push_str("MIME-Version: 1.0\r\n");
         let text = self.body.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -1621,6 +1668,8 @@ pub struct Message {
     pub address: String,
     /// The RFC 5322 Message-ID header, for threading a reply.
     pub message_id: String,
+    /// Its References header, oldest first, for a reply's (`ReplyTo::references`).
+    pub references: Vec<String>,
     /// Everyone else the message was addressed to (To and Cc), for reply-all.
     pub others: Vec<String>,
     /// The addresses it was delivered to, as its Delivered-To headers say (topmost first;
@@ -2374,6 +2423,20 @@ pub fn dmarc_domain(results: &str, from_address: &str, receiver: &Receiver) -> O
         }
         (header_from(method)? == from).then_some(from.clone())
     })
+}
+
+#[cfg(test)]
+mod references_tests {
+    use super::*;
+
+    #[test]
+    fn message_ids_from_header_text() {
+        assert_eq!(
+            message_ids(" <a@x>\r\n\t<b@y> junk <> <c d@z> <e@w>"),
+            ["<a@x>", "<b@y>", "<e@w>"]
+        );
+        assert!(message_ids("").is_empty());
+    }
 }
 
 #[cfg(test)]

@@ -521,6 +521,10 @@ pub struct ReplyRef {
     pub thread_id: String,
     /// Message-ID of the message being answered.
     pub message_id: String,
+    /// The answered message's own References, oldest first, for the reply's: pass back the
+    /// ones `Engine` gave with this reference.
+    #[uniffi(default = [])]
+    pub references: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -1486,6 +1490,7 @@ impl From<&OutgoingMessage> for mail::Outgoing {
             reply: message.reply.as_ref().map(|reply| mail::ReplyTo {
                 thread_id: reply.thread_id.clone(),
                 message_id: reply.message_id.clone(),
+                references: reply.references.clone(),
             }),
             from: message.from.as_ref().map(|from| mail::Person {
                 name: from.name.clone(),
@@ -1521,6 +1526,7 @@ impl From<&mail::Outgoing> for OutgoingMessage {
             reply: message.reply.as_ref().map(|reply| ReplyRef {
                 thread_id: reply.thread_id.clone(),
                 message_id: reply.message_id.clone(),
+                references: reply.references.clone(),
             }),
             from: message.from.as_ref().map(Person::from),
             reply_to: message.reply_to.as_ref().map(Person::from),
@@ -1544,6 +1550,7 @@ impl From<mail::Draft> for DraftMessage {
             reply: draft.reply.map(|reply| ReplyRef {
                 thread_id: reply.thread_id,
                 message_id: reply.message_id,
+                references: reply.references,
             }),
             from: draft.from.as_ref().map(Person::from),
         }
