@@ -67,8 +67,10 @@ pub fn known_servers(email: String) -> Option<Discovery> {
 }
 
 /// Whether a message from `address` shows its remote images: every message's with
-/// `Preferences::load_images` on, else a sender's in `Preferences::images_from` whose message
-/// passed DMARC (`authenticity` is `pass`), so a forged sender never loads them. Memory only.
+/// `Preferences::load_images` on, else a sender's in `Preferences::images_from`: by its
+/// address unless the message failed DMARC (`authenticity` is `fail`), by its domain only
+/// when it passed (`pass`), so a sender forged where it can be told never loads them.
+/// Memory only.
 #[uniffi::export]
 pub fn images_load(preferences: &Preferences, address: String, authenticity: Authenticity) -> bool {
     preferences.load_images

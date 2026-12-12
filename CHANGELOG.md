@@ -7,6 +7,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Added
 - **JMAP push over WebSocket** (RFC 8887). A JMAP account whose server offers WebSocket push gets mail changes over it, on the API server's own host and port and only over `wss`; the event stream, then polling, stay as fallbacks. Adds `tungstenite` (handshake only). Thanks, [Tsopic](https://github.com/Tsopic).
 
+### Changed
+- **A trusted sender's images load when their mail can't be checked.** `remote_images::trusted` (and `images_load` in the Swift API) now lets in an address entry for a message whose DMARC is `Unknown` (a provider whose results Nimbra doesn't know, or a sender with no DMARC record), as most mail apps trust a sender by address; a message that failed DMARC is still never let in, and a domain entry still needs one that passed. Before, an IMAP account at a provider Nimbra doesn't know could never use the list. Thanks, [Kageetai](https://github.com/Kageetai), for the report.
+
 ## [0.1.63] - 2026-12-12
 
 ### Added

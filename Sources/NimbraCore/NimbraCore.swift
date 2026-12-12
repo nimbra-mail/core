@@ -13633,8 +13633,10 @@ public func imagesListed(imagesFrom: [String], address: String) -> Bool  {
 }
 /**
  * Whether a message from `address` shows its remote images: every message's with
- * `Preferences::load_images` on, else a sender's in `Preferences::images_from` whose message
- * passed DMARC (`authenticity` is `pass`), so a forged sender never loads them. Memory only.
+ * `Preferences::load_images` on, else a sender's in `Preferences::images_from`: by its
+ * address unless the message failed DMARC (`authenticity` is `fail`), by its domain only
+ * when it passed (`pass`), so a sender forged where it can be told never loads them.
+ * Memory only.
  */
 public func imagesLoad(preferences: Preferences, address: String, authenticity: Authenticity) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -13905,7 +13907,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_func_images_listed() != 26062) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_func_images_load() != 28517) {
+    if (uniffi_nimbra_ffi_checksum_func_images_load() != 33845) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_is_email_address() != 2153) {
