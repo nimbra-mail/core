@@ -4,6 +4,8 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+## [0.1.61] - 2026-12-12
+
 ### Breaking
 - **`Settings::images_from` and `Preferences::images_from`, senders whose remote images always load.** A new public field, so a `Settings` or `Preferences` written as a struct literal needs it (or `..Default::default()` for `Settings`). Settings kept before it read as an empty list.
 - **`Settings::row_buttons`, the buttons on a list row.** A new public field, so a `Settings` written as a struct literal needs it (or use `..Default::default()`). Settings kept before it read as Done, Snooze and Remind me.
