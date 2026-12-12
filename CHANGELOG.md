@@ -4,6 +4,8 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+## [0.1.63] - 2026-12-12
+
 ### Added
 - **`MailStore::kept` and `mailstore::KeptMail`: what an account's mail database keeps.** Its conversations, the messages in them as the server counts them, and the oldest conversation's time, for an app's settings to show beside the account's size.
 - **`Store::size_on_disk`: how many bytes an account takes.** Its records and its mail database with the database's write-ahead log, links not followed.
