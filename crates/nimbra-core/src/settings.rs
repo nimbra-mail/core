@@ -34,6 +34,9 @@ pub struct Settings {
     pub original_view: bool,
     /// Show remote images in the original view.
     pub load_images: bool,
+    /// Senders whose remote images load although `load_images` is off: addresses and
+    /// domains in lower case (`remote_images`), for messages that passed DMARC.
+    pub images_from: Vec<String>,
     /// In dark theme, give light emails a dark page in the original view.
     pub dark_emails: bool,
     /// Light, dark, or follow the system.
@@ -785,6 +788,7 @@ impl Default for Settings {
             notifications: true,
             original_view: true,
             load_images: true,
+            images_from: Vec::new(),
             dark_emails: true,
             theme: ThemeChoice::System,
             theme_colors: ThemeColors::Nimbra,
@@ -892,6 +896,44 @@ impl Settings {
 
     pub fn set_avatar_sources(&mut self, sources: &[AvatarSourceSetting]) {
         self.avatar_sources = crate::avatars::normalize(sources);
+    }
+
+    /// Whether a message from `address`, of this `authenticity`, shows its remote images:
+    /// every message's do with `load_images` on, else those of senders in `images_from`
+    /// that passed DMARC (`remote_images::trusted`).
+    pub fn loads_images_from(
+        &self,
+        address: &str,
+        authenticity: crate::mail::Authenticity,
+    ) -> bool {
+        self.load_images || crate::remote_images::trusted(&self.images_from, address, authenticity)
+    }
+
+    /// Always loads the remote images of `address`, or with `whole_domain` of everyone at its
+    /// domain: the entry added (or there already), `None` when it is not an address or the
+    /// list is full (`remote_images::MAX_ENTRIES`).
+    pub fn always_load_images(&mut self, address: &str, whole_domain: bool) -> Option<String> {
+        let entry = crate::remote_images::entry(address, whole_domain)?;
+        if !self.images_from.contains(&entry) {
+            if self.images_from.len() >= crate::remote_images::MAX_ENTRIES {
+                return None;
+            }
+            self.images_from.push(entry.clone());
+        }
+        Some(entry)
+    }
+
+    /// Takes `entry` (an address or a domain, as `images_from` keeps it) off the list.
+    pub fn forget_images_from(&mut self, entry: &str) {
+        let entry = crate::remote_images::clean(entry);
+        self.images_from.retain(|e| Some(e) != entry.as_ref());
+    }
+
+    /// Takes off the list every entry that lets `address`'s images in: its own and its
+    /// domain's (`remote_images::listed`), so its images are held back again.
+    pub fn stop_loading_images(&mut self, address: &str) {
+        self.images_from
+            .retain(|e| !crate::remote_images::listed(std::slice::from_ref(e), address));
     }
 
     /// The sources of sender pictures that are on, in order.
@@ -1185,6 +1227,7 @@ impl Settings {
     /// old text is emptied so a signature deleted later stays deleted.
     pub fn migrate(&mut self) {
         self.avatar_sources = crate::avatars::normalize(&self.avatar_sources);
+        self.images_from = crate::remote_images::normalize(&self.images_from);
         let old = self.signature.trim_end();
         if old.trim().is_empty() || !self.signatures.is_empty() || self.accounts.is_empty() {
             return;
@@ -2474,5 +2517,42 @@ mod tests {
         let read = from_file(&serde_json::to_vec(&file).unwrap()).unwrap();
         assert_eq!(order(&read), ["a", "j"]);
         assert!(read.accounts[0].jmap.is_none());
+    }
+
+    #[test]
+    fn senders_whose_images_always_load() {
+        use crate::mail::Authenticity::{Fail, Pass};
+        let mut settings = Settings {
+            load_images: false,
+            ..Settings::default()
+        };
+        assert!(!settings.loads_images_from("news@shop.com", Pass));
+        assert_eq!(
+            settings
+                .always_load_images("News@Shop.com", false)
+                .as_deref(),
+            Some("news@shop.com")
+        );
+        assert_eq!(
+            settings
+                .always_load_images("news@shop.com", false)
+                .as_deref(),
+            Some("news@shop.com")
+        );
+        assert_eq!(settings.images_from, ["news@shop.com"]);
+        assert!(settings.loads_images_from("news@shop.com", Pass));
+        assert!(!settings.loads_images_from("news@shop.com", Fail));
+        assert!(!settings.loads_images_from("deals@shop.com", Pass));
+        settings.always_load_images("x@work.org", true);
+        assert!(settings.loads_images_from("anyone@work.org", Pass));
+        settings.forget_images_from("WORK.org");
+        assert_eq!(settings.images_from, ["news@shop.com"]);
+        settings.always_load_images("x@shop.com", true);
+        settings.stop_loading_images("news@shop.com");
+        assert!(settings.images_from.is_empty());
+        assert_eq!(settings.always_load_images("not an address", false), None);
+        // Every message's images load while the setting is on.
+        settings.load_images = true;
+        assert!(settings.loads_images_from("a@b.com", Fail));
     }
 }

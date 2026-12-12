@@ -800,6 +800,10 @@ pub struct Preferences {
     pub original_view: bool,
     /// Show remote images in the original view.
     pub load_images: bool,
+    /// Senders whose remote images load although `load_images` is off: addresses and domains
+    /// in lower case (`images_load`, `images_entry`). Set again, it is cleaned: entries
+    /// that are neither are dropped, and repeats.
+    pub images_from: Vec<String>,
     /// In dark mode, give light emails a dark page.
     pub dark_emails: bool,
     pub mark_read: MarkReadChoice,
@@ -1587,6 +1591,7 @@ impl From<&settings::Settings> for Preferences {
             notifications: settings.notifications,
             original_view: settings.original_view,
             load_images: settings.load_images,
+            images_from: settings.images_from.clone(),
             dark_emails: settings.dark_emails,
             mark_read: settings.mark_read.into(),
             check_every_seconds: settings.check_every,
@@ -1609,6 +1614,7 @@ impl Preferences {
         settings.notifications = self.notifications;
         settings.original_view = self.original_view;
         settings.load_images = self.load_images;
+        settings.images_from = nimbra_core::remote_images::normalize(&self.images_from);
         settings.dark_emails = self.dark_emails;
         settings.mark_read = self.mark_read.into();
         settings.check_every = self.check_every_seconds.clamp(10, 24 * 60 * 60);
