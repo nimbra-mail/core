@@ -1477,6 +1477,17 @@ pub(crate) fn with_address(word: &str) -> Option<Result<&str>> {
     )
 }
 
+/// Gmail's word for a search that looks everywhere, Trash and Spam too.
+pub const ANYWHERE: &str = "in:anywhere";
+
+/// Whether a search looks in Trash and Spam too: it has Gmail's `in:anywhere` (any case).
+/// Gmail reads the word itself; IMAP and JMAP search their Trash and Junk for it.
+pub fn searches_anywhere(query: &str) -> bool {
+    query
+        .split_whitespace()
+        .any(|word| word.eq_ignore_ascii_case(ANYWHERE))
+}
+
 /// A search for Gmail (its API or X-GM-RAW): the words as typed, each `with:` word outside
 /// a quoted phrase turned into Gmail's group of either-word `{from:a to:a cc:a}` (Gmail's
 /// `cc:` also finds Bcc). Words are kept one space apart.
@@ -2442,6 +2453,17 @@ mod references_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_anywhere_is_one_word_in_any_case() {
+        assert!(searches_anywhere("x11 in:anywhere"));
+        assert!(searches_anywhere("IN:Anywhere"));
+        assert!(!searches_anywhere("x11"));
+        assert!(!searches_anywhere("in:trash x11"));
+        assert!(!searches_anywhere("\"in:anywhere-else\""));
+        // Gmail reads it itself: it goes as typed.
+        assert_eq!(gmail_query("x11 in:anywhere").unwrap(), "x11 in:anywhere");
+    }
 
     #[test]
     fn pictures_in_the_html_go_as_inline_parts_and_read_back() {

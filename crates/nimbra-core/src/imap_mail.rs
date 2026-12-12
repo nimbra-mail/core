@@ -750,6 +750,17 @@ fn gmail_done(row: &Summary) -> bool {
             .any(|labels| !labels.iter().any(|l| l == "SENT" || l == "DRAFT"))
 }
 
+/// What a search's total is kept under: its criteria, told apart when it also looked in
+/// Trash and Junk (the criteria are the same without `in:anywhere`, which IMAP has no
+/// word for).
+fn total_key(criteria: String, anywhere: bool) -> String {
+    if anywhere {
+        format!("{criteria} {}", crate::mail::ANYWHERE)
+    } else {
+        criteria
+    }
+}
+
 /// All but Trash and Junk, up to a limit (`MAX_LABEL_FOLDERS` besides the special ones),
 /// so an account with hundreds of folders is not looked at in every one.
 fn capped(folders: &[Folder]) -> Vec<Folder> {
@@ -2111,15 +2122,20 @@ impl Client {
     /// is:unread, is:starred as Gmail has them. Gmail's own words (`label:`, `category:`)
     /// are left out; a search of nothing else finds nothing here. Gmail's servers (an app
     /// password) are given the words as typed, all of its search with them (`gmail_search`).
+    /// With `in:anywhere` (`mail::searches_anywhere`) Trash and Junk are searched too.
     fn search(&self, connection: &mut Connection, query: &str) -> Result<Vec<Summary>> {
         let Some(criteria) = self.criteria(query)? else {
             return Ok(Vec::new());
         };
-        let folders = self.view_folders(connection, View::Search, None)?;
-        let all = self.label_folders(connection)?;
+        let anywhere = crate::mail::searches_anywhere(query);
+        let folders = self.searched_folders(connection, anywhere)?;
+        let mut all = self.label_folders(connection)?;
+        if anywhere {
+            all.extend(self.bins(connection)?);
+        }
         self.ensure_indexed(connection, &all)?;
         let (threads, matches) = self.search_folders(connection, &folders, &criteria)?;
-        self.remember_total(criteria, matches);
+        self.remember_total(total_key(criteria, anywhere), matches);
         Ok(self
             .rows(&all, false)
             .into_iter()
@@ -2143,14 +2159,33 @@ impl Client {
     /// and the number of UIDs found. Nothing is fetched or indexed. Not ESEARCH's
     /// `RETURN (COUNT)`: the IMAP library cannot read an ESEARCH answer and gives up
     /// before the command's end, which leaves the connection out of step.
-    fn count(&self, connection: &mut Connection, criteria: &str) -> Result<usize> {
-        let folders = self.view_folders(connection, View::Search, None)?;
+    fn count(&self, connection: &mut Connection, criteria: &str, anywhere: bool) -> Result<usize> {
+        let folders = self.searched_folders(connection, anywhere)?;
         let counts = self.each_folder(connection, &folders, |connection, folder| {
             Ok(Self::search_uids(connection, folder, criteria)?.len())
         })?;
         let matches = counts.into_iter().sum();
-        self.remember_total(criteria.to_string(), matches);
+        self.remember_total(total_key(criteria.to_string(), anywhere), matches);
         Ok(matches)
+    }
+
+    /// The folders a search looks in: those of `View::Search`, and Trash and Junk too
+    /// when it looks `anywhere`.
+    fn searched_folders(&self, connection: &mut Connection, anywhere: bool) -> Result<Vec<Folder>> {
+        let mut folders = self.view_folders(connection, View::Search, None)?;
+        if anywhere {
+            folders.extend(self.bins(connection)?);
+        }
+        Ok(folders)
+    }
+
+    /// The account's Trash and Junk folders.
+    fn bins(&self, connection: &mut Connection) -> Result<Vec<Folder>> {
+        Ok(self
+            .folders(connection)?
+            .into_iter()
+            .filter(|f| matches!(f.role, Role::Trash | Role::Junk))
+            .collect())
     }
 
     /// Keeps a search's total for `search_count` (`SearchTotals`).
@@ -3206,9 +3241,12 @@ impl Provider for Client {
         let Some(criteria) = self.criteria(query)? else {
             return Ok(Some(SearchCount::NONE));
         };
-        let results = match self.kept_total(&criteria) {
+        let anywhere = crate::mail::searches_anywhere(query);
+        let results = match self.kept_total(&total_key(criteria.clone(), anywhere)) {
             Some(total) => total,
-            None => self.with(true, |connection| self.count(connection, &criteria))?,
+            None => self.with(true, |connection| {
+                self.count(connection, &criteria, anywhere)
+            })?,
         };
         Ok(Some(SearchCount {
             results,
@@ -5442,6 +5480,17 @@ impl From<SignedOut> for MayHaveArrived {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_anywhere_keeps_its_own_total() {
+        let criteria = search_criteria("x11 in:anywhere").unwrap().unwrap();
+        assert_eq!(Some(criteria.clone()), search_criteria("x11").unwrap());
+        assert_ne!(
+            total_key(criteria.clone(), true),
+            total_key(criteria.clone(), false)
+        );
+        assert_eq!(total_key(criteria.clone(), false), criteria);
+    }
 
     /// An attempt that answers `value` after `ms`, or fails.
     fn after(ms: u64, value: Result<u32, &'static str>) -> impl Fn() -> Result<u32> + Send + Sync {

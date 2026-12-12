@@ -339,6 +339,21 @@ fn mailboxes_are_filters_and_searches_leave_out_spam_trash_and_hidden() {
         .unwrap();
     assert_eq!(search["operator"], "AND");
     assert_eq!(search["conditions"][0], json!({ "from": "ana" }));
+    assert_eq!(
+        search["conditions"][1],
+        json!({ "operator": "NOT", "conditions": [
+            { "inMailbox": "sch" }, { "inMailbox": "j" }, { "inMailbox": "t" }] })
+    );
+    // `in:anywhere` looks in Spam and Trash too; the hidden ones stay out.
+    let anywhere = mailboxes
+        .filter(View::Search, Some("from:ana IN:anywhere"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(anywhere["conditions"][0], json!({ "from": "ana" }));
+    assert_eq!(
+        anywhere["conditions"][1],
+        json!({ "operator": "NOT", "conditions": [{ "inMailbox": "sch" }] })
+    );
 }
 
 #[test]

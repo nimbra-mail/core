@@ -5,6 +5,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ## [Unreleased]
 
 ### Added
+- **Search in Trash and Spam with `in:anywhere`.** Gmail's word now works on every account: IMAP (Microsoft and other servers, and Gmail with an app password) also searches the Trash and Junk folders, and JMAP no longer leaves out its Spam and Trash mailboxes. Its count is kept apart from the same search without it. `mail::searches_anywhere` and `mail::ANYWHERE` tell a search that has it.
 - **The engine for Android.** `scripts/build-android-core.sh` builds `nimbra-ffi` for Android (arm64-v8a and x86_64, API 29) with cargo-ndk and generates its Kotlin bindings (package `com.riangle.nimbra.core`, kept in git under `android/kotlin`), as `build-ios-core.sh` does for Swift; a release carries them as `NimbraCoreAndroid.zip`. On Android, SQLCipher uses OpenSSL's libcrypto built into the engine, and TLS checks certificates against Mozilla's roots only. In Kotlin, the errors' `message` fields are named `reason` (`NimbraError.Failed`, `Invalid`, `Keychain`, `SecretError.Unavailable`, `DnsError.Failed`), since an exception can't have a field of that name; Swift keeps `message`.
 
 ### Fixed
