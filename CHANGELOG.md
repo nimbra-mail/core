@@ -5,9 +5,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ## [Unreleased]
 
 ### Breaking
+- **`Settings::row_buttons`, the buttons on a list row.** A new public field, so a `Settings` written as a struct literal needs it (or use `..Default::default()`). Settings kept before it read as Done, Snooze and Remind me.
 - **`mail::ReplyTo::references`, `mail::Message::references` and `listing::Header::references`.** New public fields, so a struct literal of these needs them. A message's References header is read (Gmail, IMAP, JMAP, Microsoft), kept in its header, and handed to the reply made from it; a saved reply keeps its own when it is opened again. Headers kept before this read as none, until their thread is read again. `ReplyRef::references` in the Swift API defaults to empty, so Swift code that makes a `ReplyRef` keeps working.
 
 ### Added
+- **`settings::RowButton` and `Settings::set_row_button`.** Which buttons a conversation's row shows under the pointer: Done, Snooze, Remind me, Read, Star, Trash and Spam, in `RowButton::ALL`'s order, at most `MAX_ROW_BUTTONS` (4). A button a newer version added reads as missing.
 - **`tls::https_config`, the engine's TLS settings for HTTPS.** For an app's own ureq agents (`AgentBuilder::tls_config`), so they take the same certificates as the engine does. Every HTTPS request of the engine's own (Gmail, Microsoft Graph, JMAP, sign-in, autoconfig, pictures, DNS over HTTPS) now uses them, instead of ureq's built-in roots.
 
 ### Fixed
