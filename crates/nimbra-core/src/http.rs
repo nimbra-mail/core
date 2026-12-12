@@ -5,8 +5,8 @@
 //! them up again (keep-alive), so a request after the first one skips the handshakes.
 //!
 //! The agent holds no sign-in: each request carries its own `Authorization` header, so a
-//! connection is safe to reuse for any account. TLS is ureq's default (rustls with the
-//! bundled roots), the same as `ureq::get` uses, and only HTTPS is allowed.
+//! connection is safe to reuse for any account. TLS is the engine's own (`tls::https_config`:
+//! Mozilla's roots, then the system's), and only HTTPS is allowed.
 //!
 //! `direct` is the same without following redirects, for requests that carry a token or a
 //! secret in their body or headers (Microsoft Graph, the push server): a redirect could
@@ -151,7 +151,7 @@ pub(crate) fn within(deadline: Option<Instant>, most: Duration) -> Result<Durati
 
 #[cfg(not(test))]
 fn builder() -> ureq::AgentBuilder {
-    ureq::AgentBuilder::new()
+    crate::tls::https_agent()
 }
 
 // Tests answer named hosts from local servers (`fetching::serve`): an https request to a

@@ -1,8 +1,16 @@
-//! TLS connections to mail servers (IMAP and SMTP), with rustls on aws-lc-rs, and Mozilla's
-//! root certificates.
+//! TLS connections to mail servers (IMAP and SMTP), with rustls on aws-lc-rs, and the
+//! settings the engine's HTTPS requests use too (`https_config`).
 //!
 //! Certificates are always checked, against the host name asked for. There is no setting
-//! to turn that off. Two cases leave the choice to the user, and say what it is
+//! to turn that off. They are checked against Mozilla's root certificates, built in, and
+//! when none of those signed one, against the authorities the operating system trusts (its
+//! own verifier: Windows' certificate store, the Keychain, the CA bundle on Linux). Those
+//! include the roots that antivirus (Norton, Kaspersky, ESET) or a work network installs to
+//! look inside TLS, and that every browser on the computer already takes; anything else is
+//! refused as before. Only a certificate no authority we know of signed goes to the system:
+//! one for the wrong name, expired or revoked is refused by the first check already.
+//!
+//! Two cases leave the choice to the user, and say what it is
 //! (`CertificateProblem`):
 //! - A certificate that checks out but is for other names (a host name that is the user's
 //!   own alias for a hosting company's server, whose certificate names the company's): the
@@ -61,9 +69,108 @@ fn make_config(post_quantum: bool) -> Arc<ClientConfig> {
         ClientConfig::builder_with_provider(Arc::new(provider(post_quantum)))
             .with_safe_default_protocol_versions()
             .expect("aws-lc-rs supports the default TLS versions")
-            .with_root_certificates(roots())
+            .dangerous()
+            .with_custom_certificate_verifier(trust())
             .with_no_client_auth(),
     )
+}
+
+/// The TLS settings for HTTPS (ureq's `tls_config`), so a request to Google, Microsoft or a
+/// JMAP server takes the same certificates as IMAP and SMTP do (`Trust`). Without ML-KEM:
+/// ureq has no second try for a firewall that drops the larger hello.
+pub fn https_config() -> Arc<ClientConfig> {
+    config(false)
+}
+
+/// An HTTPS agent's builder with `https_config`.
+pub(crate) fn https_agent() -> ureq::AgentBuilder {
+    ureq::AgentBuilder::new().tls_config(https_config())
+}
+
+/// How every certificate is checked (see the module): Mozilla's roots, then the system's
+/// verifier (`system`), only for a certificate the first found no authority for. The
+/// handshake's own signatures are checked by the first.
+#[derive(Debug)]
+struct Trust {
+    bundled: Arc<dyn ServerCertVerifier>,
+    system: Option<Arc<dyn ServerCertVerifier>>,
+}
+
+fn trust() -> Arc<Trust> {
+    static TRUST: OnceLock<Arc<Trust>> = OnceLock::new();
+    TRUST
+        .get_or_init(|| {
+            let provider = Arc::new(provider(false));
+            Arc::new(Trust {
+                bundled: WebPkiServerVerifier::builder_with_provider(roots(), provider.clone())
+                    .build()
+                    .expect("Mozilla's roots are valid"),
+                // None where the system has no verifier to give (no roots at all): then only
+                // Mozilla's are taken, as before.
+                system: rustls_platform_verifier::Verifier::new(provider)
+                    .ok()
+                    .map(|verifier| Arc::new(verifier) as Arc<dyn ServerCertVerifier>),
+            })
+        })
+        .clone()
+}
+
+impl ServerCertVerifier for Trust {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let checked = self.bundled.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        );
+        let unknown = matches!(
+            checked,
+            Err(rustls::Error::InvalidCertificate(
+                CertificateError::UnknownIssuer
+            ))
+        );
+        if unknown
+            && let Some(system) = &self.system
+            && system
+                .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+                .is_ok()
+        {
+            return Ok(ServerCertVerified::assertion());
+        }
+        // Refused by both: what the first said, which names the reason the same way on
+        // every system.
+        checked
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.bundled.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.bundled.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.bundled.supported_verify_schemes()
+    }
 }
 
 /// The authorities certificates are checked against.
@@ -145,7 +252,7 @@ fn fingerprint(certificate: &CertificateDer<'_>) -> String {
 /// other is refused, and its fingerprint kept (`seen`) to say which it was.
 #[derive(Debug)]
 struct LocalVerifier {
-    usual: Arc<WebPkiServerVerifier>,
+    usual: Arc<Trust>,
     trusted: Option<String>,
     seen: Mutex<Option<String>>,
 }
@@ -292,9 +399,7 @@ pub fn secure_trusting(
     let name = ServerName::try_from(host.to_string()).context("unexpected server name")?;
     let local = is_local(host).then(|| {
         Arc::new(LocalVerifier {
-            usual: WebPkiServerVerifier::builder_with_provider(roots(), Arc::new(provider(false)))
-                .build()
-                .expect("Mozilla's roots are valid"),
+            usual: trust(),
             trusted: trusted.map(str::to_ascii_lowercase),
             seen: Mutex::new(None),
         })
@@ -417,6 +522,14 @@ fn handshake_error(error: io::Error, host: &str) -> anyhow::Error {
                 names: presented_names(presented),
             })
         }
+        // No authority Nimbra or the system trusts signed it. Most often something on the
+        // way looks inside TLS with a root of its own the system was not given.
+        Some(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)) => anyhow!(
+            "{host}’s certificate is signed by an authority this computer does not trust, so \
+             Nimbra did not connect. Antivirus or a work network that checks mail can cause \
+             this: trust its certificate in the system’s settings, or turn off its email \
+             scanning."
+        ),
         Some(rustls::Error::InvalidCertificate(why)) => anyhow!(
             "{host}’s certificate could not be verified ({why:?}), so Nimbra did not connect."
         ),
@@ -621,6 +734,164 @@ mod tests {
         );
         assert!(matches!(result, Err(Failure::Handshake(e)) if is_certificate(&e)));
         assert_eq!(tries, [true]);
+    }
+
+    /// A verifier that gives one answer, and counts how often it was asked.
+    #[derive(Debug)]
+    struct Answer {
+        refuses: Option<CertificateError>,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Answer {
+        fn new(refuses: Option<CertificateError>) -> Arc<Self> {
+            Arc::new(Answer {
+                refuses,
+                asked: Default::default(),
+            })
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl ServerCertVerifier for Answer {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match &self.refuses {
+                Some(why) => Err(rustls::Error::InvalidCertificate(why.clone())),
+                None => Ok(ServerCertVerified::assertion()),
+            }
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            unreachable!()
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            unreachable!()
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            Vec::new()
+        }
+    }
+
+    /// What `Trust` makes of a certificate the built-in roots answer `bundled` to and the
+    /// system `system`, and whether the system was asked.
+    fn trusted(
+        bundled: Option<CertificateError>,
+        system: Option<CertificateError>,
+    ) -> (Result<(), rustls::Error>, usize) {
+        let system = Answer::new(system);
+        let trust = Trust {
+            bundled: Answer::new(bundled),
+            system: Some(system.clone()),
+        };
+        let checked = trust
+            .verify_server_cert(
+                &CertificateDer::from(vec![0u8]),
+                &[],
+                &ServerName::try_from("imap.gmail.com").unwrap(),
+                &[],
+                UnixTime::now(),
+            )
+            .map(|_| ());
+        (checked, system.asked())
+    }
+
+    #[test]
+    fn a_certificate_mozillas_roots_take_is_never_shown_to_the_system() {
+        assert_eq!(
+            trusted(None, Some(CertificateError::UnknownIssuer)),
+            (Ok(()), 0)
+        );
+    }
+
+    #[test]
+    fn an_issuer_only_the_system_trusts_is_taken() {
+        // Antivirus or a work network looking inside TLS, with its root in the system.
+        assert_eq!(
+            trusted(Some(CertificateError::UnknownIssuer), None),
+            (Ok(()), 1)
+        );
+    }
+
+    #[test]
+    fn an_issuer_neither_trusts_is_refused_as_unknown() {
+        let (checked, asked) = trusted(
+            Some(CertificateError::UnknownIssuer),
+            Some(CertificateError::BadSignature),
+        );
+        assert_eq!(
+            checked,
+            Err(rustls::Error::InvalidCertificate(
+                CertificateError::UnknownIssuer
+            ))
+        );
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_certificate_refused_for_any_other_reason_never_reaches_the_system() {
+        for why in [
+            CertificateError::Expired,
+            CertificateError::Revoked,
+            CertificateError::NotValidForName,
+            CertificateError::BadSignature,
+        ] {
+            let (checked, asked) = trusted(Some(why.clone()), None);
+            assert_eq!(checked, Err(rustls::Error::InvalidCertificate(why)));
+            assert_eq!(asked, 0);
+        }
+    }
+
+    #[test]
+    fn without_a_system_verifier_only_mozillas_roots_count() {
+        let trust = Trust {
+            bundled: Answer::new(Some(CertificateError::UnknownIssuer)),
+            system: None,
+        };
+        assert!(
+            trust
+                .verify_server_cert(
+                    &CertificateDer::from(vec![0u8]),
+                    &[],
+                    &ServerName::try_from("imap.gmail.com").unwrap(),
+                    &[],
+                    UnixTime::now(),
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_unknown_issuer_says_what_usually_causes_it() {
+        let error = io::Error::new(
+            io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer),
+        );
+        let text = handshake_error(error, "imap.gmail.com").to_string();
+        assert!(text.starts_with("imap.gmail.com’s certificate is signed by an authority"));
+        assert!(text.contains("Antivirus or a work network"));
     }
 
     /// A server on 127.0.0.1 with a certificate of its own, as Proton Mail Bridge has (a

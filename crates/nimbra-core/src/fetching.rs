@@ -187,7 +187,7 @@ fn refused(transport: &ureq::Transport) -> bool {
 #[cfg(not(test))]
 fn agent() -> Result<ureq::Agent> {
     let route = crate::private_net::route();
-    let builder = ureq::AgentBuilder::new()
+    let builder = crate::tls::https_agent()
         .redirects(0)
         .https_only(true)
         .timeout_connect(CONNECT_TIMEOUT)
