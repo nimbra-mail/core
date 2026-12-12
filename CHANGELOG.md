@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- **Long sign-ins are saved on Windows.** Windows' Credential Manager keeps at most 2560 bytes a credential, so a Microsoft 365 work account's refresh token was refused ("longer than platform limit of 2560 chars"). A Google or Microsoft sign-in too long for one credential is now saved in parts (`secret_store::save`, `load`, `forget`); one that fits is saved whole, as before, so saved sign-ins still read.
+
 ## [0.1.62] - 2026-12-12
 
 ### Breaking

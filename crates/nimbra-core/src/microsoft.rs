@@ -138,19 +138,18 @@ fn is_guid(text: &str) -> bool {
 
 // ------------------------------------------------------------------ keychain
 
-fn keychain(account: &str) -> Result<keyring::Entry> {
+/// The name the account's sign-in is saved under in the system keychain.
+fn keychain_user(account: &str) -> Result<String> {
     if account.is_empty() || !is_account_id(account) {
         bail!("unexpected account id");
     }
-    crate::secret_store::prepare();
-    keyring::Entry::new(KEYCHAIN_SERVICE, &format!("{KEYCHAIN_USER}-{account}"))
-        .context("opening the system keychain")
+    Ok(format!("{KEYCHAIN_USER}-{account}"))
 }
 
 /// The saved sign-in: `None` when there is none. A keychain that cannot be read (denied,
 /// locked) is an error, which is not being signed out.
 pub fn stored_refresh_token(account: &str) -> Result<Option<String>> {
-    match keychain(account)?.get_password() {
+    match crate::secret_store::load(KEYCHAIN_SERVICE, &keychain_user(account)?) {
         Ok(token) => Ok(Some(token)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(error) => Err(error).context("reading the sign-in from the system keychain"),
@@ -158,14 +157,13 @@ pub fn stored_refresh_token(account: &str) -> Result<Option<String>> {
 }
 
 fn store_refresh_token(account: &str, token: &str) -> Result<()> {
-    keychain(account)?
-        .set_password(token)
+    crate::secret_store::save(KEYCHAIN_SERVICE, &keychain_user(account)?, token)
         .context("saving the sign-in to the system keychain")
 }
 
 pub fn forget_refresh_token(account: &str) {
-    if let Ok(entry) = keychain(account) {
-        let _ = entry.delete_credential();
+    if let Ok(user) = keychain_user(account) {
+        crate::secret_store::forget(KEYCHAIN_SERVICE, &user);
     }
 }
 
