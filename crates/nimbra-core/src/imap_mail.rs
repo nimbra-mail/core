@@ -1283,25 +1283,23 @@ impl Client {
         );
         let gmail = self.servers.is_gmail();
         let zoho = self.servers.imap.is_zoho();
-        let mut folders: Vec<Folder> = names
+        let found: Vec<(Folder, bool)> = names
             .iter()
             .filter(|name| folder_name_ok(name.name()))
             .filter(|name| !(zoho && zoho_own_folder(name.name())))
             .filter_map(|name| {
-                let role = role_of(name.name(), name.attributes(), gmail)?;
-                Some(Folder {
-                    name: name.name().to_string(),
-                    role,
-                })
+                let (role, flagged) =
+                    folder_role(name.name(), name.delimiter(), name.attributes(), gmail)?;
+                Some((
+                    Folder {
+                        name: name.name().to_string(),
+                        role,
+                    },
+                    flagged,
+                ))
             })
             .collect();
-        // One folder per role (the first said to be it), the rest are labels.
-        let mut seen = HashSet::new();
-        for folder in &mut folders {
-            if folder.role != Role::Label && !seen.insert(folder.role) {
-                folder.role = Role::Label;
-            }
-        }
+        let mut folders = one_per_role(found);
         if !folders.iter().any(|f| f.role == Role::Inbox) {
             folders.insert(
                 0,
@@ -5090,7 +5088,22 @@ fn folder_name_ok(name: &str) -> bool {
 /// messages kept elsewhere again (Gmail's Starred and Important; All Mail elsewhere than
 /// on Gmail, where it is `Role::All`). On Gmail an "Archive" folder is a label like any
 /// other: Done is what is in no other mailbox, as Gmail has it.
+/// A folder's role, or None for one that is not a folder of mail (`folder_role`), without
+/// a hierarchy: a name is taken whole.
+#[cfg(test)]
 fn role_of(name: &str, attributes: &[imap_proto::NameAttribute<'_>], gmail: bool) -> Option<Role> {
+    folder_role(name, None, attributes, gmail).map(|(role, _)| role)
+}
+
+/// A folder's role, and whether the server flagged it for that role (SPECIAL-USE) rather
+/// than its name saying so (`role_by_name`); None for one that is not a folder of mail.
+/// `delimiter` is the server's hierarchy separator, None when it has none.
+fn folder_role(
+    name: &str,
+    delimiter: Option<&str>,
+    attributes: &[imap_proto::NameAttribute<'_>],
+    gmail: bool,
+) -> Option<(Role, bool)> {
     use imap_proto::NameAttribute as A;
     let extension = |wanted: &str| {
         attributes
@@ -5101,7 +5114,7 @@ fn role_of(name: &str, attributes: &[imap_proto::NameAttribute<'_>], gmail: bool
         return None;
     }
     if name.eq_ignore_ascii_case("INBOX") {
-        return Some(Role::Inbox);
+        return Some((Role::Inbox, true));
     }
     // Gmail's Important (RFC 8457's \Important) only shows mail kept elsewhere; on other
     // servers it can be a real folder.
@@ -5119,10 +5132,37 @@ fn role_of(name: &str, attributes: &[imap_proto::NameAttribute<'_>], gmail: bool
         A::All | A::Flagged => Some(None),
         _ => None,
     });
-    special.unwrap_or_else(|| match role_by_name(name) {
-        Role::Archive if gmail => Some(Role::Label),
-        role => Some(role),
-    })
+    match special {
+        Some(role) => role.map(|role| (role, true)),
+        None => Some(match role_by_name(name, delimiter) {
+            Role::Archive if gmail => (Role::Label, false),
+            role => (role, false),
+        }),
+    }
+}
+
+/// One folder per role, the rest labels: the first the server flags for it (SPECIAL-USE),
+/// else the first whose name says so. A folder the server flags is never passed over for
+/// one that is only named like it.
+fn one_per_role(found: Vec<(Folder, bool)>) -> Vec<Folder> {
+    let mut taken: HashMap<Role, usize> = HashMap::new();
+    for want_flagged in [true, false] {
+        for (at, (folder, flagged)) in found.iter().enumerate() {
+            if *flagged == want_flagged && folder.role != Role::Label {
+                taken.entry(folder.role).or_insert(at);
+            }
+        }
+    }
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(at, (mut folder, _))| {
+            if folder.role != Role::Label && taken.get(&folder.role) != Some(&at) {
+                folder.role = Role::Label;
+            }
+            folder
+        })
+        .collect()
 }
 
 /// Zoho's own folders that are not mail of the user's to sort: message templates, and the
@@ -5160,18 +5200,31 @@ fn one_folder_change(
     (add, remove)
 }
 
-fn role_by_name(name: &str) -> Role {
-    let last = name
-        .rsplit(['/', '.'])
-        .next()
-        .unwrap_or(name)
-        .to_ascii_lowercase();
+/// A folder's role by its name, for a server that flags none (no SPECIAL-USE): only a
+/// folder at the top, or right inside INBOX (`INBOX.Trash`, as some servers keep them). One
+/// of the user's own folders deeper down is theirs, whatever its name: an "Archive" kept
+/// inside "My Folders" (as an account moved from Outlook brings) is not the account's
+/// Archive, and Done showed it.
+fn role_by_name(name: &str, delimiter: Option<&str>) -> Role {
+    let parts: Vec<&str> = match delimiter.filter(|d| !d.is_empty()) {
+        Some(delimiter) => name.split(delimiter).collect(),
+        None => vec![name],
+    };
+    let top = match parts.as_slice() {
+        [_] => true,
+        [first, _] => first.eq_ignore_ascii_case("INBOX"),
+        _ => false,
+    };
+    if !top {
+        return Role::Label;
+    }
+    let last = parts.last().copied().unwrap_or(name).to_ascii_lowercase();
     match last.as_str() {
         "sent" | "sent items" | "sent messages" | "sent mail" => Role::Sent,
         "drafts" | "draft" => Role::Drafts,
         "trash" | "deleted items" | "deleted messages" | "bin" => Role::Trash,
         "junk" | "spam" | "junk e-mail" | "junk email" | "bulk mail" => Role::Junk,
-        "archive" | "archives" => Role::Archive,
+        "archive" | "archives" | "archived" => Role::Archive,
         _ => Role::Label,
     }
 }
@@ -6439,11 +6492,46 @@ mod tests {
 
     #[test]
     fn folders_without_special_use_are_known_by_name() {
-        assert_eq!(role_by_name("Sent Items"), Role::Sent);
-        assert_eq!(role_by_name("INBOX.Trash"), Role::Trash);
-        assert_eq!(role_by_name("Deleted Messages"), Role::Trash);
-        assert_eq!(role_by_name("Spam"), Role::Junk);
-        assert_eq!(role_by_name("Clients"), Role::Label);
+        assert_eq!(role_by_name("Sent Items", Some("/")), Role::Sent);
+        assert_eq!(role_by_name("INBOX.Trash", Some(".")), Role::Trash);
+        assert_eq!(role_by_name("INBOX/Sent", Some("/")), Role::Sent);
+        assert_eq!(role_by_name("Deleted Messages", Some("/")), Role::Trash);
+        assert_eq!(role_by_name("Spam", None), Role::Junk);
+        assert_eq!(role_by_name("Clients", Some("/")), Role::Label);
+        // Infomaniak's archive.
+        assert_eq!(role_by_name("Archived", Some("/")), Role::Archive);
+    }
+
+    #[test]
+    fn a_folder_inside_the_users_own_is_theirs_whatever_its_name() {
+        // An account moved from Outlook: its folders under "My Folders", one "Archive".
+        assert_eq!(role_by_name("My Folders/Archive", Some("/")), Role::Label);
+        assert_eq!(role_by_name("My Folders.Archive", Some(".")), Role::Label);
+        assert_eq!(role_by_name("Work/Projects/Sent", Some("/")), Role::Label);
+        assert_eq!(role_by_name("INBOX.Clients.Trash", Some(".")), Role::Label);
+        // A "." in a name is not a level where the separator is "/".
+        assert_eq!(role_by_name("Mr. Archive", Some("/")), Role::Label);
+    }
+
+    #[test]
+    fn a_folder_the_server_flags_wins_over_one_named_like_it() {
+        let found = |name: &str, role, flagged| (folder(name, role), flagged);
+        let picked = one_per_role(vec![
+            found("Archive", Role::Archive, false),
+            found("Archived", Role::Archive, true),
+            found("Sent", Role::Sent, false),
+            found("Sent Items", Role::Sent, false),
+        ]);
+        let roles: Vec<(&str, Role)> = picked.iter().map(|f| (f.name.as_str(), f.role)).collect();
+        assert_eq!(
+            roles,
+            [
+                ("Archive", Role::Label),
+                ("Archived", Role::Archive),
+                ("Sent", Role::Sent),
+                ("Sent Items", Role::Label),
+            ]
+        );
     }
 
     fn folder(name: &str, role: Role) -> Folder {

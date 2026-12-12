@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- **The right Archive on IMAP servers that don't flag their folders.** A folder of the user's own named like a special one, however deep (an "Archive" kept inside "My Folders", as an account moved from Outlook brings), became the account's Archive, and Done showed it. Names now count only for a folder at the top or right inside INBOX, "Archived" (Infomaniak's) counts as an archive, and a folder the server flags (SPECIAL-USE) always wins over one only named like it. Thanks, [rvb38](https://github.com/rvb38), for the report.
+
 ## [0.1.64] - 2026-12-12
 
 ### Added
