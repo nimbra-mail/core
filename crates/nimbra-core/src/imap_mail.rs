@@ -2702,6 +2702,73 @@ impl Client {
         Ok(())
     }
 
+    /// Drafts looked at again and the index kept, after a draft was saved or taken out: while
+    /// IDLE listens, the feed looks at Drafts only every `SLOW_SYNC`, so a draft sent or
+    /// discarded stayed in Nimbra's Drafts for up to five minutes after the server let it go.
+    fn drafts_changed(&self) {
+        let _ = self.with(true, |connection| {
+            if let Some(drafts) = self.folder(connection, Role::Drafts)? {
+                self.sync_folder(connection, &drafts)?;
+            }
+            Ok(())
+        });
+        self.save();
+    }
+
+    /// Takes the draft `id` off the server, leaving the index to `drafts_changed`.
+    fn remove_draft(&self, id: &str) -> Result<()> {
+        let (folder, validity, uid) = parse_key(id)?;
+        self.with(false, |connection| {
+            let mailbox = Self::select(connection, &folder)?;
+            if mailbox.uid_validity.is_some_and(|v| v != validity) {
+                bail!(crate::mail::Answered::gone(
+                    "That draft is not here any more."
+                ));
+            }
+            let Some(role) = self
+                .folders(connection)?
+                .into_iter()
+                .find(|f| f.name == folder)
+                .map(|f| f.role)
+            else {
+                bail!("unexpected draft id");
+            };
+            if role != Role::Drafts {
+                bail!("unexpected draft id");
+            }
+            let entry = Entry {
+                message_id: String::new(),
+                thread: String::new(),
+                from: Person::default(),
+                to: Vec::new(),
+                cc: Vec::new(),
+                subject: String::new(),
+                timestamp_ms: 0,
+                snippet: String::new(),
+                seen: true,
+                flagged: false,
+                dmarc_domain: None,
+                authenticity: Default::default(),
+                has_attachments: None,
+                labels: None,
+                preview_due: None,
+            };
+            self.delete_copy(
+                connection,
+                &(
+                    Folder {
+                        name: folder.clone(),
+                        role,
+                    },
+                    uid,
+                    entry,
+                ),
+            )
+        })?;
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
     /// After a change: the folders it touched are looked at again, so the feed and the
     /// rows have it, and the index is kept.
     fn after_change(&self, thread: &str, touched: &HashSet<String>) -> Result<()> {
@@ -3497,16 +3564,10 @@ impl Provider for Client {
             )?
             .ok_or_else(|| anyhow!("The draft was saved, but the server did not say where."))?;
         if let Some(old) = id {
-            let _ = self.delete_draft(old);
+            let _ = self.remove_draft(old);
         }
         self.writes.fetch_add(1, Ordering::Relaxed);
-        let _ = self.with(true, |connection| {
-            if let Some(drafts) = self.folder(connection, Role::Drafts)? {
-                self.sync_folder(connection, &drafts)?;
-            }
-            Ok(())
-        });
-        self.save();
+        self.drafts_changed();
         let thread_id = parse_key(&key)
             .ok()
             .and_then(|(folder, _, uid)| self.thread_of(&folder, uid))
@@ -3555,55 +3616,8 @@ impl Provider for Client {
     }
 
     fn delete_draft(&self, id: &str) -> Result<()> {
-        let (folder, validity, uid) = parse_key(id)?;
-        self.with(false, |connection| {
-            let mailbox = Self::select(connection, &folder)?;
-            if mailbox.uid_validity.is_some_and(|v| v != validity) {
-                bail!(crate::mail::Answered::gone(
-                    "That draft is not here any more."
-                ));
-            }
-            let Some(role) = self
-                .folders(connection)?
-                .into_iter()
-                .find(|f| f.name == folder)
-                .map(|f| f.role)
-            else {
-                bail!("unexpected draft id");
-            };
-            if role != Role::Drafts {
-                bail!("unexpected draft id");
-            }
-            let entry = Entry {
-                message_id: String::new(),
-                thread: String::new(),
-                from: Person::default(),
-                to: Vec::new(),
-                cc: Vec::new(),
-                subject: String::new(),
-                timestamp_ms: 0,
-                snippet: String::new(),
-                seen: true,
-                flagged: false,
-                dmarc_domain: None,
-                authenticity: Default::default(),
-                has_attachments: None,
-                labels: None,
-                preview_due: None,
-            };
-            self.delete_copy(
-                connection,
-                &(
-                    Folder {
-                        name: folder.clone(),
-                        role,
-                    },
-                    uid,
-                    entry,
-                ),
-            )
-        })?;
-        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.remove_draft(id)?;
+        self.drafts_changed();
         Ok(())
     }
 

@@ -10,6 +10,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Changed
 - **A trusted sender's images load when their mail can't be checked.** `remote_images::trusted` (and `images_load` in the Swift API) now lets in an address entry for a message whose DMARC is `Unknown` (a provider whose results Nimbra doesn't know, or a sender with no DMARC record), as most mail apps trust a sender by address; a message that failed DMARC is still never let in, and a domain entry still needs one that passed. Before, an IMAP account at a provider Nimbra doesn't know could never use the list. Thanks, [Kageetai](https://github.com/Kageetai), for the report.
 
+### Fixed
+- **A sent or discarded IMAP draft leaves Drafts at once.** Deleting a draft (`delete_draft`, also after `send_draft` and `send_saved_draft`) took it off the server but didn't look at Drafts again, so while IDLE listened it stayed in the index, and in the app's Drafts and its conversation, until the next slow sync, up to five minutes. Drafts is now synced and the index kept right after, as saving a draft already did. Thanks, [rvb38](https://github.com/rvb38), for the report.
+
 ## [0.1.63] - 2026-12-12
 
 ### Added
