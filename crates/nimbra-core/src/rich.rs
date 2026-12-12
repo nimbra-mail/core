@@ -534,7 +534,7 @@ pub fn fetch_image(url: &str) -> Result<(ImageKind, Vec<u8>)> {
     const MAX_REDIRECTS: usize = 3;
     let mut url = image_url(url)?;
     // The checked addresses are the ones connected to: no second lookup can swap them.
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::tls::https_agent()
         .redirects(0)
         .https_only(true)
         .resolver(public_addresses)

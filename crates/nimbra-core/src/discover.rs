@@ -105,7 +105,7 @@ pub fn discover(email: &str) -> Result<Found> {
         format!("https://autoconfig.{domain}/mail/config-v1.1.xml?emailaddress={address}"),
         format!("https://{domain}/.well-known/autoconfig/mail/config-v1.1.xml"),
     ];
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::tls::https_agent()
         .timeout(TIMEOUT)
         .https_only(true)
         .redirects(MAX_REDIRECTS)
