@@ -338,6 +338,7 @@ preferences! {
     badge_count: BadgeCount,
     original_view: bool,
     load_images: bool,
+    reader_images: bool,
     images_from: Vec<String>,
     dark_emails: bool,
     theme: ThemeChoice,

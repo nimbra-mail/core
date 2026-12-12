@@ -34,6 +34,9 @@ pub struct Settings {
     pub original_view: bool,
     /// Show remote images in the original view.
     pub load_images: bool,
+    /// Show images in the reader (the Mac app's native view). Off, the reader leaves every
+    /// image out (and fetches none) for plain reading; a strip offers them per conversation.
+    pub reader_images: bool,
     /// Senders whose remote images load although `load_images` is off: addresses and
     /// domains in lower case (`remote_images`), for messages that passed DMARC.
     pub images_from: Vec<String>,
@@ -788,6 +791,7 @@ impl Default for Settings {
             notifications: true,
             original_view: true,
             load_images: true,
+            reader_images: true,
             images_from: Vec::new(),
             dark_emails: true,
             theme: ThemeChoice::System,
@@ -1834,6 +1838,8 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"signature":"Luan"}"#).unwrap();
         assert_eq!(settings.signature, "Luan");
         assert!(settings.notifications && settings.original_view);
+        // Settings saved before the reader could leave images out keep showing them.
+        assert!(settings.reader_images);
         // The sidebar starts docked until it has been put in auto-hide.
         assert!(!settings.sidebar_auto_hide);
         let hidden: Settings = serde_json::from_str(r#"{"sidebar_auto_hide":true}"#).unwrap();
