@@ -643,6 +643,30 @@ impl Store {
             .collect()
     }
 
+    /// How many bytes the account takes on disk: its records and its mail database, with
+    /// the database's write-ahead log. Links are not followed. Blocking (disk).
+    pub fn size_on_disk(&self) -> u64 {
+        fn size_of(dir: &Path) -> u64 {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return 0;
+            };
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let kind = entry.file_type().ok()?;
+                    if kind.is_dir() {
+                        Some(size_of(&entry.path()))
+                    } else if kind.is_file() {
+                        Some(entry.metadata().ok()?.len())
+                    } else {
+                        None
+                    }
+                })
+                .sum()
+        }
+        size_of(&self.dir)
+    }
+
     /// Every record's name and size on disk, the least recently written first: what a
     /// cache with a cap evicts first.
     pub fn records_by_age(&self) -> Vec<(String, u64)> {
@@ -1151,6 +1175,20 @@ mod tests {
         assert_eq!(back, ["Quarterly report", "secret words"]);
         let raw = std::fs::read(store.dir.join("view-0.bin")).unwrap();
         assert!(!String::from_utf8_lossy(&raw).contains("secret words"));
+        std::fs::remove_dir_all(&store.dir).unwrap();
+    }
+
+    #[test]
+    fn size_on_disk_counts_records_and_the_folders_inside() {
+        let store = temp_store(9);
+        assert_eq!(store.size_on_disk(), 0);
+        store.save("view-0", &"x".repeat(10_000)).unwrap();
+        let records: u64 = store.records_by_age().iter().map(|(_, size)| size).sum();
+        assert!(records > 10_000);
+        let inside = store.dir.join("mail");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(inside.join("mail.db"), vec![0u8; 4096]).unwrap();
+        assert_eq!(store.size_on_disk(), records + 4096);
         std::fs::remove_dir_all(&store.dir).unwrap();
     }
 
