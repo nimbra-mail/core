@@ -66,6 +66,34 @@ pub fn known_servers(email: String) -> Option<Discovery> {
     discover::known(&email).map(Discovery::from)
 }
 
+/// Whether a message from `address` shows its remote images: every message's with
+/// `Preferences::load_images` on, else a sender's in `Preferences::images_from` whose message
+/// passed DMARC (`authenticity` is `pass`), so a forged sender never loads them. Memory only.
+#[uniffi::export]
+pub fn images_load(preferences: &Preferences, address: String, authenticity: Authenticity) -> bool {
+    preferences.load_images
+        || nimbra_core::remote_images::trusted(
+            &preferences.images_from,
+            &address,
+            authenticity.into(),
+        )
+}
+
+/// What `Preferences::images_from` keeps for `address`: the address in lower case, or with
+/// `whole_domain` its domain. `None` when it is not an address. Memory only.
+#[uniffi::export]
+pub fn images_entry(address: String, whole_domain: bool) -> Option<String> {
+    nimbra_core::remote_images::entry(&address, whole_domain)
+}
+
+/// Whether `Preferences::images_from` has an entry that takes in `address`, its own or its
+/// domain's, whatever its message's DMARC said: for a menu that offers to add or remove it.
+/// Memory only.
+#[uniffi::export]
+pub fn images_listed(images_from: Vec<String>, address: String) -> bool {
+    nimbra_core::remote_images::listed(&images_from, &address)
+}
+
 /// The action that undoes `action`, if there is one (Undo after Done is Move to Inbox).
 /// Memory only.
 #[uniffi::export]

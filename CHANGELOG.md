@@ -5,10 +5,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ## [Unreleased]
 
 ### Breaking
+- **`Settings::images_from` and `Preferences::images_from`, senders whose remote images always load.** A new public field, so a `Settings` or `Preferences` written as a struct literal needs it (or `..Default::default()` for `Settings`). Settings kept before it read as an empty list.
 - **`Settings::row_buttons`, the buttons on a list row.** A new public field, so a `Settings` written as a struct literal needs it (or use `..Default::default()`). Settings kept before it read as Done, Snooze and Remind me.
 - **`mail::ReplyTo::references`, `mail::Message::references` and `listing::Header::references`.** New public fields, so a struct literal of these needs them. A message's References header is read (Gmail, IMAP, JMAP, Microsoft), kept in its header, and handed to the reply made from it; a saved reply keeps its own when it is opened again. Headers kept before this read as none, until their thread is read again. `ReplyRef::references` in the Swift API defaults to empty, so Swift code that makes a `ReplyRef` keeps working.
 
 ### Added
+- **`remote_images`: load a sender's images while remote images are held back.** An entry is an address or a domain (which takes in its subdomains), in lower case; it counts only for a message that passed DMARC, so a forged sender never loads a tracking pixel. A personal mail provider's domain (`gmail.com`, `icloud.com`) is never an entry, only an address there. `Settings::loads_images_from`, `always_load_images`, `forget_images_from` and `stop_loading_images` keep the list; settings are cleaned when read (`migrate`), and the list is in a settings backup. In Swift: `imagesLoad`, `imagesEntry` and `imagesListed`.
 - **`settings::RowButton` and `Settings::set_row_button`.** Which buttons a conversation's row shows under the pointer: Done, Snooze, Remind me, Read, Star, Trash and Spam, in `RowButton::ALL`'s order, at most `MAX_ROW_BUTTONS` (4). A button a newer version added reads as missing.
 - **`tls::https_config`, the engine's TLS settings for HTTPS.** For an app's own ureq agents (`AgentBuilder::tls_config`), so they take the same certificates as the engine does. Every HTTPS request of the engine's own (Gmail, Microsoft Graph, JMAP, sign-in, autoconfig, pictures, DNS over HTTPS) now uses them, instead of ureq's built-in roots.
 

@@ -7179,6 +7179,12 @@ public struct Preferences: Equatable, Hashable {
      */
     public var loadImages: Bool
     /**
+     * Senders whose remote images load although `load_images` is off: addresses and domains
+     * in lower case (`images_load`, `images_entry`). Set again, it is cleaned: entries
+     * that are neither are dropped, and repeats.
+     */
+    public var imagesFrom: [String]
+    /**
      * In dark mode, give light emails a dark page.
      */
     public var darkEmails: Bool
@@ -7236,6 +7242,11 @@ public struct Preferences: Equatable, Hashable {
          * Show remote images in the original view.
          */loadImages: Bool, 
         /**
+         * Senders whose remote images load although `load_images` is off: addresses and domains
+         * in lower case (`images_load`, `images_entry`). Set again, it is cleaned: entries
+         * that are neither are dropped, and repeats.
+         */imagesFrom: [String], 
+        /**
          * In dark mode, give light emails a dark page.
          */darkEmails: Bool, markRead: MarkReadChoice, 
         /**
@@ -7273,6 +7284,7 @@ public struct Preferences: Equatable, Hashable {
         self.notifications = notifications
         self.originalView = originalView
         self.loadImages = loadImages
+        self.imagesFrom = imagesFrom
         self.darkEmails = darkEmails
         self.markRead = markRead
         self.checkEverySeconds = checkEverySeconds
@@ -7306,6 +7318,7 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
                 notifications: FfiConverterBool.read(from: &buf), 
                 originalView: FfiConverterBool.read(from: &buf), 
                 loadImages: FfiConverterBool.read(from: &buf), 
+                imagesFrom: FfiConverterSequenceString.read(from: &buf), 
                 darkEmails: FfiConverterBool.read(from: &buf), 
                 markRead: FfiConverterTypeMarkReadChoice.read(from: &buf), 
                 checkEverySeconds: FfiConverterUInt32.read(from: &buf), 
@@ -7325,6 +7338,7 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
         FfiConverterBool.write(value.notifications, into: &buf)
         FfiConverterBool.write(value.originalView, into: &buf)
         FfiConverterBool.write(value.loadImages, into: &buf)
+        FfiConverterSequenceString.write(value.imagesFrom, into: &buf)
         FfiConverterBool.write(value.darkEmails, into: &buf)
         FfiConverterTypeMarkReadChoice.write(value.markRead, into: &buf)
         FfiConverterUInt32.write(value.checkEverySeconds, into: &buf)
@@ -13591,6 +13605,48 @@ public func dayTime(year: Int32, month: UInt32, day: UInt32, time: TimeOfDay) ->
 })
 }
 /**
+ * What `Preferences::images_from` keeps for `address`: the address in lower case, or with
+ * `whole_domain` its domain. `None` when it is not an address. Memory only.
+ */
+public func imagesEntry(address: String, wholeDomain: Bool) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_images_entry(
+        FfiConverterString.lower(address),
+        FfiConverterBool.lower(wholeDomain),uniffiCallStatus
+    )
+})
+}
+/**
+ * Whether `Preferences::images_from` has an entry that takes in `address`, its own or its
+ * domain's, whatever its message's DMARC said: for a menu that offers to add or remove it.
+ * Memory only.
+ */
+public func imagesListed(imagesFrom: [String], address: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_images_listed(
+        FfiConverterSequenceString.lower(imagesFrom),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+/**
+ * Whether a message from `address` shows its remote images: every message's with
+ * `Preferences::load_images` on, else a sender's in `Preferences::images_from` whose message
+ * passed DMARC (`authenticity` is `pass`), so a forged sender never loads them. Memory only.
+ */
+public func imagesLoad(preferences: Preferences, address: String, authenticity: Authenticity) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_images_load(
+        FfiConverterTypePreferences_lower(preferences),
+        FfiConverterString.lower(address),
+        FfiConverterTypeAuthenticity_lower(authenticity),uniffiCallStatus
+    )
+})
+}
+/**
  * Whether this is one email address, as the engine checks it. Memory only.
  */
 public func isEmailAddress(text: String) -> Bool  {
@@ -13841,6 +13897,15 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_day_time() != 16230) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_images_entry() != 1562) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_images_listed() != 26062) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_images_load() != 28517) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_is_email_address() != 2153) {
