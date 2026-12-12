@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **The engine for Android.** `scripts/build-android-core.sh` builds `nimbra-ffi` for Android (arm64-v8a and x86_64, API 29) with cargo-ndk and generates its Kotlin bindings (package `com.riangle.nimbra.core`, kept in git under `android/kotlin`), as `build-ios-core.sh` does for Swift; a release carries them as `NimbraCoreAndroid.zip`. On Android, SQLCipher uses OpenSSL's libcrypto built into the engine, and TLS checks certificates against Mozilla's roots only. In Kotlin, the errors' `message` fields are named `reason` (`NimbraError.Failed`, `Invalid`, `Keychain`, `SecretError.Unavailable`, `DnsError.Failed`), since an exception can't have a field of that name; Swift keeps `message`.
+
 ### Fixed
 - **The right Archive on IMAP servers that don't flag their folders.** A folder of the user's own named like a special one, however deep (an "Archive" kept inside "My Folders", as an account moved from Outlook brings), became the account's Archive, and Done showed it. Names now count only for a folder at the top or right inside INBOX, "Archived" (Infomaniak's) counts as an archive, and a folder the server flags (SPECIAL-USE) always wins over one only named like it. Thanks, [rvb38](https://github.com/rvb38), for the report.
 
