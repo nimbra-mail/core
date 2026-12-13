@@ -315,19 +315,22 @@ impl Indexed {
         }
     }
 
-    /// Keeps at most `most` of the replies found below `oldest`, the newest: the threads of
-    /// those taken out, to be searched again when opened.
-    fn cap_below(&mut self, most: usize) -> HashSet<String> {
-        let below: Vec<u32> = self
+    /// Keeps at most `most` of the replies found below `oldest`: those of the thread just
+    /// searched (`keep`) last of all, the others' oldest (lowest UID) first. The threads
+    /// whose replies were taken out, other than `keep`, to be searched again when opened.
+    fn cap_below(&mut self, most: usize, keep: &str) -> HashSet<String> {
+        let mut below: Vec<(bool, u32)> = self
             .messages
             .range(..self.oldest)
-            .map(|(uid, _)| *uid)
+            .map(|(uid, entry)| (entry.thread == keep, *uid))
             .collect();
+        below.sort_unstable();
         let over = below.len().saturating_sub(most);
         below[..over]
             .iter()
-            .filter_map(|uid| self.messages.remove(uid))
+            .filter_map(|(_, uid)| self.messages.remove(uid))
             .map(|entry| entry.thread)
+            .filter(|thread| thread != keep)
             .collect()
     }
 
@@ -364,6 +367,11 @@ impl RepliesSearched {
         }
         self.made
             .insert((thread.to_string(), folder.to_string(), validity, oldest))
+    }
+
+    /// Forgets the search made for a thread in a folder (it was cut short), to make it again.
+    fn forget_in(&mut self, thread: &str, folder: &str) {
+        self.made.retain(|(t, f, ..)| !(t == thread && f == folder));
     }
 
     /// Forgets the searches made for these threads (their replies were taken out).
@@ -421,6 +429,18 @@ fn settled(rows: Vec<Summary>, edges: &[(bool, Option<i64>)]) -> Vec<Summary> {
     rows.into_iter()
         .filter(|row| row.timestamp_ms >= horizon)
         .collect()
+}
+
+/// Whether a pass of `listed` moved anything, for the rows to be made again: a folder
+/// indexed further back (`extended`), or one's edge or wholeness changed, as when the
+/// last look finds it has no more (`extend_folder` says false then, though the horizon
+/// moved). Nothing moved means every folder extended is whole, so `listed` never spins.
+fn progressed(
+    extended: bool,
+    before: &[(bool, Option<i64>)],
+    after: &[(bool, Option<i64>)],
+) -> bool {
+    extended || before != after
 }
 
 /// The folders (by place in `edges`) `listed` extends in one pass, for rows down to
@@ -2215,17 +2235,19 @@ impl Client {
     /// Message-ID), at most `OLDER_REPLIES` a folder; those that are in the thread stay, and
     /// the thread goes in the feed, for its row to count them. Whether any was found.
     ///
-    /// Only an extra: a search the server refuses or fails is passed over, and the thread
-    /// opens with what the index has.
+    /// Only an extra: a search the server refuses is passed over (and not made again while
+    /// the index stays), and the thread opens with what the index has. One cut short by the
+    /// connection (a timeout) leaves it mid-reply: it is opened again, and the search is
+    /// made at the next open. Only when it cannot be opened again is that the error.
     fn older_replies(
         &self,
         connection: &mut Connection,
         folders: &[Folder],
         thread: &str,
         copies: &[(Folder, u32, Entry)],
-    ) -> bool {
+    ) -> Result<bool> {
         let Some(first) = copies.iter().map(|(_, _, e)| e.timestamp_ms).min() else {
-            return false;
+            return Ok(false);
         };
         let behind: Vec<&Folder> = {
             let state = self.state.lock().unwrap();
@@ -2240,25 +2262,36 @@ impl Client {
                 .collect()
         };
         if behind.is_empty() {
-            return false;
+            return Ok(false);
         }
         let mut found = false;
         let mut root = None;
         for folder in behind {
-            match self.replies_in(connection, folder, thread, copies, &mut root) {
-                Ok(any) => found |= any,
-                Err(_) => {
-                    // Never the error itself: it may repeat the search, a Message-ID.
-                    eprintln!(
-                        "nimbra: a search of {} for an old conversation's replies failed, \
-                         so it was passed over",
-                        folder_kind(folder)
-                    );
-                    break;
+            let Err(error) = self
+                .replies_in(connection, folder, thread, copies, &mut root)
+                .map(|any| found |= any)
+            else {
+                continue;
+            };
+            // Never the error itself: it may repeat the search, a Message-ID.
+            eprintln!(
+                "nimbra: a search of {} for an old conversation's replies failed, \
+                 so it was passed over",
+                folder_kind(folder)
+            );
+            if broken(&error) {
+                self.replies_searched
+                    .lock()
+                    .unwrap()
+                    .forget_in(thread, &folder.name);
+                match self.open() {
+                    Ok(fresh) => *connection = fresh,
+                    Err(_) => return Err(error),
                 }
             }
+            break;
         }
-        found
+        Ok(found)
     }
 
     /// `older_replies` in one folder. `root` is the thread's root, quoted, once read.
@@ -2334,9 +2367,9 @@ impl Client {
             return Ok(false);
         };
         known.messages.extend(rows);
-        // The oldest replies found go when there are too many to look at in one command:
-        // their threads find them again when opened.
-        let dropped = known.cap_below(UIDS_AT_ONCE);
+        // Other threads' replies found before go when there are too many to look at in one
+        // command: those threads find them again when opened.
+        let dropped = known.cap_below(UIDS_AT_ONCE, thread);
         self.replies_searched.lock().unwrap().forget(&dropped);
         for other in &dropped {
             state.note(other, Arrival::No);
@@ -2521,19 +2554,20 @@ impl Client {
         // none holds up the page (each is a few round trips, a large account has dozens).
         self.ensure_indexed(connection, &shown)?;
         let recipient = matches!(view, View::Sent | View::Drafts);
+        let edges_now = || -> Vec<(bool, Option<i64>)> {
+            let state = self.state.lock().unwrap();
+            shown
+                .iter()
+                .map(|folder| {
+                    state
+                        .folders
+                        .get(&folder.name)
+                        .map_or((false, None), |known| (known.whole(), known.edge_ms()))
+                })
+                .collect()
+        };
         loop {
-            let edges: Vec<(bool, Option<i64>)> = {
-                let state = self.state.lock().unwrap();
-                shown
-                    .iter()
-                    .map(|folder| {
-                        state
-                            .folders
-                            .get(&folder.name)
-                            .map_or((false, None), |known| (known.whole(), known.edge_ms()))
-                    })
-                    .collect()
-            };
+            let edges = edges_now();
             let rows: Vec<Summary> = self
                 .rows(&all, recipient)
                 .into_iter()
@@ -2550,12 +2584,12 @@ impl Client {
             }
             // The folders the list waits for, each once in a pass, then the rows again: each
             // indexes further back, or is found to have no more (whole), so the horizon moves
-            // on. None indexes further: every one is whole, and the rows are all there are.
+            // on. Nothing moved: every one is whole, and the rows are all there are.
             let mut more = false;
             for at in to_extend(&edges, target) {
                 more |= self.extend_folder(connection, &shown[at])?;
             }
-            if !more {
+            if !progressed(more, &edges, &edges_now()) {
                 return Ok(rows);
             }
         }
@@ -4043,7 +4077,7 @@ impl Provider for Client {
             // An old thread's replies may be older than Sent and Drafts are indexed back to.
             let searches =
                 searches_replies(self.gmail_way(&folders).is_some(), crate::quota::current());
-            if searches && self.older_replies(connection, &replies, id, &copies) {
+            if searches && self.older_replies(connection, &replies, id, &copies)? {
                 return Ok((self.copies_in(&folders, id), true));
             }
             Ok((copies, false))
@@ -8064,6 +8098,11 @@ mod tests {
         searched.forget(&HashSet::from(["t".to_string()]));
         assert!(searched.first("t", "Sent", 7, 500));
         assert!(!searched.first("t", "Sent", 7, 500));
+        // Cut short by the connection: made again, in that folder only.
+        assert!(searched.first("t", "Drafts", 7, 500));
+        searched.forget_in("t", "Sent");
+        assert!(searched.first("t", "Sent", 7, 500));
+        assert!(!searched.first("t", "Drafts", 7, 500));
 
         let mut known = Indexed {
             oldest: 500,
@@ -8093,14 +8132,69 @@ mod tests {
         known.messages.insert(13, entry("<s@x>", "t", 1_100, true));
         assert_eq!(known.looked_at(), "12:13,500:*");
         assert_eq!(known.edge_ms(), Some(2_000));
-        // At most so many are kept below, the newest: the threads of the others go.
+        // At most so many are kept below.
         known.messages.insert(20, entry("<u@x>", "u", 1_200, true));
-        assert_eq!(known.cap_below(2), HashSet::from(["t".to_string()]));
+        assert_eq!(known.cap_below(2, "u"), HashSet::from(["t".to_string()]));
         assert_eq!(known.looked_at(), "13,20,500:*");
-        assert!(known.cap_below(2).is_empty());
+        assert!(known.cap_below(2, "u").is_empty());
         assert!(!known.whole());
         known.oldest = 1;
         assert!(known.whole());
+    }
+
+    #[test]
+    fn the_thread_just_searched_keeps_its_replies_and_others_go_oldest_first() {
+        let mut known = Indexed {
+            oldest: 1_000,
+            ..Default::default()
+        };
+        // Replies of threads opened before (2023, 2024), then of a 2019 one, lower UIDs.
+        for uid in [600, 601] {
+            known
+                .messages
+                .insert(uid, entry(&format!("<a{uid}@x>"), "a", 3, true));
+        }
+        for uid in [700, 701] {
+            known
+                .messages
+                .insert(uid, entry(&format!("<b{uid}@x>"), "b", 4, true));
+        }
+        for uid in [5, 6, 7] {
+            known
+                .messages
+                .insert(uid, entry(&format!("<n{uid}@x>"), "now", 1, true));
+        }
+        known.messages.insert(1_000, entry("<e@x>", "e", 9, true));
+        let dropped = known.cap_below(4, "now");
+        // The others' oldest went (all of a's, one of b's); the thread just searched kept
+        // every reply.
+        assert_eq!(dropped, HashSet::from(["a".to_string(), "b".to_string()]));
+        let kept: Vec<u32> = known.messages.keys().copied().collect();
+        assert_eq!(kept, [5, 6, 7, 701, 1_000]);
+        // Too many of its own: its oldest go too, and it is not to be searched again.
+        let dropped = known.cap_below(2, "now");
+        assert!(dropped.contains("b") && !dropped.contains("now"));
+        let kept: Vec<u32> = known.messages.keys().copied().collect();
+        assert_eq!(kept, [6, 7, 1_000]);
+    }
+
+    #[test]
+    fn a_pass_that_only_finds_a_folder_whole_moves_the_list_on() {
+        let before = [(false, Some(500)), (true, None)];
+        assert!(progressed(true, &before, &before));
+        // Extended to no more messages: nothing indexed, but whole now.
+        assert!(progressed(
+            false,
+            &before,
+            &[(true, Some(500)), (true, None)]
+        ));
+        assert!(progressed(
+            false,
+            &before,
+            &[(false, Some(400)), (true, None)]
+        ));
+        // Nothing moved: the list is all there is.
+        assert!(!progressed(false, &before, &before));
     }
 
     #[test]
@@ -9853,9 +9947,40 @@ mod live {
             state.folders.insert("Gone".into(), known);
         }
         assert_eq!(c.thread(&id).unwrap().len(), 7);
+        // Refused: not asked again while the index stays.
         let made = c.replies_searched.lock().unwrap().made.len();
         assert_eq!(made, 1);
         assert_eq!(c.thread(&id).unwrap().len(), 7);
+    }
+
+    /// A reply search cut short by the connection (a timeout, here the socket shut under
+    /// it) leaves no reply half read: the connection is opened again, the conversation
+    /// opens with what the index has, and the search is made at the next open.
+    #[test]
+    #[ignore]
+    fn live_an_old_conversation_opens_when_its_connection_breaks_mid_search() {
+        let user = format!("old{}x{}@example.org", std::process::id(), line!());
+        let c = client(&user);
+        let id = old_conversation(&c);
+        c.threads_page(View::AllMail, None, 30, None).unwrap();
+        // Sent and Drafts indexed, so the search is the first command after the break.
+        c.with(false, |x| {
+            let replies = first_folders(&[], &c.folders(x)?);
+            c.ensure_indexed(x, &replies)
+        })
+        .unwrap();
+        c.connection
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|x| x.socket.as_ref())
+            .expect("a socket")
+            .shutdown(Shutdown::Both)
+            .unwrap();
+        assert_eq!(c.thread(&id).unwrap().len(), 7);
+        assert!(c.replies_searched.lock().unwrap().made.is_empty());
+        // The next open, on the connection opened again, finds them.
+        assert_eq!(c.thread(&id).unwrap().len(), 16);
     }
 
     /// desktop#476: All Mail, paged to its end, never passes what Sent is indexed back to,
