@@ -1803,9 +1803,8 @@ impl Client {
                     .and_then(|att| self.download(message_id, att).ok()),
             };
             let Some(bytes) = bytes else { continue };
-            if !crate::mail::inline_image(html, &cid, &mime, &bytes, &mut budget) {
-                break;
-            }
+            // One image too large for what is left skips it, not the smaller ones after it.
+            let _ = crate::mail::inline_image(html, &cid, &mime, &bytes, &mut budget);
         }
     }
 
@@ -3859,7 +3858,7 @@ fn body_text(payload: &Part) -> String {
 
 /// As much of an HTML body as is read, as for IMAP mail.
 fn html_prefix(html: &str) -> &str {
-    crate::mail::prefix(html, crate::mail::MAX_HTML_BYTES)
+    crate::mail::prefix(html, crate::mail::MAX_READ_HTML_BYTES)
 }
 
 /// The message as styled blocks: the HTML alternative when it has one (it carries
@@ -4859,7 +4858,7 @@ mod tests {
     fn html_past_the_size_cap_is_not_read() {
         let payload = html_payload(&format!(
             "{}<p>late</p>",
-            " ".repeat(crate::mail::MAX_HTML_BYTES)
+            " ".repeat(crate::mail::MAX_READ_HTML_BYTES)
         ));
         let blocks = body_blocks(&payload);
         assert!(blocks.iter().all(|b| !b.text.contains("late")));
