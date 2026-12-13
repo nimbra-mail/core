@@ -10,6 +10,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Added
 - **Push for every folder:** while `Preferences.notifyAllFolders` is on, `enablePush` and `renewPush` ask the push server for new mail filed in the user's own folders and labels too (`folders: "all"`). Gmail's one watch per address is made for what the server answers (`{"watch": "all"}`: every change but to Sent, Drafts, Spam and Trash, `Client::watch_all`; `"inbox"`, or an older server's 204: the inbox). Microsoft gets a second Graph subscription, to unread mail in the whole mailbox (`graph::subscribe_all`, or every new message when Graph refuses the filter), registered with its own `clientState`; its pushes are silent wakes (`"p":"f"`). Renewing makes, renews or ends it as the preference says, and `disablePush` ends it too. `PushRegistration` says what is covered now (`allFolders`, last, `false` by default) and keeps the second subscription (`foldersSubscriptionId`, last, `nil` by default), so a record built in app code needs no change; keep both with the rest. When the second subscription cannot be made, the inbox push stands and `allFolders` is `false` until a renewal makes it.
 
+### Fixed
+- **Settings backup keeps the label order here:** importing a file with no label order for an account (a phone's, which keeps none) leaves the importing device's own order for that account instead of clearing it. An order in the file still replaces it.
+
 ## [0.1.67] - 2026-12-13
 
 ### Breaking
