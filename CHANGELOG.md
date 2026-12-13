@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- `rich::Kind::Image` has `width` and `height`: the size the HTML gave a picture (its attributes, or its style in pixels), so a reader can draw a signature's icons as small as the mail meant. Blocks kept before have none (`serde(default)`).
+
+### Fixed
+- `rich::from_html` keeps lines written one `<div>` each (Gmail's, Outlook's and the composers' own HTML) in one paragraph, a line break apart, as a browser shows them; an empty `<div>` (or a `<br>` between two) still ends the paragraph. Every line used to become a paragraph of its own.
+
 ## [0.1.68] - 2026-12-13
 
 ### Breaking

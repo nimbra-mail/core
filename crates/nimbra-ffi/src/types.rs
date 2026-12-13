@@ -1425,7 +1425,7 @@ impl From<&rich::Block> for TextBlock {
                 },
                 rich::Kind::Code => BlockKind::Code,
                 rich::Kind::Rule => BlockKind::Rule,
-                rich::Kind::Image { src, alt } => BlockKind::Image {
+                rich::Kind::Image { src, alt, .. } => BlockKind::Image {
                     src: src.clone(),
                     alt: alt.clone(),
                 },
