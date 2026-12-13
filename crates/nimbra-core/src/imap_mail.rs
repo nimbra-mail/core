@@ -2799,11 +2799,16 @@ impl Client {
                     let source = copies[0];
                     let mut source_moved = false;
                     for target in targets.iter().skip(usize::from(moving.is_some())) {
+                        // Once the server is seen to keep a copy, the batch's other copies
+                        // go out together (`Held::send`), before any move or delete.
+                        if held.copies_kept || self.servers.is_gmail() {
+                            held.copy(source, &target.name);
+                            continue;
+                        }
                         held.send_stores(connection)?;
                         Self::select(connection, &source.0.name)?;
                         copy_to(connection, &source.1.to_string(), &target.name)?;
                         if !copy_moved
-                            && !self.servers.is_gmail()
                             && !connection
                                 .session
                                 .uid_search(format!("UID {}", source.1))?
@@ -2816,6 +2821,7 @@ impl Client {
                             source_moved = true;
                             break;
                         }
+                        held.copies_kept = true;
                     }
                     let gone =
                         |copy: &(Folder, u32, Entry)| source_moved && std::ptr::eq(copy, source);
@@ -4946,6 +4952,11 @@ const UIDS_AT_ONCE: usize = 250;
 struct Held {
     /// (folder, what is stored) and the UIDs.
     stores: Vec<((String, String), Vec<u32>)>,
+    /// (from folder, to folder) and the UIDs copied there, the message staying where it is.
+    copies: Vec<((String, String), Vec<u32>)>,
+    /// The server was seen to keep a message where it was when it was copied (one copy was
+    /// made at once and looked at): the others are held.
+    copies_kept: bool,
     /// (from folder, to folder) and the UIDs.
     moves: Vec<((String, String), Vec<u32>)>,
     /// Folder and the UIDs removed for good.
@@ -4955,6 +4966,14 @@ struct Held {
 impl Held {
     fn store(&mut self, folder: &str, uids: &[u32], what: String) {
         add_uids(&mut self.stores, (folder.to_string(), what), uids);
+    }
+
+    fn copy(&mut self, copy: &(Folder, u32, Entry), to: &str) {
+        add_uids(
+            &mut self.copies,
+            (copy.0.name.clone(), to.to_string()),
+            &[copy.1],
+        );
     }
 
     fn move_to(&mut self, copy: &(Folder, u32, Entry), to: &str) {
@@ -4980,9 +4999,16 @@ impl Held {
         Ok(())
     }
 
-    /// Everything held, sent: the stores, then the moves, then the deletes.
+    /// Everything held, sent: the stores (a copy takes the flags), then the copies (made
+    /// while what they are made from is still there), then the moves, then the deletes.
     fn send(&mut self, connection: &mut Connection) -> Result<()> {
         self.send_stores(connection)?;
+        for ((from, to), uids) in std::mem::take(&mut self.copies) {
+            Client::select(connection, &from)?;
+            for set in uid_sets(uids) {
+                copy_to(connection, &set, &to)?;
+            }
+        }
         for ((from, to), uids) in std::mem::take(&mut self.moves) {
             Client::select(connection, &from)?;
             for set in uid_sets(uids) {
@@ -8640,6 +8666,14 @@ mod live {
         assert!(results.iter().all(Result::is_ok));
         assert_eq!(held(&c, &["INBOX", "Receipts"]), vec![0, all]);
 
+        // A second label, kept with the first: copies, all held after the first.
+        let kept = c.create_label("Kept").unwrap();
+        let started = Instant::now();
+        let results = c.relabel_many(&ids, &[&kept.id], &[]);
+        timed("labelled", started);
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(held(&c, &["Receipts", "Kept"]), vec![all, all]);
+
         // Read, all of them.
         assert!(
             c.change_many(&ids, Change::MarkRead)
@@ -8657,13 +8691,16 @@ mod live {
         let started = Instant::now();
         assert!(c.change_many(&ids, Change::Trash).iter().all(Result::is_ok));
         timed("trashed", started);
-        assert_eq!(held(&c, &["Receipts", "Trash"]), vec![0, all]);
+        assert_eq!(held(&c, &["Receipts", "Kept", "Trash"]), vec![0, 0, all]);
         assert!(
             c.change_many(&ids, Change::Untrash)
                 .iter()
                 .all(Result::is_ok)
         );
-        assert_eq!(held(&c, &["Receipts", "Trash", "INBOX"]), vec![all, 0, 0]);
+        assert_eq!(
+            held(&c, &["Receipts", "Kept", "Trash", "INBOX"]),
+            vec![all, all, 0, 0]
+        );
     }
 
     /// How many messages each folder holds, by name.
