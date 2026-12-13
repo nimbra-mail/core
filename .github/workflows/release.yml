@@ -127,14 +127,18 @@ jobs:
         run: cargo install --locked cargo-ndk --version 4.1.2
 
       # Homebrew's Rust has no iOS or Android targets. The scripts already call rustup's
-      # cargo and rustc by name; this makes sure rustup's also comes first on PATH.
+      # cargo and rustc by name; this makes sure the ones first on PATH are rustup's too.
+      # Only rustup's proxies take a `+toolchain` argument, wherever they are installed
+      # (~/.cargo/bin, or Homebrew's rustup in /opt/homebrew/opt/rustup/bin).
       - name: rustup's Rust, not Homebrew's
         run: |
           rustup show
-          case "$(command -v cargo)" in
-            "$HOME"/.cargo/bin/*) ;;
-            *) echo "::error::cargo on PATH is $(command -v cargo), not rustup's."; exit 1 ;;
-          esac
+          for tool in cargo rustc; do
+            if ! "$tool" +stable --version >/dev/null 2>&1; then
+              echo "::error::$tool on PATH is $(command -v "$tool"), not rustup's."
+              exit 1
+            fi
+          done
           cargo ndk --version
 
       - name: Android NDK
