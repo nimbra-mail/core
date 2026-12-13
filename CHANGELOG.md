@@ -21,6 +21,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 - **Clearing the mail kept on the device keeps its window.** `MailStore::clear_soon` forgot it too, so the fill went back a year (the default) until the next launch. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **On an IMAP server without All Mail, the fill keeps mail in every folder.** All Mail read only the first 66 folders, so mail in the others was never kept on the device, opened offline or found by search there. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - Saving or forgetting a secret no longer reads the old one from the Keychain first, which could ask the user for a separate Keychain authorization. Only Windows, which saves a long secret in parts, still reads it to clean them up. Thanks, [Tsopic](https://github.com/Tsopic).
+- **On IMAP, an old conversation shows the replies you sent.** Opening a thread older than Sent and Drafts are indexed back to now searches them on the server for its replies (at most 50 a folder) and adds them, and its row counts them. A list page never goes past what any of its folders is indexed back to, so All Mail and the fill no longer jump past Sent's older mail when an archive folder is indexed further back. A message that joins a thread already listed, as older mail is indexed, now updates its row. Thanks, [rvb38](https://github.com/rvb38), for the report.
 
 ## [0.1.71] - 2026-12-13
 
