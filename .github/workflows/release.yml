@@ -151,6 +151,11 @@ jobs:
           echo "Using $ndk"
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
 
+      # The script refreshes Cargo.lock with `cargo metadata --offline`, which needs every
+      # crate already downloaded, as it is on a Mac that has built the workspace.
+      - name: Download the crates
+        run: cargo fetch --locked
+
       - name: Git identity
         run: |
           git config user.name "Luan Gjokaj"
