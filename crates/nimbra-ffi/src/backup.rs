@@ -125,7 +125,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::tests::{engine, fake_imap_account};
+    use crate::engine::tests::{engine, engine_over, imap_account};
     use nimbra_core::settings::{AccountRef, Settings, ThemeChoice};
     use nimbra_core::{mail, servers};
 
@@ -183,8 +183,13 @@ mod tests {
 
     #[test]
     fn a_backup_never_holds_a_password_or_the_macs_own_preferences() {
-        let engine = engine();
-        let id = fake_imap_account(&engine, "backed-up@example.com");
+        // An engine of its own: on the shared one, other tests add and remove accounts
+        // between the export and its review.
+        let id = mail::new_account_id().unwrap();
+        let engine = engine_over(Settings {
+            accounts: vec![imap_account(&id, "backed-up@example.com")],
+            ..Settings::default()
+        });
         servers::store_password(&id, "hunter2-not-in-the-file").unwrap();
         let bytes = engine.export_settings().unwrap();
         let text = String::from_utf8(bytes.clone()).unwrap();
@@ -198,11 +203,7 @@ mod tests {
         }
         // It reads back as a backup, and this device has every account in it.
         let review = engine.review_settings_backup(bytes).unwrap();
-        assert!(
-            review
-                .accounts
-                .contains(&"backed-up@example.com".to_string())
-        );
+        assert_eq!(review.accounts, ["backed-up@example.com"]);
         assert!(review.added.is_empty() && review.missing.is_empty());
         assert_eq!(settings_backup_file_name(), "Nimbra Settings.json");
     }

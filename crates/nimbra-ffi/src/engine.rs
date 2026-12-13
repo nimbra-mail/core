@@ -2264,7 +2264,50 @@ pub(crate) mod tests {
             .clone()
     }
 
-    /// Held by the tests that change the preferences, which every test shares.
+    /// An engine of its own over `settings`, for a test whose accounts must hold still while
+    /// it runs: the shared engine's come and go with the other tests running alongside. It
+    /// shares the process's folders and in-memory Keychain (set up by `engine()`), so it is
+    /// for what is memory only: nothing that saves the settings, which would write over the
+    /// shared engine's file.
+    pub(crate) fn engine_over(settings: Settings) -> Engine {
+        let shared = engine();
+        Engine {
+            google: shared.google.clone(),
+            microsoft: shared.microsoft.clone(),
+            settings: Mutex::new(settings),
+            open: Mutex::new(HashMap::new()),
+            pending: Mutex::new(HashMap::new()),
+            sends: Mutex::new(0),
+            waiting: Mutex::new(HashMap::new()),
+            stuck: Mutex::new(HashMap::new()),
+            brands: Mutex::new(None),
+            avatars: Mutex::new(None),
+            system: Mutex::new(None),
+        }
+    }
+
+    /// An account with its own IMAP servers (never connected), as `fake_imap_account` keeps.
+    pub(crate) fn imap_account(id: &str, email: &str) -> AccountRef {
+        AccountRef {
+            nickname: String::new(),
+            color: None,
+            id: id.to_string(),
+            email: email.to_string(),
+            name: String::new(),
+            servers: Some(servers::Servers {
+                username: email.to_string(),
+                imap: servers::Server::new("imap.example.com", 993, servers::Security::Tls),
+                smtp: servers::Server::new("smtp.example.com", 587, servers::Security::StartTls),
+            }),
+            oauth: None,
+            aliases: Vec::new(),
+            jmap: None,
+            own: Default::default(),
+        }
+    }
+
+    /// Held by the tests that change the preferences, which every test shares, and by those
+    /// whose outcome depends on one of them.
     pub(crate) static PREFERENCES: Mutex<()> = Mutex::new(());
 
     #[test]
@@ -2384,26 +2427,7 @@ pub(crate) mod tests {
         let id = mail::new_account_id().unwrap();
         engine
             .change_settings(|settings| {
-                settings.accounts.push(AccountRef {
-                    nickname: String::new(),
-                    color: None,
-                    id: id.clone(),
-                    email: email.to_string(),
-                    name: String::new(),
-                    servers: Some(servers::Servers {
-                        username: email.to_string(),
-                        imap: servers::Server::new("imap.example.com", 993, servers::Security::Tls),
-                        smtp: servers::Server::new(
-                            "smtp.example.com",
-                            587,
-                            servers::Security::StartTls,
-                        ),
-                    }),
-                    oauth: None,
-                    aliases: Vec::new(),
-                    jmap: None,
-                    own: Default::default(),
-                });
+                settings.accounts.push(imap_account(&id, email));
                 Ok(())
             })
             .unwrap();
@@ -3120,6 +3144,8 @@ pub(crate) mod tests {
     #[test]
     fn new_mail_from_a_blocked_sender_never_notifies_and_only_a_few_are_named() {
         use nimbra_core::testing::Fake;
+        // What notifies and the badge follow the preferences, which other tests change.
+        let _held = locked(&PREFERENCES);
         let engine = engine();
         let (id, fake) = fake_account(&engine, "notify@example.com");
         let first = engine.check_for_changes(id.clone(), None).unwrap();
@@ -3296,11 +3322,11 @@ pub(crate) mod tests {
         let (a, _) = fake_account(&engine, "order-a@example.com");
         let (b, _) = fake_account(&engine, "order-b@example.com");
         let (c, _) = fake_account(&engine, "order-c@example.com");
-        let default = engine
-            .accounts()
-            .into_iter()
-            .find(|x| x.is_default)
-            .map(|x| x.id);
+        // One of its own as the default: without one chosen it is the first account, which
+        // other tests running alongside add and remove (`Settings::move_account` is
+        // checked for pinning that one in the core).
+        engine.set_default_account(b.clone()).unwrap();
+        let default = Some(b.clone());
         // Other tests' accounts come and go meanwhile: only these three are checked.
         let order = |engine: &Engine| -> Vec<String> {
             engine
