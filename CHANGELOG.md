@@ -4,7 +4,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+- **Large HTML mail is shown as HTML.** Reports with big tables, inline CSS and SVG up to 16 MB now reach the web view (`mail::MAX_HTML_BYTES`, was 2 MB), and embedded images may add up to 24 MB to a message (`mail::INLINE_IMAGE_BUDGET`, was 6 MB). The native text, styled blocks and previews still read only the first 2 MB (`mail::MAX_READ_HTML_BYTES`).
+
 ### Fixed
+- **One large embedded image no longer hides the rest.** An image too large for what is left of the budget is skipped, and the smaller ones after it are still drawn; it used to stop inlining at the first that didn't fit, on Gmail and on IMAP mail.
 - **IMAP lists every conversation once, and the inbox's unread count holds still.** A list was paged by position ("rows 50 to 100") while its index grew 100 messages at a time by UID, and mail moved or imported into a folder has new UIDs with old dates, so each batch the index found moved the rows above the page: pages repeated rows and never reached others (600 messages paged as 600 rows of only 190 conversations). The local store then took the mailbox as whole early, and the apps counted its unread from the rows they had (a number that changed while scrolling). Pages now start after the last row of the page before (its date and thread), never repeating or skipping one; a conversation the index finds after paging passed its date comes through the change feed (`history`); page tokens kept by earlier versions still work.
 
 ## [0.1.66] - 2026-12-13

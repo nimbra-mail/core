@@ -1331,10 +1331,14 @@ fn is_format(c: char) -> bool {
     )
 }
 
-/// Larger HTML bodies stay in the native reader only, and only this much of one is read.
-pub const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
+/// The largest HTML body shown in the web view: reports with big tables, inline CSS and
+/// SVG run to several megabytes. Larger ones stay in the native reader only.
+pub const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
+/// How much of an HTML body is read natively (text, styled blocks, previews): the web view
+/// shows the rest.
+pub const MAX_READ_HTML_BYTES: usize = 2 * 1024 * 1024;
 /// How much embedded images (`cid:` links) may add to a message's HTML.
-pub const INLINE_IMAGE_BUDGET: usize = 6 * 1024 * 1024;
+pub const INLINE_IMAGE_BUDGET: usize = 24 * 1024 * 1024;
 
 /// At most `max` bytes of `text`, cut at a character boundary.
 pub fn prefix(text: &str, max: usize) -> &str {
