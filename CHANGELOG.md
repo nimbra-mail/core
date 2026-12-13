@@ -4,6 +4,20 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **`NimbraError.CertificateName`**, a new case (Kotlin: `NimbraException.CertificateName`). A Swift `switch` over `NimbraError` that lists every case needs one for it (iOS: `MailError.init`); Kotlin's `when` with an `else` needs nothing. See Added.
+
+### Added
+- **Empty Trash and Empty Spam:** `Engine.emptyBin(accountId:bin:)` deletes everything in the account's Trash or Spam for good, every page of it (`Provider::empty_bin`), and says how many it deleted; Gmail needs full access first (`NeedsFullAccess`).
+- **An account's nickname and colour:** `Account.nickname` and `Account.color`, set with `Engine.setAccountNickname(accountId:nickname:)` and `Engine.setAccountColor(accountId:color:)`; the colours on offer are `colorPalette()` (Gmail's own, as on the Mac).
+- **Label colours:** `Label.color` and `MailboxEntry.color`, set with `Engine.setLabelColor(accountId:labelId:color:)`, on Gmail's server where it keeps them (so they show in Gmail too), else on the device, as on the Mac. A renamed IMAP folder keeps its colour, and so do the folders inside it.
+- **Storage per account:** `Engine.storage()` gives what each account takes on the device (`AccountStorage`: its encrypted store, after what was waiting to be written), and `Engine.clearAccountMail(accountId:)` clears one account's kept mail, as `clearKeptMail()` does for all. The phones keep no mail database, so there is no "keep mail for" or kept-mail count.
+- **Settings backup:** `Engine.exportSettings()` makes the same file the Mac does (`settingsBackupFileName()`), without any password or token, and without the Mac's own preferences, so a Mac that imports it keeps its own. `Engine.reviewSettingsBackup(bytes:)` says what an import would do (`BackupReview`: accounts here, added signed out, missing), and `Engine.importSettingsBackup(bytes:)` does it, from a phone's file or a Mac's.
+- **Images in the reader, badge and notifications for all folders:** `Preferences.readerImages`, `Preferences.badgeAllFolders` and `Preferences.notifyAllFolders`. With all folders counted, `Engine.countUnreadElsewhere(accountId:)` asks the server for the unread in the user's own folders and labels and keeps it, and `badgeCount()` adds it. With all folders notified, `checkForChanges` names new mail filed there with the inbox's and lists it in `SyncResult.newUnreadElsewhere`; blocked senders' is put away first, as in the inbox.
+- **A certificate for another name:** setting up an account with its own servers (`addImapAccount`, `updateImapPassword`) whose server shows a certificate that checks out for other names fails with `NimbraError.CertificateName`: which server, the names, and the name to offer (`suggested`, the first whose server answers with its certificate checked, as on the Mac). With a yes, put it in that server's `host` and call the same method again.
+- **Which messages are unread:** `MailMessage.unread` (last, `false` by default, so a record built in app code needs no change), from `readThread` as the server says and from `cachedThread` as last read, so a conversation opens on its unread messages, as on the Mac.
+- **A draft edited elsewhere:** `Engine.draftState(accountId:draftId:threadId:savedAtMs:)` says whether a draft being edited is still saved, was deleted, or was sent elsewhere (Gmail), as the Mac asks while a draft is open.
+
 ### Changed
 - **Large HTML mail is shown as HTML.** Reports with big tables, inline CSS and SVG up to 16 MB now reach the web view (`mail::MAX_HTML_BYTES`, was 2 MB), and embedded images may add up to 24 MB to a message (`mail::INLINE_IMAGE_BUDGET`, was 6 MB). The native text, styled blocks and previews still read only the first 2 MB (`mail::MAX_READ_HTML_BYTES`).
 
