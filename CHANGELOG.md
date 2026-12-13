@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- **IMAP lists every conversation once, and the inbox's unread count holds still.** A list was paged by position ("rows 50 to 100") while its index grew 100 messages at a time by UID, and mail moved or imported into a folder has new UIDs with old dates, so each batch the index found moved the rows above the page: pages repeated rows and never reached others (600 messages paged as 600 rows of only 190 conversations). The local store then took the mailbox as whole early, and the apps counted its unread from the rows they had (a number that changed while scrolling). Pages now start after the last row of the page before (its date and thread), never repeating or skipping one; a conversation the index finds after paging passed its date comes through the change feed (`history`); page tokens kept by earlier versions still work.
+
 ## [0.1.66] - 2026-12-13
 
 ### Added

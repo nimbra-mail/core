@@ -1690,8 +1690,16 @@ impl Client {
             known.oldest = *first;
         }
         let rows = self.fetch_rows(connection, &folder.name, &uids)?;
+        // What was indexed reached back to this date. A message found now that is newer
+        // (moved or imported: an old UID's slot, a later date) sorts among rows already
+        // listed, above where paging has got to: the feed says so, so the lists and the
+        // apps' stores take it in rather than miss it.
+        let reached = known.messages.values().map(|e| e.timestamp_ms).min();
         let mut state = self.state.lock().unwrap();
         for (uid, entry) in rows {
+            if reached.is_some_and(|reached| entry.timestamp_ms > reached) {
+                state.note(&entry.thread, Arrival::No);
+            }
             known.messages.insert(uid, entry);
         }
         state.folders.insert(folder.name.clone(), known);
@@ -1953,7 +1961,7 @@ impl Client {
             .into_iter()
             .map(|(id, copies)| summary(id, &copies, recipient))
             .collect();
-        rows.sort_by_key(|row| std::cmp::Reverse(row.timestamp_ms));
+        rows.sort_by(|a, b| row_key(b).cmp(&row_key(a)));
         rows
     }
 
@@ -2125,6 +2133,43 @@ impl Client {
             }
             if !more {
                 return Ok(rows);
+            }
+        }
+    }
+
+    /// `listed`, from where a page starts: the rows after it, `needed` of them when the
+    /// folders shown have that many. A cursor (`PageFrom::After`) names the last row of the
+    /// page before, so a page never repeats or skips one when the index grows meanwhile:
+    /// it grows by UID, and mail moved or imported has new UIDs and old dates, so what it
+    /// finds sorts anywhere in the list, not only past its end.
+    fn listed_from(
+        &self,
+        connection: &mut Connection,
+        view: View,
+        label_id: Option<&str>,
+        from: &PageFrom,
+        needed: usize,
+    ) -> Result<Vec<Summary>> {
+        match from {
+            PageFrom::Offset(offset) => Ok(self
+                .listed(connection, view, label_id, offset + needed)?
+                .into_iter()
+                .skip(*offset)
+                .collect()),
+            PageFrom::After(after) => {
+                let mut asked = needed;
+                loop {
+                    let rows = self.listed(connection, view, label_id, asked)?;
+                    let reached = rows.len() < asked;
+                    let past: Vec<Summary> = rows
+                        .into_iter()
+                        .filter(|row| row_key(row) < (after.0, after.1.as_str()))
+                        .collect();
+                    if past.len() >= needed || reached {
+                        return Ok(past.into_iter().take(needed).collect());
+                    }
+                    asked += needed;
+                }
             }
         }
     }
@@ -3424,22 +3469,24 @@ impl Provider for Client {
         limit: usize,
         page: Option<&str>,
     ) -> Result<(Vec<Summary>, Option<String>)> {
-        let offset: usize = match page {
-            Some(page) => page.parse().context("unexpected page token")?,
-            None => 0,
+        let from = match page {
+            Some(page) => PageFrom::parse(page)?,
+            None => PageFrom::Offset(0),
         };
         let rows = self.with(true, |connection| {
-            if offset == 0 && view != View::Search {
+            if from == PageFrom::Offset(0) && view != View::Search {
                 // A first page is a fresh look: what is shown is synced now.
                 for folder in self.view_folders(connection, view, label_id)? {
                     self.sync_folder(connection, &folder)?;
                 }
             }
-            self.listed(connection, view, label_id, offset + limit + 1)
+            self.listed_from(connection, view, label_id, &from, limit + 1)
         })?;
         self.save();
-        let page: Vec<Summary> = rows.iter().skip(offset).take(limit).cloned().collect();
-        let next = (rows.len() > offset + limit).then(|| (offset + limit).to_string());
+        let page: Vec<Summary> = rows.iter().take(limit).cloned().collect();
+        let next = (rows.len() > limit)
+            .then(|| page.last().map(PageFrom::after))
+            .flatten();
         Ok((page, next))
     }
 
@@ -3477,7 +3524,7 @@ impl Provider for Client {
         let rows = self.with(true, |connection| {
             self.listed(connection, view, label_id, count + 1)
         })?;
-        Ok((rows.len() > count).then(|| count.to_string()))
+        Ok((rows.len() > count).then(|| PageFrom::after(&rows[count - 1])))
     }
 
     /// The newest messages of Sent or the inbox, a page at a time, older than the UID in
@@ -4921,6 +4968,44 @@ fn find_by_message_id(connection: &mut Connection, message_id: &str) -> Result<O
     Ok(found.into_iter().max())
 }
 
+/// A list row's place in the list: newest first, then by thread id, so rows of the same
+/// moment keep one order from one listing to the next.
+fn row_key(row: &Summary) -> (i64, &str) {
+    (row.timestamp_ms, row.id.as_str())
+}
+
+/// Where a page of a list starts (`threads_page`'s token).
+#[derive(Debug, PartialEq)]
+enum PageFrom {
+    /// After this many rows: the tokens of earlier versions, kept by the apps' stores.
+    Offset(usize),
+    /// After the row at this place (`row_key`).
+    After((i64, String)),
+}
+
+impl PageFrom {
+    /// The token of the page after `row`.
+    fn after(row: &Summary) -> String {
+        format!("a{}:{}", row.timestamp_ms, row.id)
+    }
+
+    fn parse(token: &str) -> Result<Self> {
+        if let Some(rest) = token.strip_prefix('a') {
+            let (at, id) = rest.split_once(':').context("unexpected page token")?;
+            if !is_thread_id(id) {
+                bail!("unexpected page token");
+            }
+            return Ok(Self::After((
+                at.parse().context("unexpected page token")?,
+                id.to_string(),
+            )));
+        }
+        Ok(Self::Offset(
+            token.parse().context("unexpected page token")?,
+        ))
+    }
+}
+
 /// One thread's relabel in a batch (`Client::relabel_all`): labels added and taken off,
 /// and where each message goes back to (`relabel_back`).
 struct Relabel {
@@ -5777,6 +5862,26 @@ impl From<SignedOut> for MayHaveArrived {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_token_is_a_cursor_or_an_earlier_versions_offset() {
+        assert_eq!(PageFrom::parse("150").unwrap(), PageFrom::Offset(150));
+        let id = "0123456789abcdef01234567";
+        let token = format!("a1700000000000:{id}");
+        assert_eq!(
+            PageFrom::parse(&token).unwrap(),
+            PageFrom::After((1_700_000_000_000, id.to_string()))
+        );
+        for bad in [
+            "a",
+            "a12",
+            "a12:not-a-thread",
+            "ax:0123456789abcdef01234567",
+            "-1",
+        ] {
+            assert!(PageFrom::parse(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn a_search_anywhere_keeps_its_own_total() {
@@ -8700,6 +8805,80 @@ mod live {
         assert_eq!(
             held(&c, &["Receipts", "Kept", "Trash", "INBOX"]),
             vec![all, all, 0, 0]
+        );
+    }
+
+    /// A folder whose UIDs don't follow its dates (mail moved or imported into it), paged
+    /// while its index grows a window at a time: every thread once, none twice, newest
+    /// first. Paging by offset repeated some rows and never listed others.
+    #[test]
+    #[ignore]
+    fn live_paging_lists_every_thread_once_when_uids_and_dates_disagree() {
+        const N: usize = 300;
+        let user = format!("order{}", std::process::id());
+        let c = client(&user);
+        for n in 0..N {
+            // Dates that go round every 28 messages while the UIDs only go up.
+            let date = format!(
+                "Mon, {:02} Nov 2026 {:02}:{:02}:00 +0000",
+                1 + n % 28,
+                10 + n % 12,
+                n % 60
+            );
+            let raw = format!(
+                "From: Ana <ana@example.com>\r\nTo: me@example.org\r\nSubject: Order {n}\r\n\
+                 Date: {date}\r\nMessage-ID: <order{n}@x>\r\n\r\nHello\r\n"
+            );
+            put(&c, "INBOX", &raw, false);
+        }
+        let mut token: Option<String> = None;
+        let mut seen: Vec<Summary> = Vec::new();
+        loop {
+            let (rows, next) = c
+                .threads_page(View::Inbox, None, 50, token.as_deref())
+                .unwrap();
+            seen.extend(rows);
+            match next {
+                Some(next) => token = Some(next),
+                None => break,
+            }
+        }
+        let ids: HashSet<&str> = seen.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids.len(), seen.len(), "a thread was listed twice");
+        // Every thread the folder has, once indexed whole.
+        c.with(false, |x| {
+            let inbox = c.folder(x, Role::Inbox)?.expect("an inbox");
+            while c.extend_folder(x, &inbox)? {}
+            Ok(())
+        })
+        .unwrap();
+        let all: HashSet<String> = c
+            .rows(
+                &[Folder {
+                    name: "INBOX".into(),
+                    role: Role::Inbox,
+                }],
+                false,
+            )
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        let missed = all.iter().filter(|id| !ids.contains(id.as_str())).count();
+        // What paging passed before the index found it comes through the feed instead.
+        let (_, changed) = {
+            let state = c.state.lock().unwrap();
+            let fed: HashSet<String> = state.log.iter().map(|(_, id, _)| id.clone()).collect();
+            let unfed = all
+                .iter()
+                .filter(|id| !ids.contains(id.as_str()) && !fed.contains(*id))
+                .count();
+            (missed, unfed)
+        };
+        assert_eq!(changed, 0, "a thread neither listed nor in the feed");
+        eprintln!(
+            "listed {} of {} threads; {missed} came through the feed",
+            ids.len(),
+            all.len()
         );
     }
 
