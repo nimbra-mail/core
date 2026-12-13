@@ -1195,6 +1195,14 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func apply(accountId: String, threadId: String, action: ThreadAction) throws  -> ActionOutcome
     
     /**
+     * `apply` for many threads at once (a selection): sent in a few requests where the
+     * server can, with one outcome for each thread, in order. Those that could not go out
+     * for the connection wait in the queue together. Send a few hundred at most at a
+     * time, so the app can show progress and stop between batches. Network.
+     */
+    func applyMany(accountId: String, threadIds: [String], action: ThreadAction) throws  -> [ThreadOutcome]
+    
+    /**
      * Where sender pictures come from, in the order they are asked, each on or off: every
      * source once (one this version has not been told about yet at its default place).
      * Memory only.
@@ -1498,6 +1506,11 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Network.
      */
     func relabel(accountId: String, threadId: String, add: [String], remove: [String]) throws 
+    
+    /**
+     * `relabel` for many threads at once, one outcome for each, in order. Network.
+     */
+    func relabelMany(accountId: String, threadIds: [String], add: [String], remove: [String]) throws  -> [ThreadOutcome]
     
     /**
      * Removes an account from this device: its sign-in, its stored mail and its
@@ -2185,6 +2198,24 @@ open func apply(accountId: String, threadId: String, action: ThreadAction)throws
 }
     
     /**
+     * `apply` for many threads at once (a selection): sent in a few requests where the
+     * server can, with one outcome for each thread, in order. Those that could not go out
+     * for the connection wait in the queue together. Send a few hundred at most at a
+     * time, so the app can show progress and stop between batches. Network.
+     */
+open func applyMany(accountId: String, threadIds: [String], action: ThreadAction)throws  -> [ThreadOutcome]  {
+    return try  FfiConverterSequenceTypeThreadOutcome.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_apply_many(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterSequenceString.lower(threadIds),
+        FfiConverterTypeThreadAction_lower(action),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Where sender pictures come from, in the order they are asked, each on or off: every
      * source once (one this version has not been told about yet at its default place).
      * Memory only.
@@ -2826,6 +2857,22 @@ open func relabel(accountId: String, threadId: String, add: [String], remove: [S
         FfiConverterSequenceString.lower(remove),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * `relabel` for many threads at once, one outcome for each, in order. Network.
+     */
+open func relabelMany(accountId: String, threadIds: [String], add: [String], remove: [String])throws  -> [ThreadOutcome]  {
+    return try  FfiConverterSequenceTypeThreadOutcome.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_relabel_many(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterSequenceString.lower(threadIds),
+        FfiConverterSequenceString.lower(add),
+        FfiConverterSequenceString.lower(remove),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -12084,6 +12131,91 @@ public func FfiConverterTypeThreadAction_lift(_ buf: RustBuffer) throws -> Threa
 
 
 /**
+ * What became of one thread of an action on many (`Engine::apply_many`).
+ */
+
+public enum ThreadOutcome: Equatable, Hashable {
+    
+    case done
+    /**
+     * Offline: it waits on the device and is made once the server can be reached.
+     */
+    case queued
+    /**
+     * Not made, and not waiting: the thread is gone, say. Why, to show.
+     */
+    case failed(reason: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ThreadOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeThreadOutcome: FfiConverterRustBuffer {
+    typealias SwiftType = ThreadOutcome
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ThreadOutcome {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .done
+        
+        case 2: return .queued
+        
+        case 3: return .failed(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ThreadOutcome, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .done:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .queued:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .failed(reason):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadOutcome_lift(_ buf: RustBuffer) throws -> ThreadOutcome {
+    return try FfiConverterTypeThreadOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeThreadOutcome_lower(_ value: ThreadOutcome) -> RustBuffer {
+    return FfiConverterTypeThreadOutcome.lower(value)
+}
+
+
+
+/**
  * How to leave a mailing list (`MailMessage.unsubscribe`).
  */
 
@@ -13497,6 +13629,31 @@ fileprivate struct FfiConverterSequenceTypeAvatarSourceId: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeThreadOutcome: FfiConverterRustBuffer {
+    typealias SwiftType = [ThreadOutcome]
+
+    public static func write(_ value: [ThreadOutcome], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeThreadOutcome.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ThreadOutcome] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ThreadOutcome]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeThreadOutcome.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceOptionBool: FfiConverterRustBuffer {
     typealias SwiftType = [Bool?]
 
@@ -14000,6 +14157,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_apply() != 56858) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_apply_many() != 62823) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_avatar_sources() != 27559) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -14121,6 +14281,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_relabel() != 26244) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_relabel_many() != 63193) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_remove_account() != 19448) {

@@ -681,6 +681,18 @@ pub enum ActionOutcome {
     Queued,
 }
 
+/// What became of one thread of an action on many (`Engine::apply_many`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ThreadOutcome {
+    Done,
+    /// Offline: it waits on the device and is made once the server can be reached.
+    Queued,
+    /// Not made, and not waiting: the thread is gone, say. Why, to show.
+    Failed {
+        reason: String,
+    },
+}
+
 /// What became of a message handed to the server (`OutgoingSend::deliver`).
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum SendOutcome {

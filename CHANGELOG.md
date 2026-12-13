@@ -4,6 +4,13 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Actions on many threads at once.** `Provider::change_many` and `Provider::relabel_many` take a selection and give one result for each thread, in order; in the Swift and Kotlin API, `Engine::apply_many` and `Engine::relabel_many`, with a `ThreadOutcome` (done, queued, or failed with a reason) for each, and threads that couldn't go out for the connection queued together (`outbox::queue_all`). Other servers still go one thread at a time behind the same call.
+
+### Changed
+- **IMAP sends a selection in a few commands.** Done, Trash, Spam, read, star and moves on hundreds of threads now hold the connection once, find every thread's messages in one look at the index, send the flag stores, moves and deletes as UID sets grouped by folder (at most 250 UIDs a command), and look at each folder they touched and save the index once, where each thread used to do all of that alone: 600 threads take a fraction of a second on a local server, and no longer a full rewrite of the index each. A folder not indexed yet is looked at before anything goes into it, so an undo right after finds every thread. A thread that isn't there any more fails alone.
+- **The offline queue catches up in batches** of up to 100 (`outbox::AT_ONCE`): runs of the same change, each thread once, in order.
+
 ## [0.1.65] - 2026-12-13
 
 ### Added

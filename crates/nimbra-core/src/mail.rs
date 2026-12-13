@@ -359,6 +359,43 @@ impl std::fmt::Display for RateLimited {
 
 impl std::error::Error for RateLimited {}
 
+/// One failure, given to each thread of a batch it ended (`Provider::change_many`): the
+/// first gets the error itself, the others the same message, still marked `Offline` or
+/// `RateLimited` where it was, which is what callers look for.
+pub(crate) struct Errors {
+    first: Option<anyhow::Error>,
+    message: String,
+    offline: bool,
+    limited: bool,
+}
+
+impl Errors {
+    /// The error itself goes to the first thread asked for.
+    pub(crate) fn new(error: anyhow::Error) -> Self {
+        Self {
+            message: format!("{error:#}"),
+            offline: error.chain().any(|c| c.is::<Offline>()),
+            limited: error.chain().any(|c| c.is::<RateLimited>()),
+            first: Some(error),
+        }
+    }
+
+    /// The next thread's error.
+    pub(crate) fn next(&mut self) -> anyhow::Error {
+        if let Some(error) = self.first.take() {
+            return error;
+        }
+        let again = anyhow::anyhow!("{}", self.message);
+        if self.offline {
+            again.context(Offline)
+        } else if self.limited {
+            again.context(RateLimited)
+        } else {
+            again
+        }
+    }
+}
+
 /// An error the server answered with: Gmail's API, or one the engine tells the same way
 /// for any account (`gone`, for what is not on the server any more).
 #[derive(Debug)]
@@ -2036,6 +2073,13 @@ pub trait Provider: Send + Sync {
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>>;
     /// Archives, trashes, stars, marks read… a thread.
     fn change(&self, id: &str, change: Change) -> Result<()>;
+    /// `change` for many threads at once: one result for each id, in order, each thread
+    /// named once. Servers that can send it in a few requests (IMAP's UID sets) do; the
+    /// others go one thread at a time. Callers send a few hundred at most, so a batch that
+    /// fails costs little to send again. Blocking (network).
+    fn change_many(&self, ids: &[String], change: Change) -> Vec<Result<()>> {
+        ids.iter().map(|id| self.change(id, change)).collect()
+    }
     /// The draft in a thread (Drafts lists threads). Fails with [`DraftGone`] when the
     /// account's Drafts has none for it.
     fn draft_for_thread(&self, thread_id: &str) -> Result<Draft>;
@@ -2133,6 +2177,10 @@ pub trait Provider: Send + Sync {
     fn remove_label(&self, id: &str, label_id: &str) -> Result<()>;
     /// Adds and removes labels in one change (a move: add the label, leave the inbox).
     fn relabel(&self, id: &str, add: &[&str], remove: &[&str]) -> Result<()>;
+    /// `relabel` for many threads at once, as `change_many`. Blocking (network).
+    fn relabel_many(&self, ids: &[String], add: &[&str], remove: &[&str]) -> Vec<Result<()>> {
+        ids.iter().map(|id| self.relabel(id, add, remove)).collect()
+    }
     /// Unread and total threads for these label ids (for the sidebar).
     fn counts(&self, label_ids: &[String]) -> std::collections::HashMap<String, (u32, u32)>;
     /// Unread conversations in the user's own folders or labels that are not also in the

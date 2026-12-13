@@ -961,6 +961,64 @@ impl Engine {
         }
     }
 
+    /// `apply` for many threads at once (a selection): sent in a few requests where the
+    /// server can, with one outcome for each thread, in order. Those that could not go out
+    /// for the connection wait in the queue together. Send a few hundred at most at a
+    /// time, so the app can show progress and stop between batches. Network.
+    pub fn apply_many(
+        &self,
+        account_id: String,
+        thread_ids: Vec<String>,
+        action: ThreadAction,
+    ) -> Result<Vec<ThreadOutcome>> {
+        let open = self.connect(&account_id)?;
+        let change = action.change();
+        let results = open.client.change_many(&thread_ids, change);
+        let mut waiting = Vec::new();
+        let outcomes = thread_ids
+            .iter()
+            .zip(results)
+            .map(|(id, result)| match result {
+                Ok(()) => ThreadOutcome::Done,
+                Err(error) if error.is::<mail::Offline>() => {
+                    waiting.push((id.clone(), change));
+                    ThreadOutcome::Queued
+                }
+                Err(error) => ThreadOutcome::Failed {
+                    reason: NimbraError::from(error).to_string(),
+                },
+            })
+            .collect();
+        if !waiting.is_empty() {
+            nimbra_core::outbox::queue_all(&open.store, waiting)?;
+        }
+        Ok(outcomes)
+    }
+
+    /// `relabel` for many threads at once, one outcome for each, in order. Network.
+    pub fn relabel_many(
+        &self,
+        account_id: String,
+        thread_ids: Vec<String>,
+        add: Vec<String>,
+        remove: Vec<String>,
+    ) -> Result<Vec<ThreadOutcome>> {
+        let open = self.connect(&account_id)?;
+        let add: Vec<&str> = add.iter().map(String::as_str).collect();
+        let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
+        Ok(open
+            .client
+            .relabel_many(&thread_ids, &add, &remove)
+            .into_iter()
+            .map(|result| match result {
+                Ok(()) => ThreadOutcome::Done,
+                Err(error) => ThreadOutcome::Failed {
+                    reason: NimbraError::from(error).to_string(),
+                },
+            })
+            .collect())
+    }
+
     /// Adds and removes labels in one change (a move: add the label, remove "INBOX").
     /// Network.
     pub fn relabel(
@@ -2270,6 +2328,37 @@ pub(crate) mod tests {
             engine.queue_send(id.clone(), empty, None),
             Err(NimbraError::Invalid { .. })
         ));
+        engine.remove_account(id).unwrap();
+    }
+
+    #[test]
+    fn an_action_on_many_threads_says_what_became_of_each_and_queues_those_offline() {
+        use nimbra_core::testing::Fake;
+        use std::sync::atomic::Ordering;
+        let engine = engine();
+        let (id, fake) = fake_account(&engine, "many@example.com");
+        fake.add(Fake::thread("a", &["INBOX"], 1));
+        fake.add(Fake::thread("b", &["INBOX"], 2));
+        let outcomes = engine
+            .apply_many(
+                id.clone(),
+                vec!["a".into(), "gone".into()],
+                ThreadAction::Done,
+            )
+            .unwrap();
+        assert_eq!(outcomes[0], ThreadOutcome::Done);
+        assert!(matches!(outcomes[1], ThreadOutcome::Failed { .. }));
+        assert!(!fake.labels_of("a").contains(&"INBOX".to_string()));
+        // Offline: each waits, in one queue.
+        fake.offline.store(true, Ordering::SeqCst);
+        let outcomes = engine
+            .apply_many(id.clone(), vec!["b".into()], ThreadAction::Done)
+            .unwrap();
+        assert_eq!(outcomes, [ThreadOutcome::Queued]);
+        assert_eq!(engine.pending_work(id.clone()).unwrap().queued_changes, 1);
+        fake.offline.store(false, Ordering::SeqCst);
+        assert_eq!(engine.catch_up(id.clone()).unwrap().changes, 1);
+        assert!(!fake.labels_of("b").contains(&"INBOX".to_string()));
         engine.remove_account(id).unwrap();
     }
 

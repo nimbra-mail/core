@@ -867,6 +867,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_apply(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_apply_many(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_avatar_sources(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_badge_count(
@@ -948,6 +950,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nimbra_ffi_checksum_method_engine_refresh_aliases(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_relabel(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_relabel_many(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_remove_account(
     ): Int
@@ -1164,6 +1168,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_apply(`ptr`: Long,`accountId`: RustBuffer.ByValue,`threadId`: RustBuffer.ByValue,`action`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_apply_many(`ptr`: Long,`accountId`: RustBuffer.ByValue,`threadIds`: RustBuffer.ByValue,`action`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_avatar_sources(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_badge_count(`ptr`: Long,uniffi_out_err: Pointer, 
@@ -1246,6 +1252,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_relabel(`ptr`: Long,`accountId`: RustBuffer.ByValue,`threadId`: RustBuffer.ByValue,`add`: RustBuffer.ByValue,`remove`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_relabel_many(`ptr`: Long,`accountId`: RustBuffer.ByValue,`threadIds`: RustBuffer.ByValue,`add`: RustBuffer.ByValue,`remove`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_remove_account(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_remove_alias(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1697,6 +1705,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_apply() and 0xFFFF) != 56858) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_apply_many() and 0xFFFF) != 62823) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_avatar_sources() and 0xFFFF) != 27559) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1818,6 +1829,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_relabel() and 0xFFFF) != 26244) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_relabel_many() and 0xFFFF) != 63193) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_remove_account() and 0xFFFF) != 19448) {
@@ -3365,6 +3379,14 @@ public interface EngineInterface {
     fun `apply`(`accountId`: kotlin.String, `threadId`: kotlin.String, `action`: ThreadAction): ActionOutcome
     
     /**
+     * `apply` for many threads at once (a selection): sent in a few requests where the
+     * server can, with one outcome for each thread, in order. Those that could not go out
+     * for the connection wait in the queue together. Send a few hundred at most at a
+     * time, so the app can show progress and stop between batches. Network.
+     */
+    fun `applyMany`(`accountId`: kotlin.String, `threadIds`: List<kotlin.String>, `action`: ThreadAction): List<ThreadOutcome>
+    
+    /**
      * Where sender pictures come from, in the order they are asked, each on or off: every
      * source once (one this version has not been told about yet at its default place).
      * Memory only.
@@ -3668,6 +3690,11 @@ public interface EngineInterface {
      * Network.
      */
     fun `relabel`(`accountId`: kotlin.String, `threadId`: kotlin.String, `add`: List<kotlin.String>, `remove`: List<kotlin.String>)
+    
+    /**
+     * `relabel` for many threads at once, one outcome for each, in order. Network.
+     */
+    fun `relabelMany`(`accountId`: kotlin.String, `threadIds`: List<kotlin.String>, `add`: List<kotlin.String>, `remove`: List<kotlin.String>): List<ThreadOutcome>
     
     /**
      * Removes an account from this device: its sign-in, its stored mail and its
@@ -4450,6 +4477,29 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         
         FfiConverterString.lower(`accountId`),
         FfiConverterString.lower(`threadId`),
+        FfiConverterTypeThreadAction.lower(`action`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * `apply` for many threads at once (a selection): sent in a few requests where the
+     * server can, with one outcome for each thread, in order. Those that could not go out
+     * for the connection wait in the queue together. Send a few hundred at most at a
+     * time, so the app can show progress and stop between batches. Network.
+     */
+    @Throws(NimbraException::class)override fun `applyMany`(`accountId`: kotlin.String, `threadIds`: List<kotlin.String>, `action`: ThreadAction): List<ThreadOutcome> {
+            return FfiConverterSequenceTypeThreadOutcome.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_apply_many(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterSequenceString.lower(`threadIds`),
         FfiConverterTypeThreadAction.lower(`action`),_status)
 }
     }
@@ -5296,6 +5346,27 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 }
     }
     
+    
+
+    
+    /**
+     * `relabel` for many threads at once, one outcome for each, in order. Network.
+     */
+    @Throws(NimbraException::class)override fun `relabelMany`(`accountId`: kotlin.String, `threadIds`: List<kotlin.String>, `add`: List<kotlin.String>, `remove`: List<kotlin.String>): List<ThreadOutcome> {
+            return FfiConverterSequenceTypeThreadOutcome.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_relabel_many(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterSequenceString.lower(`threadIds`),
+        FfiConverterSequenceString.lower(`add`),
+        FfiConverterSequenceString.lower(`remove`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -13717,6 +13788,102 @@ public object FfiConverterTypeThreadAction: FfiConverterRustBuffer<ThreadAction>
 
 
 /**
+ * What became of one thread of an action on many (`Engine::apply_many`).
+ */
+sealed class ThreadOutcome {
+    
+    object Done : ThreadOutcome()
+    
+    
+    /**
+     * Offline: it waits on the device and is made once the server can be reached.
+     */
+    object Queued : ThreadOutcome()
+    
+    
+    /**
+     * Not made, and not waiting: the thread is gone, say. Why, to show.
+     */
+    data class Failed(
+        val `reason`: kotlin.String) : ThreadOutcome()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeThreadOutcome : FfiConverterRustBuffer<ThreadOutcome>{
+    override fun read(buf: ByteBuffer): ThreadOutcome {
+        return when(buf.getInt()) {
+            1 -> ThreadOutcome.Done
+            2 -> ThreadOutcome.Queued
+            3 -> ThreadOutcome.Failed(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: ThreadOutcome): ULong = when(value) {
+        is ThreadOutcome.Done -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is ThreadOutcome.Queued -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is ThreadOutcome.Failed -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
+        }
+    }
+
+    override fun write(value: ThreadOutcome, buf: ByteBuffer) {
+        when(value) {
+            is ThreadOutcome.Done -> {
+                buf.putInt(1)
+                Unit
+            }
+            is ThreadOutcome.Queued -> {
+                buf.putInt(2)
+                Unit
+            }
+            is ThreadOutcome.Failed -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
  * How to leave a mailing list (`MailMessage.unsubscribe`).
  */
 sealed class Unsubscribe {
@@ -15369,6 +15536,34 @@ public object FfiConverterSequenceTypeAvatarSourceId: FfiConverterRustBuffer<Lis
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAvatarSourceId.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeThreadOutcome: FfiConverterRustBuffer<List<ThreadOutcome>> {
+    override fun read(buf: ByteBuffer): List<ThreadOutcome> {
+        val len = buf.getInt()
+        return List<ThreadOutcome>(len) {
+            FfiConverterTypeThreadOutcome.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<ThreadOutcome>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeThreadOutcome.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<ThreadOutcome>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeThreadOutcome.write(it, buf)
         }
     }
 }
