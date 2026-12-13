@@ -344,13 +344,13 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, adapt
 
 /// Why a step failed, in a few words (never what the server said about the mail), or
 /// `None` when it is only the server's rate limit, or the account's other requests keeping
-/// its request slots taken (`jmap::Busy`).
+/// its request slots taken (`mail::Busy`).
 fn describe(error: &anyhow::Error) -> Option<String> {
     Some(if error.is::<mail::Offline>() {
         "offline".into()
     } else if error.is::<mail::SignedOut>() {
         "signed out".into()
-    } else if rate_limited(error) || error.is::<crate::jmap::Busy>() {
+    } else if rate_limited(error) || error.is::<mail::Busy>() {
         return None;
     } else {
         "the server did not answer".into()
@@ -383,7 +383,7 @@ mod tests {
     fn a_rate_limit_is_no_error_to_show() {
         assert_eq!(describe(&mail::RateLimited.into()), None);
         // Waiting on the account's own requests is no error to show either.
-        assert_eq!(describe(&crate::jmap::Busy.into()), None);
+        assert_eq!(describe(&mail::Busy.into()), None);
         let answered = mail::Answered {
             code: 429,
             text: String::new(),

@@ -4,26 +4,14 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use crate::mail::Busy;
 use crate::quota::{self, Priority};
 
-/// How long a request waits for a slot before it gives up with `Busy`.
+/// How long a request waits for a slot before it gives up with `mail::Busy`: the server's
+/// limit stayed taken by the account's other requests, and this one never left.
 const MAX_WAIT: Duration = Duration::from_secs(30);
 const RECHECK: Duration = Duration::from_millis(100);
 static OWNERS: LazyLock<Mutex<HashMap<String, Weak<Scheduler>>>> = LazyLock::new(Default::default);
-
-/// A request waited too long for one of the account's request slots: the server's limit
-/// stayed taken by the account's other requests. Not `Offline`: the server is reachable, and
-/// this request never left, so it can simply be asked again.
-#[derive(Debug)]
-pub(crate) struct Busy;
-
-impl std::fmt::Display for Busy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The mail server is busy; try again in a moment.")
-    }
-}
-
-impl std::error::Error for Busy {}
 
 #[derive(Default)]
 struct State {

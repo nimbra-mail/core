@@ -51,7 +51,6 @@ mod list;
 mod mapping;
 mod read;
 mod scheduler;
-pub(crate) use scheduler::Busy;
 mod send;
 mod sync;
 mod websocket;
