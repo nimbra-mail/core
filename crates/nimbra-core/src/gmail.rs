@@ -1097,6 +1097,19 @@ impl Client {
     /// it again renews it. The history id it starts from and when it ends (Unix ms: within
     /// a week, so it is renewed before then). 100 quota units. Blocking (network).
     pub fn watch(&self, topic: &str) -> Result<(String, i64)> {
+        self.watch_labels(topic, false)
+    }
+
+    /// As `watch`, for every change to the mailbox except to messages in Sent, Drafts,
+    /// Spam or Trash (labels SENT, DRAFT, SPAM, TRASH, exclude): the inbox and the user's
+    /// own labels, those made later too. Gmail keeps one watch per mailbox, so this
+    /// replaces an inbox one (and `watch` replaces this). 100 quota units. Blocking
+    /// (network).
+    pub fn watch_all(&self, topic: &str) -> Result<(String, i64)> {
+        self.watch_labels(topic, true)
+    }
+
+    fn watch_labels(&self, topic: &str, all: bool) -> Result<(String, i64)> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Watching {
@@ -1106,11 +1119,19 @@ impl Client {
         if !is_topic(topic) {
             bail!("That is not a Pub/Sub topic.");
         }
-        let body = serde_json::json!({
-            "topicName": topic,
-            "labelIds": ["INBOX"],
-            "labelFilterBehavior": "include",
-        });
+        let body = if all {
+            serde_json::json!({
+                "topicName": topic,
+                "labelIds": ["SENT", "DRAFT", "SPAM", "TRASH"],
+                "labelFilterBehavior": "exclude",
+            })
+        } else {
+            serde_json::json!({
+                "topicName": topic,
+                "labelIds": ["INBOX"],
+                "labelFilterBehavior": "include",
+            })
+        };
         let watching: Watching = self.send(http().post(&format!("{API}/watch")), Some(body))?;
         let expiration = watching
             .expiration

@@ -1908,8 +1908,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Stops pushing the account to this device: call it before `remove_account` and when
      * the user turns its notifications off. The server forgets it first (that needs no
      * sign-in); then Gmail stops watching when no device is left for the address, or the
-     * Graph subscription is ended, when the account can still be reached. Network (the
-     * push server, then Google or Microsoft).
+     * Graph subscriptions (the inbox's and the all-folders one) are ended, when the account
+     * can still be reached. Network (the push server, then Google or Microsoft).
      */
     func disablePush(accountId: String, server: PushServer, registration: PushRegistration) throws 
     
@@ -1917,10 +1917,15 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Pushes the account's new inbox mail to this device: Gmail watches the inbox for the
      * target's topic, or Microsoft Graph is subscribed to it, and the push server is told
      * which device to push to (proving the account with an access token, which it drops:
-     * for Gmail one good only for the address, for Microsoft the `Mail.Read` one). Pass the
-     * registration kept for the account as `existing`, if there is one: it is ended first
-     * (at the server, and a Graph subscription at Graph, best effort), so no old one stays
-     * alive. Keep what it answers. `NeedsConsent` when the sign-in was made before the app
+     * for Gmail one good only for the address, for Microsoft the `Mail.Read` one). While
+     * Preferences notify about all folders (`notify_all_folders`), new mail filed in the
+     * user's own folders and labels is pushed too: Gmail's watch covers the whole mailbox
+     * but Sent, Drafts, Spam and Trash, and Microsoft gets a second subscription, to the
+     * whole mailbox, whose pushes are silent wakes (`"p":"f"`). After changing that
+     * preference, call `renew_push` for each pushed account. Pass the registration kept
+     * for the account as `existing`, if there is one: it is ended first (at the server,
+     * and Graph subscriptions at Graph, best effort), so no old one stays alive. Keep what
+     * it answers. `NeedsConsent` when the sign-in was made before the app
      * asked for push (sign in again), `Unsupported` for an account with its own IMAP
      * servers, `UnknownDevice` when the device is not registered (`register_push_device`),
      * `DeviceRejected` when its key was refused (make a new device id and secret).
@@ -1946,9 +1951,11 @@ public protocol EngineProtocol: AnyObject, Sendable {
     
     /**
      * Renews an account's push before it ends (`registration.expires_at_ms`, or when a
-     * renew push comes in): the Gmail watch is made again, the Graph subscription made to
-     * last longer (or anew when it is gone), and the server told. Keep what it answers.
-     * Network (Google or Microsoft, then the push server).
+     * renew push comes in), and after Preferences' `notify_all_folders` changed: the Gmail
+     * watch is made again for what the push server asks, the Graph subscriptions made to
+     * last longer (or anew when gone), the all-folders one made or ended as the preference
+     * says, and the server told. Keep what it answers. Network (Google or Microsoft, then
+     * the push server).
      */
     func renewPush(accountId: String, target: PushTarget, registration: PushRegistration) throws  -> PushRegistration
     
@@ -3795,8 +3802,8 @@ open func refreshMailbox(accountId: String, mailbox: Mailbox)throws  -> ThreadPa
      * Stops pushing the account to this device: call it before `remove_account` and when
      * the user turns its notifications off. The server forgets it first (that needs no
      * sign-in); then Gmail stops watching when no device is left for the address, or the
-     * Graph subscription is ended, when the account can still be reached. Network (the
-     * push server, then Google or Microsoft).
+     * Graph subscriptions (the inbox's and the all-folders one) are ended, when the account
+     * can still be reached. Network (the push server, then Google or Microsoft).
      */
 open func disablePush(accountId: String, server: PushServer, registration: PushRegistration)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
         uniffiCallStatus in
@@ -3813,10 +3820,15 @@ open func disablePush(accountId: String, server: PushServer, registration: PushR
      * Pushes the account's new inbox mail to this device: Gmail watches the inbox for the
      * target's topic, or Microsoft Graph is subscribed to it, and the push server is told
      * which device to push to (proving the account with an access token, which it drops:
-     * for Gmail one good only for the address, for Microsoft the `Mail.Read` one). Pass the
-     * registration kept for the account as `existing`, if there is one: it is ended first
-     * (at the server, and a Graph subscription at Graph, best effort), so no old one stays
-     * alive. Keep what it answers. `NeedsConsent` when the sign-in was made before the app
+     * for Gmail one good only for the address, for Microsoft the `Mail.Read` one). While
+     * Preferences notify about all folders (`notify_all_folders`), new mail filed in the
+     * user's own folders and labels is pushed too: Gmail's watch covers the whole mailbox
+     * but Sent, Drafts, Spam and Trash, and Microsoft gets a second subscription, to the
+     * whole mailbox, whose pushes are silent wakes (`"p":"f"`). After changing that
+     * preference, call `renew_push` for each pushed account. Pass the registration kept
+     * for the account as `existing`, if there is one: it is ended first (at the server,
+     * and Graph subscriptions at Graph, best effort), so no old one stays alive. Keep what
+     * it answers. `NeedsConsent` when the sign-in was made before the app
      * asked for push (sign in again), `Unsupported` for an account with its own IMAP
      * servers, `UnknownDevice` when the device is not registered (`register_push_device`),
      * `DeviceRejected` when its key was refused (make a new device id and secret).
@@ -3869,9 +3881,11 @@ open func registerPushDevice(server: PushServer, apnsToken: String, environment:
     
     /**
      * Renews an account's push before it ends (`registration.expires_at_ms`, or when a
-     * renew push comes in): the Gmail watch is made again, the Graph subscription made to
-     * last longer (or anew when it is gone), and the server told. Keep what it answers.
-     * Network (Google or Microsoft, then the push server).
+     * renew push comes in), and after Preferences' `notify_all_folders` changed: the Gmail
+     * watch is made again for what the push server asks, the Graph subscriptions made to
+     * last longer (or anew when gone), the all-folders one made or ended as the preference
+     * says, and the server told. Keep what it answers. Network (Google or Microsoft, then
+     * the push server).
      */
 open func renewPush(accountId: String, target: PushTarget, registration: PushRegistration)throws  -> PushRegistration  {
     return try  FfiConverterTypePushRegistration_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -8239,13 +8253,14 @@ public func FfiConverterTypePushNews_lift(_ buf: RustBuffer) throws -> PushNews 
 
 
 /**
- * An account's push, as the app keeps it: renew it (`renew_push`) before
+ * An account's push, as the app keeps it (every field): renew it (`renew_push`) before
  * `expires_at_ms`, and hand it to `disable_push`.
  */
 public struct PushRegistration: Equatable, Hashable {
     public var provider: PushProvider
     /**
-     * When the provider stops telling the server (Unix ms): within a week.
+     * When the provider stops telling the server (Unix ms): within a week. With two
+     * Microsoft subscriptions, the earlier end.
      */
     public var expiresAtMs: Int64
     /**
@@ -8253,26 +8268,53 @@ public struct PushRegistration: Equatable, Hashable {
      */
     public var cursor: String?
     /**
-     * Microsoft: Graph's subscription id.
+     * Microsoft: Graph's subscription id (the inbox's).
      */
     public var subscriptionId: String?
+    /**
+     * Whether the push covers every folder now, not only the inbox. Gmail: what the
+     * address's one watch covers, as the push server asked (every folder when any device
+     * registered for the address wants it). Microsoft: while there is a
+     * `folders_subscription_id`. False although Preferences notify about all folders when
+     * that subscription could not be made: the next `renew_push` tries again.
+     */
+    public var allFolders: Bool
+    /**
+     * Microsoft, with every folder: the second Graph subscription's id (to the whole
+     * mailbox, whose pushes are silent wakes, `"p":"f"`).
+     */
+    public var foldersSubscriptionId: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(provider: PushProvider, 
         /**
-         * When the provider stops telling the server (Unix ms): within a week.
+         * When the provider stops telling the server (Unix ms): within a week. With two
+         * Microsoft subscriptions, the earlier end.
          */expiresAtMs: Int64, 
         /**
          * Gmail: the history id the watch started at (a cursor for `check_for_changes`).
          */cursor: String?, 
         /**
-         * Microsoft: Graph's subscription id.
-         */subscriptionId: String?) {
+         * Microsoft: Graph's subscription id (the inbox's).
+         */subscriptionId: String?, 
+        /**
+         * Whether the push covers every folder now, not only the inbox. Gmail: what the
+         * address's one watch covers, as the push server asked (every folder when any device
+         * registered for the address wants it). Microsoft: while there is a
+         * `folders_subscription_id`. False although Preferences notify about all folders when
+         * that subscription could not be made: the next `renew_push` tries again.
+         */allFolders: Bool = false, 
+        /**
+         * Microsoft, with every folder: the second Graph subscription's id (to the whole
+         * mailbox, whose pushes are silent wakes, `"p":"f"`).
+         */foldersSubscriptionId: String? = nil) {
         self.provider = provider
         self.expiresAtMs = expiresAtMs
         self.cursor = cursor
         self.subscriptionId = subscriptionId
+        self.allFolders = allFolders
+        self.foldersSubscriptionId = foldersSubscriptionId
     }
 
     
@@ -8294,7 +8336,9 @@ public struct FfiConverterTypePushRegistration: FfiConverterRustBuffer {
                 provider: FfiConverterTypePushProvider.read(from: &buf), 
                 expiresAtMs: FfiConverterInt64.read(from: &buf), 
                 cursor: FfiConverterOptionString.read(from: &buf), 
-                subscriptionId: FfiConverterOptionString.read(from: &buf)
+                subscriptionId: FfiConverterOptionString.read(from: &buf), 
+                allFolders: FfiConverterBool.read(from: &buf), 
+                foldersSubscriptionId: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -8303,6 +8347,8 @@ public struct FfiConverterTypePushRegistration: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.expiresAtMs, into: &buf)
         FfiConverterOptionString.write(value.cursor, into: &buf)
         FfiConverterOptionString.write(value.subscriptionId, into: &buf)
+        FfiConverterBool.write(value.allFolders, into: &buf)
+        FfiConverterOptionString.write(value.foldersSubscriptionId, into: &buf)
     }
 }
 
@@ -15268,10 +15314,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() != 61458) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_disable_push() != 41438) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_disable_push() != 43053) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_enable_push() != 62771) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_enable_push() != 9951) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_forget_push_device() != 59654) {
@@ -15280,7 +15326,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_register_push_device() != 27910) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_renew_push() != 14550) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_renew_push() != 41384) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_cancel_scheduled() != 22653) {

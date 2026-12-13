@@ -2036,10 +2036,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() and 0xFFFF) != 61458) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_disable_push() and 0xFFFF) != 41438) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_disable_push() and 0xFFFF) != 43053) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_enable_push() and 0xFFFF) != 62771) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_enable_push() and 0xFFFF) != 9951) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_forget_push_device() and 0xFFFF) != 59654) {
@@ -2048,7 +2048,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_register_push_device() and 0xFFFF) != 27910) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_renew_push() and 0xFFFF) != 14550) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_renew_push() and 0xFFFF) != 41384) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cancel_scheduled() and 0xFFFF) != 22653) {
@@ -4183,8 +4183,8 @@ public interface EngineInterface {
      * Stops pushing the account to this device: call it before `remove_account` and when
      * the user turns its notifications off. The server forgets it first (that needs no
      * sign-in); then Gmail stops watching when no device is left for the address, or the
-     * Graph subscription is ended, when the account can still be reached. Network (the
-     * push server, then Google or Microsoft).
+     * Graph subscriptions (the inbox's and the all-folders one) are ended, when the account
+     * can still be reached. Network (the push server, then Google or Microsoft).
      */
     fun `disablePush`(`accountId`: kotlin.String, `server`: PushServer, `registration`: PushRegistration)
     
@@ -4192,10 +4192,15 @@ public interface EngineInterface {
      * Pushes the account's new inbox mail to this device: Gmail watches the inbox for the
      * target's topic, or Microsoft Graph is subscribed to it, and the push server is told
      * which device to push to (proving the account with an access token, which it drops:
-     * for Gmail one good only for the address, for Microsoft the `Mail.Read` one). Pass the
-     * registration kept for the account as `existing`, if there is one: it is ended first
-     * (at the server, and a Graph subscription at Graph, best effort), so no old one stays
-     * alive. Keep what it answers. `NeedsConsent` when the sign-in was made before the app
+     * for Gmail one good only for the address, for Microsoft the `Mail.Read` one). While
+     * Preferences notify about all folders (`notify_all_folders`), new mail filed in the
+     * user's own folders and labels is pushed too: Gmail's watch covers the whole mailbox
+     * but Sent, Drafts, Spam and Trash, and Microsoft gets a second subscription, to the
+     * whole mailbox, whose pushes are silent wakes (`"p":"f"`). After changing that
+     * preference, call `renew_push` for each pushed account. Pass the registration kept
+     * for the account as `existing`, if there is one: it is ended first (at the server,
+     * and Graph subscriptions at Graph, best effort), so no old one stays alive. Keep what
+     * it answers. `NeedsConsent` when the sign-in was made before the app
      * asked for push (sign in again), `Unsupported` for an account with its own IMAP
      * servers, `UnknownDevice` when the device is not registered (`register_push_device`),
      * `DeviceRejected` when its key was refused (make a new device id and secret).
@@ -4221,9 +4226,11 @@ public interface EngineInterface {
     
     /**
      * Renews an account's push before it ends (`registration.expires_at_ms`, or when a
-     * renew push comes in): the Gmail watch is made again, the Graph subscription made to
-     * last longer (or anew when it is gone), and the server told. Keep what it answers.
-     * Network (Google or Microsoft, then the push server).
+     * renew push comes in), and after Preferences' `notify_all_folders` changed: the Gmail
+     * watch is made again for what the push server asks, the Graph subscriptions made to
+     * last longer (or anew when gone), the all-folders one made or ended as the preference
+     * says, and the server told. Keep what it answers. Network (Google or Microsoft, then
+     * the push server).
      */
     fun `renewPush`(`accountId`: kotlin.String, `target`: PushTarget, `registration`: PushRegistration): PushRegistration
     
@@ -6618,8 +6625,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * Stops pushing the account to this device: call it before `remove_account` and when
      * the user turns its notifications off. The server forgets it first (that needs no
      * sign-in); then Gmail stops watching when no device is left for the address, or the
-     * Graph subscription is ended, when the account can still be reached. Network (the
-     * push server, then Google or Microsoft).
+     * Graph subscriptions (the inbox's and the all-folders one) are ended, when the account
+     * can still be reached. Network (the push server, then Google or Microsoft).
      */
     @Throws(NimbraException::class)override fun `disablePush`(`accountId`: kotlin.String, `server`: PushServer, `registration`: PushRegistration)
         = 
@@ -6641,10 +6648,15 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * Pushes the account's new inbox mail to this device: Gmail watches the inbox for the
      * target's topic, or Microsoft Graph is subscribed to it, and the push server is told
      * which device to push to (proving the account with an access token, which it drops:
-     * for Gmail one good only for the address, for Microsoft the `Mail.Read` one). Pass the
-     * registration kept for the account as `existing`, if there is one: it is ended first
-     * (at the server, and a Graph subscription at Graph, best effort), so no old one stays
-     * alive. Keep what it answers. `NeedsConsent` when the sign-in was made before the app
+     * for Gmail one good only for the address, for Microsoft the `Mail.Read` one). While
+     * Preferences notify about all folders (`notify_all_folders`), new mail filed in the
+     * user's own folders and labels is pushed too: Gmail's watch covers the whole mailbox
+     * but Sent, Drafts, Spam and Trash, and Microsoft gets a second subscription, to the
+     * whole mailbox, whose pushes are silent wakes (`"p":"f"`). After changing that
+     * preference, call `renew_push` for each pushed account. Pass the registration kept
+     * for the account as `existing`, if there is one: it is ended first (at the server,
+     * and Graph subscriptions at Graph, best effort), so no old one stays alive. Keep what
+     * it answers. `NeedsConsent` when the sign-in was made before the app
      * asked for push (sign in again), `Unsupported` for an account with its own IMAP
      * servers, `UnknownDevice` when the device is not registered (`register_push_device`),
      * `DeviceRejected` when its key was refused (make a new device id and secret).
@@ -6712,9 +6724,11 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
     /**
      * Renews an account's push before it ends (`registration.expires_at_ms`, or when a
-     * renew push comes in): the Gmail watch is made again, the Graph subscription made to
-     * last longer (or anew when it is gone), and the server told. Keep what it answers.
-     * Network (Google or Microsoft, then the push server).
+     * renew push comes in), and after Preferences' `notify_all_folders` changed: the Gmail
+     * watch is made again for what the push server asks, the Graph subscriptions made to
+     * last longer (or anew when gone), the all-folders one made or ended as the preference
+     * says, and the server told. Keep what it answers. Network (Google or Microsoft, then
+     * the push server).
      */
     @Throws(NimbraException::class)override fun `renewPush`(`accountId`: kotlin.String, `target`: PushTarget, `registration`: PushRegistration): PushRegistration {
             return FfiConverterTypePushRegistration.lift(
@@ -10920,14 +10934,15 @@ public object FfiConverterTypePushNews: FfiConverterRustBuffer<PushNews> {
 
 
 /**
- * An account's push, as the app keeps it: renew it (`renew_push`) before
+ * An account's push, as the app keeps it (every field): renew it (`renew_push`) before
  * `expires_at_ms`, and hand it to `disable_push`.
  */
 data class PushRegistration (
     var `provider`: PushProvider
     , 
     /**
-     * When the provider stops telling the server (Unix ms): within a week.
+     * When the provider stops telling the server (Unix ms): within a week. With two
+     * Microsoft subscriptions, the earlier end.
      */
     var `expiresAtMs`: kotlin.Long
     , 
@@ -10937,9 +10952,24 @@ data class PushRegistration (
     var `cursor`: kotlin.String?
     , 
     /**
-     * Microsoft: Graph's subscription id.
+     * Microsoft: Graph's subscription id (the inbox's).
      */
     var `subscriptionId`: kotlin.String?
+    , 
+    /**
+     * Whether the push covers every folder now, not only the inbox. Gmail: what the
+     * address's one watch covers, as the push server asked (every folder when any device
+     * registered for the address wants it). Microsoft: while there is a
+     * `folders_subscription_id`. False although Preferences notify about all folders when
+     * that subscription could not be made: the next `renew_push` tries again.
+     */
+    var `allFolders`: kotlin.Boolean = false 
+    , 
+    /**
+     * Microsoft, with every folder: the second Graph subscription's id (to the whole
+     * mailbox, whose pushes are silent wakes, `"p":"f"`).
+     */
+    var `foldersSubscriptionId`: kotlin.String? = null 
     
 ){
     
@@ -10960,6 +10990,8 @@ public object FfiConverterTypePushRegistration: FfiConverterRustBuffer<PushRegis
             FfiConverterLong.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -10967,7 +10999,9 @@ public object FfiConverterTypePushRegistration: FfiConverterRustBuffer<PushRegis
             FfiConverterTypePushProvider.allocationSize(value.`provider`) +
             FfiConverterLong.allocationSize(value.`expiresAtMs`) +
             FfiConverterOptionalString.allocationSize(value.`cursor`) +
-            FfiConverterOptionalString.allocationSize(value.`subscriptionId`)
+            FfiConverterOptionalString.allocationSize(value.`subscriptionId`) +
+            FfiConverterBoolean.allocationSize(value.`allFolders`) +
+            FfiConverterOptionalString.allocationSize(value.`foldersSubscriptionId`)
     )
 
     override fun write(value: PushRegistration, buf: ByteBuffer) {
@@ -10975,6 +11009,8 @@ public object FfiConverterTypePushRegistration: FfiConverterRustBuffer<PushRegis
             FfiConverterLong.write(value.`expiresAtMs`, buf)
             FfiConverterOptionalString.write(value.`cursor`, buf)
             FfiConverterOptionalString.write(value.`subscriptionId`, buf)
+            FfiConverterBoolean.write(value.`allFolders`, buf)
+            FfiConverterOptionalString.write(value.`foldersSubscriptionId`, buf)
     }
 }
 

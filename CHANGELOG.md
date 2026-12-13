@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **`push::enable_gmail`, `push::enable_graph` and `push::renew_graph` take a `push::Folders`** (the inbox, or every folder), and `renew_graph` takes the kept `Registration` instead of a subscription id; `push::Registration` has two new fields, `folders` and `folders_subscription_id`. Crate only: the Swift and Kotlin API keep their signatures (see Added), and the Mac app does not use push.
+
+### Added
+- **Push for every folder:** while `Preferences.notifyAllFolders` is on, `enablePush` and `renewPush` ask the push server for new mail filed in the user's own folders and labels too (`folders: "all"`). Gmail's one watch per address is made for what the server answers (`{"watch": "all"}`: every change but to Sent, Drafts, Spam and Trash, `Client::watch_all`; `"inbox"`, or an older server's 204: the inbox). Microsoft gets a second Graph subscription, to unread mail in the whole mailbox (`graph::subscribe_all`, or every new message when Graph refuses the filter), registered with its own `clientState`; its pushes are silent wakes (`"p":"f"`). Renewing makes, renews or ends it as the preference says, and `disablePush` ends it too. `PushRegistration` says what is covered now (`allFolders`, last, `false` by default) and keeps the second subscription (`foldersSubscriptionId`, last, `nil` by default), so a record built in app code needs no change; keep both with the rest. When the second subscription cannot be made, the inbox push stands and `allFolders` is `false` until a renewal makes it.
+
 ## [0.1.67] - 2026-12-13
 
 ### Breaking
