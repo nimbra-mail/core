@@ -920,6 +920,34 @@ pub struct Client {
     /// The user's own folders are looked at each time for new mail too, not only every
     /// `SLOW_SYNC` (`Provider::watch_elsewhere`): mail filed there notifies.
     elsewhere: std::sync::atomic::AtomicBool,
+    /// When each label was last counted (`Provider::count_clock`).
+    clock: crate::listing::CountClock,
+    /// The log already said Gmail's All Mail is not shown in IMAP (`unread_elsewhere`).
+    no_all_mail_said: std::sync::atomic::AtomicBool,
+    /// The last count of Gmail's unread outside the inbox without All Mail
+    /// (`gmail_elsewhere_by_folder`), which is not counted again until due.
+    elsewhere_kept: Mutex<ElsewhereKept>,
+}
+
+/// A count of the unread outside the inbox, kept so that the next ones return it until it
+/// is due again: never counted on this connection, the change feed moved since (`seq`, the
+/// index's change log), or older than `listing::COUNT_EVERY`.
+#[derive(Debug, Default)]
+struct ElsewhereKept {
+    /// When it was counted, the change log's point then, and the count.
+    last: Option<(Instant, u64, u32)>,
+}
+
+impl ElsewhereKept {
+    /// The kept count, while it is not due at `now`, with the change log at `seq`.
+    fn fresh(&self, now: Instant, seq: u64, every: Duration) -> Option<u32> {
+        let (at, at_seq, unread) = self.last?;
+        (seq == at_seq && now.saturating_duration_since(at) < every).then_some(unread)
+    }
+
+    fn keep(&mut self, at: Instant, seq: u64, unread: u32) {
+        self.last = Some((at, seq, unread));
+    }
 }
 
 /// How many messages the last few searches found in all the folders they looked in
@@ -1083,6 +1111,9 @@ impl Client {
             watch: Arc::default(),
             inbox_heard: Mutex::new(None),
             elsewhere: std::sync::atomic::AtomicBool::new(false),
+            clock: crate::listing::CountClock::default(),
+            no_all_mail_said: std::sync::atomic::AtomicBool::new(false),
+            elsewhere_kept: Mutex::default(),
         }
     }
 
@@ -4048,22 +4079,23 @@ impl Provider for Client {
         self.relabel_all(&items)
     }
 
+    /// Each folder's STATUS (MESSAGES UNSEEN), one folder at a time (`folder_by_folder`):
+    /// a request someone is waiting for goes between two.
     fn counts(&self, label_ids: &[String]) -> HashMap<String, (u32, u32)> {
-        let result = self.with(true, |connection| {
-            let folders = self.folders(connection)?;
-            let mut counts = HashMap::new();
-            for id in label_ids {
-                let Some(folder) = folders.iter().find(|f| &f.label() == id) else {
-                    continue;
-                };
-                if connection.selected.as_deref() == Some(folder.name.as_str()) {
-                    // STATUS is not for the selected folder (RFC 3501).
-                    connection.selected = None;
-                    let _ = connection.session.close();
-                }
-                let Ok(status) = connection.session.status(&folder.name, "(MESSAGES UNSEEN)")
-                else {
-                    continue;
+        let Ok(folders) = self.with(true, |connection| self.folders(connection)) else {
+            return HashMap::new();
+        };
+        let asked: Vec<(&String, &Folder)> = label_ids
+            .iter()
+            .filter_map(|id| Some((id, folders.iter().find(|f| &f.label() == id)?)))
+            .collect();
+        let mut counts = HashMap::new();
+        self.folder_by_folder(
+            asked.iter().map(|(_, folder)| *folder),
+            "(MESSAGES UNSEEN)",
+            |folder, status| {
+                let Some((id, _)) = asked.iter().find(|(_, f)| f.name == folder.name) else {
+                    return;
                 };
                 let counted = match status.unseen.unwrap_or(0) {
                     _ if folder.role == Role::Drafts => (0, status.exists),
@@ -4076,70 +4108,182 @@ impl Provider for Client {
                         0,
                     ),
                 };
-                counts.insert(id.clone(), counted);
-            }
-            Ok(counts)
-        });
-        result.unwrap_or_default()
+                counts.insert((*id).clone(), counted);
+            },
+        );
+        self.clock.counted(counts.keys());
+        counts
+    }
+
+    fn count_clock(&self) -> Option<&crate::listing::CountClock> {
+        Some(&self.clock)
     }
 
     /// The user's own folders' unread (STATUS UNSEEN, as threads where they are indexed):
     /// a message is in one folder, so none is counted twice. The inbox, Sent, Drafts, Trash,
     /// Junk and Archive are not the user's own, and Blocked's mail is put away. On Gmail's
     /// servers a message is in the folder of each of its labels, so there it is one search
-    /// of All Mail instead.
+    /// of All Mail instead; without All Mail (unticked in Gmail's "Show in IMAP"), the same
+    /// search in each label's folder (`gmail_elsewhere_by_folder`). One folder at a time:
+    /// a request someone is waiting for goes between two.
     fn unread_elsewhere(&self) -> Result<u32> {
-        self.with(true, |connection| {
-            if self.servers.is_gmail() {
-                let Some(all) = self.folder(connection, Role::All)? else {
-                    return Ok(0);
-                };
-                let hierarchy = self.hierarchy.lock().unwrap().clone();
-                let names: Vec<String> = self
-                    .folders(connection)?
-                    .iter()
-                    .filter(|f| f.role == Role::Label)
-                    .map(|f| hierarchy.path(&f.name))
-                    .filter(|name| crate::blocking::is_label(name))
-                    .collect();
-                let query = crate::gmail::elsewhere_query(names.iter().map(String::as_str));
-                let criteria = gmail_search(&query)?;
-                let uids = Self::search_uids(connection, &all, &criteria)?;
-                return Ok(threads_of(&uids, |uid| self.thread_of(&all.name, uid)));
-            }
-            let folders = self.folders(connection)?;
-            let hierarchy = self.hierarchy.lock().unwrap().clone();
-            // The Blocked folder's mail is put away: never counted.
-            let own = folders
+        let (folders, hierarchy) = self.with(true, |connection| {
+            Ok((
+                self.folders(connection)?,
+                self.hierarchy.lock().unwrap().clone(),
+            ))
+        })?;
+        let own = own_folders(&folders, &hierarchy);
+        if self.servers.is_gmail() {
+            let blocked: Vec<String> = folders
                 .iter()
                 .filter(|f| f.role == Role::Label)
-                .filter(|f| !crate::blocking::is_label(&hierarchy.path(&f.name)));
-            let mut unread = 0u32;
-            for folder in own {
+                .map(|f| hierarchy.path(&f.name))
+                .filter(|name| crate::blocking::is_label(name))
+                .collect();
+            let query = crate::gmail::elsewhere_query(blocked.iter().map(String::as_str));
+            let criteria = gmail_search(&query)?;
+            if let Some(all) = folders.iter().find(|f| f.role == Role::All) {
+                return self.with(true, |connection| {
+                    let uids = Self::search_uids(connection, all, &criteria)?;
+                    Ok(threads_of(&uids, |uid| self.thread_of(&all.name, uid)))
+                });
+            }
+            if !self
+                .no_all_mail_said
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                eprintln!(
+                    "nimbra: All Mail not shown in IMAP; counting each label's folder instead"
+                );
+            }
+            // Every label's folder is selected and searched: only when due, else the last.
+            let (now, seq) = (Instant::now(), self.state.lock().unwrap().seq);
+            let kept =
+                self.elsewhere_kept
+                    .lock()
+                    .unwrap()
+                    .fresh(now, seq, crate::listing::COUNT_EVERY);
+            if let Some(unread) = kept {
+                return Ok(unread);
+            }
+            let unread = self.gmail_elsewhere_by_folder(&own, &criteria)?;
+            self.elsewhere_kept.lock().unwrap().keep(now, seq, unread);
+            return Ok(unread);
+        }
+        let mut unread = 0u32;
+        self.folder_by_folder(own.iter().copied(), "(UNSEEN)", |folder, status| {
+            let unseen = status.unseen.unwrap_or(0);
+            if unseen > 0 {
+                let threads =
+                    unread_threads(self.state.lock().unwrap().folders.get(&folder.name), unseen);
+                unread = unread.saturating_add(threads);
+            }
+        });
+        Ok(unread)
+    }
+}
+
+impl Client {
+    /// STATUS `items` of each of `folders`, handed to `found` as it comes: each folder's on
+    /// the connection on its own (`with`), so a request someone is waiting for (the next
+    /// page, a change) goes between two folders rather than after all of them; opening a
+    /// message does not wait at all (`with_free`). A folder whose STATUS fails is left out;
+    /// a connection that fails stops it (what was found stays).
+    fn folder_by_folder<'a>(
+        &self,
+        folders: impl IntoIterator<Item = &'a Folder>,
+        items: &str,
+        mut found: impl FnMut(&Folder, &::imap::types::Mailbox),
+    ) {
+        for folder in folders {
+            let status = self.with(true, |connection| {
                 if connection.selected.as_deref() == Some(folder.name.as_str()) {
                     // STATUS is not for the selected folder (RFC 3501).
                     connection.selected = None;
                     let _ = connection.session.close();
                 }
-                let Ok(status) = connection.session.status(&folder.name, "(UNSEEN)") else {
-                    continue;
-                };
-                let unseen = status.unseen.unwrap_or(0);
-                if unseen > 0 {
-                    let threads = unread_threads(
-                        self.state.lock().unwrap().folders.get(&folder.name),
-                        unseen,
-                    );
-                    unread = unread.saturating_add(threads);
+                match connection.session.status(&folder.name, items) {
+                    Ok(status) => Ok(Some(status)),
+                    Err(error) => {
+                        let error = anyhow::Error::new(error);
+                        if broken(&error) { Err(error) } else { Ok(None) }
+                    }
                 }
+            });
+            match status {
+                Ok(Some(status)) => found(folder, &status),
+                Ok(None) => {}
+                Err(_) => return,
             }
-            Ok(unread)
-        })
+            // Lets a request waiting for the connection take it first.
+            std::thread::yield_now();
+        }
+    }
+
+    /// Gmail's unread outside the inbox without All Mail: `criteria` (`elsewhere_query`)
+    /// searched in each of the user's label folders, one at a time (`folder_by_folder`'s
+    /// way), the threads found counted once where they are indexed (a thread with two
+    /// labels is in both folders). A message not indexed yet counts on its own, so one in
+    /// two labels' folders, not indexed in either, is counted twice. A folder whose search
+    /// fails is left out; a connection that fails stops the count.
+    fn gmail_elsewhere_by_folder(&self, own: &[&Folder], criteria: &str) -> Result<u32> {
+        let mut found: Vec<(&str, HashSet<u32>)> = Vec::new();
+        for folder in own {
+            let uids = self.with(true, |connection| {
+                match Self::search_uids(connection, folder, criteria) {
+                    Ok(uids) => Ok(Some(uids)),
+                    Err(error) if broken(&error) => Err(error),
+                    Err(_) => Ok(None),
+                }
+            })?;
+            if let Some(uids) = uids {
+                found.push((folder.name.as_str(), uids));
+            }
+            std::thread::yield_now();
+        }
+        Ok(threads_across(&found, |folder, uid| {
+            self.thread_of(folder, uid)
+        }))
     }
 }
 
 /// How many threads these messages are in: one each where the index knows its thread
 /// (`thread`), and a thread of its own for each message not indexed yet.
+/// The user's own folders, whose unread count outside the inbox (`unread_elsewhere`):
+/// those of no role, but Blocked, whose mail is put away and never counted.
+fn own_folders<'a>(folders: &'a [Folder], hierarchy: &Hierarchy) -> Vec<&'a Folder> {
+    folders
+        .iter()
+        .filter(|f| f.role == Role::Label)
+        .filter(|f| !crate::blocking::is_label(&hierarchy.path(&f.name)))
+        .collect()
+}
+
+/// The threads of the UIDs found in several folders (`found`: each folder's name and
+/// UIDs), each counted once however many folders hold it (`thread`: its thread where it
+/// is indexed); a UID not indexed counts on its own.
+fn threads_across(
+    found: &[(&str, HashSet<u32>)],
+    thread: impl Fn(&str, u32) -> Option<String>,
+) -> u32 {
+    let mut threads = HashSet::new();
+    let mut unknown = 0u32;
+    for (folder, uids) in found {
+        for &uid in uids {
+            match thread(folder, uid) {
+                Some(id) => {
+                    threads.insert(id);
+                }
+                None => unknown = unknown.saturating_add(1),
+            }
+        }
+    }
+    u32::try_from(threads.len())
+        .unwrap_or(u32::MAX)
+        .saturating_add(unknown)
+}
+
 fn threads_of(uids: &HashSet<u32>, thread: impl Fn(u32) -> Option<String>) -> u32 {
     let mut threads = HashSet::new();
     let mut unknown = 0u32;
@@ -6651,6 +6795,59 @@ mod tests {
         };
         assert_eq!(threads_of(&uids, thread), 4);
         assert_eq!(threads_of(&HashSet::new(), thread), 0);
+    }
+
+    #[test]
+    fn without_all_mail_the_folders_are_searched_again_only_when_due() {
+        let every = crate::listing::COUNT_EVERY;
+        let start = Instant::now();
+        let mut kept = ElsewhereKept::default();
+        // Never counted on this connection.
+        assert_eq!(kept.fresh(start, 7, every), None);
+        kept.keep(start, 7, 3);
+        // Soon after, the feed quiet: the last count, nothing searched.
+        assert_eq!(
+            kept.fresh(start + Duration::from_secs(60), 7, every),
+            Some(3)
+        );
+        // The feed brought changes: due.
+        assert_eq!(kept.fresh(start + Duration::from_secs(60), 8, every), None);
+        // Older than the window: due.
+        assert_eq!(kept.fresh(start + every, 7, every), None);
+    }
+
+    #[test]
+    fn without_all_mail_each_labels_folder_is_counted_and_a_thread_in_two_once() {
+        let folder = |name: &str, role: Role| Folder {
+            name: name.into(),
+            role,
+        };
+        let folders = [
+            folder("INBOX", Role::Inbox),
+            folder("[Gmail]/Sent Mail", Role::Sent),
+            folder("Work", Role::Label),
+            folder("Travel", Role::Label),
+            folder("Blocked", Role::Label),
+        ];
+        // The user's own folders, Blocked left out: what the fallback searches, in turn.
+        let own: Vec<&str> = own_folders(&folders, &Hierarchy::default())
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(own, ["Work", "Travel"]);
+        // The unread outside the inbox each search found: thread a is in both labels, so in
+        // both folders (by their own UIDs); b only in Work; UID 9 in Travel is not indexed.
+        let found = [
+            ("Work", HashSet::from([1, 2])),
+            ("Travel", HashSet::from([5, 9])),
+        ];
+        let thread = |folder: &str, uid: u32| match (folder, uid) {
+            ("Work", 1) | ("Travel", 5) => Some("a".to_string()),
+            ("Work", 2) => Some("b".to_string()),
+            _ => None,
+        };
+        assert_eq!(threads_across(&found, thread), 3);
+        assert_eq!(threads_across(&[], thread), 0);
     }
 
     #[test]

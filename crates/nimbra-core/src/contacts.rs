@@ -793,6 +793,9 @@ impl<P: Provider> Provider for Learning<P> {
     fn counts(&self, label_ids: &[String]) -> HashMap<String, (u32, u32)> {
         self.inner.counts(label_ids)
     }
+    fn count_clock(&self) -> Option<&crate::listing::CountClock> {
+        self.inner.count_clock()
+    }
     fn unread_elsewhere(&self) -> Result<u32> {
         self.inner.unread_elsewhere()
     }

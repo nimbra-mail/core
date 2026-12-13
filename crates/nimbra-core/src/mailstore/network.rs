@@ -506,7 +506,8 @@ pub struct Synced {
     pub gone: Vec<String>,
     /// Threads that received a new unread message in the inbox (for notifications).
     pub new_unread_inbox: Vec<String>,
-    /// The sidebar counts of `count_ids`, when anything changed and some were asked for.
+    /// The sidebar counts of `count_ids`, when some were asked for and anything changed or
+    /// they were due (`listing::counts_due`).
     pub counts: Option<HashMap<String, (u32, u32)>>,
     /// The feed had expired: every kept mailbox's first page was listed afresh, and what
     /// is past it is checked again as it is paged through.
@@ -520,7 +521,7 @@ pub struct Synced {
 /// has expired, nothing kept is dropped: each kept mailbox's first page is listed afresh
 /// and the rest checked as it is paged. Then the store is kept within its window and
 /// budget (`MailStore::prune`). `count_ids` are counted for the sidebar when anything
-/// changed. Blocking (network).
+/// changed, or when they are due (`listing::counts_due`). Blocking (network).
 pub fn sync(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Result<Synced> {
     let synced = changes(client, db, count_ids)?;
     db.prune()?;
@@ -586,7 +587,10 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
         }
         move_point(tx, &latest)
     })?;
-    if !count_ids.is_empty() && !changes.threads.is_empty() {
+    // When something changed, and once a session (and every `COUNT_EVERY`) when not.
+    if !count_ids.is_empty()
+        && (!changes.threads.is_empty() || crate::listing::counts_due(client, count_ids))
+    {
         synced.counts = Some(client.counts(count_ids));
     }
     Ok(synced)

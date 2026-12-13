@@ -885,6 +885,8 @@ pub struct Client {
     store: Mutex<Option<Arc<Store>>>,
     raw: Mutex<VecDeque<(String, Arc<Vec<u8>>)>>,
     writes: AtomicU64,
+    /// When each label was last counted (`Provider::count_clock`).
+    clock: crate::listing::CountClock,
     /// Shared with the event stream's thread.
     watch: Arc<events::Watch>,
 }
@@ -915,6 +917,7 @@ impl Client {
             store: Mutex::new(None),
             raw: Mutex::new(VecDeque::new()),
             writes: AtomicU64::new(0),
+            clock: crate::listing::CountClock::default(),
             watch: Arc::default(),
         }
     }
@@ -1264,7 +1267,13 @@ impl Provider for Client {
     }
 
     fn counts(&self, label_ids: &[String]) -> HashMap<String, (u32, u32)> {
-        self.count_labels(label_ids).unwrap_or_default()
+        let counts = self.count_labels(label_ids).unwrap_or_default();
+        self.clock.counted(counts.keys());
+        counts
+    }
+
+    fn count_clock(&self) -> Option<&crate::listing::CountClock> {
+        Some(&self.clock)
     }
 
     fn unread_elsewhere(&self) -> Result<u32> {

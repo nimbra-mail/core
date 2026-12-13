@@ -4,6 +4,18 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- `listing::CountClock`, `listing::COUNT_EVERY` and `listing::counts_due`: when a connection last counted each label for the sidebar, in memory. `Provider::count_clock` gives a connection's (Gmail, IMAP and JMAP keep one; the default is `None`), and `Provider::counts` notes every label it answered for.
+
+### Changed
+- `listing::sync` (with `counts_wanted`) and `mailstore::sync` count the sidebar also when the feed brings no change, when its labels are due: never counted on this connection (so once a session, from launch), or not for `COUNT_EVERY` (5 minutes). Before, an account whose feed was quiet was never counted.
+- Gmail's counts come from each label's own `threadsUnread` (`labels.get`, 1 quota unit each) in one batch request for every label, instead of a paged `threads.list` per label (10 units a page). The inbox's tabs (unread in the inbox) and Drafts (every thread in its list) are still counted from a list, as the first page in the same batch. A label's count is now its unread threads wherever they are, archived ones too, as on every other kind of account and in Gmail's own sidebar; Spam's and the inbox's are as before.
+- IMAP counts (`counts`, `unread_elsewhere`) ask one folder at a time, each on the connection on its own, so a page or a change asked for meanwhile goes between two folders instead of waiting for all of them.
+
+### Fixed
+- Gmail counted only the first eight of the user's labels: every one is counted now.
+- On Gmail over IMAP with All Mail unticked in "Show in IMAP", `unread_elsewhere` was always 0. It now searches each label's folder for the same unread outside the inbox, a thread in two labels counted once where it is indexed, and says once in the log that All Mail is not shown. That search runs only when due (never on this connection, the feed moved since, or older than `COUNT_EVERY`); in between, the last count is returned.
+
 ## [0.1.70] - 2026-12-13
 
 ### Added

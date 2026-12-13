@@ -2221,6 +2221,13 @@ pub trait Provider: Send + Sync {
     }
     /// Unread and total threads for these label ids (for the sidebar).
     fn counts(&self, label_ids: &[String]) -> std::collections::HashMap<String, (u32, u32)>;
+    /// When this connection last counted each label (`counts`), so the sidebar's counts are
+    /// asked for once a session even when nothing changed, and again every
+    /// `listing::COUNT_EVERY` (`listing::counts_due`). `None` where it is not kept: counts
+    /// are then asked for only when something changed. Not blocking.
+    fn count_clock(&self) -> Option<&crate::listing::CountClock> {
+        None
+    }
     /// Unread conversations in the user's own folders or labels that are not also in the
     /// inbox: what the Dock badge adds to the inboxes' unread when it counts every folder
     /// (`settings::BadgeCount::AllFolders`). Never Spam, Trash, Sent, Drafts, Archive or All

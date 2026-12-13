@@ -53,6 +53,9 @@ pub struct Fake {
     pub busy: AtomicBool,
     /// `wait_for_change` says there was one.
     pub changed: AtomicBool,
+    /// How many times `counts` was asked.
+    pub counts_asked: AtomicU64,
+    clock: crate::listing::CountClock,
     serial: AtomicU64,
 }
 
@@ -73,6 +76,8 @@ impl Fake {
             sending_unreachable: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             changed: AtomicBool::new(false),
+            counts_asked: AtomicU64::new(0),
+            clock: crate::listing::CountClock::default(),
             serial: AtomicU64::new(0),
         })
     }
@@ -456,8 +461,9 @@ impl Provider for Fake {
         self.edit(id, add, remove)
     }
     fn counts(&self, label_ids: &[String]) -> HashMap<String, (u32, u32)> {
+        self.counts_asked.fetch_add(1, Ordering::SeqCst);
         let threads = locked(&self.threads);
-        label_ids
+        let counts: HashMap<String, (u32, u32)> = label_ids
             .iter()
             .map(|id| {
                 let with: Vec<&Summary> =
@@ -465,7 +471,12 @@ impl Provider for Fake {
                 let unread = with.iter().filter(|t| t.unread).count() as u32;
                 (id.clone(), (unread, with.len() as u32))
             })
-            .collect()
+            .collect();
+        self.clock.counted(counts.keys());
+        counts
+    }
+    fn count_clock(&self) -> Option<&crate::listing::CountClock> {
+        Some(&self.clock)
     }
     /// Unread threads with one of `labels` (the user's own) and none of the inbox, Spam,
     /// Trash, Sent, Drafts or Blocked.
