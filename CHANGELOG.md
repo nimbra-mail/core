@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- `rich::link_bare_urls` makes each web address written out as text in an email's HTML (`http://` or `https://`, outside a link, a script, a style, a title or a form field) a link, for the email's own view, as Gmail shows one. Tags, comments and the rest of the HTML stay byte for byte.
+
+### Fixed
+- **Web addresses written as text in HTML mail are links in the reader.** `rich::from_html` links them as `from_text` already did for plain-text mail, each in its own span with the styles of the text around it; a link's own text keeps its link.
+
 ## [0.1.75] - 2026-12-14
 
 ### Fixed
