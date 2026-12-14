@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- **Mail with a tag ending in a character of several bytes no longer crashes `rich::link_bare_urls`.** A tag whose last character before its `>` took more than one byte (an unquoted attribute in curly quotes, `class=”note”>`) was read by its last two bytes, which split the character and panicked: the app closed as soon as it showed that email. The tag's end is now read by its text.
+
 ## [0.1.76] - 2026-12-14
 
 ### Added

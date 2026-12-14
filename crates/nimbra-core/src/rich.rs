@@ -169,7 +169,9 @@ pub fn link_bare_urls(html: &str) -> String {
             rest.find('>').map_or(html.len(), |e| lt + e + 1)
         } else if let Some(name) = tag_name(&rest[1..]) {
             let end = tag_end(html, lt);
-            let closing = &html[end.saturating_sub(2)..end] == "/>";
+            // By the tag's text, not by bytes: what comes before its `>` may be a character
+            // of several bytes (an unquoted attribute's `”`).
+            let closing = html[lt..end].ends_with("/>");
             if !closing && RAW_TEXT.contains(&name.as_str()) {
                 // Its text, to its end tag, as it is: never markup, wherever it is.
                 let close = format!("</{name}");
@@ -1357,5 +1359,19 @@ mod tests {
         );
         // Nothing to link: the same text.
         assert_eq!(link_bare_urls("<p>a < b</p>"), "<p>a < b</p>");
+    }
+
+    #[test]
+    fn a_tag_ending_in_a_character_of_several_bytes_is_read_whole() {
+        // Curly quotes around an attribute, as some senders write them: the `”` (3 bytes)
+        // is right before the `>`.
+        let html = "<p class=”note”>See https://a.example</p><img alt=é/>";
+        assert_eq!(
+            link_bare_urls(html),
+            "<p class=”note”>See <a href=\"https://a.example\">https://a.example</a></p><img alt=é/>"
+        );
+        // Under a link opened that way, the text stays as it is.
+        let html = "<a href=”x”>https://in.example</a>";
+        assert_eq!(link_bare_urls(html), html);
     }
 }
