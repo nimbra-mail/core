@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- **Mail kept under the old HTML limits shows as HTML.** A kept thread is never fetched again on its own, so messages kept before 0.1.67 raised the limits (2 MB of HTML, 6 MB of embedded images) still had no HTML, or had images left out, after the update. The store lets go of those messages once (any with no HTML or with a `cid:` link left in it), and they are fetched again when opened; their search entries stay until then.
+
 ## [0.1.74] - 2026-12-14
 
 ### Fixed
