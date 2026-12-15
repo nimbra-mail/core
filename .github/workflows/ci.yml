@@ -15,7 +15,7 @@ concurrency:
 jobs:
   check:
     name: Format, lint and test
-    runs-on: macos-latest
+    runs-on: blacksmith-6vcpu-macos-26
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -31,7 +31,7 @@ jobs:
 
   linux:
     name: Format, lint and test on Linux
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v5
       # OpenSSL for the encrypted store's SQLCipher.
@@ -54,7 +54,7 @@ jobs:
 
   ios:
     name: iOS targets and XCFramework
-    runs-on: macos-latest
+    runs-on: blacksmith-6vcpu-macos-26
     steps:
       - uses: actions/checkout@v5
       - uses: maxim-lobanov/setup-xcode@v1

@@ -27,7 +27,7 @@ concurrency:
 jobs:
   inputs:
     name: Check the inputs
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
       - name: Version is X.Y.Z and the run is from main
@@ -47,7 +47,7 @@ jobs:
   release:
     name: ${{ inputs.dry_run && format('Dry run of v{0}', inputs.version) || format('Release v{0}', inputs.version) }}
     needs: inputs
-    runs-on: macos-latest
+    runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 120
     # Holds RELEASE_TOKEN; the owner can require approval and limit it to main.
     environment: release
