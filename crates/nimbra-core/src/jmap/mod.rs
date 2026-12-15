@@ -1144,6 +1144,10 @@ impl Provider for Client {
         self.wait(timeout)
     }
 
+    fn reset_watch(&self) {
+        self.watch.reset();
+    }
+
     fn threads_page(
         &self,
         view: View,

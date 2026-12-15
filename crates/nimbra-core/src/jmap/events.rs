@@ -59,6 +59,8 @@ struct Watching {
     /// Changes the server announced, and how many of them a wait has returned for.
     announced: u64,
     seen: u64,
+    /// Bumped on wake from sleep or network change to drop stale streams and end waits.
+    resets: u64,
 }
 
 impl Watch {
@@ -69,6 +71,16 @@ impl Watch {
 
     pub(super) fn stopped(&self) -> bool {
         self.state.lock().unwrap().stop
+    }
+
+    pub(super) fn resets(&self) -> u64 {
+        self.state.lock().unwrap().resets
+    }
+
+    /// Wakes any waiter and backoff pause, and asks the stream to reconnect.
+    pub(crate) fn reset(&self) {
+        self.state.lock().unwrap().resets += 1;
+        self.wake.notify_all();
     }
 
     fn give_up(&self) {
@@ -82,14 +94,15 @@ impl Watch {
         self.wake.notify_all();
     }
 
-    /// Waits for `wait`, or less if stopped meanwhile. False when stopped.
-    fn pause(&self, wait: Duration) -> bool {
+    /// Waits for `wait`, or less if stopped or reset meanwhile. False when stopped.
+    fn pause(&self, wait: Duration) -> (bool, bool) {
         let state = self.state.lock().unwrap();
+        let resets = state.resets;
         let (state, _) = self
             .wake
-            .wait_timeout_while(state, wait, |s| !s.stop)
+            .wait_timeout_while(state, wait, |s| !s.stop && s.resets == resets)
             .unwrap();
-        !state.stop
+        (!state.stop, state.resets != resets)
     }
 
     /// Whether the thread gave up for good.
@@ -178,16 +191,18 @@ impl Client {
                 return false;
             }
         }
+        let resets = state.resets;
         let (mut state, _) = self
             .watch
             .wake
             .wait_timeout_while(state, timeout, |s| {
-                s.announced == s.seen && !s.off && !s.stop
+                s.announced == s.seen && s.resets == resets && !s.off && !s.stop
             })
             .unwrap();
         let changed = state.announced != state.seen;
+        let reset = state.resets != resets;
         state.seen = state.announced;
-        changed
+        changed || reset
     }
 
     #[cfg(test)]
@@ -214,6 +229,7 @@ fn watch_stream(
             return;
         }
         let opened = Instant::now();
+        let resets = watch.resets();
         let ended = if let Some(socket_url) = websocket {
             super::websocket::listen(
                 watch,
@@ -249,13 +265,23 @@ fn watch_stream(
                 continue;
             }
         }
+        if watch.resets() != resets {
+            // Dropped to be opened again at once (`reset`: the computer woke, say).
+            retry = RETRY_FIRST;
+            continue;
+        }
         if opened.elapsed() >= LASTED {
             retry = RETRY_FIRST;
         }
-        if !watch.pause(retry) {
+        let (keep_going, reset) = watch.pause(retry);
+        if !keep_going {
             return;
         }
-        retry = next_retry(retry);
+        retry = if reset {
+            RETRY_FIRST
+        } else {
+            next_retry(retry)
+        };
     }
 }
 

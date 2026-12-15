@@ -383,6 +383,7 @@ pub fn tcp(host: &str, port: u16) -> Result<TcpStream> {
                 stream.set_read_timeout(Some(IO_TIMEOUT))?;
                 stream.set_write_timeout(Some(IO_TIMEOUT))?;
                 stream.set_nodelay(true)?;
+                enable_keepalive(&stream);
                 return Ok(stream);
             }
             Err(error) => last = Some(error),
@@ -392,6 +393,141 @@ pub fn tcp(host: &str, port: u16) -> Result<TcpStream> {
         "connecting to {host}:{port}{}",
         last.map(|e| format!(" ({e})")).unwrap_or_default()
     ))
+}
+
+/// Turns on TCP keepalive so a half-open socket dropped by a router, VPN or sleep
+/// fails in minutes instead of hanging until a long IDLE read timeout. Best-effort.
+fn enable_keepalive(stream: &TcpStream) {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm"
+            )
+        )
+    ))]
+    {
+        use std::ffi::{c_int, c_void};
+        use std::os::fd::AsRawFd as _;
+
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        const SOL_SOCKET: c_int = 0xffff;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        const SO_KEEPALIVE: c_int = 0x0008;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        const TCP_KEEPIDLE: c_int = 0x10;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        const TCP_KEEPINTVL: c_int = 0x101;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        const TCP_KEEPCNT: c_int = 0x102;
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const SOL_SOCKET: c_int = 1;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const SO_KEEPALIVE: c_int = 9;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const TCP_KEEPIDLE: c_int = 4;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const TCP_KEEPINTVL: c_int = 5;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const TCP_KEEPCNT: c_int = 6;
+
+        const IPPROTO_TCP: c_int = 6;
+
+        unsafe extern "C" {
+            fn setsockopt(
+                socket: c_int,
+                level: c_int,
+                option_name: c_int,
+                option_value: *const c_void,
+                option_len: u32,
+            ) -> c_int;
+        }
+
+        let fd = stream.as_raw_fd();
+        let set = |level: c_int, opt: c_int, val: c_int| {
+            // SAFETY: valid live socket fd and properly aligned c_int value of matching size.
+            unsafe {
+                setsockopt(
+                    fd,
+                    level,
+                    opt,
+                    (&raw const val).cast::<c_void>(),
+                    std::mem::size_of::<c_int>() as u32,
+                );
+            }
+        };
+        set(SOL_SOCKET, SO_KEEPALIVE, 1);
+        set(IPPROTO_TCP, TCP_KEEPIDLE, 60);
+        set(IPPROTO_TCP, TCP_KEEPINTVL, 15);
+        set(IPPROTO_TCP, TCP_KEEPCNT, 4);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::{c_char, c_int};
+        use std::os::windows::io::AsRawSocket as _;
+
+        const SOL_SOCKET: c_int = 0xffff;
+        const SO_KEEPALIVE: c_int = 0x0008;
+
+        #[link(name = "ws2_32")]
+        unsafe extern "system" {
+            fn setsockopt(
+                s: usize,
+                level: c_int,
+                optname: c_int,
+                optval: *const c_char,
+                optlen: c_int,
+            ) -> c_int;
+        }
+
+        // ws2ipdef.h: the idle time and probes, as on the other systems (Windows 10 1709
+        // and later; older ones keep their default of two hours, best-effort as the rest).
+        const IPPROTO_TCP: c_int = 6;
+        const TCP_KEEPALIVE: c_int = 3;
+        const TCP_KEEPCNT: c_int = 16;
+        const TCP_KEEPINTVL: c_int = 17;
+
+        let socket = stream.as_raw_socket() as usize;
+        let set = |level: c_int, opt: c_int, val: c_int| {
+            // SAFETY: live Windows socket handle and c_int option value.
+            unsafe {
+                setsockopt(
+                    socket,
+                    level,
+                    opt,
+                    (&raw const val).cast::<c_char>(),
+                    std::mem::size_of::<c_int>() as c_int,
+                );
+            }
+        };
+        set(SOL_SOCKET, SO_KEEPALIVE, 1);
+        set(IPPROTO_TCP, TCP_KEEPALIVE, 60);
+        set(IPPROTO_TCP, TCP_KEEPINTVL, 15);
+        set(IPPROTO_TCP, TCP_KEEPCNT, 4);
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "x86",
+                target_arch = "arm"
+            )
+        )
+    )))]
+    let _ = stream;
 }
 
 /// Makes a connection secure: the TLS handshake, done now so that a certificate that does
@@ -1060,6 +1196,42 @@ mod tests {
             Some("imap.dreamhost.com")
         );
         assert!(connect(&to_try[0], 993).is_ok());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn keepalive_is_enabled_on_sockets() {
+        use std::ffi::{c_int, c_void};
+        use std::net::TcpListener;
+        use std::os::fd::AsRawFd as _;
+
+        unsafe extern "C" {
+            fn getsockopt(
+                socket: c_int,
+                level: c_int,
+                option_name: c_int,
+                option_value: *mut c_void,
+                option_len: *mut u32,
+            ) -> c_int;
+        }
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stream = TcpStream::connect(addr).unwrap();
+        enable_keepalive(&stream);
+        let mut enabled: c_int = 0;
+        let mut len = std::mem::size_of::<c_int>() as u32;
+        let rc = unsafe {
+            getsockopt(
+                stream.as_raw_fd(),
+                0xffff,
+                0x0008,
+                (&raw mut enabled).cast::<c_void>(),
+                &raw mut len,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_ne!(enabled, 0);
     }
 
     /// Live: which key exchange real mail servers agree to. Run with

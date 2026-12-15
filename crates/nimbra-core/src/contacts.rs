@@ -646,6 +646,9 @@ impl<P: Provider> Provider for Learning<P> {
     fn wait_for_change(&self, timeout: Duration) -> bool {
         self.inner.wait_for_change(timeout)
     }
+    fn reset_watch(&self) {
+        self.inner.reset_watch();
+    }
     fn threads_page(
         &self,
         view: View,

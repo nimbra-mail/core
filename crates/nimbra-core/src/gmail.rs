@@ -1186,6 +1186,8 @@ impl Client {
         #[serde(rename_all = "camelCase")]
         struct Record {
             #[serde(default)]
+            id: String,
+            #[serde(default)]
             messages: Vec<Ref>,
             #[serde(default)]
             messages_added: Vec<Wrapped>,
@@ -1213,6 +1215,8 @@ impl Client {
         }
         let mut changes = Changes::default();
         let mut token: Option<String> = None;
+        let mut saw_records = false;
+        let mut max_record_id: Option<u64> = None;
         for _ in 0..HISTORY_PAGES {
             let mut request = http()
                 .get(&format!("{API}/history"))
@@ -1229,6 +1233,10 @@ impl Client {
                 Err(error) => return Err(error),
             };
             for record in page.history {
+                saw_records = true;
+                if let Ok(id) = record.id.parse::<u64>() {
+                    max_record_id = Some(max_record_id.map_or(id, |prev| prev.max(id)));
+                }
                 for added in &record.messages_added {
                     let labels = &added.message.label_ids;
                     let has = |l: &str| labels.iter().any(|x| x == l);
@@ -1277,7 +1285,14 @@ impl Client {
                     changes
                         .new_unread_elsewhere
                         .retain(|thread| seen.insert(thread.clone()));
-                    if changes.latest.is_empty() {
+                    if !saw_records {
+                        // Do not jump ahead to a higher top-level historyId when no history
+                        // records came back: Gmail's history index can briefly lag behind
+                        // the mailbox historyId, and advancing past it would skip arrivals.
+                        changes.latest = start.to_string();
+                    } else if let Some(max_id) = max_record_id {
+                        changes.latest = max_id.to_string();
+                    } else if changes.latest.is_empty() {
                         changes.latest = start.to_string();
                     }
                     return Ok(changes);
@@ -6377,5 +6392,61 @@ mod tests {
         assert!(html.contains(&format!("data:image/png;base64,{expected}")));
         assert!(!html.contains("cid:"));
         assert!(draft.attachments.is_empty());
+    }
+
+    #[test]
+    fn empty_history_does_not_skip_ahead_to_a_newer_top_level_history_id() {
+        use crate::fetching::serve::{Reply, Server};
+        crate::oauth::memory_keychain::install();
+        let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
+        server.reply(
+            "/token",
+            Reply::json(
+                200,
+                &serde_json::json!({"access_token": "fresh", "expires_in": 3600}),
+            ),
+        );
+        let empty = serde_json::json!({"historyId": "99"});
+        server.handle(move |asked| {
+            asked
+                .path
+                .starts_with("/gmail/v1/users/me/history?")
+                .then(|| Reply::json(200, &empty))
+        });
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "e6".into());
+        let changes = client.history("50").unwrap();
+        assert!(changes.threads.is_empty());
+        assert_eq!(changes.latest, "50");
+    }
+
+    #[test]
+    fn history_advances_only_to_the_highest_materialized_record_id() {
+        use crate::fetching::serve::{Reply, Server};
+        crate::oauth::memory_keychain::install();
+        let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
+        server.reply(
+            "/token",
+            Reply::json(
+                200,
+                &serde_json::json!({"access_token": "fresh", "expires_in": 3600}),
+            ),
+        );
+        let page = serde_json::json!({
+            "history": [
+                {"id": "55", "messagesAdded": [{"message": {"threadId": "t1", "labelIds": ["INBOX", "UNREAD"]}}]},
+                {"id": "60", "messagesAdded": [{"message": {"threadId": "t2", "labelIds": ["INBOX", "UNREAD"]}}]},
+            ],
+            "historyId": "70",
+        });
+        server.handle(move |asked| {
+            asked
+                .path
+                .starts_with("/gmail/v1/users/me/history?")
+                .then(|| Reply::json(200, &page))
+        });
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "e7".into());
+        let changes = client.history("50").unwrap();
+        assert_eq!(changes.new_unread_inbox, ["t1", "t2"]);
+        assert_eq!(changes.latest, "60");
     }
 }

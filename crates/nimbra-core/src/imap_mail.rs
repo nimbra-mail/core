@@ -33,7 +33,7 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -135,8 +135,8 @@ const PEOPLE_FETCH: &str = "(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO C
 /// Messages a page of `people_page` fetches.
 const PEOPLE_PAGE: usize = 200;
 /// How long one IDLE lasts before it is ended and started again. RFC 2177: servers may
-/// drop a client idle for 30 minutes, and routers forget quiet connections sooner.
-const IDLE_RENEW: Duration = Duration::from_secs(10 * 60);
+/// drop a client idle for 30 minutes, and routers forget quiet connections much sooner.
+const IDLE_RENEW: Duration = Duration::from_secs(4 * 60);
 /// How long a read on the IDLE connection may wait outside an IDLE (as in `tls.rs`).
 const IDLE_IO: Duration = Duration::from_secs(60);
 /// Waits before connecting again after the IDLE connection failed: the first, the most.
@@ -971,6 +971,41 @@ fn may_have_gone(before: Option<u32>, came: usize, now: u32) -> bool {
     before.is_none_or(|before| u64::from(now) < u64::from(before) + came as u64)
 }
 
+/// Whether the inbox's `inbox_heard` state should schedule one follow-up look after IDLE
+/// announced a change: `(next_heard, retry)`. When IDLE announced a new change (`prev`
+/// differs from `heard`) and this connection saw nothing (`!changed`), one retry catches
+/// replica lag without polling on every check after our own writes.
+fn after_inbox_look(prev: Option<u64>, heard: Option<u64>, changed: bool) -> (Option<u64>, bool) {
+    if changed || prev.is_none() || prev == heard {
+        (heard, false)
+    } else {
+        (heard, true)
+    }
+}
+
+/// The next `uid_next` and `exists` to record after an incremental folder look.
+///
+/// When SELECT reported a higher `UIDNEXT` and more messages exist than before, yet
+/// `UID SEARCH` returned nothing (replication or indexing lag on the server), neither
+/// cursor advances so the next look searches the same range again. When the server omits
+/// `UIDNEXT` (`now_next == 0`), the cursor advances past the highest UID seen.
+fn next_uid_cursor(
+    known_next: u32,
+    known_exists: Option<u32>,
+    now_next: u32,
+    now_exists: u32,
+    max_found: Option<u32>,
+) -> (u32, Option<u32>) {
+    let lagging = now_next > known_next
+        && max_found.is_none()
+        && known_exists.is_some_and(|prev| now_exists > prev);
+    if lagging {
+        return (known_next, known_exists);
+    }
+    let from_found = max_found.map_or(0, |uid| uid.saturating_add(1));
+    (now_next.max(from_found).max(known_next), Some(now_exists))
+}
+
 /// Whether something the server says during IDLE is a change to the mailbox: a message
 /// came (EXISTS), went (EXPUNGE, VANISHED) or had its flags changed (FETCH).
 fn announces_change(response: &::imap::types::UnsolicitedResponse) -> bool {
@@ -997,18 +1032,26 @@ struct Connection {
     no_charset: bool,
     /// Its socket, to give a NOOP a short limit (`alive`).
     socket: Option<std::net::TcpStream>,
-    /// When it was last used.
+    /// When it was last used (monotonic and wall-clock, because `Instant` pauses during
+    /// macOS sleep), and the watch reset generation it was last known good under.
     used: Instant,
+    used_at: SystemTime,
+    watch_generation: u64,
 }
 
 impl Connection {
-    /// Whether it still answers: one unused for `PROBE_AFTER` is asked a NOOP, given
+    /// Whether it still answers: one unused for `PROBE_AFTER` (by either monotonic or wall
+    /// clock, so sleep always probes) or predating a watch reset is asked a NOOP, given
     /// `PROBE_WAIT`. A dropped connection then fails in seconds, not `tls::IO_TIMEOUT`.
-    fn alive(&mut self) -> bool {
-        if self.used.elapsed() < PROBE_AFTER {
+    fn alive(&mut self, generation: u64) -> bool {
+        if self.watch_generation == generation
+            && self.used.elapsed() < PROBE_AFTER
+            && self.used_at.elapsed().is_ok_and(|age| age < PROBE_AFTER)
+        {
             return true;
         }
         let Some(socket) = &self.socket else {
+            self.watch_generation = generation;
             return true;
         };
         if socket.set_read_timeout(Some(PROBE_WAIT)).is_err() {
@@ -1019,6 +1062,8 @@ impl Connection {
             .set_read_timeout(Some(crate::tls::IO_TIMEOUT))
             .is_ok();
         self.used = Instant::now();
+        self.used_at = SystemTime::now();
+        self.watch_generation = generation;
         answered && restored
     }
 }
@@ -1096,6 +1141,9 @@ pub struct Client {
     /// (`Watch::heard`): while it listens and has announced none since, the inbox is as
     /// it was, and a look for changes need not open it.
     inbox_heard: Mutex<Option<u64>>,
+    /// One follow-up inbox look is pending after IDLE announced a change that this
+    /// connection did not yet observe (`after_inbox_look`).
+    inbox_retry: Mutex<bool>,
     /// The user's own folders are looked at each time for new mail too, not only every
     /// `SLOW_SYNC` (`Provider::watch_elsewhere`): mail filed there notifies.
     elsewhere: std::sync::atomic::AtomicBool,
@@ -1197,6 +1245,8 @@ struct Watching {
     /// Changes the server announced, and how many of them a wait has returned for.
     announced: u64,
     seen: u64,
+    /// Bumped on wake from sleep or network change to drop stale sockets and end waits.
+    resets: u64,
     /// The IDLE connection has the inbox open and is listening: a change there is
     /// announced (`heard`).
     listening: bool,
@@ -1215,6 +1265,23 @@ impl Watch {
 
     fn stopped(&self) -> bool {
         self.state.lock().unwrap().stop
+    }
+
+    fn resets(&self) -> u64 {
+        self.state.lock().unwrap().resets
+    }
+
+    /// Drops the current IDLE socket (if any), marks IDLE as not listening, and wakes both
+    /// any waiter (`wait_for_change`) and any backoff pause so the thread reconnects at once.
+    fn reset(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.listening = false;
+        state.resets += 1;
+        if let Some(socket) = state.socket.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        drop(state);
+        self.wake.notify_all();
     }
 
     /// The changes announced so far, while the IDLE connection is listening; `None` while
@@ -1253,14 +1320,21 @@ impl Watch {
         self.wake.notify_all();
     }
 
-    /// Waits for `wait`, or less if stopped meanwhile. False when stopped.
-    fn pause(&self, wait: Duration) -> bool {
+    /// Waits for `wait`, or less if stopped or reset meanwhile. Returns `(keep_going, reset)`.
+    fn pause_until_reset(&self, wait: Duration) -> (bool, bool) {
         let state = self.state.lock().unwrap();
+        let resets = state.resets;
         let (state, _) = self
             .wake
-            .wait_timeout_while(state, wait, |s| !s.stop)
+            .wait_timeout_while(state, wait, |s| !s.stop && s.resets == resets)
             .unwrap();
-        !state.stop
+        (!state.stop, state.resets != resets)
+    }
+
+    /// Waits for `wait`, or less if stopped meanwhile. False when stopped.
+    #[cfg(test)]
+    fn pause(&self, wait: Duration) -> bool {
+        self.pause_until_reset(wait).0
     }
 }
 
@@ -1291,6 +1365,7 @@ impl Client {
             writes: AtomicU64::new(0),
             watch: Arc::default(),
             inbox_heard: Mutex::new(None),
+            inbox_retry: Mutex::new(false),
             elsewhere: std::sync::atomic::AtomicBool::new(false),
             clock: crate::listing::CountClock::default(),
             no_all_mail_said: std::sync::atomic::AtomicBool::new(false),
@@ -1345,7 +1420,11 @@ impl Client {
         mut work: impl FnMut(&mut Connection) -> Result<R>,
     ) -> Result<R> {
         for attempt in 0..2 {
-            if slot.as_mut().is_some_and(|connection| !connection.alive()) {
+            let watch_gen = self.watch.resets();
+            if slot
+                .as_mut()
+                .is_some_and(|connection| !connection.alive(watch_gen))
+            {
                 eprintln!(
                     "nimbra: a quiet connection to the mail server was gone; opening another"
                 );
@@ -1358,6 +1437,7 @@ impl Client {
             let connection = slot.as_mut().expect("opened above");
             let result = work(connection);
             connection.used = Instant::now();
+            connection.used_at = SystemTime::now();
             match result {
                 Ok(value) => return Ok(value),
                 Err(error) if broken(&error) && self.servers.is_gmail() && limited(&error) => {
@@ -1494,6 +1574,8 @@ impl Client {
             no_charset: false,
             socket,
             used: Instant::now(),
+            used_at: SystemTime::now(),
+            watch_generation: self.watch.resets(),
         })
     }
 
@@ -1584,6 +1666,10 @@ impl Client {
     /// the flags changed since the last look, and the UIDs there are (no flags) only when
     /// the count says some may have gone. Without it, every indexed message's flags.
     fn sync_folder(&self, connection: &mut Connection, folder: &Folder) -> Result<()> {
+        self.sync_folder_changed(connection, folder).map(|_| ())
+    }
+
+    fn sync_folder_changed(&self, connection: &mut Connection, folder: &Folder) -> Result<bool> {
         let started = std::time::Instant::now();
         let lock = self.folder_lock(&folder.name);
         let _indexing = lock.lock().unwrap();
@@ -1611,7 +1697,7 @@ impl Client {
             if let Some(known) = self.state.lock().unwrap().folders.get_mut(&folder.name) {
                 known.synced = Some(now_secs());
             }
-            return Ok(());
+            return Ok(false);
         }
         let mut touched: Vec<(String, bool)> = Vec::new();
         // A folder looked at for the first time: its messages are no change to anything
@@ -1619,6 +1705,8 @@ impl Client {
         // A large account would otherwise flood the feed with every message of every
         // folder, and expire it (`LOG_KEEP`), which lists every mailbox again.
         let first_look = known.uid_next == 0 && known.messages.is_empty();
+        let mut max_found: Option<u32> = None;
+        let mut came = 0;
         if fresh {
             // First look, or the server numbered the folder anew: index its newest.
             for entry in known.messages.values() {
@@ -1629,6 +1717,7 @@ impl Client {
                 ..Default::default()
             };
             let (uids, whole) = newest_uids(&mut connection.session, mailbox.exists, next, FIRST)?;
+            max_found = uids.iter().copied().max();
             known.oldest = uids.first().copied().unwrap_or(next.max(1));
             known.complete = whole;
             for (uid, entry) in self.fetch_rows(connection, &folder.name, &uids)? {
@@ -1644,15 +1733,19 @@ impl Client {
                 mailbox.exists,
                 started.elapsed().as_millis()
             );
+            known.uid_next = next
+                .max(max_found.map_or(1, |uid| uid.saturating_add(1)))
+                .max(1);
+            known.exists = Some(now.exists);
         } else {
-            let mut came = 0;
-            if next > known.uid_next {
+            if next > known.uid_next || (next == 0 && now.exists > 0) {
                 let uids: Vec<u32> = connection
                     .session
                     .uid_search(format!("UID {}:*", known.uid_next.max(1)))?
                     .into_iter()
                     .filter(|uid| *uid >= known.uid_next)
                     .collect();
+                max_found = uids.iter().copied().max();
                 came = uids.len();
                 let filing = self.files_mail(folder);
                 for (uid, entry) in self.fetch_rows(connection, &folder.name, &uids)? {
@@ -1713,11 +1806,14 @@ impl Client {
             if uncounted {
                 recheck_attachments(self, connection, &folder.name, &mut known, &mut touched)?;
             }
+            let (next_uid, next_exists) =
+                next_uid_cursor(known.uid_next, known.exists, next, now.exists, max_found);
+            known.uid_next = next_uid;
+            known.exists = next_exists;
         }
-        known.uid_next = next.max(known.uid_next);
-        known.exists = Some(now.exists);
         known.mod_seq = now.mod_seq;
         known.synced = Some(now_secs());
+        let changed = fresh || came > 0 || !touched.is_empty();
         let mut state = self.state.lock().unwrap();
         if first_look {
             let elsewhere: HashSet<&str> = state
@@ -1740,7 +1836,7 @@ impl Client {
                 state.note(&thread, kind);
             }
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Makes the previews of the rows whose own were short (`preview_due`) again, on the
@@ -3816,7 +3912,9 @@ impl Client {
             // Taken before the inbox is looked at: a change announced during the look is
             // looked at next time.
             let heard = self.watch.heard();
-            let quiet = heard.is_some() && *self.inbox_heard.lock().unwrap() == heard;
+            let prev_heard = *self.inbox_heard.lock().unwrap();
+            let retrying = *self.inbox_retry.lock().unwrap();
+            let quiet = heard.is_some() && prev_heard == heard && !retrying;
             for folder in &folders {
                 let (indexed, due) = {
                     let state = self.state.lock().unwrap();
@@ -3840,9 +3938,11 @@ impl Client {
                         && self.files_mail(folder)
                         && self.mail_came(connection, folder));
                 if wanted {
-                    self.sync_folder(connection, folder)?;
+                    let changed = self.sync_folder_changed(connection, folder)?;
                     if folder.role == Role::Inbox {
-                        *self.inbox_heard.lock().unwrap() = heard;
+                        let (next_heard, next_retry) = after_inbox_look(prev_heard, heard, changed);
+                        *self.inbox_heard.lock().unwrap() = next_heard;
+                        *self.inbox_retry.lock().unwrap() = next_retry;
                     }
                 }
             }
@@ -4003,16 +4103,24 @@ impl Provider for Client {
                 return false;
             }
         }
+        let resets = state.resets;
         let (mut state, _) = self
             .watch
             .wake
             .wait_timeout_while(state, timeout, |s| {
-                s.announced == s.seen && !s.off && !s.stop
+                s.announced == s.seen && s.resets == resets && !s.off && !s.stop
             })
             .unwrap();
         let changed = state.announced != state.seen;
+        let reset = state.resets != resets;
         state.seen = state.announced;
-        changed
+        changed || reset
+    }
+
+    fn reset_watch(&self) {
+        self.watch.reset();
+        *self.inbox_heard.lock().unwrap() = None;
+        *self.inbox_retry.lock().unwrap() = false;
     }
 
     fn threads_page(
@@ -5128,12 +5236,14 @@ fn idle_inbox(watch: &Watch, servers: &Servers, credential: &Credential) {
     let mut watched_before = false;
     loop {
         let began = Instant::now();
+        let start_resets = watch.resets();
         let mut watching = false;
         let ended = idle_session(watch, servers, credential, watched_before, &mut watching);
         watch.listening(false);
         watched_before |= watching;
-        // A connection that lasted: the next failure starts the waits over.
-        if watching && began.elapsed() >= IDLE_IO {
+        let reset_during_session = watch.resets() != start_resets;
+        // A connection that lasted or was intentionally reset: start the waits over.
+        if (watching && began.elapsed() >= IDLE_IO) || reset_during_session {
             retry = RETRY_FIRST;
         }
         match ended {
@@ -5144,10 +5254,18 @@ fn idle_inbox(watch: &Watch, servers: &Servers, credential: &Credential) {
             Err(error) if error.is::<SignedOut>() => return watch.give_up(),
             Err(_) => {}
         }
-        if !watch.pause(retry) {
+        if reset_during_session {
+            continue;
+        }
+        let (keep_going, reset) = watch.pause_until_reset(retry);
+        if !keep_going {
             return;
         }
-        retry = next_retry(retry);
+        retry = if reset {
+            RETRY_FIRST
+        } else {
+            next_retry(retry)
+        };
     }
 }
 
@@ -8046,6 +8164,89 @@ mod tests {
         drop(client);
         assert!(watch.stopped());
         assert!(!watch.pause(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn reset_watch_wakes_wait_clears_listening_and_ends_backoff() {
+        let client = offline_client();
+        let watch = client.watch.clone();
+        {
+            let mut state = watch.state.lock().unwrap();
+            state.can_idle = Some(true);
+            state.started = true;
+            state.listening = true;
+        }
+        *client.inbox_heard.lock().unwrap() = Some(3);
+        let resetter = watch.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            resetter.reset();
+        });
+        let began = Instant::now();
+        assert!(client.wait_for_change(Duration::from_secs(10)));
+        assert!(began.elapsed() < Duration::from_secs(5));
+        thread.join().unwrap();
+        assert_eq!(watch.heard(), None);
+
+        // A backoff pause also ends early on reset, without stopping the thread.
+        let resetter = watch.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            resetter.reset();
+        });
+        let began = Instant::now();
+        assert_eq!(
+            watch.pause_until_reset(Duration::from_secs(10)),
+            (true, true)
+        );
+        assert!(began.elapsed() < Duration::from_secs(5));
+        thread.join().unwrap();
+
+        // Provider::reset_watch also clears inbox_heard so the next history checks INBOX.
+        *client.inbox_heard.lock().unwrap() = Some(7);
+        *client.inbox_retry.lock().unwrap() = true;
+        client.reset_watch();
+        assert_eq!(*client.inbox_heard.lock().unwrap(), None);
+        assert!(!*client.inbox_retry.lock().unwrap());
+    }
+
+    #[test]
+    fn inbox_heard_allows_one_retry_after_idle_sees_unchanged() {
+        // First look after IDLE starts: settles without retrying.
+        assert_eq!(after_inbox_look(None, Some(0), false), (Some(0), false));
+        // IDLE announced 1 and the folder changed: settles immediately.
+        assert_eq!(after_inbox_look(Some(0), Some(1), true), (Some(1), false));
+        // IDLE announced 1, but this connection saw no change yet (replica lag): retry once.
+        assert_eq!(after_inbox_look(Some(0), Some(1), false), (Some(1), true));
+        // Follow-up look still saw no change (e.g. our own write): settle quiet.
+        assert_eq!(after_inbox_look(Some(1), Some(1), false), (Some(1), false));
+        // Follow-up look caught the lagging arrival: settle quiet.
+        assert_eq!(after_inbox_look(Some(1), Some(1), true), (Some(1), false));
+    }
+
+    #[test]
+    fn uid_next_handles_lagging_search_and_missing_uidnext() {
+        // SELECT saw higher UIDNEXT and more messages, but SEARCH lagged and returned none:
+        // keep the old cursor so the next look searches the same UID range again.
+        assert_eq!(
+            next_uid_cursor(500, Some(10), 501, 11, None),
+            (500, Some(10))
+        );
+        // Message was expunged before SEARCH (exists did not grow): safe to advance.
+        assert_eq!(
+            next_uid_cursor(500, Some(10), 501, 10, None),
+            (501, Some(10))
+        );
+        // Normal arrival found: advance to max(now_next, max_found + 1).
+        assert_eq!(
+            next_uid_cursor(500, Some(10), 501, 11, Some(500)),
+            (501, Some(11))
+        );
+        // Server omitted UIDNEXT (0): advance from the highest UID found.
+        assert_eq!(
+            next_uid_cursor(500, Some(10), 0, 11, Some(502)),
+            (503, Some(11))
+        );
     }
 
     fn offline_client() -> Client {

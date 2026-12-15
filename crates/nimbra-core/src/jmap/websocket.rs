@@ -36,12 +36,14 @@ impl<T: Read + Write> Stream for T {}
 struct Connection<'a> {
     stream: Box<dyn Stream>,
     watch: &'a Watch,
+    start_resets: u64,
     opening_until: Option<Instant>,
 }
 
 impl Connection<'_> {
     fn check(&self) -> std::io::Result<()> {
         if self.watch.stopped()
+            || self.watch.resets() != self.start_resets
             || self
                 .opening_until
                 .is_some_and(|until| Instant::now() >= until)
@@ -140,9 +142,11 @@ fn listen_connection(
     let Some(stream) = connect(&url) else {
         return Ended::Unavailable;
     };
+    let start_resets = watch.resets();
     let stream = Connection {
         stream,
         watch,
+        start_resets,
         opening_until: Some(Instant::now() + Duration::from_secs(30)),
     };
     let Ok(mut request) = url.as_str().into_client_request() else {
@@ -198,6 +202,10 @@ fn listen_connection(
         if watch.stopped() {
             let _ = socket.close(None);
             return Ended::Stopped;
+        }
+        if watch.resets() != start_resets {
+            let _ = socket.close(None);
+            return Ended::Dropped;
         }
         if heard.elapsed() >= QUIET {
             return Ended::Dropped;
