@@ -286,7 +286,6 @@ fn name_attribute(i: &[u8]) -> IResult<&[u8], NameAttribute<'_>> {
     ))(i)
 }
 
-#[allow(clippy::type_complexity)]
 /// A quoted string's contents with its escapes undone: `\"` is `"` and `\\` is `\`.
 /// (Nimbra: `quoted` keeps them as sent, so a folder named `Say "hi"` was listed as
 /// `Say \"hi\"`, and SELECT, which escapes the name again, asked for a folder that
@@ -317,6 +316,7 @@ fn mailbox_name(i: &[u8]) -> IResult<&[u8], Cow<'_, str>> {
     ))(i)
 }
 
+#[allow(clippy::type_complexity)]
 fn mailbox_list(
     i: &[u8],
 ) -> IResult<&[u8], (Vec<NameAttribute<'_>>, Option<Cow<'_, str>>, Cow<'_, str>)> {
