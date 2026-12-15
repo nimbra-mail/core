@@ -158,6 +158,14 @@ pub fn draft(
     let (body, quoted) = split_quote(&body_text(&parsed));
     let in_reply_to = ids(parsed.header("In-Reply-To")).into_iter().next();
     let from = Some(from_of(&parsed)).filter(|from| is_address(&from.address));
+    let mut html = html_of(&parsed);
+    // Images embedded in the draft (`cid:` links) are inlined back as data URLs so
+    // reopening a draft keeps its pictures across saves and sends.
+    if let Some(html) = &mut html
+        && html.contains("cid:")
+    {
+        inline_images(html, &parsed);
+    }
     Some(Draft {
         id: draft_id.to_string(),
         thread_id: thread_id.to_string(),
@@ -169,7 +177,7 @@ pub fn draft(
         subject: parsed.subject().map(clean_header).unwrap_or_default(),
         body,
         quoted,
-        html: html_of(&parsed),
+        html,
         reply: in_reply_to.map(|message_id| ReplyTo {
             thread_id: thread_id.to_string(),
             references: answered_references(ids(parsed.header("References")), &message_id),
@@ -1519,5 +1527,26 @@ mod tests {
         );
         assert_eq!(snippet(b""), "");
         assert!(attachment(b"", "0", &crate::smime::Keys::none()).is_none());
+    }
+
+    #[test]
+    fn draft_restores_inline_cid_images_as_data_urls() {
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\npicture");
+        let outgoing = crate::mail::Outgoing {
+            to: "ana@example.com".into(),
+            subject: "Shot".into(),
+            html: Some(format!(
+                "<p>Look</p><img src=\"data:image/png;base64,{png}\">"
+            )),
+            ..crate::mail::Outgoing::default()
+        };
+        let keys = crate::smime::Keys::none();
+        let raw = outgoing.to_rfc822(true, &[], &keys).unwrap();
+        let reopened = draft(&raw, "d1", "m1", "t1", &keys).expect("draft parsed");
+        let html = reopened.html.expect("draft html");
+        assert!(html.contains(&format!("data:image/png;base64,{png}")));
+        assert!(!html.contains("cid:"));
+        assert!(reopened.attachments.is_empty());
     }
 }

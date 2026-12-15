@@ -775,12 +775,55 @@ struct Picture {
     bytes: Vec<u8>,
 }
 
+/// Decodes a `data:image/<kind>;base64,...` URL into its MIME type and bytes.
+fn decode_data_image(url: &str) -> Option<(&'static str, Vec<u8>)> {
+    use base64::engine::general_purpose::STANDARD;
+    url.strip_prefix("data:image/")
+        .and_then(|r| r.split_once(";base64,"))
+        .and_then(|(kind, data)| {
+            let mime = match kind.to_ascii_lowercase().as_str() {
+                "png" => "image/png",
+                "jpeg" | "jpg" => "image/jpeg",
+                "gif" => "image/gif",
+                "webp" => "image/webp",
+                _ => return None,
+            };
+            Some((mime, STANDARD.decode(data).ok()?))
+        })
+}
+
+/// Counts unique embedded `data:image/...` pictures in `html` and their total decoded size,
+/// matching `embedded_pictures`.
+fn inline_pictures_summary(html: &str) -> (usize, u64) {
+    const PREFIX: &str = "src=\"data:image/";
+    if !html.contains(PREFIX) {
+        return (0, 0);
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut bytes = 0u64;
+    let mut rest = html;
+    while let Some(at) = rest.find(PREFIX) {
+        let value_start = at + "src=\"".len();
+        let Some(len) = rest[value_start..].find('"') else {
+            break;
+        };
+        let url = &rest[value_start..value_start + len];
+        if !seen.contains(&url)
+            && let Some((_, decoded)) = decode_data_image(url)
+        {
+            seen.push(url);
+            bytes = bytes.saturating_add(decoded.len() as u64);
+        }
+        rest = &rest[value_start + len..];
+    }
+    (seen.len(), bytes)
+}
+
 /// `html` with each `src="data:image/…;base64,…"` (PNG, JPEG, GIF or WebP; how a read
 /// message's embedded pictures are kept, and so a forward's) pointing at an inline part
 /// (`cid:`) instead, and those parts: Gmail and Outlook show no `data:` images in mail.
 /// The same picture twice is one part. One that does not decode is left as it was.
 fn embedded_pictures(html: &str) -> Result<(String, Vec<Picture>)> {
-    use base64::engine::general_purpose::STANDARD;
     const PREFIX: &str = "src=\"data:image/";
     if !html.contains(PREFIX) {
         return Ok((html.to_string(), Vec::new()));
@@ -794,19 +837,7 @@ fn embedded_pictures(html: &str) -> Result<(String, Vec<Picture>)> {
             break;
         };
         let url = &rest[value_start..value_start + len];
-        let decoded = url
-            .strip_prefix("data:image/")
-            .and_then(|r| r.split_once(";base64,"))
-            .and_then(|(kind, data)| {
-                let mime = match kind.to_ascii_lowercase().as_str() {
-                    "png" => "image/png",
-                    "jpeg" | "jpg" => "image/jpeg",
-                    "gif" => "image/gif",
-                    "webp" => "image/webp",
-                    _ => return None,
-                };
-                Some((mime, STANDARD.decode(data).ok()?))
-            });
+        let decoded = decode_data_image(url);
         out.push_str(&rest[..value_start]);
         match decoded {
             Some((mime, bytes)) => {
@@ -948,10 +979,28 @@ impl Outgoing {
         Ok((to, cc, bcc))
     }
 
-    /// Total size of the attached files.
+    /// Total decoded size of inline `data:image/...` pictures embedded in `html`.
+    pub fn inline_image_size(&self) -> u64 {
+        self.html
+            .as_deref()
+            .map_or(0, |html| inline_pictures_summary(html).1)
+    }
+
+    /// Whether `html` contains at least one valid inline `data:image/...` picture.
+    pub fn has_inline_images(&self) -> bool {
+        self.html
+            .as_deref()
+            .is_some_and(|html| inline_pictures_summary(html).0 > 0)
+    }
+
+    /// Total size of the attached files and inline embedded pictures.
     pub fn attachment_size(&self) -> u64 {
-        self.files.iter().map(|f| f.bytes.len() as u64).sum::<u64>()
-            + self.kept.iter().map(|a| a.size).sum::<u64>()
+        self.files
+            .iter()
+            .map(|f| f.bytes.len() as u64)
+            .sum::<u64>()
+            .saturating_add(self.kept.iter().map(|a| a.size).sum::<u64>())
+            .saturating_add(self.inline_image_size())
     }
 
     /// Builds the RFC 5322 message, with `extra` files (the kept ones, downloaded), as

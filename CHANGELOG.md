@@ -10,9 +10,14 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 - Kept threads with an S/MIME message read before are read again once, opened.
 - **Attachment reminder setting:** `Settings::attachment_reminder`, on by default, kept in backups, and `Preferences.attachmentReminder` in the Swift API. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **When the server took a message:** `sending::Job::send_then` and `mail::when_delivered` call back once, as soon as the server has the message (on IMAP before it is filed in Sent; on the others when sending returns), never when it fails, so an app can say it was sent at once. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- `Outgoing::inline_image_size` and `Outgoing::has_inline_images` report inline `data:image/...` pictures in outgoing HTML, and `Outgoing::attachment_size` includes them alongside file attachments. Thanks, [zwsn](https://github.com/zwsn).
 
 ### Changed
 - **Formatted signatures keep their fonts:** `signature::clean_simple` keeps the fonts, sizes, colours and alignment the text editor sets (`span`, `font`, `strike` and their styles), and `fits_text_editor` accepts them; anything else it cleans away, so the signature opens in the text editor again. Thanks, [kwinchester531](https://github.com/kwinchester531).
+
+### Fixed
+- **Reopened drafts keep their inline images.** `mime::draft` (IMAP and JMAP) and `gmail::Client::draft` now resolve `cid:` inline image parts back into `data:` URLs just like opened threads, so editing and re-saving a draft with embedded pictures does not drop them. Thanks, [zwsn](https://github.com/zwsn).
+- **Image-only messages can be sent.** `outbox::ready` now treats messages with inline embedded images (or kept draft attachments) as non-empty, and rejects oversized inline images upfront against the 25 MB limit. Thanks, [zwsn](https://github.com/zwsn).
 
 ### Breaking
 - `mime::message`, `attachment` and `draft` take the account's `smime::Keys` (`Keys::none()` for a file); `Message` has `security` and `Draft` has `protection`. Saved drafts that ask for S/MIME and are encrypted to a certificate this device does not have do not open (`mime::draft` gives `None`). A message encrypted to a certificate this device does not have reads as before, its `smime.p7m` a file, with `security.encryption` `Locked`; so does one signed with its content inside a signature that does not hold, with the verdict `Invalid`.

@@ -2199,6 +2199,18 @@ impl Client {
         let (body, quoted) = split_quote(&text);
         let in_reply_to = message.header("In-Reply-To").trim().to_string();
         let from = person(message.header("From"));
+        let mut html = message
+            .payload
+            .as_ref()
+            .and_then(|payload| find_part(payload, "text/html"))
+            .and_then(decode_part)
+            .filter(|bytes| bytes.len() <= crate::mail::MAX_READ_HTML_BYTES)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        if let (Some(html), Some(payload)) = (html.as_mut(), message.payload.as_ref())
+            && html.contains("cid:")
+        {
+            self.inline_images(html, payload, &message.id);
+        }
         Ok(Draft {
             id,
             thread_id: thread_id.to_string(),
@@ -2214,13 +2226,7 @@ impl Client {
             subject: message.header("Subject").trim().to_string(),
             body,
             quoted,
-            html: message
-                .payload
-                .as_ref()
-                .and_then(|payload| find_part(payload, "text/html"))
-                .and_then(decode_part)
-                .filter(|bytes| bytes.len() <= 2 * 1024 * 1024)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+            html,
             reply: is_message_id(&in_reply_to).then(|| ReplyTo {
                 thread_id: thread_id.to_string(),
                 references: crate::mime::answered_references(
@@ -6314,5 +6320,62 @@ mod tests {
         let changes = client.history("5").unwrap();
         assert_eq!(changes.new_unread_inbox, ["both"]);
         assert_eq!(changes.new_unread_elsewhere, ["f1"]);
+    }
+
+    #[test]
+    fn draft_restores_inline_cid_images_as_data_urls() {
+        use crate::fetching::serve::{Reply, Server};
+        use base64::Engine as _;
+        crate::oauth::memory_keychain::install();
+        let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
+        server.reply(
+            "/token",
+            Reply::json(
+                200,
+                &serde_json::json!({"access_token": "fresh", "expires_in": 3600}),
+            ),
+        );
+        let png = b"\x89PNG\r\n\x1a\npicture";
+        let html_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(b"<p>Look</p><img src=\"cid:img1@nimbra\">");
+        let img_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(png);
+        let draft_reply = serde_json::json!({
+            "id": "r1234",
+            "message": {
+                "id": "m1",
+                "threadId": "t1",
+                "payload": {
+                    "mimeType": "multipart/related",
+                    "headers": [
+                        {"name": "To", "value": "ana@example.com"},
+                        {"name": "Subject", "value": "Shot"}
+                    ],
+                    "parts": [
+                        {"mimeType": "text/html", "body": {"data": html_b64}},
+                        {
+                            "mimeType": "image/png",
+                            "headers": [
+                                {"name": "Content-ID", "value": "<img1@nimbra>"},
+                                {"name": "Content-Disposition", "value": "inline"}
+                            ],
+                            "body": {"data": img_b64}
+                        }
+                    ]
+                }
+            }
+        });
+        server.handle(move |asked| {
+            asked
+                .path
+                .starts_with("/gmail/v1/users/me/drafts/r1234?")
+                .then(|| Reply::json(200, &draft_reply))
+        });
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "e8".into());
+        let draft = client.draft("r1234", "t1").unwrap();
+        let html = draft.html.expect("draft html");
+        let expected = base64::engine::general_purpose::STANDARD.encode(png);
+        assert!(html.contains(&format!("data:image/png;base64,{expected}")));
+        assert!(!html.contains("cid:"));
+        assert!(draft.attachments.is_empty());
     }
 }

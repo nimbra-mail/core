@@ -237,9 +237,9 @@ pub fn undo_delay(seconds: u32) -> Duration {
 pub enum NotReady {
     /// An address is not one (the provider's words).
     Recipients(String),
-    /// No subject, no text and no files.
+    /// No subject, no text, no files and no pictures.
     Empty,
-    /// The files are over `mail::ATTACHMENT_LIMIT` in total.
+    /// The files and pictures are over `mail::ATTACHMENT_LIMIT` in total.
     TooLarge,
 }
 
@@ -251,6 +251,8 @@ pub fn ready(outgoing: &mail::Outgoing) -> Result<(), NotReady> {
     if outgoing.subject.trim().is_empty()
         && outgoing.body.trim().is_empty()
         && outgoing.files.is_empty()
+        && outgoing.kept.is_empty()
+        && !outgoing.has_inline_images()
     {
         return Err(NotReady::Empty);
     }
@@ -564,5 +566,31 @@ mod tests {
         assert_eq!(ready(&message), Ok(()));
         message.to = "not an address".into();
         assert!(matches!(ready(&message), Err(NotReady::Recipients(_))));
+    }
+
+    #[test]
+    fn image_only_message_is_ready_and_respects_size_limit() {
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\npic");
+        let message = mail::Outgoing {
+            to: "ana@example.com".into(),
+            html: Some(format!("<img src=\"data:image/png;base64,{png}\">")),
+            ..mail::Outgoing::default()
+        };
+        assert_eq!(ready(&message), Ok(()));
+        assert!(message.has_inline_images());
+        assert_eq!(message.attachment_size(), 11);
+
+        let oversized = mail::Outgoing {
+            to: "ana@example.com".into(),
+            files: vec![mail::OutgoingFile {
+                name: "a.bin".into(),
+                mime: "application/octet-stream".into(),
+                bytes: vec![0u8; mail::ATTACHMENT_LIMIT as usize],
+            }],
+            html: Some(format!("<img src=\"data:image/png;base64,{png}\">")),
+            ..mail::Outgoing::default()
+        };
+        assert_eq!(ready(&oversized), Err(NotReady::TooLarge));
     }
 }
