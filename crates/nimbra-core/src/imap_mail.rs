@@ -3725,30 +3725,40 @@ impl Client {
         let send = |secret: &Secret| {
             crate::smtp::send(
                 &self.servers.smtp,
-                &self.servers.username,
+                self.servers.smtp_username(),
                 secret,
                 &self.email,
                 recipients,
                 raw,
             )
         };
-        // A refused sign-in is before anything is sent, so a renewed token can be tried.
-        let secret = self.credential.secret()?;
-        let sent = match send(&secret) {
-            Err(error)
-                if error.is::<crate::smtp::AuthFailed>() && self.credential.refused(&secret) =>
-            {
-                let secret = self.credential.secret()?;
-                send(&secret).map_err(|error| {
-                    if error.is::<crate::smtp::AuthFailed>() {
-                        self.credential.refused(&secret);
-                        token_refused("SMTP")
-                    } else {
-                        error
-                    }
-                })
+        // An outgoing server with its own login takes its own password, and nothing else.
+        let sent = if self.servers.smtp_has_own_login() {
+            let password =
+                crate::servers::stored_smtp_password(&self.account)?.ok_or_else(|| SignedOut {
+                    account: self.account.clone(),
+                })?;
+            send(&Secret::Password(password))
+        } else {
+            // A refused sign-in is before anything is sent, so a renewed token can be tried.
+            let secret = self.credential.secret()?;
+            match send(&secret) {
+                Err(error)
+                    if error.is::<crate::smtp::AuthFailed>()
+                        && self.credential.refused(&secret) =>
+                {
+                    let secret = self.credential.secret()?;
+                    send(&secret).map_err(|error| {
+                        if error.is::<crate::smtp::AuthFailed>() {
+                            self.credential.refused(&secret);
+                            token_refused("SMTP")
+                        } else {
+                            error
+                        }
+                    })
+                }
+                sent => sent,
             }
-            sent => sent,
         };
         sent.map_err(|error| {
             if error.is::<crate::smtp::AuthFailed>() {

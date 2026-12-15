@@ -1914,7 +1914,7 @@ fn check_password(servers: &servers::Servers, password: &str) -> Result<()> {
         .map_err(|error| certificate_name(servers, error, true))?;
     nimbra_core::smtp::check_login(
         &servers.smtp,
-        &servers.username,
+        servers.smtp_username(),
         &servers::Secret::Password(password.to_string()),
     )
     .map_err(|error| certificate_name(servers, error, false))

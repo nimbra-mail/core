@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
 use crate::imap_mail::Credential;
 use crate::mail::Authenticity;
@@ -96,15 +96,26 @@ pub fn imap_connection(
     ))
 }
 
-/// Checks that both of an account's servers take this password, as adding an account
-/// does: IMAP, then SMTP. A refused password is `mail::SignedOut` (not yet any account's)
-/// from IMAP and `smtp::AuthFailed` from SMTP. Blocking (network).
-pub fn check_password(servers: &servers::Servers, password: &str) -> Result<()> {
+/// Checks that both of an account's servers take their passwords, as adding an account
+/// does: IMAP with `password`, then SMTP with `smtp_password` when it signs in apart
+/// (`Servers::smtp_has_own_login`), else with `password` too. A refused password is
+/// `mail::SignedOut` (not yet any account's) from IMAP and `smtp::AuthFailed` from SMTP.
+/// Blocking (network).
+pub fn check_password(
+    servers: &servers::Servers,
+    password: &str,
+    smtp_password: Option<&str>,
+) -> Result<()> {
     crate::imap_mail::check_login(servers, Credential::Password(password.to_string()))?;
+    let smtp_password = if servers.smtp_has_own_login() {
+        smtp_password.context("The outgoing server needs its own password.")?
+    } else {
+        password
+    };
     crate::smtp::check_login(
         &servers.smtp,
-        &servers.username,
-        &servers::Secret::Password(password.to_string()),
+        servers.smtp_username(),
+        &servers::Secret::Password(smtp_password.to_string()),
     )
 }
 

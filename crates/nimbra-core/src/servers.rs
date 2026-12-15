@@ -16,6 +16,9 @@ use crate::mail::{AppPasswordProvider, is_account_id};
 
 const KEYCHAIN_SERVICE: &str = "nimbra";
 const KEYCHAIN_USER: &str = "mail-password";
+/// The outgoing server's own password, when it signs in apart from the account
+/// (`Server::username`).
+const KEYCHAIN_SMTP_USER: &str = "smtp-password";
 
 /// How a connection is made secure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +43,11 @@ pub struct Server {
     /// always checked against the authorities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<String>,
+    /// The name this server signs in with when it is not the account's: an outgoing server
+    /// of another service, with a login and password of its own (`stored_smtp_password`).
+    /// Only an SMTP server has one; none signs in as the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
 }
 
 impl Server {
@@ -49,7 +57,16 @@ impl Server {
             port,
             security,
             certificate: None,
+            username: None,
         }
+    }
+
+    /// This server, signing in as `username` instead of as the account (`username`). A blank
+    /// name is none.
+    pub fn signing_in_as(mut self, username: &str) -> Self {
+        let username = username.trim();
+        self.username = (!username.is_empty()).then(|| username.to_string());
+        self
     }
 
     /// This server, trusting the certificate with this fingerprint (`certificate`).
@@ -130,6 +147,17 @@ pub struct Servers {
 }
 
 impl Servers {
+    /// Whether the SMTP server signs in apart from the account, with its own name and
+    /// password.
+    pub fn smtp_has_own_login(&self) -> bool {
+        self.smtp.username.is_some()
+    }
+
+    /// The name the SMTP server signs in with: its own, else the account's.
+    pub fn smtp_username(&self) -> &str {
+        self.smtp.username.as_deref().unwrap_or(&self.username)
+    }
+
     /// Gmail's own servers, both of them, which take an app password.
     pub fn is_gmail(&self) -> bool {
         matches!(
@@ -208,40 +236,131 @@ pub fn is_host(host: &str) -> bool {
         })
 }
 
-fn keychain(account: &str) -> Result<keyring::Entry> {
+fn keychain(user: &str, account: &str) -> Result<keyring::Entry> {
     if account.is_empty() || !is_account_id(account) {
         bail!("unexpected account id");
     }
     crate::secret_store::prepare();
-    keyring::Entry::new(KEYCHAIN_SERVICE, &format!("{KEYCHAIN_USER}-{account}"))
+    keyring::Entry::new(KEYCHAIN_SERVICE, &format!("{user}-{account}"))
         .context("opening the system keychain")
 }
 
-/// The account's saved password: `None` when there is none. A keychain that cannot be read
-/// (denied, locked) is an error, which is not the same as having none.
-pub fn stored_password(account: &str) -> Result<Option<String>> {
-    match keychain(account)?.get_password() {
+fn stored(user: &str, account: &str) -> Result<Option<String>> {
+    match keychain(user, account)?.get_password() {
         Ok(password) => Ok(Some(password)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(error) => Err(error).context("reading the password from the system keychain"),
     }
 }
 
-pub fn store_password(account: &str, password: &str) -> Result<()> {
-    keychain(account)?
+fn store(user: &str, account: &str, password: &str) -> Result<()> {
+    keychain(user, account)?
         .set_password(password)
         .context("saving the password to the system keychain")
 }
 
-pub fn forget_password(account: &str) {
-    if let Ok(entry) = keychain(account) {
+fn forget(user: &str, account: &str) {
+    if let Ok(entry) = keychain(user, account) {
         let _ = entry.delete_credential();
     }
+}
+
+/// The account's saved password: `None` when there is none. A keychain that cannot be read
+/// (denied, locked) is an error, which is not the same as having none.
+pub fn stored_password(account: &str) -> Result<Option<String>> {
+    stored(KEYCHAIN_USER, account)
+}
+
+pub fn store_password(account: &str, password: &str) -> Result<()> {
+    store(KEYCHAIN_USER, account, password)
+}
+
+/// Forgets the account's passwords: its own, and its outgoing server's if it has one.
+pub fn forget_password(account: &str) {
+    forget(KEYCHAIN_USER, account);
+    forget_smtp_password(account);
+}
+
+/// The outgoing server's own password (`Server::username`), as `stored_password`.
+pub fn stored_smtp_password(account: &str) -> Result<Option<String>> {
+    stored(KEYCHAIN_SMTP_USER, account)
+}
+
+pub fn store_smtp_password(account: &str, password: &str) -> Result<()> {
+    store(KEYCHAIN_SMTP_USER, account, password)
+}
+
+/// Forgets the outgoing server's own password, when it goes back to the account's login.
+pub fn forget_smtp_password(account: &str) {
+    forget(KEYCHAIN_SMTP_USER, account);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn servers() -> Servers {
+        Servers {
+            username: "me@example.com".into(),
+            imap: Server::new("imap.example.com", 993, Security::Tls),
+            smtp: Server::new("smtp.relay.example", 587, Security::StartTls),
+        }
+    }
+
+    #[test]
+    fn the_outgoing_server_signs_in_as_the_account_unless_it_has_its_own_login() {
+        let mut servers = servers();
+        assert!(!servers.smtp_has_own_login());
+        assert_eq!(servers.smtp_username(), "me@example.com");
+
+        servers.smtp = servers.smtp.signing_in_as("  relay-user ");
+        assert!(servers.smtp_has_own_login());
+        assert_eq!(servers.smtp_username(), "relay-user");
+
+        servers.smtp = servers.smtp.signing_in_as(" ");
+        assert!(!servers.smtp_has_own_login());
+    }
+
+    #[test]
+    fn servers_saved_before_an_outgoing_login_still_load_and_save_the_same() {
+        let saved = r#"{"username":"me@example.com","imap":{"host":"imap.example.com","port":993,"security":"tls"},"smtp":{"host":"smtp.relay.example","port":587,"security":"starttls"}}"#;
+        let servers: Servers = serde_json::from_str(saved).unwrap();
+        assert!(!servers.smtp_has_own_login());
+        assert_eq!(serde_json::to_string(&servers).unwrap(), saved);
+
+        let mut own = servers;
+        own.smtp = own.smtp.signing_in_as("relay-user");
+        let again: Servers = serde_json::from_str(&serde_json::to_string(&own).unwrap()).unwrap();
+        assert_eq!(again.smtp_username(), "relay-user");
+    }
+
+    #[test]
+    fn the_outgoing_password_is_kept_apart_and_forgotten_with_the_account() {
+        crate::oauth::memory_keychain::install();
+        let id = crate::mail::new_account_id().unwrap();
+        store_password(&id, "imap-secret").unwrap();
+        store_smtp_password(&id, "relay-secret").unwrap();
+        assert_eq!(
+            stored_password(&id).unwrap().as_deref(),
+            Some("imap-secret")
+        );
+        assert_eq!(
+            stored_smtp_password(&id).unwrap().as_deref(),
+            Some("relay-secret")
+        );
+
+        forget_smtp_password(&id);
+        assert_eq!(stored_smtp_password(&id).unwrap(), None);
+        assert_eq!(
+            stored_password(&id).unwrap().as_deref(),
+            Some("imap-secret")
+        );
+
+        store_smtp_password(&id, "relay-secret").unwrap();
+        forget_password(&id);
+        assert_eq!(stored_password(&id).unwrap(), None);
+        assert_eq!(stored_smtp_password(&id).unwrap(), None);
+    }
 
     #[test]
     fn only_plain_host_names_are_servers() {

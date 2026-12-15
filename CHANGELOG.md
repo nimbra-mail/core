@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- An outgoing server can sign in apart from the account, with a login and password of its own: `Server::username` (set with `signing_in_as`, saved only when there is one), `Servers::smtp_has_own_login` and `smtp_username`, and the password's own Keychain entry (`servers::stored_smtp_password`, `store_smtp_password`, `forget_smtp_password`). Sending uses it; `forget_password` forgets both.
+
+### Breaking
+- `accounts::check_password` takes the outgoing server's own password as a third argument (`None` when it signs in as the account).
+
 ## [0.1.77] - 2026-12-14
 
 ### Fixed
