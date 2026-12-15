@@ -6132,7 +6132,7 @@ mod tests {
     /// Google's token endpoint, which takes only the refresh token `good`.
     fn token_server(good: &'static str) -> crate::fetching::serve::Server {
         use crate::fetching::serve::{Reply, Server};
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["oauth2.googleapis.com"]);
         server.handle(move |asked| {
             Some(if asked.form("refresh_token").as_deref() == Some(good) {
@@ -6150,7 +6150,7 @@ mod tests {
     #[test]
     fn revoking_sends_the_saved_refresh_token_to_google() {
         use crate::fetching::serve::{Reply, Server};
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["oauth2.googleapis.com"]);
         server.handle(|_| Some(Reply::json(200, &serde_json::json!({}))));
         store_refresh_token("7e01", "saved").unwrap();
@@ -6165,7 +6165,7 @@ mod tests {
     #[test]
     fn revoking_with_no_saved_sign_in_sends_nothing() {
         use crate::fetching::serve::{Reply, Server};
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["oauth2.googleapis.com"]);
         server.handle(|_| Some(Reply::json(200, &serde_json::json!({}))));
         revoke_refresh_token("7e02");
@@ -6175,7 +6175,7 @@ mod tests {
     #[test]
     fn a_token_google_already_ended_is_still_forgotten() {
         use crate::fetching::serve::{Reply, Server};
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["oauth2.googleapis.com"]);
         server.handle(|_| {
             Some(Reply::json(
@@ -6218,7 +6218,7 @@ mod tests {
     #[test]
     fn a_deadline_counts_the_token_renewal_before_the_request() {
         use crate::fetching::serve::{Reply, Server};
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
         server.handle(|asked| {
             if asked.path == "/token" {
@@ -6250,7 +6250,7 @@ mod tests {
     #[test]
     fn the_change_feed_names_a_new_thread_once() {
         use crate::fetching::serve::{Reply, Server};
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
         server.reply(
             "/token",
@@ -6302,7 +6302,7 @@ mod tests {
         }
 
         use crate::fetching::serve::{Reply, Server};
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
         server.reply(
             "/token",
@@ -6341,7 +6341,7 @@ mod tests {
     fn draft_restores_inline_cid_images_as_data_urls() {
         use crate::fetching::serve::{Reply, Server};
         use base64::Engine as _;
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
         server.reply(
             "/token",
@@ -6397,7 +6397,7 @@ mod tests {
     #[test]
     fn empty_history_does_not_skip_ahead_to_a_newer_top_level_history_id() {
         use crate::fetching::serve::{Reply, Server};
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
         server.reply(
             "/token",
@@ -6422,7 +6422,7 @@ mod tests {
     #[test]
     fn history_advances_only_to_the_highest_materialized_record_id() {
         use crate::fetching::serve::{Reply, Server};
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
         server.reply(
             "/token",

@@ -38,7 +38,7 @@
 //!   (a Gmail watch, a Microsoft Graph subscription), and what a push is about, read for the
 //!   notification without the store.
 //! - `paths`: where the files go, for a front end other than the Mac app.
-//! - `testing` (with `test-support`): a mail server in memory, for tests.
+//! - `testing` (with `test-support`): a mail server and a keychain in memory, for tests.
 
 pub mod accounts;
 pub mod avatars;

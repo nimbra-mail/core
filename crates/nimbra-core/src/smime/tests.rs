@@ -129,7 +129,7 @@ fn keys(party: &Party, address: &str) -> Keys {
 /// Gives `account` a certificate for `address` from the authority tests trust, as importing
 /// its file would. For providers' tests.
 pub(crate) fn imported(account: &str, address: &str) {
-    crate::oauth::memory_keychain::install();
+    crate::testing::keychain_in_memory();
     let party = person(authority(), address);
     import(account, &[address], &p12(&party, "pw"), "pw").unwrap();
 }
@@ -550,7 +550,7 @@ fn p12(party: &Party, password: &str) -> Vec<u8> {
 
 #[test]
 fn importing_checks_the_file_and_keeps_the_key_in_the_keychain() {
-    crate::oauth::memory_keychain::install();
+    crate::testing::keychain_in_memory();
     let account = "smime-import-test";
     let ana = person(authority(), "ana-import@example.com");
     let file = p12(&ana, "secret");

@@ -14,6 +14,9 @@ use crate::mail::{
 };
 use crate::store::Store;
 
+mod keychain;
+pub use keychain::keychain_in_memory;
+
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

@@ -5,19 +5,20 @@
 //! makes that collection, and then every read and every save is refused
 //! (`NoStorageAccess`): signing in fails, and so does reading a sign-in. Browsers ask the
 //! service to make it, and so does Nimbra: the desktop asks for the new keyring's password
-//! itself. Elsewhere (and in tests, which never touch the real store) this does nothing.
+//! itself. Elsewhere, and in tests here and in the apps (`test-support`), which keep their
+//! secrets in memory (`testing::keychain_in_memory`), this does nothing.
 
 /// Makes the default collection if there is none. Blocks until it exists or the person
 /// cancels the desktop's prompt; once per run, on the first use of the store.
 pub(crate) fn prepare() {
-    #[cfg(all(target_os = "linux", not(test)))]
+    #[cfg(all(target_os = "linux", not(any(test, feature = "test-support"))))]
     {
         static PREPARED: std::sync::Once = std::sync::Once::new();
         PREPARED.call_once(make_default_collection);
     }
 }
 
-#[cfg(all(target_os = "linux", not(test)))]
+#[cfg(all(target_os = "linux", not(any(test, feature = "test-support"))))]
 fn make_default_collection() {
     use secret_service::EncryptionType;
     use secret_service::blocking::SecretService;
@@ -144,7 +145,7 @@ mod tests {
 
     #[test]
     fn a_secret_too_long_for_one_credential_is_saved_in_parts() {
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let (service, user) = ("nimbra-test", "parts");
         let long = "x".repeat(PART * 2 + 7);
         save(service, user, &long).unwrap();
@@ -181,7 +182,7 @@ mod tests {
 
     #[test]
     fn a_secret_is_cut_between_characters_never_inside_one() {
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let (service, user) = ("nimbra-test", "wide");
         let wide = "é😀".repeat(PART);
         save(service, user, &wide).unwrap();

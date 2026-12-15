@@ -1093,7 +1093,7 @@ mod tests {
     /// Microsoft's token endpoint, which takes only the refresh token `good`.
     fn token_server(good: &'static str) -> crate::fetching::serve::Server {
         use crate::fetching::serve::{Reply, Server};
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["login.microsoftonline.com"]);
         server.handle(move |asked| {
             Some(if asked.form("refresh_token").as_deref() == Some(good) {
@@ -1139,7 +1139,7 @@ mod tests {
     #[test]
     fn a_deadline_counts_each_renewal_try() {
         use crate::fetching::serve::{Reply, Server};
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let server = Server::start(&["login.microsoftonline.com"]);
         server.handle(|asked| {
             Some(if asked.form("refresh_token").as_deref() == Some("old") {

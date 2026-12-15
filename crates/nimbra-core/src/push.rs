@@ -1070,7 +1070,7 @@ mod tests {
 
     /// Google, Microsoft, Graph and the push server, all from one local server.
     fn server() -> Server {
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         Server::start(&[
             "oauth2.googleapis.com",
             "gmail.googleapis.com",

@@ -336,7 +336,7 @@ mod tests {
 
     #[test]
     fn the_outgoing_password_is_kept_apart_and_forgotten_with_the_account() {
-        crate::oauth::memory_keychain::install();
+        crate::testing::keychain_in_memory();
         let id = crate::mail::new_account_id().unwrap();
         store_password(&id, "imap-secret").unwrap();
         store_smtp_password(&id, "relay-secret").unwrap();
