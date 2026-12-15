@@ -3908,6 +3908,23 @@ impl Client {
         Ok(())
     }
 
+    /// Whether a look for new mail goes on past `folder` after `error`: the server refused
+    /// it (NO: gone since it was listed, renamed on the web, or a name it does not take),
+    /// and it is not the inbox. One such folder would otherwise fail every look, and every
+    /// mailbox with it, until the app quit. The folders are listed again next time.
+    fn passed_over(&self, folder: &Folder, error: &anyhow::Error) -> bool {
+        if folder.role == Role::Inbox || !refused(error) {
+            return false;
+        }
+        *self.folders.lock().unwrap() = None;
+        // Which kind of folder, never its name (a label's name is the user's own).
+        eprintln!(
+            "nimbra: {} was passed over in this look ({error:#})",
+            folder_kind(folder)
+        );
+        true
+    }
+
     fn sync_watched(&self, everything: bool) -> Result<()> {
         self.with(true, |connection| {
             let folders = self.folders(connection)?;
@@ -3940,7 +3957,11 @@ impl Client {
                         && self.files_mail(folder)
                         && self.mail_came(connection, folder));
                 if wanted {
-                    let changed = self.sync_folder_changed(connection, folder)?;
+                    let changed = match self.sync_folder_changed(connection, folder) {
+                        Ok(changed) => changed,
+                        Err(error) if self.passed_over(folder, &error) => continue,
+                        Err(error) => return Err(error),
+                    };
                     if folder.role == Role::Inbox {
                         let (next_heard, next_retry) = after_inbox_look(prev_heard, heard, changed);
                         *self.inbox_heard.lock().unwrap() = next_heard;
@@ -3981,7 +4002,10 @@ impl Client {
                 if began.elapsed() >= FILL_FOR {
                     break;
                 }
-                self.sync_folder(connection, &folder)?;
+                match self.sync_folder(connection, &folder) {
+                    Err(error) if !self.passed_over(&folder, &error) => return Err(error),
+                    _ => {}
+                }
             }
             Ok(())
         })
@@ -5461,6 +5485,16 @@ fn broken(error: &anyhow::Error) -> bool {
             cause.downcast_ref::<::imap::Error>(),
             Some(::imap::Error::Io(_) | ::imap::Error::ConnectionLost | ::imap::Error::Bye(_))
         ) || cause.downcast_ref::<std::io::Error>().is_some()
+    })
+}
+
+/// The server answered NO: it refused what was asked, and the connection is fine.
+fn refused(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<::imap::Error>(),
+            Some(::imap::Error::No(_))
+        )
     })
 }
 
@@ -7047,6 +7081,29 @@ mod tests {
         };
         assert!(matches!(error, ::imap::Error::Bye(_)));
         assert!(!unreadable(&error));
+    }
+
+    #[test]
+    fn a_folder_the_server_refuses_is_not_a_broken_connection() {
+        let mut session = scripted_session("a3 NO no such mailbox\r\n");
+        let error = anyhow::Error::new(session.select("Labels/Gone").unwrap_err());
+        assert!(refused(&error));
+        assert!(!broken(&error));
+        let mut session = scripted_session("a3 BYE [UNAVAILABLE] Server shutting down\r\n");
+        let error = anyhow::Error::new(session.select("INBOX").unwrap_err());
+        assert!(!refused(&error));
+    }
+
+    #[test]
+    fn a_quoted_folder_name_is_listed_as_the_server_has_it() {
+        // Proton Mail Bridge (gluon) lists a label named `Say "hi"` quoted, and SELECT quotes
+        // the name again: it must come without the escapes.
+        let mut session = scripted_session(
+            "* LIST (\\HasNoChildren) \"/\" \"Labels/Say \\\"hi\\\"\"\r\na3 OK LIST\r\n",
+        );
+        let names = session.list(Some(""), Some("*")).unwrap();
+        let names: Vec<&str> = names.iter().map(|n| n.name()).collect();
+        assert_eq!(names, ["Labels/Say \"hi\""]);
     }
 
     #[test]

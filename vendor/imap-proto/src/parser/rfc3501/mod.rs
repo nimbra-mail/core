@@ -287,14 +287,46 @@ fn name_attribute(i: &[u8]) -> IResult<&[u8], NameAttribute<'_>> {
 }
 
 #[allow(clippy::type_complexity)]
-fn mailbox_list(i: &[u8]) -> IResult<&[u8], (Vec<NameAttribute<'_>>, Option<&str>, &str)> {
+/// A quoted string's contents with its escapes undone: `\"` is `"` and `\\` is `\`.
+/// (Nimbra: `quoted` keeps them as sent, so a folder named `Say "hi"` was listed as
+/// `Say \"hi\"`, and SELECT, which escapes the name again, asked for a folder that
+/// does not exist.)
+fn unescaped(text: &str) -> Cow<'_, str> {
+    if !text.contains('\\') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        out.push(if c == '\\' { chars.next().unwrap_or(c) } else { c });
+    }
+    Cow::Owned(out)
+}
+
+/// A mailbox name as `mailbox` reads it, a quoted one with its escapes undone.
+fn mailbox_name(i: &[u8]) -> IResult<&[u8], Cow<'_, str>> {
+    alt((
+        map(quoted_utf8, |name| {
+            if name.eq_ignore_ascii_case("INBOX") {
+                Cow::Borrowed("INBOX")
+            } else {
+                unescaped(name)
+            }
+        }),
+        map(mailbox, Cow::Borrowed),
+    ))(i)
+}
+
+fn mailbox_list(
+    i: &[u8],
+) -> IResult<&[u8], (Vec<NameAttribute<'_>>, Option<Cow<'_, str>>, Cow<'_, str>)> {
     map(
         tuple((
             parenthesized_list(name_attribute),
             tag(b" "),
-            alt((map(quoted_utf8, Some), map(nil, |_| None))),
+            alt((map(quoted_utf8, |d| Some(unescaped(d))), map(nil, |_| None))),
             tag(b" "),
-            mailbox,
+            mailbox_name,
         )),
         |(name_attributes, _, delimiter, _, name)| (name_attributes, delimiter, name),
     )(i)
@@ -304,8 +336,8 @@ fn mailbox_data_list(i: &[u8]) -> IResult<&[u8], MailboxDatum<'_>> {
     map(preceded(tag_no_case("LIST "), mailbox_list), |data| {
         MailboxDatum::List {
             name_attributes: data.0,
-            delimiter: data.1.map(Cow::Borrowed),
-            name: Cow::Borrowed(data.2),
+            delimiter: data.1,
+            name: data.2,
         }
     })(i)
 }
@@ -314,8 +346,8 @@ fn mailbox_data_lsub(i: &[u8]) -> IResult<&[u8], MailboxDatum<'_>> {
     map(preceded(tag_no_case("LSUB "), mailbox_list), |data| {
         MailboxDatum::List {
             name_attributes: data.0,
-            delimiter: data.1.map(Cow::Borrowed),
-            name: Cow::Borrowed(data.2),
+            delimiter: data.1,
+            name: data.2,
         }
     })(i)
 }
@@ -725,6 +757,33 @@ mod tests {
         match super::mailbox(b"iNboX ") {
             Ok((_, mb)) => {
                 assert_eq!(mb, "INBOX");
+            }
+            rsp => panic!("unexpected response {rsp:?}"),
+        }
+    }
+
+    #[test]
+    fn list_names_are_unescaped() {
+        let line = b"* LIST (\\HasNoChildren) \"/\" \"Labels/Say \\\"hi\\\" \\\\ there\"\r\n";
+        match crate::parser::parse_response(line) {
+            Ok((_, Response::MailboxData(MailboxDatum::List { name, delimiter, .. }))) => {
+                assert_eq!(name, "Labels/Say \"hi\" \\ there");
+                assert_eq!(delimiter.as_deref(), Some("/"));
+            }
+            rsp => panic!("unexpected response {rsp:?}"),
+        }
+        let line = b"* LIST () \"\\\\\" \"inbox\"\r\n";
+        match crate::parser::parse_response(line) {
+            Ok((_, Response::MailboxData(MailboxDatum::List { name, delimiter, .. }))) => {
+                assert_eq!(name, "INBOX");
+                assert_eq!(delimiter.as_deref(), Some("\\"));
+            }
+            rsp => panic!("unexpected response {rsp:?}"),
+        }
+        let line = b"* LIST () \"/\" Plain\r\n";
+        match crate::parser::parse_response(line) {
+            Ok((_, Response::MailboxData(MailboxDatum::List { name, .. }))) => {
+                assert!(matches!(name, Cow::Borrowed("Plain")));
             }
             rsp => panic!("unexpected response {rsp:?}"),
         }

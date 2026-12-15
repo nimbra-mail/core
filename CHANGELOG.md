@@ -10,6 +10,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Changed
 - With `test-support`, the Linux secret store is no longer made ready (the desktop's prompt to create a keyring), as in the crate's own tests: an app's tests no longer ask for one.
 
+### Fixed
+- **Proton Mail Bridge: folders and labels with a quote or backslash in their name load.** The IMAP parser (vendored `imap-proto`) kept a quoted mailbox name's escapes, so a label named `Say "hi"` was asked for as `Say \"hi\"`, and the server answered "no such mailbox".
+- **Proton Mail Bridge: messages are read whole.** Bridge writes some message structures in a way the IMAP parser (vendored `imap-proto`) refused: an attached email (a forward as attachment, a bounce), a part marked inline or attachment with no file name, and a part whose type it could not read. Each such message failed its reply, was passed over without its attachments counted, and cost a new connection; they are read now.
+- **One folder the server refuses no longer stops every look for new mail.** A folder gone since it was listed (deleted or renamed on the web) failed each check, and every mailbox with it, until the app quit; it is now passed over for that look and the folders are listed again.
+
 ## [0.1.79] - 2026-12-15
 
 ### Added

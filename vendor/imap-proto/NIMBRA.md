@@ -12,7 +12,20 @@ And one addition: the `PREVIEW` fetch attribute (RFC 8970), which no imap-proto 
 reads, so a server's message previews can be asked for (`src/parser/rfc8970.rs`,
 `AttributeValue::Preview`). Without it a FETCH reply with one fails to parse.
 
+And one fix: a quoted mailbox name in LIST and LSUB has its escapes undone (`unescaped`,
+`mailbox_name` in `src/parser/rfc3501/mod.rs`, with a test). Upstream kept `\"` and `\\`
+in the name, so the `imap` crate, which escapes a name again when it sends one, asked
+for a folder that does not exist: a Proton Mail Bridge label named `Say "hi"` never
+loaded.
+
+And three allowances for what Proton Mail Bridge (its IMAP server, gluon) writes in a
+`BODYSTRUCTURE`, each of which failed the whole FETCH (`src/parser/rfc3501/body_structure.rs`,
+with tests): an attached message's body right after its envelope with no space
+(`body_type_message`); an empty parameter list `()` for none, as a disposition with no
+parameters comes (`body_param`); and `NIL NIL` for a type it could not read, taken as
+text/plain (`media_name`).
+
 Used through `[patch.crates-io]` in this workspace and in the desktop app. Remove this
-folder and both patches once `imap` depends on an imap-proto that does both.
+folder and both patches once `imap` depends on an imap-proto that does all of this.
 
 Upstream: https://github.com/djc/tokio-imap (MIT OR Apache-2.0, see the license files).

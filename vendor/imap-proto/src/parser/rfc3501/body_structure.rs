@@ -134,6 +134,9 @@ fn body_lang(i: &[u8]) -> IResult<&[u8], Option<Vec<Cow<'_, str>>>> {
 fn body_param(i: &[u8]) -> IResult<&[u8], BodyParams<'_>> {
     alt((
         map(nil, |_| None),
+        // Nimbra: an empty list as none. Proton Mail Bridge (gluon) writes a disposition
+        // with no parameters (`Content-Disposition: inline`) as `("inline" ())`.
+        map(tag("()"), |_| None),
         map(
             parenthesized_nonempty_list(map(
                 tuple((string_utf8, tag(" "), string_utf8)),
@@ -172,12 +175,19 @@ fn body_disposition(i: &[u8]) -> IResult<&[u8], Option<ContentDisposition<'_>>> 
     ))(i)
 }
 
+/// A media type or subtype; Nimbra: `NIL` as `default`. Proton Mail Bridge (gluon) writes
+/// `NIL NIL` for a part whose Content-Type it cannot read, which RFC 2045 says is
+/// text/plain.
+fn media_name(default: &'static str) -> impl FnMut(&[u8]) -> IResult<&[u8], &str> {
+    move |i| alt((string_utf8, map(nil, |_| default)))(i)
+}
+
 fn body_type_basic(i: &[u8]) -> IResult<&[u8], BodyStructure<'_>> {
     map(
         tuple((
-            string_utf8,
+            media_name("TEXT"),
             tag(" "),
-            string_utf8,
+            media_name("PLAIN"),
             tag(" "),
             body_fields,
             body_ext_1part,
@@ -249,7 +259,9 @@ fn body_type_message(i: &[u8]) -> IResult<&[u8], BodyStructure<'_>> {
             body_fields,
             tag(" "),
             envelope,
-            tag(" "),
+            // Nimbra: optional. Proton Mail Bridge (gluon) writes the attached message's
+            // body right after its envelope, `NIL)("text" …`, with no space.
+            opt(tag(" ")),
             body,
             tag(" "),
             number,
@@ -514,6 +526,40 @@ mod tests {
         assert_matches!(
             body(body_str.as_bytes()),
             Ok((_, BodyStructure::Message { .. }))
+        );
+
+        // As Proton Mail Bridge writes it: no space between the envelope and the body.
+        let body_str =
+            format!(r#"("MESSAGE" "RFC822" {BODY_FIELDS} {envelope_str}{text_body_str} 42)"#);
+        assert_matches!(
+            body(body_str.as_bytes()),
+            Ok((_, BodyStructure::Message { lines: 42, .. }))
+        );
+    }
+
+    #[test]
+    fn proton_bridge_structures_are_read() {
+        // A disposition with no parameters, as `()`.
+        assert_matches!(
+            body(br#"("text" "plain" NIL NIL NIL "7BIT" 3 1 NIL ("inline" ()) NIL NIL)"#),
+            Ok((_, BodyStructure::Text { common, .. })) => {
+                let disposition = common.disposition.unwrap();
+                assert_eq!(disposition.ty, "inline");
+                assert_eq!(disposition.params, None);
+            }
+        );
+        assert_matches!(
+            body(br#"("application" "octet-stream" NIL NIL NIL "7BIT" 3 NIL ("attachment" ()) NIL NIL)"#),
+            Ok((_, BodyStructure::Basic { .. }))
+        );
+        // A Content-Type that could not be read: text/plain.
+        assert_matches!(
+            body(br#"(NIL NIL NIL NIL NIL "7BIT" 3 NIL NIL NIL NIL)"#),
+            Ok((_, BodyStructure::Basic { common, other, .. })) => {
+                assert_eq!(common.ty.ty, "TEXT");
+                assert_eq!(common.ty.subtype, "PLAIN");
+                assert_eq!(other.octets, 3);
+            }
         );
     }
 
