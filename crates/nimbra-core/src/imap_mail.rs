@@ -3212,33 +3212,35 @@ impl Client {
                     }
                     // Gmail's All Mail is no label: what a message there had is its own
                     // labels (`Entry::labels`), the inbox and labels it goes back to.
-                    // One with none goes back to All Mail itself, Done.
                     let labels: Vec<String> = if folder.role == Role::All {
-                        let own: Vec<String> = entry
+                        entry
                             .labels
                             .iter()
                             .flatten()
                             .filter(|l| !matches!(l.as_str(), "SENT" | "DRAFT"))
                             .cloned()
-                            .collect();
-                        if own.is_empty() {
-                            vec![folder.label()]
-                        } else {
-                            own
-                        }
+                            .collect()
                     } else {
                         vec![folder.label()]
                     };
-                    for label in labels {
-                        if folder.role != Role::All && !remove.contains(&label) {
-                            remove.push(label.clone());
-                        }
-                        if !matches!(folder.role, Role::Trash | Role::Junk) {
-                            let was = from.entry(entry.message_id.clone()).or_default();
+                    if folder.role != Role::All && !remove.contains(&folder.label()) {
+                        remove.push(folder.label());
+                    }
+                    if !matches!(folder.role, Role::Trash | Role::Junk) {
+                        let was = from.entry(entry.message_id.clone()).or_default();
+                        for label in labels {
                             if !was.contains(&label) {
                                 was.push(label);
                             }
                         }
+                    }
+                }
+                // One with no label anywhere goes back to All Mail itself, Done. Never
+                // beside a label: out of the bin it is in All Mail anyway, and a copy there
+                // took it out of Trash before its move to the inbox, which found nothing.
+                if let Some((all, _, _)) = copies.iter().find(|c| c.0.role == Role::All) {
+                    for was in from.values_mut().filter(|was| was.is_empty()) {
+                        was.push(all.label());
                     }
                 }
                 {
@@ -5546,10 +5548,14 @@ fn unreachable(error: &anyhow::Error) -> bool {
 
 /// Gmail's X-GM-LABELS as the app knows them: `\Inbox`, `\Sent` and `\Draft` as INBOX, SENT
 /// and DRAFT, a label by its folder's id (Gmail names it as it names the folder). Its other
-/// system labels (`\Important`, `\Starred`, which the flags say) are left out.
+/// system labels (`\Important`, `\Starred`, which the flags say) are left out. Gmail may
+/// send any of them quoted (`"\\Inbox"`), which the parser hands over as written: `\\` and
+/// `\"` are read as `\` and `"` here (an atom never holds either).
 fn gmail_labels<'a>(raw: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut labels = Vec::new();
     for label in raw {
+        let label = unquoted(label);
+        let label = label.as_ref();
         let id = match label {
             l if l.eq_ignore_ascii_case("\\Inbox") => "INBOX".to_string(),
             l if l.eq_ignore_ascii_case("\\Sent") => "SENT".to_string(),
@@ -5562,6 +5568,25 @@ fn gmail_labels<'a>(raw: impl Iterator<Item = &'a str>) -> Vec<String> {
         }
     }
     labels
+}
+
+/// A quoted string's text as the server wrote it, with its escapes (`\\`, `\"`) undone.
+fn unquoted(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\\') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.clone().next()) {
+            ('\\', Some(next @ ('\\' | '"'))) => {
+                plain.push(next);
+                chars.next();
+            }
+            _ => plain.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(plain)
 }
 
 /// A label as X-GM-LABELS takes it in a STORE: `\Inbox` for INBOX, a label by its
@@ -8656,6 +8681,20 @@ mod tests {
     }
 
     #[test]
+    fn gmails_labels_are_read_when_it_sends_them_quoted() {
+        // As the parser hands over `X-GM-LABELS ("\\Inbox" "\\Important" "Say \"hi\"")`.
+        let raw = [r"\\Inbox", r"\\Important", r#"Say \"hi\""#, r"\Sent"];
+        assert_eq!(
+            gmail_labels(raw.into_iter()),
+            vec![
+                "INBOX".to_string(),
+                label_id(r#"Say "hi""#),
+                "SENT".to_string()
+            ]
+        );
+    }
+
+    #[test]
     fn a_gmail_row_takes_its_labels_from_its_messages_and_done_is_what_is_nowhere_else() {
         let all = Folder {
             name: "[Gmail]/All Mail".into(),
@@ -8686,6 +8725,53 @@ mod tests {
         let row = summary("t", &[(&all, &own)], false);
         assert!(!gmail_done(&row));
         assert!(!row.unread);
+    }
+
+    /// core#185: on Gmail, a message trashed from the inbox goes back to the inbox only,
+    /// never to All Mail beside it: a copy there took it out of Trash before its move to
+    /// the inbox, which then found nothing to move.
+    #[test]
+    fn gmail_untrash_puts_an_inbox_message_back_in_the_inbox_not_all_mail() {
+        let client = Client::new(
+            String::new(),
+            String::new(),
+            crate::servers::gmail("ana@gmail.com"),
+            Credential::Password(String::new()),
+        );
+        let folder = |name: &str, role| Folder {
+            name: name.into(),
+            role,
+        };
+        let (inbox, sent, all) = (
+            folder("INBOX", Role::Inbox),
+            folder("[Gmail]/Sent Mail", Role::Sent),
+            folder("[Gmail]/All Mail", Role::All),
+        );
+        let labelled = |id: &str, labels: Option<&[&str]>| Entry {
+            labels: labels.map(|l| l.iter().map(|l| l.to_string()).collect()),
+            ..entry(id, "t", 1, true)
+        };
+        let copies = [
+            // In the inbox; its All Mail copy says no label (looked at before it was
+            // filed there, or indexed before labels were read).
+            (inbox.clone(), 1, labelled("<a@x>", Some(&["INBOX"]))),
+            (all.clone(), 10, labelled("<a@x>", Some(&[]))),
+            // The account's reply, in Sent.
+            (sent.clone(), 2, labelled("<r@x>", Some(&["SENT"]))),
+            (all.clone(), 11, labelled("<r@x>", Some(&["SENT"]))),
+            // Archived long ago: in All Mail alone.
+            (all.clone(), 12, labelled("<o@x>", None)),
+        ];
+        let trash = client.relabel_for("t", Change::Trash, &copies);
+        assert_eq!(trash.add, ["TRASH"]);
+        assert_eq!(trash.remove, ["INBOX", "SENT"]);
+        let back = client
+            .relabel_for("t", Change::Untrash, &[])
+            .back
+            .expect("a way back");
+        assert_eq!(back["<a@x>"], ["INBOX"]);
+        assert_eq!(back["<r@x>"], ["SENT"]);
+        assert_eq!(back["<o@x>"], [all.label()], "archived: back to Done");
     }
 
     #[test]
