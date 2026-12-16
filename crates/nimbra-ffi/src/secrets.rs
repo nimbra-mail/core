@@ -49,35 +49,47 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, service: String, account: String) -> Result<(), SecretError>;
 }
 
-/// Routes every `keyring::Entry` the core makes to `store`, from now on. Process-wide.
+/// Routes every `keyring_core::Entry` the core makes to `store`, from now on. Process-wide.
 pub(crate) fn install(store: Arc<dyn SecretStore>) {
-    keyring::set_default_credential_builder(Box::new(Builder { store }));
+    keyring_core::set_default_store(Arc::new(Store { store }));
 }
 
-struct Builder {
+struct Store {
     store: Arc<dyn SecretStore>,
 }
 
-impl keyring::credential::CredentialBuilderApi for Builder {
+impl keyring_core::api::CredentialStoreApi for Store {
+    fn vendor(&self) -> String {
+        "Nimbra's SecretStore".to_string()
+    }
+
+    fn id(&self) -> String {
+        "the app's SecretStore".to_string()
+    }
+
     fn build(
         &self,
-        _target: Option<&str>,
         service: &str,
         user: &str,
-    ) -> keyring::Result<Box<keyring::credential::Credential>> {
-        Ok(Box::new(Item {
+        _modifiers: Option<&std::collections::HashMap<&str, &str>>,
+    ) -> keyring_core::Result<keyring_core::Entry> {
+        Ok(keyring_core::Entry::new_with_credential(Arc::new(Item {
             store: self.store.clone(),
             service: service.to_string(),
             user: user.to_string(),
-        }))
+        })))
     }
 
     fn as_any(&self) -> &dyn Any {
         self
     }
 
-    fn persistence(&self) -> keyring::credential::CredentialPersistence {
-        keyring::credential::CredentialPersistence::UntilDelete
+    fn persistence(&self) -> keyring_core::CredentialPersistence {
+        keyring_core::CredentialPersistence::UntilDelete
+    }
+
+    fn debug_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretStore")
     }
 }
 
@@ -87,32 +99,41 @@ struct Item {
     user: String,
 }
 
-fn keyring_error(error: SecretError) -> keyring::Error {
+fn keyring_error(error: SecretError) -> keyring_core::Error {
     match error {
-        SecretError::NotFound => keyring::Error::NoEntry,
+        SecretError::NotFound => keyring_core::Error::NoEntry,
         SecretError::Unavailable { message } => {
-            keyring::Error::NoStorageAccess(Box::new(SecretError::Unavailable { message }))
+            keyring_core::Error::NoStorageAccess(Box::new(SecretError::Unavailable { message }))
         }
     }
 }
 
-impl keyring::credential::CredentialApi for Item {
-    fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+impl keyring_core::api::CredentialApi for Item {
+    fn set_secret(&self, secret: &[u8]) -> keyring_core::Result<()> {
         self.store
             .set(self.service.clone(), self.user.clone(), secret.to_vec())
             .map_err(keyring_error)
     }
 
-    fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+    fn get_secret(&self) -> keyring_core::Result<Vec<u8>> {
         self.store
             .get(self.service.clone(), self.user.clone())
             .map_err(keyring_error)
     }
 
-    fn delete_credential(&self) -> keyring::Result<()> {
+    fn delete_credential(&self) -> keyring_core::Result<()> {
         self.store
             .delete(self.service.clone(), self.user.clone())
             .map_err(keyring_error)
+    }
+
+    // Every item is its own specifier: there is nothing else to wrap.
+    fn get_credential(&self) -> keyring_core::Result<Option<Arc<keyring_core::Credential>>> {
+        self.get_secret().map(|_| None)
+    }
+
+    fn get_specifiers(&self) -> Option<(String, String)> {
+        Some((self.service.clone(), self.user.clone()))
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -179,8 +200,11 @@ pub(crate) mod tests {
     fn the_core_reads_and_writes_through_the_apps_store() {
         let memory = memory();
         // The way the core asks for a sign-in.
-        let entry = keyring::Entry::new("nimbra", "test-item").unwrap();
-        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+        let entry = keyring_core::Entry::new("nimbra", "test-item").unwrap();
+        assert!(matches!(
+            entry.get_password(),
+            Err(keyring_core::Error::NoEntry)
+        ));
         entry.set_password("s3cret").unwrap();
         assert_eq!(entry.get_password().unwrap(), "s3cret");
         assert_eq!(
@@ -192,7 +216,10 @@ pub(crate) mod tests {
             Some(&b"s3cret".to_vec())
         );
         entry.delete_credential().unwrap();
-        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+        assert!(matches!(
+            entry.get_password(),
+            Err(keyring_core::Error::NoEntry)
+        ));
     }
 
     #[test]
@@ -220,10 +247,10 @@ pub(crate) mod tests {
             service: "nimbra".into(),
             user: "x".into(),
         };
-        use keyring::credential::CredentialApi as _;
+        use keyring_core::api::CredentialApi as _;
         assert!(matches!(
             item.get_secret(),
-            Err(keyring::Error::NoStorageAccess(_))
+            Err(keyring_core::Error::NoStorageAccess(_))
         ));
     }
 }

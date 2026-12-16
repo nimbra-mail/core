@@ -151,7 +151,7 @@ fn keychain_user(account: &str) -> Result<String> {
 pub fn stored_refresh_token(account: &str) -> Result<Option<String>> {
     match crate::secret_store::load(KEYCHAIN_SERVICE, &keychain_user(account)?) {
         Ok(token) => Ok(Some(token)),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
         Err(error) => Err(error).context("reading the sign-in from the system keychain"),
     }
 }

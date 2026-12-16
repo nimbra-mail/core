@@ -4,10 +4,15 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- Keychain errors in an error's chain are `keyring_core::Error` (was `keyring::Error`): an app that tells them apart (`is::<keyring::Error>()`) checks `keyring_core::Error` instead. The variants are the same (`NoEntry`, `NoStorageAccess`, `PlatformFailure`).
+
 ### Changed
 - Dependencies: ureq 3 (was 2), base64 0.23, getrandom 0.4, resvg 0.51, tungstenite 0.30 and chacha20poly1305 0.11, and in-range updates of the rest. HTTPS keeps its behaviour: the engine's own TLS settings (`tls::https_config`, now through a connector of its own, without ureq's TLS or ring), the same timeouts, redirect limits, size caps and no proxy. The mail store's records keep their format (ChaCha20-Poly1305, 12-byte nonce, the record's name as associated data), with a test that one sealed by the old crate still reads.
 - `rusqlite` 0.44 (`libsqlite3-sys` 0.41, SQLCipher 4.21.0 on SQLite 3.54.1, from 4.20.0). SQLCipher's defaults are unchanged (4,096-byte pages, HMAC-SHA512, PBKDF2-HMAC-SHA512, no plaintext header), so the mail database opens as it is; a test opens one written by SQLCipher 4.20.0. An app that pins `libsqlite3-sys` to match (the desktop on Windows) moves to 0.41 with it.
 - `mail-parser` 1.0, a rewrite of the parser. Attachment ids are still a part's place among the message's own parts, as before, so ids kept with mail find the same files. What it reads differently: MIME delimiters only at the start of a line (a body no longer ends at a boundary in mid-line); the text and HTML bodies follow RFC 8621 exactly; adjacent encoded words in headers are joined without a space; a damaged quoted-printable or base64 body is decoded as far as it goes rather than left raw; a text file attached is saved as sent (its bytes, not converted to UTF-8); input with no header block at all is no message.
+- The keychain is on keyring 4's crates: `keyring-core` 1.1 and each system's store (`apple-native-keyring-store`, `windows-native-keyring-store`, `zbus-secret-service-keyring-store`), replacing `keyring` 3. keyring 4 itself only wraps these, and replaces any store set before it on first use, so the engine uses them directly and makes the system's store the default only when the app or a test gave none. Saved sign-ins are found as before: generic passwords by service and account in the login Keychain, `{user}.{service}` in Credential Manager (still split in parts past 1200 characters), and on Linux the Secret Service items keyring 3 made (`service`, `username` and `target` "default", in the default collection).
+- Linux: `secret-service` 4 to 5, the version the Secret Service store uses, so the engine builds one D-Bus client (zbus 5) instead of zbus 4.
 
 ## [0.1.82] - 2026-12-16
 

@@ -219,7 +219,7 @@ impl From<anyhow::Error> for NimbraError {
             return NimbraError::Busy;
         }
         let message = format!("{error:#}");
-        if error.chain().any(|cause| cause.is::<keyring::Error>()) {
+        if error.chain().any(|cause| cause.is::<keyring_core::Error>()) {
             return NimbraError::Keychain { message };
         }
         NimbraError::Failed { message }

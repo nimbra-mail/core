@@ -182,7 +182,7 @@ pub(super) fn loaded(account: &str) -> Result<Option<Arc<Identity>>> {
         Ok(pem) => Some(Arc::new(
             Identity::from_pem(&pem).context("reading the S/MIME certificate")?,
         )),
-        Err(keyring::Error::NoEntry) => None,
+        Err(keyring_core::Error::NoEntry) => None,
         Err(error) => return Err(error).context("reading the S/MIME certificate"),
     };
     loaded_identities().insert(account.to_string(), identity.clone());

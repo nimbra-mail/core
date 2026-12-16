@@ -236,7 +236,7 @@ pub fn is_host(host: &str) -> bool {
         })
 }
 
-fn keychain(user: &str, account: &str) -> Result<keyring::Entry> {
+fn keychain(user: &str, account: &str) -> Result<keyring_core::Entry> {
     if account.is_empty() || !is_account_id(account) {
         bail!("unexpected account id");
     }
@@ -247,7 +247,7 @@ fn keychain(user: &str, account: &str) -> Result<keyring::Entry> {
 fn stored(user: &str, account: &str) -> Result<Option<String>> {
     match keychain(user, account)?.get_password() {
         Ok(password) => Ok(Some(password)),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
         Err(error) => Err(error).context("reading the password from the system keychain"),
     }
 }

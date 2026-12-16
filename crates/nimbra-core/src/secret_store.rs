@@ -41,23 +41,139 @@ pub fn unavailable(error: &anyhow::Error) -> bool {
 const START_WAIT: Duration = Duration::from_secs(20);
 
 /// The credential `user` of `service`, once the store is ready (`prepare`).
-pub(crate) fn entry(service: &str, user: &str) -> keyring::Result<keyring::Entry> {
+pub(crate) fn entry(service: &str, user: &str) -> keyring_core::Result<keyring_core::Entry> {
     prepare()?;
-    keyring::Entry::new(service, user)
+    keyring_core::Entry::new(service, user)
 }
 
 /// Starts the store and makes its default collection if there is none, once per run, on
 /// its first use. Blocks until that collection exists or the person cancels the desktop's
-/// prompt; `Unavailable` when the store did not start within `START_WAIT`.
-fn prepare() -> keyring::Result<()> {
+/// prompt; `Unavailable` when the store did not start within `START_WAIT`. Then makes the
+/// system's store the default (`use_system_store`).
+fn prepare() -> keyring_core::Result<()> {
     #[cfg(all(target_os = "linux", not(any(test, feature = "test-support"))))]
     {
         static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if !*STARTED.get_or_init(|| started_within(START_WAIT, make_default_collection)) {
-            return Err(keyring::Error::NoStorageAccess(Box::new(Unavailable)));
+            return Err(keyring_core::Error::NoStorageAccess(Box::new(Unavailable)));
         }
     }
+    use_system_store()
+}
+
+/// Makes the system's own store the one every entry goes to, the first time one is needed,
+/// unless there already is one: the app's (`SecretStore` on iOS and Android) or the tests'
+/// in memory (`testing::keychain_in_memory`), which may also replace it later. A store that
+/// fails to open (no Secret Service on the bus) is tried again on the next use.
+fn use_system_store() -> keyring_core::Result<()> {
+    static SET: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    let mut set = SET
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !*set {
+        if keyring_core::get_default_store().is_none() {
+            keyring_core::set_default_store(system_store()?);
+        }
+        *set = true;
+    }
     Ok(())
+}
+
+/// The login Keychain, as keyring 3 used it: generic passwords, by service and account.
+#[cfg(target_os = "macos")]
+fn system_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    Ok(apple_native_keyring_store::keychain::Store::new()?)
+}
+
+/// The Keychain, by service and account, for an app that gives no `SecretStore`.
+#[cfg(target_os = "ios")]
+fn system_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    Ok(apple_native_keyring_store::protected::Store::new()?)
+}
+
+/// Credential Manager: generic credentials named `{user}.{service}`, as keyring 3 named
+/// them, at most 2560 bytes each (`PART`).
+#[cfg(target_os = "windows")]
+fn system_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    Ok(windows_native_keyring_store::Store::new()?)
+}
+
+/// The Secret Service, with the items keyring 3 made (`linux::Keyring3`).
+#[cfg(target_os = "linux")]
+fn system_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    Ok(std::sync::Arc::new(linux::Keyring3(
+        zbus_secret_service_keyring_store::Store::new()?,
+    )))
+}
+
+/// No store of the system's: the app gives its own (`SecretStore` on Android).
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux"
+)))]
+fn system_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    Err(keyring_core::Error::NoDefaultStore)
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use keyring_core::api::CredentialStoreApi;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    /// The Secret Service store, finding and making items as keyring 3 did. keyring 3 gave
+    /// every item the attribute `target` "default" and looked items up by `target`,
+    /// `service` and `username` in every collection, making new ones in the default
+    /// collection. Without a `target`, keyring 4's store looks up by `service` and
+    /// `username` alone and makes items without one; with `target` "default" it looks up
+    /// and makes them as keyring 3 did, so every sign-in saved before is found, and one
+    /// saved now is found by keyring 3 too.
+    pub(super) struct Keyring3(pub Arc<zbus_secret_service_keyring_store::Store>);
+
+    /// The `target` keyring 3 gave every item.
+    pub(super) const TARGET: &str = "default";
+
+    impl CredentialStoreApi for Keyring3 {
+        fn vendor(&self) -> String {
+            self.0.vendor()
+        }
+
+        fn id(&self) -> String {
+            self.0.id()
+        }
+
+        fn build(
+            &self,
+            service: &str,
+            user: &str,
+            modifiers: Option<&HashMap<&str, &str>>,
+        ) -> keyring_core::Result<keyring_core::Entry> {
+            let mut modifiers = modifiers.cloned().unwrap_or_default();
+            modifiers.entry("target").or_insert(TARGET);
+            self.0.build(service, user, Some(&modifiers))
+        }
+
+        fn search(
+            &self,
+            spec: &HashMap<&str, &str>,
+        ) -> keyring_core::Result<Vec<keyring_core::Entry>> {
+            self.0.search(spec)
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn persistence(&self) -> keyring_core::CredentialPersistence {
+            self.0.persistence()
+        }
+
+        fn debug_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.debug_fmt(f)
+        }
+    }
 }
 
 /// Runs `start` on a thread of its own: whether it said it `started` (by calling it)
@@ -118,12 +234,12 @@ fn splits() -> bool {
 /// credential of its own (`part`). A secret that fits is saved whole, as it always was.
 const PARTS: &str = "nimbra-parts:";
 
-fn part(service: &str, user: &str, at: usize) -> keyring::Result<keyring::Entry> {
+fn part(service: &str, user: &str, at: usize) -> keyring_core::Result<keyring_core::Entry> {
     entry(service, &format!("{user}.part{at}"))
 }
 
 /// How many parts the secret saved as `user` is in (0 when it is whole or there is none).
-fn parts_of(split: bool, read: impl FnOnce() -> keyring::Result<String>) -> usize {
+fn parts_of(split: bool, read: impl FnOnce() -> keyring_core::Result<String>) -> usize {
     // Only Windows writes multiple parts. Reading the old password just to
     // count them can trigger a separate macOS Keychain authorization prompt.
     if !split {
@@ -136,7 +252,7 @@ fn parts_of(split: bool, read: impl FnOnce() -> keyring::Result<String>) -> usiz
 }
 
 /// Saves `secret` as `user` of `service`, in parts when it is too long for one credential.
-pub(crate) fn save(service: &str, user: &str, secret: &str) -> keyring::Result<()> {
+pub(crate) fn save(service: &str, user: &str, secret: &str) -> keyring_core::Result<()> {
     let entry = entry(service, user)?;
     if !splits() {
         return entry.set_password(secret);
@@ -170,7 +286,7 @@ pub(crate) fn save(service: &str, user: &str, secret: &str) -> keyring::Result<(
 
 /// The secret saved as `user` of `service` (`save`), whole or put back together from its
 /// parts. `Error::NoEntry` when there is none, or a part is missing.
-pub(crate) fn load(service: &str, user: &str) -> keyring::Result<String> {
+pub(crate) fn load(service: &str, user: &str) -> keyring_core::Result<String> {
     let saved = entry(service, user)?.get_password()?;
     let Some(count) = saved
         .strip_prefix(PARTS)
@@ -231,8 +347,9 @@ mod tests {
 
     #[test]
     fn its_not_starting_is_told_apart_through_the_context_given_it() {
-        let error = anyhow::Error::from(keyring::Error::NoStorageAccess(Box::new(Unavailable)))
-            .context("saving the password to the system keychain");
+        let error =
+            anyhow::Error::from(keyring_core::Error::NoStorageAccess(Box::new(Unavailable)))
+                .context("saving the password to the system keychain");
         assert!(unavailable(&error));
         assert!(!unavailable(&anyhow::anyhow!("refused")));
     }
@@ -265,7 +382,7 @@ mod tests {
         assert!(part(service, user, 3).unwrap().get_password().is_err());
         save(service, user, "short").unwrap();
         assert_eq!(
-            keyring::Entry::new(service, user)
+            keyring_core::Entry::new(service, user)
                 .unwrap()
                 .get_password()
                 .unwrap(),
@@ -276,7 +393,10 @@ mod tests {
         // Forgetting takes the parts with it.
         save(service, user, &long).unwrap();
         forget(service, user);
-        assert!(matches!(load(service, user), Err(keyring::Error::NoEntry)));
+        assert!(matches!(
+            load(service, user),
+            Err(keyring_core::Error::NoEntry)
+        ));
         assert!(part(service, user, 1).unwrap().get_password().is_err());
     }
 

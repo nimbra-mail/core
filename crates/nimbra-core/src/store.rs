@@ -895,13 +895,13 @@ fn key_for(user: &str, dir: &Path) -> Result<[u8; 32]> {
 /// The key in a keychain's answer. `None` only when there certainly is none: a read that
 /// failed (denied, locked) is an error, as making a key then would delete what the real one
 /// protects.
-fn key_in(read: keyring::Result<String>) -> Result<Option<[u8; 32]>> {
+fn key_in(read: keyring_core::Result<String>) -> Result<Option<[u8; 32]>> {
     match read {
         Ok(saved) => Ok(STANDARD
             .decode(saved.trim())
             .ok()
             .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())),
-        Err(keyring::Error::NoEntry | keyring::Error::BadEncoding(_)) => Ok(None),
+        Err(keyring_core::Error::NoEntry | keyring_core::Error::BadEncoding(_)) => Ok(None),
         Err(error) => Err(error).context("reading the mail store key from the keychain"),
     }
 }
@@ -1150,7 +1150,7 @@ mod tests {
 
     #[test]
     fn a_key_is_only_made_when_there_is_none() {
-        use keyring::Error;
+        use keyring_core::Error;
         let failed = || Box::new(std::io::Error::other("denied"));
         assert!(key_in(Err(Error::PlatformFailure(failed()))).is_err());
         assert!(key_in(Err(Error::NoStorageAccess(failed()))).is_err());

@@ -552,7 +552,7 @@ pub fn disable_gmail(device: &Device, client: Option<&gmail::Client>, email: &st
 /// The Keychain item that keeps an account's Graph `clientState`s: one JSON object of
 /// subscription id to its `clientState`, so a renewal always uses the state of the
 /// subscription it renews, and removing the account forgets them all at once.
-fn state_entry(account: &str) -> Result<keyring::Entry> {
+fn state_entry(account: &str) -> Result<keyring_core::Entry> {
     if !mail::is_account_id(account) {
         bail!("unexpected account id");
     }
@@ -566,7 +566,7 @@ fn stored_states(account: &str) -> Result<States> {
     match state_entry(account)?.get_password() {
         // Anything else there (from before states were kept per subscription) is none.
         Ok(text) => Ok(serde_json::from_str(&text).unwrap_or_default()),
-        Err(keyring::Error::NoEntry) => Ok(States::new()),
+        Err(keyring_core::Error::NoEntry) => Ok(States::new()),
         Err(error) => Err(error).context("reading the push key from the system keychain"),
     }
 }
@@ -575,7 +575,7 @@ fn save_states(account: &str, states: &States) -> Result<()> {
     let entry = state_entry(account)?;
     if states.is_empty() {
         return match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(error) => Err(error).context("forgetting the push key in the system keychain"),
         };
     }

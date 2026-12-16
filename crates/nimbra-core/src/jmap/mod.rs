@@ -131,7 +131,7 @@ impl Server {
 
 // ------------------------------------------------------------------ the token or password
 
-fn keychain(account: &str) -> Result<keyring::Entry> {
+fn keychain(account: &str) -> Result<keyring_core::Entry> {
     if account.is_empty() || !crate::mail::is_account_id(account) {
         bail!("unexpected account id");
     }
@@ -145,7 +145,7 @@ fn keychain(account: &str) -> Result<keyring::Entry> {
 pub fn stored_token(account: &str) -> Result<Option<String>> {
     match keychain(account)?.get_password() {
         Ok(token) => Ok(Some(token)),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
         Err(error) => Err(error).context("reading the token from the system keychain"),
     }
 }
