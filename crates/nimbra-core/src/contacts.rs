@@ -248,6 +248,7 @@ pub fn rank_with<'a>(
     mine: &[String],
     present: &[String],
 ) -> Vec<Person> {
+    let token = &fold(token);
     // By lowercase address: the person, their score, and whether a saved contact named them.
     let mut found: HashMap<String, (Person, f64, bool)> = HashMap::new();
     let mut add = |person: Person, score: f64, saved: bool| {
@@ -309,7 +310,7 @@ pub fn people<'a>(
     mine: &[String],
     limit: usize,
 ) -> Vec<FoundPerson> {
-    let query = query.trim().to_lowercase();
+    let query = fold(query.trim());
     if query.is_empty() || query.contains(':') || limit == 0 {
         return Vec::new();
     }
@@ -352,14 +353,32 @@ pub fn people<'a>(
     found
 }
 
-/// Whether what is being typed (`token`, lowercase) starts the person's address, a word of
-/// their name, or the address's domain.
+/// Text as typing is matched against it: lowercase and without accents, so `eva` finds
+/// Éva and `éva` finds Eva, as the search index does (`unicode61 remove_diacritics`).
+/// Accents written as their own combining marks go too.
+pub fn fold(text: &str) -> String {
+    use icu_normalizer::DecomposingNormalizerBorrowed;
+    use icu_properties::{CodePointMapData, props::GeneralCategory};
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let category = CodePointMapData::<GeneralCategory>::new();
+    DecomposingNormalizerBorrowed::new_nfd()
+        .normalize(text)
+        .chars()
+        .filter(|&c| category.get(c) != GeneralCategory::NonspacingMark)
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// Whether what is being typed (`token`, folded by `fold`) starts the person's address, a
+/// word of their name, or the address's domain.
 pub fn matches(person: &Person, token: &str) -> bool {
     if token.is_empty() {
         return false;
     }
-    let address = person.address.to_lowercase();
-    let name = person.name.to_lowercase();
+    let address = fold(&person.address);
+    let name = fold(&person.name);
     address.starts_with(token)
         || name.starts_with(token)
         || name.split_whitespace().any(|w| w.starts_with(token))
@@ -468,9 +487,9 @@ impl Contacts {
         }
     }
 
-    /// The people who match what is being typed (`token`, lowercase), best first, with
-    /// their scores.
+    /// The people who match what is being typed (`token`), best first, with their scores.
     pub fn suggest(&self, token: &str) -> Vec<(Person, f64)> {
+        let token = &fold(token);
         let now = now_ms();
         let state = self.state.lock().unwrap();
         let mut found: Vec<(Person, f64)> = state
@@ -1266,6 +1285,44 @@ mod tests {
         );
         let found = contacts.suggest("example");
         assert_eq!(addresses(&found), ["new@example.com", "old@example.com"]);
+    }
+
+    #[test]
+    fn folding_takes_off_case_and_accents_whatever_their_form() {
+        assert_eq!(fold("Éva Példa"), "eva pelda");
+        // The same name with its accent as a combining mark (NFD).
+        assert_eq!(fold("E\u{301}va"), "eva");
+        assert_eq!(fold("Zoë Ångström"), "zoe angstrom");
+        assert_eq!(fold("Ana.Lima@Acme.example"), "ana.lima@acme.example");
+        // What has no accent to take off stays itself.
+        assert_eq!(fold("Straße Łódź"), "straße łodz");
+    }
+
+    #[test]
+    fn a_name_matches_typed_with_or_without_its_accents() {
+        let eva = person("Éva Példa", "contact@example.com");
+        let plain = person("Eva Pelda", "eva@example.com");
+        for token in ["eva", "éva", "ÉVA", "pelda", "pél"] {
+            assert!(matches(&eva, &fold(token)), "{token}");
+            assert!(matches(&plain, &fold(token)), "{token}");
+        }
+        assert!(matches(&person("José", "josé@example.com"), &fold("jose@")));
+    }
+
+    #[test]
+    fn suggestions_ignore_accents() {
+        let contacts = Contacts::new("me@example.com");
+        contacts.learn(&[met(
+            person("Éva Példa", "contact@example.com"),
+            &[me()],
+            now_ms(),
+            false,
+        )]);
+        assert_eq!(addresses(&contacts.suggest("eva")), ["contact@example.com"]);
+        assert_eq!(
+            addresses(&contacts.suggest("Péld")),
+            ["contact@example.com"]
+        );
     }
 
     #[test]

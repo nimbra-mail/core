@@ -1728,6 +1728,8 @@ dependencies = [
  "futures",
  "getrandom 0.2.17",
  "html2text",
+ "icu_normalizer",
+ "icu_properties",
  "imagesize",
  "imap",
  "imap-proto",

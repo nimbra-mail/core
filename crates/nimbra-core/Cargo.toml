@@ -18,6 +18,9 @@ chrono = "0.4.45"
 futures = "0.3"
 getrandom = "0.2"
 html2text = "0.17.4"
+# Accents taken off for matching names (`contacts::fold`). Both are built already, for `url`.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_properties = "2.4"
 # Width and height from an image's header, to refuse pictures too small to show.
 imagesize = { version = "0.15.0", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 keyring = { version = "3", features = ["apple-native", "windows-native"] }

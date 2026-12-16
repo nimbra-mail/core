@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- `contacts::fold`: text as typing is matched against it, lowercase and without accents (Unicode NFD, nonspacing marks dropped).
+
+### Fixed
+- **Address suggestions ignore accents** ([desktop#579](https://github.com/nimbra-mail/desktop/issues/579)). `eva` finds Éva and `éva` finds Eva, in the people learnt from mail (`contacts::rank_with`, `Contacts::suggest`, `contacts::people`) and in saved contacts (`SystemBook::matches`), as the search index already did. Accents written as separate combining marks match too.
+
 ## [0.1.81] - 2026-12-15
 
 ### Fixed

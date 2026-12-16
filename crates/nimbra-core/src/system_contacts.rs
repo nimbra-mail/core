@@ -188,19 +188,19 @@ impl Contact {
         }
     }
 
-    /// How well the contact matches what is typed (`words`, lowercase, at least one), for
+    /// How well the contact matches what is typed (`words`, folded, at least one), for
     /// each of its addresses that matches: by the whole name or nickname (3), every word
     /// starting a word of the name or nickname (2) or of those and the organisation (1),
     /// or the start of the address (3) or its domain (0.5). Addresses after the first
     /// count for a little less.
     fn scores(&self, query: &str, words: &[&str]) -> Vec<(usize, f64)> {
-        let lower = |text: &str| text.to_lowercase();
-        let name = lower(&self.name);
-        let nickname = lower(&self.nickname);
-        let organization = lower(&self.organization);
+        use crate::contacts::fold;
+        let name = fold(&self.name);
+        let nickname = fold(&self.nickname);
+        let organization = fold(&self.organization);
         let mut name_words: Vec<String> = name.split_whitespace().map(String::from).collect();
         for part in [&self.given, &self.family] {
-            name_words.extend(lower(part).split_whitespace().map(String::from));
+            name_words.extend(fold(part).split_whitespace().map(String::from));
         }
         let all_in = |pool: &[&str]| {
             words
@@ -227,11 +227,11 @@ impl Contact {
             .iter()
             .enumerate()
             .map(|(at, email)| {
-                let address = if words.len() == 1 && email.address.starts_with(query) {
+                let address = fold(&email.address);
+                let address = if words.len() == 1 && address.starts_with(query) {
                     3.0
                 } else if words.len() == 1
-                    && email
-                        .address
+                    && address
                         .split_once('@')
                         .is_some_and(|(_, domain)| domain.starts_with(query))
                 {
@@ -390,7 +390,7 @@ impl SystemBook {
     /// The contacts that match what is typed, best first, at most `limit`: by a word of
     /// their name, their nickname or organisation, or the start of an address. Memory only.
     pub fn matches(&self, query: &str, limit: usize) -> Vec<Match> {
-        let query = query.trim().to_lowercase();
+        let query = crate::contacts::fold(query.trim());
         let words: Vec<&str> = query.split_whitespace().collect();
         if words.is_empty() || limit == 0 {
             return Vec::new();
@@ -611,6 +611,16 @@ mod tests {
             .into_iter()
             .map(|m| (m.person.name, m.person.address))
             .collect()
+    }
+
+    #[test]
+    fn a_saved_contact_matches_typed_without_its_accents() {
+        let book = book();
+        book.set(vec![contact("1", "Éva Példa", &["contact@example.com"])])
+            .unwrap();
+        let eva = vec![("Éva Példa".to_string(), "contact@example.com".to_string())];
+        assert_eq!(found(&book, "eva"), eva);
+        assert_eq!(found(&book, "eva pel"), eva);
     }
 
     #[test]
