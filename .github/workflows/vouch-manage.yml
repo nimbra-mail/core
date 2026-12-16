@@ -1,0 +1,65 @@
+name: Vouch manage
+
+# A maintainer comments "vouch", "vouch @login", "unvouch" or "denounce" on an issue or a
+# pull request, and .github/VOUCHED.td on main changes in a commit by github-actions[bot]
+# (github.com/mitchellh/vouch). The ruleset on main lets GitHub Actions push.
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vouch-manage
+  cancel-in-progress: false
+
+jobs:
+  manage:
+    name: Update the vouched list
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Only the owner, members and collaborators get this far; vouch then asks GitHub for the
+    # commenter's role on this repository and acts only for the roles passed below.
+    if: >-
+      github.event.comment.user.type != 'Bot' &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+      (startsWith(github.event.comment.body, 'vouch') ||
+       startsWith(github.event.comment.body, 'denounce') ||
+       startsWith(github.event.comment.body, 'unvouch'))
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      # vouch's code at a fixed commit. Its packaged action hardcodes the commit title and
+      # installs the latest Nushell, so this calls the same function with both pinned.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: mitchellh/vouch
+          ref: d66fa29a64600490892131ad87597c30c91fcac4 # v1.5.0
+          path: .vouch
+          persist-credentials: false
+      - uses: hustcer/setup-nu@92c296ba1ba2ba04cc948ab64ddefe192dc13f0c # v3.23
+        with:
+          version: "0.117.0"
+      - name: Apply the comment
+        shell: nu {0}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          COMMENT: ${{ github.event.comment.id }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+        run: |
+          use "${{ github.workspace }}/.vouch/vouch" *
+          let status = (gh-manage-by-issue ($env.ISSUE | into int) ($env.COMMENT | into int)
+            --repo $env.REPO
+            --vouched-file .github/VOUCHED.td
+            --roles [admin maintain write triage]
+            --commit-message $"chore: update the vouched list\n\n($env.COMMENT_URL)"
+            --dry-run=false)
+          print $"vouch: ($status)"

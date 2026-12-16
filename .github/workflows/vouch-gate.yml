@@ -1,0 +1,49 @@
+name: Vouch gate
+
+# Called by the workflows that run on pull requests (ci.yml, and linux.yml in desktop). It
+# passes when the pull request's author is the owner, a collaborator, a bot or in
+# .github/VOUCHED.td (read from main), or once a maintainer adds the run-ci label. The
+# callers' jobs need it, so for anyone else nothing starts on Blacksmith.
+# Not a security boundary: a fork's pull request runs its own copy of this file, with no
+# secrets and a read-only token. It decides whose CI starts by itself.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  vouch:
+    name: Vouch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: The author is vouched for, or the pull request has run-ci
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          RUN_CI: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci') }}
+        run: |
+          set -euo pipefail
+          case "$ASSOCIATION" in
+            OWNER|MEMBER|COLLABORATOR) echo "$AUTHOR is a repository ${ASSOCIATION,,}: CI runs."; exit 0 ;;
+          esac
+          if [ "$AUTHOR_TYPE" = Bot ]; then echo "$AUTHOR is a bot."; exit 0; fi
+          list=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/.github/VOUCHED.td")
+          entry=$(printf '%s\n' "$list" | awk -v who="${AUTHOR,,}" '
+            /^[[:space:]]*(#|$)/ { next }
+            {
+              handle = tolower($1); denounced = sub(/^-/, "", handle); sub(/^github:/, "", handle)
+              if (handle == who) { print (denounced ? "denounced" : "vouched"); exit }
+            }')
+          case "$entry" in
+            denounced) echo "::error::$AUTHOR is denounced in .github/VOUCHED.td."; exit 1 ;;
+            vouched) echo "$AUTHOR is vouched for in .github/VOUCHED.td."; exit 0 ;;
+          esac
+          if [ "$RUN_CI" = true ]; then echo "A maintainer started CI with the run-ci label."; exit 0; fi
+          echo "::error::CI waits for a maintainer: $AUTHOR isn't in .github/VOUCHED.td yet. Adding the run-ci label starts it."
+          exit 1

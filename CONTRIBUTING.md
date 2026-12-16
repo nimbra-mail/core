@@ -40,4 +40,8 @@ Commits and pull request titles follow [Conventional Commits](https://www.conven
 `feat(ffi): add counts for all inboxes`, `fix(imap): …`. The description starts lowercase and has no period. No AI
 mentions and no co-author lines.
 
+CI runs by itself for collaborators and for everyone in [`.github/VOUCHED.td`](.github/VOUCHED.td): people who
+have had a pull request merged. For anyone else it waits until a maintainer adds the `run-ci` label; you don't
+need to push again. After your first merged pull request, the maintainer adds you to the list.
+
 Found a security problem? Don't open an issue: see [SECURITY.md](SECURITY.md).
