@@ -41,7 +41,9 @@ use crate::store::{DbKey, Store};
 pub use backfill::{
     Backfill, Pace, Progress, Step, Window, backfill_step, progress as backfill_progress,
 };
-pub use network::{Page, Synced, attachment_flags, initial_page, page, recheck, sync};
+pub use network::{
+    Page, Synced, attachment_flags, initial_page, messages_page, page, recheck, sync,
+};
 
 /// The schema's version, in `PRAGMA user_version`: 2 added `threads.authenticity`
 /// (`migrate`).
@@ -394,8 +396,10 @@ impl MailStore {
     pub fn kept(&self) -> Result<KeptMail> {
         self.read(|db| {
             let (threads, messages, oldest_ms) = db.query_row(
-                "SELECT count(*), coalesce(sum(message_count), 0), min(timestamp_ms)
-                 FROM threads",
+                &format!(
+                    "SELECT count(*), coalesce(sum(message_count), 0), min(timestamp_ms)
+                     FROM threads WHERE {A_THREAD}"
+                ),
                 [],
                 |r| {
                     Ok((
@@ -455,7 +459,20 @@ impl MailStore {
         cursor: Option<&str>,
         count: usize,
     ) -> Result<StoredPage> {
-        let Some(name) = stored_name(view, label_id) else {
+        self.page_of(view, label_id, cursor, count, false)
+    }
+
+    /// `page`, of the mailbox's messages listed one by one (`stored_messages_name`) with
+    /// `messages`, else of its conversations. Blocking (disk).
+    pub fn page_of(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        cursor: Option<&str>,
+        count: usize,
+        messages: bool,
+    ) -> Result<StoredPage> {
+        let Some(name) = stored_name_of(view, label_id, messages) else {
             return Ok(StoredPage::default());
         };
         let after = match cursor {
@@ -474,6 +491,7 @@ impl MailStore {
         // Only a mailbox that can be adopted takes a write (Trash, Spam, Sent and Drafts
         // are opened often and never are).
         if after.is_none()
+            && !messages
             && stored.rows.is_empty()
             && stored.at_edge
             && in_all_mail(view)
@@ -523,7 +541,7 @@ impl MailStore {
             let mut statement = db.prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM search s JOIN threads t ON t.rowid = s.rowid
                  LEFT JOIN contents c ON c.thread = t.rowid
-                 WHERE search MATCH ?1 ORDER BY t.timestamp_ms DESC, t.rowid DESC LIMIT ?2"
+                 WHERE search MATCH ?1 AND {A_THREAD} ORDER BY t.timestamp_ms DESC, t.rowid DESC LIMIT ?2"
             ))?;
             let rows = statement
                 .query_map(params![matching, asked as i64], |row| {
@@ -547,8 +565,19 @@ impl MailStore {
     /// How many threads are kept, and how many with their messages. Blocking (disk).
     pub fn counts(&self) -> Result<(u64, u64)> {
         self.read(|db| {
-            let threads: i64 = db.query_row("SELECT count(*) FROM threads", [], |r| r.get(0))?;
-            let contents: i64 = db.query_row("SELECT count(*) FROM contents", [], |r| r.get(0))?;
+            let threads: i64 = db.query_row(
+                &format!("SELECT count(*) FROM threads WHERE {A_THREAD}"),
+                [],
+                |r| r.get(0),
+            )?;
+            let contents: i64 = db.query_row(
+                &format!(
+                    "SELECT count(*) FROM contents c JOIN threads t ON t.rowid = c.thread
+                     WHERE {A_THREAD}"
+                ),
+                [],
+                |r| r.get(0),
+            )?;
             Ok((threads as u64, contents as u64))
         })
     }
@@ -605,6 +634,13 @@ impl MailStore {
         let add: Vec<String> = add.iter().map(|l| l.to_string()).collect();
         let remove: Vec<String> = remove.iter().map(|l| l.to_string()).collect();
         self.write(move |tx| relabel_in(tx, &id, &add, &remove))
+    }
+
+    /// Takes every list of messages one by one (`stored_messages_name`) and every message
+    /// row out of the store, for when the user goes back to conversations: syncs no longer
+    /// read messages for them. Listing messages again starts them afresh. Blocking (disk).
+    pub fn forget_messages(&self) -> Result<()> {
+        self.write(forget_messages_in)
     }
 
     /// Takes a thread out of the store (deleted for good). Blocking (disk).
@@ -723,6 +759,12 @@ fn relabel_in(tx: &Transaction, id: &str, add: &[String], remove: &[String]) -> 
     summary.starred = summary.labels.iter().any(|l| l == "STARRED");
     let rowid = put_thread(tx, &kept.summary, None)?;
     place(tx, rowid, &kept.summary, &mailboxes(tx)?)?;
+    // A change to a conversation is one to each of its messages (the feed confirms it).
+    if !mail::is_message_row(id) {
+        for message in messages_of(tx, id)? {
+            relabel_in(tx, &message, add, remove)?;
+        }
+    }
     Ok(())
 }
 
@@ -1106,6 +1148,45 @@ pub fn stored_name(view: View, label_id: Option<&str>) -> Option<String> {
     Some(listing::record(view, label_id))
 }
 
+/// How the mailbox of a view's messages listed one by one is named: before its
+/// conversations' name (`stored_messages_name`).
+const MESSAGES: &str = "messages/";
+
+/// A kept row that is a conversation's, not one message's: `!mail::is_message_row(id)`,
+/// in SQL on `threads` (as `t`, or alone).
+const A_THREAD: &str = "substr(id, 1, 2) <> 'm:'";
+
+/// The mailbox a view's messages are kept under when listed one by one
+/// (`Provider::messages_page`), beside its conversations' (`stored_name`): both lists are
+/// kept, each its own rows. `None` where the view is not kept.
+pub fn stored_messages_name(view: View, label_id: Option<&str>) -> Option<String> {
+    stored_name(view, label_id).map(|name| format!("{MESSAGES}{name}"))
+}
+
+/// `stored_name`, or `stored_messages_name` with `messages`.
+pub(crate) fn stored_name_of(view: View, label_id: Option<&str>, messages: bool) -> Option<String> {
+    if messages {
+        stored_messages_name(view, label_id)
+    } else {
+        stored_name(view, label_id)
+    }
+}
+
+/// Whether a kept mailbox lists messages one by one (`stored_messages_name`).
+pub(crate) fn lists_messages(name: &str) -> bool {
+    name.starts_with(MESSAGES)
+}
+
+/// The All Mail a kept mailbox is part of: its conversations', or its messages'.
+fn all_mail_of(messages: bool) -> String {
+    let all = listing::record(View::AllMail, None);
+    if messages {
+        format!("{MESSAGES}{all}")
+    } else {
+        all
+    }
+}
+
 /// Mailboxes whose threads are all in All Mail: All Mail's edge is theirs too.
 fn in_all_mail(view: View) -> bool {
     !matches!(view, View::Spam | View::Trash | View::AllMail)
@@ -1158,11 +1239,15 @@ struct Mailbox {
     /// The store has it down to the window, and `next_page` is where the server's page
     /// that crosses the window starts (`None`: from the top).
     at_window: bool,
+    /// It lists messages one by one (`stored_messages_name`): only message rows go in it,
+    /// and only conversations' in the others.
+    messages: bool,
 }
 
 impl Mailbox {
     fn takes(&self, summary: &Summary) -> bool {
-        self.view.takes(summary, self.label_id.as_deref())
+        mail::is_message_row(&summary.id) == self.messages
+            && self.view.takes(summary, self.label_id.as_deref())
     }
 }
 
@@ -1180,8 +1265,10 @@ fn mailboxes(db: &Connection) -> Result<Vec<Mailbox>> {
                 }),
                 _ => None,
             };
+            let name: String = row.get(0)?;
             Ok(Mailbox {
-                name: row.get(0)?,
+                messages: lists_messages(&name),
+                name,
                 view: View::from_number(row.get::<_, i64>(1)?.max(0) as usize),
                 label_id: row.get(2)?,
                 edge,
@@ -1211,6 +1298,7 @@ fn add_mailbox(
         params![name, view.number() as i64, label_id, now_ms()],
     )?;
     let added = Mailbox {
+        messages: lists_messages(name),
         name: name.to_string(),
         view,
         label_id: label_id.map(String::from),
@@ -1245,7 +1333,11 @@ fn add_mailbox(
 /// Mail, when it is part of All Mail and the fill has All Mail down to the window: it
 /// opens without the server, and `sync` keeps it up to date. Whether it did.
 fn adopt(tx: &Transaction, name: &str, view: View, label_id: Option<&str>) -> Result<bool> {
-    if !in_all_mail(view) || names_recipient(view) || mailbox(tx, name)?.is_some() {
+    if !in_all_mail(view)
+        || names_recipient(view)
+        || lists_messages(name)
+        || mailbox(tx, name)?.is_some()
+    {
         return Ok(false);
     }
     let Some(all) = mailbox(tx, &listing::record(View::AllMail, None))? else {
@@ -1307,7 +1399,7 @@ fn known_down_to(db: &Connection, kept: &Mailbox) -> Result<Cursor> {
     if !in_all_mail(kept.view) {
         return Ok(own);
     }
-    let all_mail = mailbox(db, &listing::record(View::AllMail, None))?;
+    let all_mail = mailbox(db, &all_mail_of(kept.messages))?;
     Ok(match all_mail {
         Some(all) if !all.stale && all.complete => Cursor::BOTTOM,
         Some(all) if !all.stale => own.min(all.edge.unwrap_or(Cursor::TOP)),
@@ -1654,6 +1746,9 @@ fn place(tx: &Transaction, rowid: i64, summary: &Summary, all: &[Mailbox]) -> Re
 }
 
 fn delete_thread(tx: &Transaction, id: &str) -> Result<()> {
+    if !mail::is_message_row(id) {
+        delete_messages_of(tx, id, &std::collections::HashSet::new())?;
+    }
     let rowid: Option<i64> = tx
         .query_row(
             "SELECT rowid FROM threads WHERE id = ?1",
@@ -1666,6 +1761,59 @@ fn delete_thread(tx: &Transaction, id: &str) -> Result<()> {
         tx.execute("DELETE FROM threads WHERE rowid = ?1", params![rowid])?;
     }
     tx.execute("DELETE FROM listed WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+/// `MailStore::forget_messages`, in a transaction.
+pub(super) fn forget_messages_in(tx: &Transaction) -> Result<()> {
+    let ids = {
+        let mut statement =
+            tx.prepare(&format!("SELECT id FROM threads WHERE NOT ({A_THREAD})"))?;
+        statement
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?
+    };
+    for id in ids {
+        delete_thread(tx, &id)?;
+    }
+    for table in [
+        "DELETE FROM members WHERE substr(mailbox, 1, length(?1)) = ?1",
+        "DELETE FROM mailboxes WHERE substr(name, 1, length(?1)) = ?1",
+    ] {
+        tx.execute(table, params![MESSAGES])?;
+    }
+    Ok(())
+}
+
+/// The ids of a thread's kept message rows (`mail::message_row_id`).
+fn messages_of(db: &Connection, thread: &str) -> Result<Vec<String>> {
+    // Every message row of the thread sorts between these two (`:` is before `;`).
+    let (from, to) = (
+        mail::message_row_id(thread, ""),
+        format!("{}{thread};", mail::MESSAGE_ROW),
+    );
+    let mut statement = db.prepare_cached("SELECT id FROM threads WHERE id >= ?1 AND id < ?2")?;
+    let ids = statement
+        .query_map(params![from, to], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    // Not another thread's whose id starts with this one's and a colon.
+    Ok(ids
+        .into_iter()
+        .filter(|id| mail::message_row(id).is_some_and(|(t, _)| t == thread))
+        .collect())
+}
+
+/// Takes a thread's message rows out of the store, but those in `keep`.
+fn delete_messages_of(
+    tx: &Transaction,
+    thread: &str,
+    keep: &std::collections::HashSet<String>,
+) -> Result<()> {
+    for id in messages_of(tx, thread)? {
+        if !keep.contains(&id) {
+            delete_thread(tx, &id)?;
+        }
+    }
     Ok(())
 }
 

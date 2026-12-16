@@ -2181,3 +2181,143 @@ fn a_failed_mailbox_get_leaves_counts_due() {
     assert!(client.counts(&ids).is_empty());
     assert!(crate::listing::counts_due(&client, &ids));
 }
+
+/// The email ids of a thread, oldest first.
+fn emails_of(fake: &Fake, thread: &str) -> Vec<String> {
+    let model = fake.model();
+    let mut emails: Vec<&fake::Mail> = model
+        .emails
+        .values()
+        .filter(|m| m.thread == thread)
+        .collect();
+    emails.sort_by_key(|m| m.received);
+    emails.iter().map(|m| m.id.clone()).collect()
+}
+
+#[test]
+fn a_mailbox_is_listed_one_message_a_row_a_page_at_a_time() {
+    let fake = Fake::start();
+    let (ana, ben, cleo) = three_threads(&fake);
+    let (a, b, c) = (
+        emails_of(&fake, &ana),
+        emails_of(&fake, &ben),
+        emails_of(&fake, &cleo),
+    );
+    let client = fake.client();
+    assert!(client.lists_messages());
+    let (rows, next) = client.messages_page(View::Inbox, None, 3, None).unwrap();
+    let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    let row = |thread: &str, email: &str| crate::mail::message_row_id(thread, email);
+    assert_eq!(ids, [row(&ana, &a[1]), row(&cleo, &c[0]), row(&ben, &b[0])]);
+    assert!(rows.iter().all(|r| r.message_count == 1));
+    assert_eq!(
+        (rows[0].subject.as_str(), rows[0].snippet.as_str()),
+        ("Re: Lunch", "Noon?")
+    );
+    assert!(rows[0].unread && !rows[1].unread);
+    let (rest, more) = client
+        .messages_page(View::Inbox, None, 3, next.as_deref())
+        .unwrap();
+    assert_eq!(rest.len(), 1);
+    assert_eq!(rest[0].id, row(&ana, &a[0]));
+    assert_eq!(more, None);
+    // Not collapsed into threads, and no thread read.
+    let last = fake.requests().pop().unwrap();
+    assert_eq!(names(&last), ["Email/query", "Email/get"]);
+    assert_eq!(last[0][1]["collapseThreads"], false);
+    // The feed's threads, as message rows.
+    let found = client
+        .message_rows(&[ana.clone(), "gone".to_string()], false)
+        .unwrap();
+    let ids: Vec<String> = found[0].iter().flatten().map(|r| r.id.clone()).collect();
+    assert_eq!(ids, [row(&ana, &a[0]), row(&ana, &a[1])]);
+    assert!(found[1].is_none());
+}
+
+#[test]
+fn a_change_to_a_message_row_patches_that_message_alone() {
+    let fake = Fake::start();
+    let (ana, ben, _) = three_threads(&fake);
+    let a = emails_of(&fake, &ana);
+    let client = fake.client();
+    let reply = crate::mail::message_row_id(&ana, &a[1]);
+    client.change(&reply, Change::Archive).unwrap();
+    assert_eq!(mailboxes_of(&fake, &ana), [vec!["Inbox"], vec!["Archive"]]);
+    client.change(&reply, Change::Star).unwrap();
+    assert_eq!(keywords_of(&fake, &ana)[0], Vec::<String>::new());
+    assert!(keywords_of(&fake, &ana)[1].contains(&"$flagged".to_string()));
+    // Many at once: a message row beside a thread's.
+    let first = crate::mail::message_row_id(&ana, &a[0]);
+    let results = client.change_many(&[first.clone(), ben.clone()], Change::Trash);
+    assert!(results.iter().all(Result::is_ok));
+    assert_eq!(mailboxes_of(&fake, &ana), [vec!["Trash"], vec!["Archive"]]);
+    assert_eq!(mailboxes_of(&fake, &ben), [["Trash"]]);
+    client.change(&first, Change::Untrash).unwrap();
+    assert_eq!(mailboxes_of(&fake, &ana), [vec!["Inbox"], vec!["Archive"]]);
+    // Deleted for good: that message only.
+    client.delete_thread(&reply).unwrap();
+    assert_eq!(emails_of(&fake, &ana), [a[0].clone()]);
+    assert!(crate::mail::is_gone(
+        &client.change(&reply, Change::Star).unwrap_err()
+    ));
+    // A row id that is not one is refused.
+    assert!(client.change("m:x:bad id", Change::Star).is_err());
+}
+
+#[test]
+fn a_message_row_opens_its_one_message() {
+    let fake = Fake::start();
+    let (ana, ben, _) = three_threads(&fake);
+    let a = emails_of(&fake, &ana);
+    let client = fake.client();
+    let message = client
+        .message(&crate::mail::message_row_id(&ana, &a[1]))
+        .unwrap();
+    assert_eq!(message.key, a[1]);
+    assert!(message.unread);
+    assert_eq!(message.address, "ana@x.test");
+    // Not of that thread, or not a message row: refused.
+    assert!(
+        client
+            .message(&crate::mail::message_row_id(&ben, &a[1]))
+            .is_err_and(|e| crate::mail::is_gone(&e))
+    );
+    assert!(client.message(&ana).is_err());
+}
+
+#[test]
+fn a_thread_id_shaped_like_a_message_row_is_refused() {
+    let fake = Fake::start();
+    let (ana, ben, _) = three_threads(&fake);
+    let a = emails_of(&fake, &ana);
+    for mail in fake.model().emails.values_mut() {
+        if mail.thread == ana {
+            mail.thread = format!("m:{ana}:{}", a[0]);
+        }
+    }
+    let hostile = format!("m:{ana}:{}", a[0]);
+    assert!(!super::is_thread_id(&hostile));
+    let client = fake.client();
+    let (rows, _) = client.threads_page(View::Inbox, None, 10, None).unwrap();
+    assert!(rows.iter().all(|r| !crate::mail::is_message_row(&r.id)));
+    assert!(rows.iter().any(|r| r.id == ben));
+    let (rows, _) = client.messages_page(View::Inbox, None, 10, None).unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| crate::mail::thread_of_row(&r.id) != hostile)
+    );
+    // Nor is it read or changed as one.
+    assert!(
+        client
+            .summaries(std::slice::from_ref(&hostile), false)
+            .is_err()
+    );
+    assert!(
+        client
+            .message_rows(std::slice::from_ref(&hostile), false)
+            .is_err()
+    );
+    assert!(client.change(&hostile, Change::Archive).is_err());
+    assert!(client.delete_thread(&hostile).is_err());
+    assert_eq!(mailboxes_of(&fake, &hostile), [["Inbox"], ["Inbox"]]);
+}

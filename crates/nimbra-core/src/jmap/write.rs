@@ -186,6 +186,22 @@ pub(crate) fn refusal(answer: &Value, list: &str) -> Option<(String, MethodError
     Some((id.clone(), method_error_of(error)))
 }
 
+/// A row's thread, and for a message row (`mail::message_row_id`) its message: each id
+/// checked.
+fn row_of(id: &str) -> Result<(&str, Option<&str>)> {
+    match crate::mail::message_row(id) {
+        Some((thread, message)) => {
+            checked_thread(thread)?;
+            checked(message, "message")?;
+            Ok((thread, Some(message)))
+        }
+        None => {
+            checked_thread(id)?;
+            Ok((id, None))
+        }
+    }
+}
+
 /// The labels a change adds and removes.
 fn labels_of(change: Change) -> (&'static [&'static str], &'static [&'static str]) {
     match change {
@@ -366,20 +382,44 @@ impl Client {
         add: &[&str],
         remove: &[&str],
     ) -> Vec<Result<()>> {
-        let mut results: Vec<Option<Result<()>>> = ids
-            .iter()
-            .map(|id| checked_thread(id).err().map(Err))
-            .collect();
-        let asked: Vec<String> = waiting(&results).map(|at| ids[at].clone()).collect();
-        let mut found = match self.threads_emails(&asked, FLAGS) {
+        // A message row (`mail::message_row_id`) is its thread's message alone.
+        let rows: Vec<Option<(&str, Option<&str>)>> =
+            ids.iter().map(|id| row_of(id).ok()).collect();
+        let mut results: Vec<Option<Result<()>>> =
+            ids.iter().map(|id| row_of(id).err().map(Err)).collect();
+        let mut asked: Vec<String> = Vec::new();
+        for at in waiting(&results) {
+            if let Some((thread, _)) = rows[at]
+                && !asked.iter().any(|a| a == thread)
+            {
+                asked.push(thread.to_string());
+            }
+        }
+        let found = match self.threads_emails(&asked, FLAGS) {
             Ok(found) => found,
             Err(error) => return fail_waiting(results, error),
         };
         let mut threads: Vec<(usize, Vec<Email>)> = Vec::new();
         for at in waiting(&results).collect::<Vec<_>>() {
-            match found.remove(&ids[at]).filter(|emails| !emails.is_empty()) {
-                Some(emails) => threads.push((at, emails)),
-                None => results[at] = Some(Err(gone("conversation"))),
+            let Some((thread, message)) = rows[at] else {
+                continue;
+            };
+            let emails: Vec<Email> = found
+                .get(thread)
+                .into_iter()
+                .flatten()
+                .filter(|email| message.is_none_or(|m| email.id == m))
+                .cloned()
+                .collect();
+            if emails.is_empty() {
+                let what = if message.is_some() {
+                    "message"
+                } else {
+                    "conversation"
+                };
+                results[at] = Some(Err(gone(what)));
+            } else {
+                threads.push((at, emails));
             }
         }
         if threads.is_empty() {
@@ -558,7 +598,16 @@ impl Client {
 
     /// Deletes every message of a thread for good (`Provider::delete_thread`). Blocking
     /// (network).
+    /// A message row's id (`mail::message_row_id`) deletes that message alone.
     pub(super) fn destroy_thread(&self, id: &str) -> Result<()> {
+        if let (thread, Some(message)) = row_of(id)? {
+            // That message, only while it is in that thread.
+            let found = self.thread_flags(thread)?;
+            if !found.iter().any(|email| email.id == message) {
+                return Err(gone("message"));
+            }
+            return self.destroy(&[message.to_string()]);
+        }
         let emails = self.thread_flags(id)?;
         let ids: Vec<String> = emails.into_iter().map(|e| e.id).collect();
         self.destroy(&ids)

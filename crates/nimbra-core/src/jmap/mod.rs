@@ -253,7 +253,11 @@ pub(crate) fn is_id(id: &str) -> bool {
 /// makes it the first message's Message-ID (`abc.123@example.com`). Everything else keeps
 /// to `is_id`.
 pub(crate) fn is_thread_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 255 && id.bytes().all(|b| b.is_ascii_graphic())
+    !id.is_empty()
+        && id.len() <= 255
+        && id.bytes().all(|b| b.is_ascii_graphic())
+        // Not to be taken for a message row's (`mail::is_message_row`).
+        && !crate::mail::is_message_row(id)
 }
 
 /// Refuses an id handed back that is not a JMAP id.
@@ -1181,6 +1185,28 @@ impl Provider for Client {
         self.page(view, label_id, limit, page)
     }
 
+    fn lists_messages(&self) -> bool {
+        true
+    }
+    fn messages_page(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        limit: usize,
+        page: Option<&str>,
+    ) -> Result<(Vec<Summary>, Option<String>)> {
+        Client::messages_page(self, view, label_id, limit, page)
+    }
+    fn message_rows(
+        &self,
+        threads: &[String],
+        recipient: bool,
+    ) -> Result<Vec<Option<Vec<Summary>>>> {
+        self.message_rows_of(threads, recipient)
+    }
+    fn message(&self, id: &str) -> Result<Message> {
+        self.read_message(id)
+    }
     fn page_after(
         &self,
         view: View,

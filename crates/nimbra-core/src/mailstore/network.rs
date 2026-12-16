@@ -9,9 +9,10 @@ use anyhow::{Context as _, Result};
 use rusqlite::{Transaction, params};
 
 use super::{
-    Cursor, HISTORY, MailStore, Mailbox, PAST_WINDOW, add_mailbox, cutoff_of, delete_thread,
-    get_value, in_window, mailbox, mailboxes, names_recipient, place, put_thread, set_edge,
-    set_value, stored_name, stored_thread,
+    Cursor, HISTORY, MailStore, Mailbox, PAST_WINDOW, add_mailbox, cutoff_of, delete_messages_of,
+    delete_thread, forget_messages_in, get_value, in_window, lists_messages, mailbox, mailboxes,
+    names_recipient, place, put_thread, set_edge, set_value, stored_name, stored_name_of,
+    stored_thread,
 };
 use crate::listing::Row;
 use crate::mail::{self, HistoryExpired, Summary, View};
@@ -64,6 +65,7 @@ pub fn initial_page(
         None,
         count,
         Some(&snapshot.history_id),
+        false,
     )?;
     Ok(Some((snapshot, page)))
 }
@@ -83,9 +85,44 @@ pub fn page(
     cursor: Option<&str>,
     count: usize,
 ) -> Result<Page> {
-    page_at(client, db, view, label_id, cursor, count, None)
+    page_at(client, db, view, label_id, cursor, count, None, false)
 }
 
+/// `page`, of a mailbox's messages listed one by one (`Provider::messages_page`, rows
+/// `mail::message_row_id`), kept under their own mailbox (`stored_messages_name`) beside
+/// its conversations, and kept up to date by `sync` as they are. A provider that lists
+/// only threads (`Provider::lists_messages`) gives its conversations, as `page`. Blocking
+/// (network, unless the store has the whole page).
+pub fn messages_page(
+    client: &mail::Client,
+    db: &MailStore,
+    view: View,
+    label_id: Option<&str>,
+    cursor: Option<&str>,
+    count: usize,
+) -> Result<Page> {
+    let messages = client.lists_messages();
+    page_at(client, db, view, label_id, cursor, count, None, messages)
+}
+
+/// A page from the server: of a mailbox's messages one by one (`messages`), or its
+/// threads.
+fn list(
+    client: &mail::Client,
+    messages: bool,
+    view: View,
+    label_id: Option<&str>,
+    limit: usize,
+    page: Option<&str>,
+) -> Result<(Vec<Summary>, Option<String>)> {
+    if messages {
+        client.messages_page(view, label_id, limit, page)
+    } else {
+        client.threads_page(view, label_id, limit, page)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn page_at(
     client: &mail::Client,
     db: &MailStore,
@@ -94,10 +131,11 @@ fn page_at(
     cursor: Option<&str>,
     count: usize,
     initial_state: Option<&str>,
+    messages: bool,
 ) -> Result<Page> {
     let count = count.clamp(1, 500);
-    let Some(name) = stored_name(view, label_id) else {
-        let (threads, next) = client.threads_page(view, label_id, count, cursor)?;
+    let Some(name) = stored_name_of(view, label_id, messages) else {
+        let (threads, next) = list(client, messages, view, label_id, count, cursor)?;
         return Ok(Page {
             rows: threads
                 .into_iter()
@@ -115,7 +153,7 @@ fn page_at(
     let mut pages = 0;
     let mut fetched = false;
     loop {
-        let stored = db.page(view, label_id, cursor, count)?;
+        let stored = db.page_of(view, label_id, cursor, count, messages)?;
         if !stored.at_edge || stored.end || pages >= MOST_PAGES {
             return Ok(Page {
                 more: !stored.end,
@@ -128,7 +166,7 @@ fn page_at(
             Ok(Extended::More | Extended::End) => {}
             Ok(Extended::AtWindow(token)) => {
                 // What the store has now (the page just kept), then the server's past it.
-                let stored = db.page(view, label_id, cursor, count)?;
+                let stored = db.page_of(view, label_id, cursor, count, messages)?;
                 return past_window(
                     client,
                     db,
@@ -185,7 +223,14 @@ fn past_window(
     };
     let mut token = token.map(String::from);
     for _ in 0..MOST_PAGES {
-        let (threads, next) = client.threads_page(view, label_id, count, token.as_deref())?;
+        let (threads, next) = list(
+            client,
+            lists_messages(name),
+            view,
+            label_id,
+            count,
+            token.as_deref(),
+        )?;
         for summary in threads {
             let shown = rows.iter().any(|r| r.id.as_ref() == Some(&summary.id));
             if !listed.contains(&summary.id) && !shown {
@@ -246,6 +291,8 @@ pub(crate) fn extend(
         }
         Some(kept) => match kept.next_page.clone() {
             Some(token) => Some(token),
+            // A list of messages always has its token: from the top again.
+            None if kept.messages => None,
             // Kept before page tokens were (imported): where the page after them is.
             None => match listed_count(db, kept)? {
                 0 => None,
@@ -274,7 +321,14 @@ pub(crate) fn extend(
         }),
         _ => None,
     };
-    let (threads, next) = client.threads_page(view, label_id, size, token.as_deref())?;
+    let (threads, next) = list(
+        client,
+        lists_messages(name),
+        view,
+        label_id,
+        size,
+        token.as_deref(),
+    )?;
     let name = name.to_string();
     let label_id = label_id.map(String::from);
     db.write(move |tx| {
@@ -387,7 +441,12 @@ fn keep_listed(
 ) -> Result<(Option<Cursor>, PageSpan)> {
     let all = mailboxes(tx)?;
     let mut span = PageSpan::default();
-    for summary in threads {
+    // A list of messages keeps message rows alone, and a list of conversations none.
+    let messages = lists_messages(name);
+    for summary in threads
+        .iter()
+        .filter(|t| mail::is_message_row(&t.id) == messages)
+    {
         let rowid = keep_row(tx, summary, names_recipient(view))?;
         place(tx, rowid, summary, &all)?;
         // The server lists it here, whatever the rules make of it.
@@ -541,11 +600,17 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
         Err(error) if error.is::<HistoryExpired>() => return relist(client, db, kept, count_ids),
         Err(error) => return Err(error),
     };
-    let rows: Vec<(String, Option<Summary>)> = changes
+    // A thread's id is never a message row's: one that is, is no thread's.
+    let threads: Vec<String> = changes
         .threads
         .iter()
+        .filter(|id| !mail::is_message_row(id))
         .cloned()
-        .zip(summaries(client, &changes.threads, false)?)
+        .collect();
+    let rows: Vec<(String, Option<Summary>)> = threads
+        .iter()
+        .cloned()
+        .zip(summaries(client, &threads, false)?)
         .collect();
     // Sent and Drafts name the recipient: their threads' rows that way too, when kept.
     let named: Vec<String> = if kept.iter().any(|m| names_recipient(m.view)) {
@@ -577,6 +642,9 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
             None => synced.gone.push(id.clone()),
         }
     }
+    // Never in the way of the conversations: when the messages could not be read, the
+    // lists of them are dropped, to be listed afresh when next asked for.
+    let messages = message_rows(client, &kept, &rows).ok();
     let latest = changes.latest.clone();
     db.write(move |tx| {
         let all = mailboxes(tx)?;
@@ -585,6 +653,7 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
             let named = recipients.get(&id).map(|(n, a)| (n.as_str(), a.as_str()));
             apply(tx, &id, row.as_ref(), named, &all, cutoff)?;
         }
+        keep_message_rows(tx, messages, &all, cutoff)?;
         move_point(tx, &latest)
     })?;
     // When something changed, and once a session (and every `COUNT_EVERY`) when not.
@@ -594,6 +663,125 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
         synced.counts = Some(client.counts(count_ids));
     }
     Ok(synced)
+}
+
+/// A message row as kept: its row, and for Sent and Drafts its recipient's name.
+type MessageRow = (Summary, Option<(String, String)>);
+
+/// The message rows of the changed threads (`rows`, `None` when gone), for the mailboxes
+/// that list messages one by one, when any is kept: each thread's, `None` when the server
+/// no longer has it. Those that Sent and Drafts would list name their recipient too.
+/// Nothing (no request) when no such mailbox is kept. Blocking (network).
+#[allow(clippy::type_complexity)]
+fn message_rows(
+    client: &mail::Client,
+    kept: &[Mailbox],
+    rows: &[(String, Option<Summary>)],
+) -> Result<Vec<(String, Option<Vec<MessageRow>>)>> {
+    if !kept.iter().any(|m| m.messages) || !client.lists_messages() {
+        return Ok(Vec::new());
+    }
+    // A gone thread's messages are gone too: not asked for.
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|(_, row)| row.is_some())
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut fresh: HashMap<String, Option<Vec<Summary>>> = ids
+        .iter()
+        .cloned()
+        .zip(message_rows_of(client, &ids, false)?)
+        .collect();
+    let named: Vec<String> = if kept.iter().any(|m| m.messages && names_recipient(m.view)) {
+        rows.iter()
+            .filter(|(_, row)| {
+                row.as_ref()
+                    .is_some_and(|row| row.labels.iter().any(|l| l == "SENT" || l == "DRAFT"))
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let recipients: HashMap<String, (String, String)> = message_rows_of(client, &named, true)?
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|row| (row.id, (row.sender, row.sender_address)))
+        .collect();
+    Ok(rows
+        .iter()
+        .map(|(id, _)| {
+            let found = fresh.remove(id).flatten().map(|rows| {
+                rows.into_iter()
+                    .map(|row| {
+                        let named = recipients.get(&row.id).cloned();
+                        (row, named)
+                    })
+                    .collect()
+            });
+            (id.clone(), found)
+        })
+        .collect())
+}
+
+/// `Provider::message_rows`, checked to answer each thread asked for.
+fn message_rows_of(
+    client: &mail::Client,
+    ids: &[String],
+    recipient: bool,
+) -> Result<Vec<Option<Vec<Summary>>>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = client.message_rows(ids, recipient)?;
+    anyhow::ensure!(
+        rows.len() == ids.len(),
+        "message rows for other threads than asked for"
+    );
+    Ok(rows)
+}
+
+/// Keeps what `message_rows` read (`apply_messages`), or, when it failed (`None`), drops
+/// every list of messages (`forget_messages_in`).
+fn keep_message_rows(
+    tx: &Transaction,
+    messages: Option<Vec<(String, Option<Vec<MessageRow>>)>>,
+    all: &[Mailbox],
+    cutoff: Option<i64>,
+) -> Result<()> {
+    let Some(messages) = messages else {
+        return forget_messages_in(tx);
+    };
+    for (thread, rows) in messages {
+        apply_messages(tx, &thread, rows.as_deref(), all, cutoff)?;
+    }
+    Ok(())
+}
+
+/// Keeps a changed thread's message rows as the server has them now, each listed in every
+/// kept mailbox of messages it belongs in; those it no longer has, or that are older than
+/// what is kept, go. `None`: the thread is gone, and its messages with it.
+fn apply_messages(
+    tx: &Transaction,
+    thread: &str,
+    rows: Option<&[MessageRow]>,
+    all: &[Mailbox],
+    cutoff: Option<i64>,
+) -> Result<()> {
+    let mut keep = HashSet::new();
+    for (summary, named) in rows.into_iter().flatten() {
+        if mail::message_row(&summary.id).is_none_or(|(t, _)| t != thread)
+            || !in_window(summary, cutoff)
+        {
+            continue;
+        }
+        let named = named.as_ref().map(|(n, a)| (n.as_str(), a.as_str()));
+        let rowid = put_thread(tx, summary, named)?;
+        place(tx, rowid, summary, all)?;
+        keep.insert(summary.id.clone());
+    }
+    delete_messages_of(tx, thread, &keep)
 }
 
 /// Keeps a changed thread's row as the server has it now, listed in every kept mailbox it
@@ -620,11 +808,28 @@ fn apply(
 /// names it: kept anew in every kept mailbox it belongs in (and taken out of the others),
 /// or taken out of the store when the server no longer has it. For when the server just
 /// said a row is out of date (Edit draft on a draft that is gone). Its row now, `None` when
-/// gone. Blocking (network).
-pub fn recheck(client: &mail::Client, db: &MailStore, thread_id: &str) -> Result<Option<Summary>> {
+/// gone. Given a message row's id (`mail::message_row_id`), its thread is brought up to
+/// date, with its message rows when lists of messages are kept, and the row returned is
+/// that message's. Blocking (network).
+pub fn recheck(client: &mail::Client, db: &MailStore, row_id: &str) -> Result<Option<Summary>> {
+    let thread_id = mail::thread_of_row(row_id);
+    if mail::is_message_row(thread_id) {
+        anyhow::bail!("unexpected thread id");
+    }
     let ids = [thread_id.to_string()];
     let row = summaries(client, &ids, false)?.pop().flatten();
     let kept = db.read(mailboxes)?;
+    let checked = [(thread_id.to_string(), row.clone())];
+    let messages = message_rows(client, &kept, &checked).ok();
+    let message = mail::is_message_row(row_id).then(|| {
+        messages
+            .iter()
+            .flatten()
+            .filter_map(|(_, rows)| rows.as_ref())
+            .flatten()
+            .find(|(summary, _)| summary.id == row_id)
+            .map(|(summary, _)| summary.clone())
+    });
     let named = match &row {
         Some(row)
             if kept.iter().any(|m| names_recipient(m.view))
@@ -640,16 +845,14 @@ pub fn recheck(client: &mail::Client, db: &MailStore, thread_id: &str) -> Result
     let (id, kept_row) = (thread_id.to_string(), row.clone());
     db.write(move |tx| {
         let named = named.as_ref().map(|(n, a)| (n.as_str(), a.as_str()));
-        apply(
-            tx,
-            &id,
-            kept_row.as_ref(),
-            named,
-            &mailboxes(tx)?,
-            cutoff_of(tx)?,
-        )
+        let (all, cutoff) = (mailboxes(tx)?, cutoff_of(tx)?);
+        apply(tx, &id, kept_row.as_ref(), named, &all, cutoff)?;
+        keep_message_rows(tx, messages, &all, cutoff)
     })?;
-    Ok(row)
+    Ok(match message {
+        Some(message) => message,
+        None => row,
+    })
 }
 
 /// The feed's point moves on, never back (two syncs at once land in any order).
@@ -679,8 +882,14 @@ fn relist(
 ) -> Result<Synced> {
     let (_, point) = client.profile()?;
     for listed in kept {
-        let (threads, next) =
-            client.threads_page(listed.view, listed.label_id.as_deref(), FETCH, None)?;
+        let (threads, next) = list(
+            client,
+            listed.messages,
+            listed.view,
+            listed.label_id.as_deref(),
+            FETCH,
+            None,
+        )?;
         db.write(move |tx| {
             tx.execute(
                 "UPDATE mailboxes SET stale = 1 WHERE name = ?1",

@@ -1549,3 +1549,220 @@ fn attachment_flags_are_kept_until_the_thread_changes_and_an_older_database_gain
     assert_eq!(t2.has_attachments, Some(true));
     remove_db(&db);
 }
+
+/// Two conversations of messages: `a` of an unread one in the inbox (`a1`) and its read
+/// answer, archived (`a2`, the newest); `b` of one in the inbox (`b1`).
+fn messages() -> Arc<Fake> {
+    let fake = Fake::new("me@example.com");
+    let base = now_ms() - DAY;
+    fake.add_message("a", "a1", &["INBOX", "UNREAD"], base + 1_000);
+    fake.add_message("b", "b1", &["INBOX"], base + 2_000);
+    fake.add_message("a", "a2", &[], base + 3_000);
+    fake
+}
+
+fn row(thread: &str, message: &str) -> String {
+    mail::message_row_id(thread, message)
+}
+
+#[test]
+fn messages_are_kept_one_row_each_beside_their_conversations() {
+    let db = MailStore::temp();
+    let fake = messages();
+    let threads = page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert_eq!(ids(&threads.rows), ["a", "b"]);
+    let listed = messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert!(listed.fetched);
+    assert_eq!(ids(&listed.rows), [row("b", "b1"), row("a", "a1")]);
+    assert_eq!(listed.rows[1].message.as_deref(), Some("a1"));
+    assert!(listed.rows[1].unread);
+    assert_eq!(threads.rows[0].message, None);
+    // Each list from the store, offline, as it was kept.
+    fake.offline.store(true, Ordering::SeqCst);
+    let again = messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert!(!again.fetched);
+    assert_eq!(ids(&again.rows), [row("b", "b1"), row("a", "a1")]);
+    assert_eq!(
+        ids(&db.page(View::Inbox, None, None, 10).unwrap().rows),
+        ["a", "b"]
+    );
+    // Message rows are no conversations: a search finds the conversations alone.
+    assert_eq!(ids(&db.typed("Subject", 10).unwrap()), ["a", "b"]);
+    remove_db(&db);
+}
+
+#[test]
+fn a_provider_of_threads_alone_lists_its_conversations() {
+    let db = MailStore::temp();
+    let fake = inbox(2);
+    assert!(!fake.lists_messages());
+    let listed = messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert_eq!(ids(&listed.rows), ["t0", "t1"]);
+    remove_db(&db);
+}
+
+#[test]
+fn a_change_to_one_message_reaches_its_row_and_its_conversations() {
+    let db = MailStore::temp();
+    let fake = messages();
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    messages_page(&*fake, &db, View::AllMail, None, None, 10).unwrap();
+    // Elsewhere: a1 archived, read; b gets a new message in the inbox.
+    fake.relabel(&row("a", "a1"), &[], &["INBOX", "UNREAD"])
+        .unwrap();
+    fake.add_message("b", "b2", &["INBOX", "UNREAD"], now_ms() - 1_000);
+    changed(&fake, &["a", "b"]);
+    sync(&*fake, &db, &[]).unwrap();
+    let list = |view| ids(&db.page_of(view, None, None, 10, true).unwrap().rows);
+    assert_eq!(list(View::Inbox), [row("b", "b2"), row("b", "b1")]);
+    assert_eq!(
+        list(View::AllMail),
+        [
+            row("b", "b2"),
+            row("a", "a2"),
+            row("b", "b1"),
+            row("a", "a1")
+        ]
+    );
+    assert_eq!(
+        ids(&db.page(View::Inbox, None, None, 10).unwrap().rows),
+        ["b"]
+    );
+    // A message deleted for good goes from the lists of messages; its thread stays.
+    fake.delete_thread(&row("a", "a2")).unwrap();
+    changed(&fake, &["a"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(
+        list(View::AllMail),
+        [row("b", "b2"), row("b", "b1"), row("a", "a1")]
+    );
+    // The whole thread gone: its messages with it.
+    fake.delete_thread("a").unwrap();
+    changed(&fake, &["a"]);
+    let synced = sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(synced.gone, ["a"]);
+    assert_eq!(list(View::AllMail), [row("b", "b2"), row("b", "b1")]);
+    assert!(db.thread(&row("a", "a1")).unwrap().is_none());
+    remove_db(&db);
+}
+
+#[test]
+fn a_change_made_here_to_a_message_row_is_kept_at_once() {
+    let db = MailStore::temp();
+    let fake = messages();
+    messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let a1 = row("a", "a1");
+    fake.change(&a1, Change::Archive).unwrap();
+    db.relabel(&a1, &[], &["INBOX"]).unwrap();
+    let inbox = db.page_of(View::Inbox, None, None, 10, true).unwrap();
+    assert_eq!(ids(&inbox.rows), [row("b", "b1")]);
+    // Its conversation's other message is not changed with it.
+    assert_eq!(fake.labels_of("a"), ["UNREAD"]);
+    remove_db(&db);
+}
+
+#[test]
+fn messages_that_cannot_be_read_never_hold_up_the_conversations() {
+    let db = MailStore::temp();
+    let fake = messages();
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    fake.relabel("b", &[], &["INBOX"]).unwrap();
+    fake.message_rows_fail.store(true, Ordering::SeqCst);
+    changed(&fake, &["b"]);
+    sync(&*fake, &db, &[]).unwrap();
+    // The conversations are kept and the feed moves on.
+    assert_eq!(
+        ids(&db.page(View::Inbox, None, None, 10).unwrap().rows),
+        ["a"]
+    );
+    assert_eq!(db.history().unwrap().as_deref(), Some("2"));
+    // The lists of messages are dropped, to be listed afresh.
+    assert!(
+        db.page_of(View::Inbox, None, None, 10, true)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    assert!(db.thread(&row("a", "a1")).unwrap().is_none());
+    fake.message_rows_fail.store(false, Ordering::SeqCst);
+    let again = messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert!(again.fetched);
+    assert_eq!(ids(&again.rows), [row("a", "a1")]);
+    remove_db(&db);
+}
+
+#[test]
+fn back_to_conversations_the_lists_of_messages_go_and_syncs_stop_reading_them() {
+    let db = MailStore::temp();
+    let fake = messages();
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    changed(&fake, &["a"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(fake.message_rows_asked.load(Ordering::SeqCst), 1);
+    db.forget_messages().unwrap();
+    assert!(
+        db.page_of(View::Inbox, None, None, 10, true)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    assert!(db.thread(&row("b", "b1")).unwrap().is_none());
+    assert_eq!(
+        ids(&db.page(View::Inbox, None, None, 10).unwrap().rows),
+        ["a", "b"]
+    );
+    changed(&fake, &["a", "b"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(
+        fake.message_rows_asked.load(Ordering::SeqCst),
+        1,
+        "not asked again"
+    );
+    remove_db(&db);
+}
+
+#[test]
+fn an_id_shaped_like_a_message_row_is_never_a_conversation() {
+    // What `mail::is_message_row` says, the store says in SQL.
+    for id in ["m:abc", "m:1:2", "m:", "x", "mx:1:2"] {
+        let db = MailStore::temp();
+        let fake = fake_with(&[(id, &["INBOX"], 1_000), ("ok", &["INBOX"], 2_000)]);
+        page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+        let listed = ids(&db.page(View::Inbox, None, None, 10).unwrap().rows);
+        let thread = !mail::is_message_row(id);
+        assert_eq!(listed.contains(&id.to_string()), thread, "{id}");
+        assert_eq!(
+            ids(&db.typed("Subject", 10).unwrap()).contains(&id.to_string()),
+            thread,
+            "{id}"
+        );
+        // A feed that names it is no change to it.
+        changed(&fake, &[id]);
+        let synced = sync(&*fake, &db, &[]).unwrap();
+        assert_eq!(synced.changed.contains(&id.to_string()), thread, "{id}");
+        remove_db(&db);
+    }
+}
+
+#[test]
+fn a_message_row_is_checked_again_with_its_conversation() {
+    let db = MailStore::temp();
+    let fake = messages();
+    page(&*fake, &db, View::AllMail, None, None, 10).unwrap();
+    messages_page(&*fake, &db, View::AllMail, None, None, 10).unwrap();
+    // Gone elsewhere, not yet in the feed.
+    fake.delete_thread(&row("a", "a2")).unwrap();
+    assert!(recheck(&*fake, &db, &row("a", "a2")).unwrap().is_none());
+    let list = ids(&db
+        .page_of(View::AllMail, None, None, 10, true)
+        .unwrap()
+        .rows);
+    assert_eq!(list, [row("b", "b1"), row("a", "a1")]);
+    assert_eq!(db.thread("a").unwrap().unwrap().message_count, 1);
+    let a1 = recheck(&*fake, &db, &row("a", "a1")).unwrap().unwrap();
+    assert_eq!(a1.id, row("a", "a1"));
+    remove_db(&db);
+}

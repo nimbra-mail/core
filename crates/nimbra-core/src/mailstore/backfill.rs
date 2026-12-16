@@ -185,6 +185,7 @@ fn keep_messages(
             let mut statement = db.prepare_cached(
                 "SELECT t.id FROM threads t
                  WHERE NOT EXISTS (SELECT 1 FROM contents c WHERE c.thread = t.rowid)
+                   AND substr(t.id, 1, 2) <> 'm:'
                  ORDER BY t.timestamp_ms DESC LIMIT ?1",
             )?;
             let ids = statement

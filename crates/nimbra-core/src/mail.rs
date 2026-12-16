@@ -4,7 +4,7 @@
 //!
 //! A provider's module (`gmail.rs`) turns its own answers into these.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
@@ -1707,6 +1707,39 @@ pub(crate) fn is_message_id(value: &str) -> bool {
         && value.chars().all(|c| c.is_ascii_graphic())
 }
 
+/// How a message row's id starts (`message_row_id`), to tell it from a thread's.
+pub const MESSAGE_ROW: &str = "m:";
+
+/// The row id of one message listed on its own (`Provider::messages_page`): `m:`, its
+/// thread's id, `:` and the provider's id of the message (Gmail's message id, the hash of
+/// an IMAP message's Message-ID, a JMAP email id). Never a thread's id, so whatever is
+/// kept by row id (the mail store, pending changes, snoozes) never takes a message for its
+/// thread, and a change or delete given this id touches only the message
+/// (`Provider::change`, `relabel`, `delete_thread`).
+pub fn message_row_id(thread: &str, message: &str) -> String {
+    format!("{MESSAGE_ROW}{thread}:{message}")
+}
+
+/// Whether a row's id is a message row's (`message_row_id`): every id that starts with
+/// `MESSAGE_ROW` is, well formed or not (`message_row` reads the well formed ones), and no
+/// provider hands out a thread id that does. The mail store says the same in SQL.
+pub fn is_message_row(id: &str) -> bool {
+    id.starts_with(MESSAGE_ROW)
+}
+
+/// A message row's thread id and message id (`message_row_id`), or `None` for a thread's
+/// row (and for a message row's id that is not well formed). A message id never has a colon in it (a JMAP thread id may), so the last one ends
+/// the thread's.
+pub fn message_row(id: &str) -> Option<(&str, &str)> {
+    let (thread, message) = id.strip_prefix(MESSAGE_ROW)?.rsplit_once(':')?;
+    (!thread.is_empty() && !message.is_empty()).then_some((thread, message))
+}
+
+/// The thread a row is in: a thread's row is its own; a message row's, its thread's.
+pub fn thread_of_row(id: &str) -> &str {
+    message_row(id).map_or(id, |(thread, _)| thread)
+}
+
 /// The mailboxes the sidebar can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum View {
@@ -2164,6 +2197,51 @@ pub trait Provider: Send + Sync {
         limit: usize,
         page: Option<&str>,
     ) -> Result<(Vec<Summary>, Option<String>)>;
+    /// Whether `messages_page` lists each message on its own (rows `message_row_id`), for
+    /// an app that lists messages rather than conversations (`Settings::conversations`
+    /// off). False where the provider lists only threads. Not blocking.
+    fn lists_messages(&self) -> bool {
+        false
+    }
+    /// A page of a mailbox's messages, one row each, newest first, and where the next page
+    /// starts: as `threads_page`, each row a single message (`message_row_id`, a
+    /// `message_count` of 1, the message's own labels). The default, where the provider
+    /// lists only threads (`lists_messages` false), lists threads.
+    /// - Gmail: `messages.list` (5 quota units) and each message's metadata in batch
+    ///   requests (5 units each).
+    /// - IMAP: from the index, as `threads_page`, a row for each Message-ID.
+    /// - JMAP: one `Email/query` (not collapsed into threads) and its messages.
+    fn messages_page(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        limit: usize,
+        page: Option<&str>,
+    ) -> Result<(Vec<Summary>, Option<String>)> {
+        self.threads_page(view, label_id, limit, page)
+    }
+    /// The message rows of these threads, as `messages_page` lists them, oldest first:
+    /// for the mail store to keep message lists up to date from the change feed. `None`
+    /// for a thread the server no longer has. `recipient` as for `summary`. Blocking
+    /// (network: Gmail a thread's metadata each, in batches; JMAP one request; IMAP none).
+    /// The default has none.
+    fn message_rows(
+        &self,
+        threads: &[String],
+        _recipient: bool,
+    ) -> Result<Vec<Option<Vec<Summary>>>> {
+        Ok(threads.iter().map(|_| Some(Vec::new())).collect())
+    }
+    /// One message, for a message row (`id` its row id, `message_row_id`): what a
+    /// conversation of it alone holds. The default reads its thread and keeps the message
+    /// whose key is the row's (Gmail's and JMAP's are). Blocking (network).
+    fn message(&self, id: &str) -> Result<Message> {
+        let (thread, message) = message_row(id).context("unexpected message id")?;
+        self.thread(thread)?
+            .into_iter()
+            .find(|m| m.key == message)
+            .ok_or_else(|| anyhow!(Answered::gone("That message is not here any more.")))
+    }
     /// The newest threads (at most `limit`) that are both in the inbox and under the label
     /// `label_id`, for blocked mail left in the inbox (`blocking::sweep`). Blocking
     /// (network):
@@ -2231,7 +2309,8 @@ pub trait Provider: Send + Sync {
     fn thread(&self, id: &str) -> Result<Vec<Message>>;
     /// An attachment's content; with `ORIGINAL`, the whole message as it arrived.
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>>;
-    /// Archives, trashes, stars, marks read… a thread.
+    /// Archives, trashes, stars, marks read… a thread; given a message row's id
+    /// (`message_row_id`), only that message.
     fn change(&self, id: &str, change: Change) -> Result<()>;
     /// `change` for many threads at once: one result for each id, in order, each thread
     /// named once. Servers that can send it in a few requests (IMAP's UID sets) do; the
@@ -2272,7 +2351,8 @@ pub trait Provider: Send + Sync {
     fn send_saved_draft(&self, id: &str) -> Result<()>;
     fn delete_draft(&self, id: &str) -> Result<()>;
     fn send_message(&self, outgoing: &Outgoing) -> Result<()>;
-    /// Deletes a thread for good.
+    /// Deletes a thread for good; given a message row's id (`message_row_id`), only that
+    /// message.
     fn delete_thread(&self, id: &str) -> Result<()>;
     /// Empties Trash or Spam: deletes everything in it for good, every page of it, not
     /// only what a list has shown. How many it deleted: messages where the provider deletes
@@ -2335,7 +2415,8 @@ pub trait Provider: Send + Sync {
     fn delete_label(&self, id: &str) -> Result<()>;
     fn add_label(&self, id: &str, label_id: &str) -> Result<()>;
     fn remove_label(&self, id: &str, label_id: &str) -> Result<()>;
-    /// Adds and removes labels in one change (a move: add the label, leave the inbox).
+    /// Adds and removes labels in one change (a move: add the label, leave the inbox). As
+    /// `change`, `add_label` and `remove_label`, a message row's id changes only it.
     fn relabel(&self, id: &str, add: &[&str], remove: &[&str]) -> Result<()>;
     /// `relabel` for many threads at once, as `change_many`. Blocking (network).
     fn relabel_many(&self, ids: &[String], add: &[&str], remove: &[&str]) -> Vec<Result<()>> {

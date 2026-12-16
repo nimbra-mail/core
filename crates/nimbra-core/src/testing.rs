@@ -29,6 +29,9 @@ pub struct Fake {
     pub email: String,
     /// Every thread, as rows.
     pub threads: Mutex<Vec<Summary>>,
+    /// Every message added with `add_message`, as its own row (`mail::message_row_id`):
+    /// their threads' rows are made from them. None: the fake lists only threads.
+    pub messages: Mutex<Vec<Summary>>,
     /// What the change feed says next, whatever point it is read from (but `EXPIRED`).
     pub changes: Mutex<Changes>,
     /// The feed's point now.
@@ -61,6 +64,10 @@ pub struct Fake {
     pub changed: AtomicBool,
     /// How many times `counts` was asked.
     pub counts_asked: AtomicU64,
+    /// How many times `message_rows` was asked.
+    pub message_rows_asked: AtomicU64,
+    /// `message_rows` fails (the server had no room for it) while the rest is answered.
+    pub message_rows_fail: AtomicBool,
     clock: crate::listing::CountClock,
     serial: AtomicU64,
 }
@@ -70,6 +77,7 @@ impl Fake {
         Arc::new(Fake {
             email: email.to_string(),
             threads: Mutex::new(Vec::new()),
+            messages: Mutex::new(Vec::new()),
             changes: Mutex::new(Changes::default()),
             latest: Mutex::new("1".into()),
             labels: Mutex::new(Vec::new()),
@@ -84,6 +92,8 @@ impl Fake {
             busy: AtomicBool::new(false),
             changed: AtomicBool::new(false),
             counts_asked: AtomicU64::new(0),
+            message_rows_asked: AtomicU64::new(0),
+            message_rows_fail: AtomicBool::new(false),
             clock: crate::listing::CountClock::default(),
             serial: AtomicU64::new(0),
         })
@@ -109,6 +119,63 @@ impl Fake {
             has_attachments: None,
             people: Vec::new(),
         }
+    }
+
+    /// Adds message `message` to thread `thread` (made when new), with these labels, at
+    /// `at`: listed on its own by `messages_page`, and in its thread's row, which is made
+    /// again from its messages (`regroup`). From then on the fake lists messages too.
+    pub fn add_message(&self, thread: &str, message: &str, labels: &[&str], at: i64) {
+        let id = crate::mail::message_row_id(thread, message);
+        let mut row = Fake::thread(&id, labels, at);
+        row.sender = format!("Sender {message}");
+        row.sender_address = format!("{message}@example.com");
+        row.subject = format!("Subject {thread}");
+        row.snippet = format!("Snippet {message}");
+        row.senders = vec![row.sender_address.clone()];
+        {
+            let mut messages = locked(&self.messages);
+            messages.retain(|m| m.id != id);
+            messages.push(row);
+        }
+        self.regroup(thread);
+    }
+
+    /// A thread's messages, oldest first.
+    pub fn messages_of(&self, thread: &str) -> Vec<Summary> {
+        let mut found: Vec<Summary> = locked(&self.messages)
+            .iter()
+            .filter(|m| crate::mail::message_row(&m.id).is_some_and(|(t, _)| t == thread))
+            .cloned()
+            .collect();
+        found.sort_by_key(|m| m.timestamp_ms);
+        found
+    }
+
+    /// Makes a thread's row again from its messages (`add_message`); takes it out when it
+    /// has none left. A thread with no messages added is left as it is.
+    fn regroup(&self, thread: &str) {
+        let messages = self.messages_of(thread);
+        let mut threads = locked(&self.threads);
+        threads.retain(|t| t.id != thread);
+        let Some(latest) = messages.last() else {
+            return;
+        };
+        let mut row = Fake::thread(thread, &[], latest.timestamp_ms);
+        row.sender = latest.sender.clone();
+        row.sender_address = latest.sender_address.clone();
+        row.snippet = latest.snippet.clone();
+        row.message_count = messages.len();
+        row.message_labels = messages.iter().map(|m| m.labels.clone()).collect();
+        row.labels = Vec::new();
+        for label in row.message_labels.iter().flatten() {
+            if !row.labels.contains(label) {
+                row.labels.push(label.clone());
+            }
+        }
+        row.unread = row.labels.iter().any(|l| l == "UNREAD");
+        row.starred = row.labels.iter().any(|l| l == "STARRED");
+        row.senders = messages.iter().flat_map(|m| m.senders.clone()).collect();
+        threads.push(row);
     }
 
     pub fn add(&self, summary: Summary) {
@@ -138,22 +205,107 @@ impl Fake {
     }
 
     fn edit(&self, id: &str, add: &[&str], remove: &[&str]) -> Result<()> {
+        // A message row is that message alone; a thread made of messages, each of them.
+        let thread = crate::mail::thread_of_row(id);
+        let messages: Vec<String> = match crate::mail::message_row(id) {
+            Some(_) => vec![id.to_string()],
+            None => self.messages_of(id).into_iter().map(|m| m.id).collect(),
+        };
+        if !messages.is_empty() || crate::mail::message_row(id).is_some() {
+            {
+                let mut all = locked(&self.messages);
+                let mut found = false;
+                for message in all.iter_mut().filter(|m| messages.contains(&m.id)) {
+                    found = true;
+                    relabelled(message, add, remove);
+                }
+                if !found {
+                    return Err(anyhow!("Gmail error 404: no such message"));
+                }
+            }
+            self.regroup(thread);
+            return Ok(());
+        }
         let mut threads = locked(&self.threads);
         let thread = threads
             .iter_mut()
             .find(|t| t.id == id)
             .ok_or_else(|| anyhow!("Gmail error 404: no such thread"))?;
-        thread.labels.retain(|l| !remove.contains(&l.as_str()));
-        for label in add {
-            if !thread.labels.iter().any(|l| l == label) {
-                thread.labels.push(label.to_string());
-            }
-        }
-        thread.message_labels = vec![thread.labels.clone()];
-        thread.unread = thread.labels.iter().any(|l| l == "UNREAD");
-        thread.starred = thread.labels.iter().any(|l| l == "STARRED");
+        relabelled(thread, add, remove);
         Ok(())
     }
+
+    /// `threads_page`'s choice and paging, of these rows.
+    fn listed(
+        rows: &[Summary],
+        view: View,
+        label_id: Option<&str>,
+        limit: usize,
+        page: Option<&str>,
+    ) -> (Vec<Summary>, Option<String>) {
+        let mut rows: Vec<Summary> = rows
+            .iter()
+            .filter(|t| match view {
+                View::Search => label_id.is_some_and(|q| t.subject.contains(q)),
+                View::Snoozed | View::Reminders | View::Scheduled => false,
+                view => view.takes(t, label_id),
+            })
+            .cloned()
+            .collect();
+        rows.sort_by_key(|t| std::cmp::Reverse(t.timestamp_ms));
+        let from: usize = page.map_or(0, |p| p.parse().unwrap_or(0));
+        let next = (from + limit < rows.len()).then(|| (from + limit).to_string());
+        (rows.into_iter().skip(from).take(limit).collect(), next)
+    }
+
+    /// A message of a row, as `thread` and `message` give it.
+    fn message_of(&self, id: &str, summary: &Summary) -> Message {
+        let from = Person {
+            name: summary.sender.clone(),
+            address: summary.sender_address.clone(),
+        };
+        Message {
+            key: crate::mail::message_row(id).map_or_else(|| format!("{id}-1"), |(_, m)| m.into()),
+            from: from.clone(),
+            to: vec![Person {
+                name: String::new(),
+                address: self.email.clone(),
+            }],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            reply_to: None,
+            attachments: Vec::new(),
+            unsubscribe: None,
+            address: from.address.clone(),
+            message_id: format!("<{id}@example.com>"),
+            references: Vec::new(),
+            others: Vec::new(),
+            sender: summary.sender.clone(),
+            snippet: summary.snippet.clone(),
+            timestamp_ms: summary.timestamp_ms,
+            blocks: crate::rich::from_text(vec![format!("Body of {id}")]),
+            html: None,
+            authenticity: Default::default(),
+            own_copy: summary.labels.iter().any(|l| l == "SENT" || l == "DRAFT"),
+            unread: false,
+            bin: crate::mail::Bin::of_labels(&summary.labels),
+            delivered_to: Vec::new(),
+            security: Default::default(),
+        }
+    }
+}
+
+/// A row with labels added and taken off, its flags and each message's labels with them.
+fn relabelled(row: &mut Summary, add: &[&str], remove: &[&str]) {
+    row.labels.retain(|l| !remove.contains(&l.as_str()));
+    for label in add {
+        if !row.labels.iter().any(|l| l == label) {
+            row.labels.push(label.to_string());
+        }
+    }
+    row.message_labels = vec![row.labels.clone()];
+    row.unread = row.labels.iter().any(|l| l == "UNREAD");
+    row.starred = row.labels.iter().any(|l| l == "STARRED");
 }
 
 impl Provider for Fake {
@@ -227,19 +379,53 @@ impl Provider for Fake {
         page: Option<&str>,
     ) -> Result<(Vec<Summary>, Option<String>)> {
         self.online()?;
-        let mut threads: Vec<Summary> = locked(&self.threads)
+        let threads = locked(&self.threads).clone();
+        Ok(Fake::listed(&threads, view, label_id, limit, page))
+    }
+    /// Once a message was added (`add_message`).
+    fn lists_messages(&self) -> bool {
+        !locked(&self.messages).is_empty()
+    }
+    fn messages_page(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        limit: usize,
+        page: Option<&str>,
+    ) -> Result<(Vec<Summary>, Option<String>)> {
+        self.online()?;
+        let messages = locked(&self.messages).clone();
+        Ok(Fake::listed(&messages, view, label_id, limit, page))
+    }
+    fn message_rows(
+        &self,
+        threads: &[String],
+        _recipient: bool,
+    ) -> Result<Vec<Option<Vec<Summary>>>> {
+        self.online()?;
+        self.message_rows_asked.fetch_add(1, Ordering::SeqCst);
+        if self.message_rows_fail.load(Ordering::SeqCst) {
+            return Err(Busy.into());
+        }
+        let known = locked(&self.threads).clone();
+        Ok(threads
             .iter()
-            .filter(|t| match view {
-                View::Search => label_id.is_some_and(|q| t.subject.contains(q)),
-                View::Snoozed | View::Reminders | View::Scheduled => false,
-                view => view.takes(t, label_id),
+            .map(|id| {
+                known
+                    .iter()
+                    .any(|t| &t.id == id)
+                    .then(|| self.messages_of(id))
             })
+            .collect())
+    }
+    fn message(&self, id: &str) -> Result<Message> {
+        self.online()?;
+        let summary = locked(&self.messages)
+            .iter()
+            .find(|m| m.id == id)
             .cloned()
-            .collect();
-        threads.sort_by_key(|t| std::cmp::Reverse(t.timestamp_ms));
-        let from: usize = page.map_or(0, |p| p.parse().unwrap_or(0));
-        let next = (from + limit < threads.len()).then(|| (from + limit).to_string());
-        Ok((threads.into_iter().skip(from).take(limit).collect(), next))
+            .ok_or_else(|| anyhow!(crate::mail::Answered::gone("no such message")))?;
+        Ok(self.message_of(id, &summary))
     }
     fn page_after(
         &self,
@@ -270,38 +456,11 @@ impl Provider for Fake {
         if locked(&self.empty_threads).iter().any(|t| t == id) {
             return Ok(Vec::new());
         }
-        let from = Person {
-            name: summary.sender.clone(),
-            address: format!("{id}@example.com"),
-        };
-        Ok(vec![Message {
-            key: format!("{id}-1"),
-            from: from.clone(),
-            to: vec![Person {
-                name: String::new(),
-                address: self.email.clone(),
-            }],
-            cc: Vec::new(),
-            bcc: Vec::new(),
-            reply_to: None,
-            attachments: Vec::new(),
-            unsubscribe: None,
-            address: from.address.clone(),
-            message_id: format!("<{id}@example.com>"),
-            references: Vec::new(),
-            others: Vec::new(),
-            sender: summary.sender.clone(),
-            snippet: summary.snippet.clone(),
-            timestamp_ms: summary.timestamp_ms,
-            blocks: crate::rich::from_text(vec![format!("Body of {id}")]),
-            html: None,
-            authenticity: Default::default(),
-            own_copy: summary.labels.iter().any(|l| l == "SENT" || l == "DRAFT"),
-            unread: false,
-            bin: crate::mail::Bin::of_labels(&summary.labels),
-            delivered_to: Vec::new(),
-            security: Default::default(),
-        }])
+        let messages = self.messages_of(id);
+        if messages.is_empty() {
+            return Ok(vec![self.message_of(id, &summary)]);
+        }
+        Ok(messages.iter().map(|m| self.message_of(&m.id, m)).collect())
     }
     fn download(&self, _: &str, _: &str) -> Result<Vec<u8>> {
         self.online()?;
@@ -430,9 +589,20 @@ impl Provider for Fake {
         locked(&self.sent).push(outgoing.clone());
         Ok(())
     }
+    /// A message row's id deletes that message alone.
     fn delete_thread(&self, id: &str) -> Result<()> {
         self.online()?;
-        locked(&self.threads).retain(|t| t.id != id);
+        let thread = crate::mail::thread_of_row(id).to_string();
+        locked(&self.messages).retain(|m| {
+            m.id != id
+                && (crate::mail::message_row(id).is_some()
+                    || crate::mail::thread_of_row(&m.id) != id)
+        });
+        if crate::mail::message_row(id).is_some() {
+            self.regroup(&thread);
+        } else {
+            locked(&self.threads).retain(|t| t.id != id);
+        }
         Ok(())
     }
     fn labels(&self) -> Result<Vec<Label>> {

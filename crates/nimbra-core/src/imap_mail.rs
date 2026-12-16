@@ -2284,8 +2284,9 @@ impl Client {
         })
     }
 
-    /// Threads from the index, as list rows, newest first.
-    fn rows(&self, folders: &[Folder], recipient: bool) -> Vec<Summary> {
+    /// Threads from the index, as list rows, newest first; with `messages`, each message
+    /// a row of its own (`message_summaries`).
+    fn rows(&self, folders: &[Folder], recipient: bool, messages: bool) -> Vec<Summary> {
         let state = self.state.lock().unwrap();
         // Every copy of every message, by thread.
         let mut threads: HashMap<&str, Vec<(&Folder, &Entry)>> = HashMap::new();
@@ -2299,10 +2300,17 @@ impl Client {
                 }
             }
         }
-        let mut rows: Vec<Summary> = threads
-            .into_iter()
-            .map(|(id, copies)| summary(id, &copies, recipient))
-            .collect();
+        let mut rows: Vec<Summary> = if messages {
+            threads
+                .into_iter()
+                .flat_map(|(id, copies)| message_summaries(id, &copies, recipient))
+                .collect()
+        } else {
+            threads
+                .into_iter()
+                .map(|(id, copies)| summary(id, &copies, recipient))
+                .collect()
+        };
         rows.sort_by(|a, b| row_key(b).cmp(&row_key(a)));
         rows
     }
@@ -2636,6 +2644,7 @@ impl Client {
     /// more. None older than the folders shown are all indexed back to (`horizon`): a folder
     /// indexed further back (an archive) would otherwise page past what another (Sent) has,
     /// and list its rows without your replies, or before rows of the other's not found yet.
+    #[allow(clippy::too_many_arguments)]
     fn listed(
         &self,
         connection: &mut Connection,
@@ -2643,9 +2652,10 @@ impl Client {
         label_id: Option<&str>,
         after: Option<(i64, &str)>,
         needed: usize,
+        messages: bool,
     ) -> Result<Vec<Summary>> {
         if view == View::Search {
-            let rows = self.search(connection, label_id.unwrap_or_default())?;
+            let rows = self.search(connection, label_id.unwrap_or_default(), messages)?;
             return Ok(rows
                 .into_iter()
                 .filter(|row| after.is_none_or(|after| row_key(row) < after))
@@ -2677,7 +2687,7 @@ impl Client {
         loop {
             let edges = edges_now();
             let rows: Vec<Summary> = self
-                .rows(&all, recipient)
+                .rows(&all, recipient, messages)
                 .into_iter()
                 .filter(|row| self.in_view(row, view, label_id, &shown))
                 .filter(|row| after.is_none_or(|after| row_key(row) < after))
@@ -2708,6 +2718,7 @@ impl Client {
     /// page before, so a page never repeats or skips one when the index grows meanwhile:
     /// it grows by UID, and mail moved or imported has new UIDs and old dates, so what it
     /// finds sorts anywhere in the list, not only past its end.
+    #[allow(clippy::too_many_arguments)]
     fn listed_from(
         &self,
         connection: &mut Connection,
@@ -2715,17 +2726,128 @@ impl Client {
         label_id: Option<&str>,
         from: &PageFrom,
         needed: usize,
+        messages: bool,
     ) -> Result<Vec<Summary>> {
         match from {
             PageFrom::Offset(offset) => Ok(self
-                .listed(connection, view, label_id, None, offset + needed)?
+                .listed(connection, view, label_id, None, offset + needed, messages)?
                 .into_iter()
                 .skip(*offset)
                 .collect()),
-            PageFrom::After((at, id)) => {
-                self.listed(connection, view, label_id, Some((*at, id.as_str())), needed)
+            PageFrom::After((at, id)) => self.listed(
+                connection,
+                view,
+                label_id,
+                Some((*at, id.as_str())),
+                needed,
+                messages,
+            ),
+        }
+    }
+
+    /// A page of a mailbox (`threads_page`); with `messages`, each message a row
+    /// (`messages_page`).
+    fn page(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        limit: usize,
+        page: Option<&str>,
+        messages: bool,
+    ) -> Result<(Vec<Summary>, Option<String>)> {
+        let from = match page {
+            Some(page) => PageFrom::parse(page)?,
+            None => PageFrom::Offset(0),
+        };
+        let rows = self.with(true, |connection| {
+            if from == PageFrom::Offset(0) && view != View::Search {
+                // A first page is a fresh look: what is shown is synced now.
+                for folder in self.view_folders(connection, view, label_id)? {
+                    self.sync_folder(connection, &folder)?;
+                }
+            }
+            self.listed_from(connection, view, label_id, &from, limit + 1, messages)
+        })?;
+        self.save();
+        let page: Vec<Summary> = rows.iter().take(limit).cloned().collect();
+        let next = (rows.len() > limit)
+            .then(|| page.last().map(PageFrom::after))
+            .flatten();
+        Ok((page, next))
+    }
+
+    /// The messages of these copies (a thread's, or one message's), oldest first: one for
+    /// each Message-ID, read from a copy outside Trash when there is one. Blocking
+    /// (network, for what is not kept in memory).
+    fn read_copies(&self, copies: Vec<(Folder, u32, Entry)>) -> Result<Vec<Message>> {
+        // The account's own copies: any copy of them is in Sent or Drafts (Gmail's
+        // `[Gmail]/Sent Mail` too, as a message is in every mailbox it is labelled with).
+        let own: HashSet<String> = copies
+            .iter()
+            .filter(|(folder, ..)| matches!(folder.role, Role::Sent | Role::Drafts))
+            .map(|(_, _, entry)| entry.message_id.clone())
+            .collect();
+        // Whether each message that arrived (a copy outside Sent and Drafts, as mail to
+        // oneself has) was read: any of those copies seen, as `summary` has it.
+        let mut read: HashMap<String, bool> = HashMap::new();
+        for (folder, _, entry) in &copies {
+            if !matches!(folder.role, Role::Sent | Role::Drafts) {
+                *read.entry(entry.message_id.clone()).or_default() |= entry.seen;
             }
         }
+        // Where each message is set aside: Trash when every copy of it is there, Spam when
+        // each is in Trash or Junk with Junk among them (`mail::Message::bin`).
+        let mut bins: HashMap<String, Vec<Role>> = HashMap::new();
+        for (folder, _, entry) in &copies {
+            bins.entry(entry.message_id.clone())
+                .or_default()
+                .push(folder.role);
+        }
+        let bin_of = |message_id: &str| {
+            let roles = bins.get(message_id)?;
+            if roles.iter().any(|r| !matches!(r, Role::Trash | Role::Junk)) {
+                None
+            } else if roles.contains(&Role::Junk) {
+                Some(crate::mail::Bin::Spam)
+            } else {
+                Some(crate::mail::Bin::Trash)
+            }
+        };
+        // One copy of each message: not the one in Trash when there is another.
+        let mut chosen: BTreeMap<String, (Folder, u32, Entry)> = BTreeMap::new();
+        for copy in copies {
+            let better = chosen
+                .get(&copy.2.message_id)
+                .is_none_or(|kept| kept.0.role == Role::Trash && copy.0.role != Role::Trash);
+            if better {
+                chosen.insert(copy.2.message_id.clone(), copy);
+            }
+        }
+        let mut messages = Vec::new();
+        for (folder, uid, entry) in chosen.into_values() {
+            let validity = self
+                .state
+                .lock()
+                .unwrap()
+                .folders
+                .get(&folder.name)
+                .map_or(0, |k| k.uid_validity);
+            let key = message_key(&folder.name, validity, uid);
+            let raw = self.raw(&key)?;
+            if let Some(mut message) =
+                crate::mime::message(&raw, &key, &self.receiver(), &self.keys())
+            {
+                if message.timestamp_ms == 0 {
+                    message.timestamp_ms = entry.timestamp_ms;
+                }
+                message.own_copy = own.contains(&entry.message_id);
+                message.unread = read.get(&entry.message_id) == Some(&false);
+                message.bin = bin_of(&entry.message_id);
+                messages.push(message);
+            }
+        }
+        messages.sort_by_key(|m| m.timestamp_ms);
+        Ok(messages)
     }
 
     fn in_view(&self, row: &Summary, view: View, label_id: Option<&str>, shown: &[Folder]) -> bool {
@@ -2746,7 +2868,13 @@ impl Client {
     /// Search with IMAP SEARCH (`imap_criteria`) in the folders its `in:` words name, or
     /// every folder but Trash, Spam and Drafts (`search_places`). Gmail's servers (an app
     /// password) are asked in Gmail's own words, all of its search with them.
-    fn search(&self, connection: &mut Connection, query: &str) -> Result<Vec<Summary>> {
+    /// With `messages`, the messages found, each a row (`message_summaries`).
+    fn search(
+        &self,
+        connection: &mut Connection,
+        query: &str,
+        messages: bool,
+    ) -> Result<Vec<Summary>> {
         let query = Query::parse(query)?;
         let Some(criteria) = self.criteria(&query)? else {
             return Ok(Vec::new());
@@ -2767,12 +2895,18 @@ impl Client {
                 all.push(folder.clone());
             }
         }
-        let (threads, matches) = self.search_folders(connection, &folders, &criteria)?;
+        let (found, matches) = self.search_folders(connection, &folders, &criteria)?;
         self.remember_total(query.to_string(), matches);
+        let threads: HashSet<&str> = found.iter().map(|(thread, _)| thread.as_str()).collect();
         Ok(self
-            .rows(&all, false)
+            .rows(&all, false, messages)
             .into_iter()
-            .filter(|row| threads.contains(&row.id))
+            .filter(|row| match crate::mail::message_row(&row.id) {
+                Some((thread, message)) => {
+                    found.contains(&(thread.to_string(), message.to_string()))
+                }
+                None => threads.contains(row.id.as_str()),
+            })
             .collect())
     }
 
@@ -2943,13 +3077,16 @@ impl Client {
         connection: &mut Connection,
         folders: &[Folder],
         criteria: &str,
-    ) -> Result<(HashSet<String>, usize)> {
+    ) -> Result<(HashSet<(String, String)>, usize)> {
         let found = self.each_folder(connection, folders, |connection, folder| {
             self.search_folder(connection, folder, criteria)
         })?;
         let matches = found.iter().map(|(_, matches)| matches).sum();
-        let threads = found.into_iter().flat_map(|(threads, _)| threads).collect();
-        Ok((threads, matches))
+        let messages = found
+            .into_iter()
+            .flat_map(|(messages, _)| messages)
+            .collect();
+        Ok((messages, matches))
     }
 
     /// `job` for each of these folders, side by side on up to `SEARCH_CONNECTIONS`
@@ -3048,7 +3185,7 @@ impl Client {
         connection: &mut Connection,
         folder: &Folder,
         criteria: &str,
-    ) -> Result<(Vec<String>, usize)> {
+    ) -> Result<(Vec<(String, String)>, usize)> {
         let found = Self::search_uids(connection, folder, criteria)?;
         let matches = found.len();
         // Indexed first when something is found there (its index is all or nothing), and
@@ -3075,12 +3212,13 @@ impl Client {
         for (uid, entry) in rows {
             known.messages.insert(uid, entry);
         }
-        let threads = found
+        // Each message found: its thread, and the hash of its Message-ID (`message_hash`).
+        let messages = found
             .iter()
             .filter_map(|uid| known.messages.get(uid))
-            .map(|entry| entry.thread.clone())
+            .map(|entry| (entry.thread.clone(), message_hash(&entry.message_id)))
             .collect();
-        Ok((threads, matches))
+        Ok((messages, matches))
     }
 
     // ---------------------------------------------------------------- changes
@@ -3088,6 +3226,7 @@ impl Client {
     /// Applies label changes to every message of a thread, as Gmail does: adding a folder
     /// label copies (or moves) the message there, taking one off removes that copy, and a
     /// message left in no folder goes to Archive. UNREAD and STARRED are flags.
+    /// A message row's id (`mail::message_row_id`) relabels that message's copies alone.
     fn relabel_thread(&self, thread: &str, add: &[&str], remove: &[&str]) -> Result<()> {
         self.relabel_back(thread, add, remove, None)
     }
@@ -3102,8 +3241,14 @@ impl Client {
         remove: &[&str],
         back: Option<&BTreeMap<String, Vec<String>>>,
     ) -> Result<()> {
+        let (thread, message) = match row_parts(thread) {
+            Ok(parts) => parts,
+            // Refused as it is (`plan_relabel`).
+            Err(_) => (thread, None),
+        };
         let item = Relabel {
             thread: thread.to_string(),
+            message: message.map(str::to_string),
             add: add.iter().map(|l| l.to_string()).collect(),
             remove: remove.iter().map(|l| l.to_string()).collect(),
             back: back.cloned(),
@@ -3125,10 +3270,12 @@ impl Client {
         let mut planned: Vec<Result<()>> = Vec::new();
         let sent = self.with(false, |connection| {
             let folders = self.folders(connection)?;
-            let mut copies = self.copies_of(&folders, items.iter().map(|i| i.thread.as_str()));
+            let copies = self.copies_of(&folders, items.iter().map(|i| i.thread.as_str()));
             let mut held = Held::default();
             for item in items {
-                let copies = copies.remove(&item.thread).unwrap_or_default();
+                // A message row's copies alone (several of a thread may be in one batch).
+                let copies = copies.get(&item.thread).map_or(&[][..], Vec::as_slice);
+                let copies = of_message(copies, item.message.as_deref());
                 match self.plan_relabel(connection, &folders, &mut held, &mut touched, item, copies)
                 {
                     // The connection is gone: nothing held goes out.
@@ -3187,7 +3334,26 @@ impl Client {
     /// What `change` does to thread `id`, as a relabel; `copies` are its copies (used, and
     /// kept track of, for Trash and Spam). Where a thread was before going to a bin is kept
     /// here, before the change goes out, as it was.
-    fn relabel_for(&self, id: &str, change: Change, copies: &[(Folder, u32, Entry)]) -> Relabel {
+    /// With `message` (`message_hash`), only that message's: `copies` are then its own.
+    fn relabel_for(
+        &self,
+        id: &str,
+        message: Option<&str>,
+        change: Change,
+        copies: &[(Folder, u32, Entry)],
+    ) -> Relabel {
+        let mut relabel = self.thread_relabel_for(id, message, change, copies);
+        relabel.message = message.map(str::to_string);
+        relabel
+    }
+
+    fn thread_relabel_for(
+        &self,
+        id: &str,
+        message: Option<&str>,
+        change: Change,
+        copies: &[(Folder, u32, Entry)],
+    ) -> Relabel {
         match change {
             Change::Archive => Relabel::of(id, &[], &["INBOX"]),
             Change::Unarchive => Relabel::of(id, &["INBOX"], &["ARCHIVE"]),
@@ -3245,7 +3411,10 @@ impl Client {
                 }
                 {
                     let mut state = self.state.lock().unwrap();
-                    state.origins.remove(id);
+                    // Where the thread was is the thread's: one message going leaves it.
+                    if message.is_none() {
+                        state.origins.remove(id);
+                    }
                     // Messages trashed before, and still there, keep where they were.
                     state
                         .kept_from
@@ -3255,6 +3424,7 @@ impl Client {
                 }
                 Relabel {
                     thread: id.to_string(),
+                    message: None,
                     add: vec![label.to_string()],
                     remove,
                     back: None,
@@ -3270,13 +3440,33 @@ impl Client {
                 // thread was (kept so before), or to the inbox.
                 let (back, before) = {
                     let mut state = self.state.lock().unwrap();
-                    (state.kept_from.remove(id), state.origins.remove(id))
+                    match message {
+                        None => (state.kept_from.remove(id), state.origins.remove(id)),
+                        // Only the message's own way back; the thread's stays for the rest.
+                        Some(message) => {
+                            let back = state.kept_from.get_mut(id).map(|kept| {
+                                let mine: Vec<String> = kept
+                                    .keys()
+                                    .filter(|m| message_hash(m) == message)
+                                    .cloned()
+                                    .collect();
+                                mine.into_iter()
+                                    .filter_map(|m| kept.remove_entry(&m))
+                                    .collect::<BTreeMap<_, _>>()
+                            });
+                            if state.kept_from.get(id).is_some_and(BTreeMap::is_empty) {
+                                state.kept_from.remove(id);
+                            }
+                            (back, state.origins.get(id).cloned())
+                        }
+                    }
                 };
                 let before = before
                     .filter(|o| !o.is_empty())
                     .unwrap_or_else(|| vec!["INBOX".to_string()]);
                 Relabel {
                     thread: id.to_string(),
+                    message: None,
                     add: before,
                     remove: vec![label.to_string()],
                     back: Some(back.unwrap_or_default()),
@@ -4156,25 +4346,71 @@ impl Provider for Client {
         limit: usize,
         page: Option<&str>,
     ) -> Result<(Vec<Summary>, Option<String>)> {
-        let from = match page {
-            Some(page) => PageFrom::parse(page)?,
-            None => PageFrom::Offset(0),
-        };
-        let rows = self.with(true, |connection| {
-            if from == PageFrom::Offset(0) && view != View::Search {
-                // A first page is a fresh look: what is shown is synced now.
-                for folder in self.view_folders(connection, view, label_id)? {
-                    self.sync_folder(connection, &folder)?;
+        self.page(view, label_id, limit, page, false)
+    }
+
+    fn lists_messages(&self) -> bool {
+        true
+    }
+
+    /// From the index, as `threads_page`: a row for each Message-ID (`message_summaries`),
+    /// whichever folders its copies are in.
+    fn messages_page(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        limit: usize,
+        page: Option<&str>,
+    ) -> Result<(Vec<Summary>, Option<String>)> {
+        self.page(view, label_id, limit, page, true)
+    }
+
+    /// From the index in one pass over it, as `summaries`. No command, once the folders
+    /// are known.
+    fn message_rows(
+        &self,
+        threads: &[String],
+        recipient: bool,
+    ) -> Result<Vec<Option<Vec<Summary>>>> {
+        let folders = self.known_folders()?;
+        let wanted: HashSet<&str> = threads.iter().map(String::as_str).collect();
+        let state = self.state.lock().unwrap();
+        let mut copies: HashMap<&str, Vec<(&Folder, &Entry)>> = HashMap::new();
+        for folder in &folders {
+            if let Some(known) = state.folders.get(&folder.name) {
+                for entry in known.messages.values() {
+                    if wanted.contains(entry.thread.as_str()) {
+                        copies
+                            .entry(&entry.thread)
+                            .or_default()
+                            .push((folder, entry));
+                    }
                 }
             }
-            self.listed_from(connection, view, label_id, &from, limit + 1)
-        })?;
-        self.save();
-        let page: Vec<Summary> = rows.iter().take(limit).cloned().collect();
-        let next = (rows.len() > limit)
-            .then(|| page.last().map(PageFrom::after))
-            .flatten();
-        Ok((page, next))
+        }
+        Ok(threads
+            .iter()
+            .map(|id| {
+                copies
+                    .get(id.as_str())
+                    .map(|copies| message_summaries(id, copies, recipient))
+            })
+            .collect())
+    }
+
+    /// Its copies' one message, read as `thread` reads each (the copy outside Trash when
+    /// there is one).
+    fn message(&self, id: &str) -> Result<Message> {
+        let (thread, Some(message)) = row_parts(id)? else {
+            bail!("unexpected message id");
+        };
+        let folders = self.known_folders()?;
+        let copies = of_message(&self.copies_in(&folders, thread), Some(message));
+        self.read_copies(copies)?.pop().ok_or_else(|| {
+            anyhow!(crate::mail::Answered::gone(
+                "That message is not here any more."
+            ))
+        })
     }
 
     /// The messages (not conversations) that match, so not exact as conversations. Right
@@ -4207,7 +4443,7 @@ impl Provider for Client {
         count: usize,
     ) -> Result<Option<String>> {
         let rows = self.with(true, |connection| {
-            self.listed(connection, view, label_id, None, count + 1)
+            self.listed(connection, view, label_id, None, count + 1, false)
         })?;
         Ok((rows.len() > count).then(|| PageFrom::after(&rows[count - 1])))
     }
@@ -4324,74 +4560,7 @@ impl Provider for Client {
         if found {
             self.save();
         }
-        // The account's own copies: any copy of them is in Sent or Drafts (Gmail's
-        // `[Gmail]/Sent Mail` too, as a message is in every mailbox it is labelled with).
-        let own: HashSet<String> = copies
-            .iter()
-            .filter(|(folder, ..)| matches!(folder.role, Role::Sent | Role::Drafts))
-            .map(|(_, _, entry)| entry.message_id.clone())
-            .collect();
-        // Whether each message that arrived (a copy outside Sent and Drafts, as mail to
-        // oneself has) was read: any of those copies seen, as `summary` has it.
-        let mut read: HashMap<String, bool> = HashMap::new();
-        for (folder, _, entry) in &copies {
-            if !matches!(folder.role, Role::Sent | Role::Drafts) {
-                *read.entry(entry.message_id.clone()).or_default() |= entry.seen;
-            }
-        }
-        // Where each message is set aside: Trash when every copy of it is there, Spam when
-        // each is in Trash or Junk with Junk among them (`mail::Message::bin`).
-        let mut bins: HashMap<String, Vec<Role>> = HashMap::new();
-        for (folder, _, entry) in &copies {
-            bins.entry(entry.message_id.clone())
-                .or_default()
-                .push(folder.role);
-        }
-        let bin_of = |message_id: &str| {
-            let roles = bins.get(message_id)?;
-            if roles.iter().any(|r| !matches!(r, Role::Trash | Role::Junk)) {
-                None
-            } else if roles.contains(&Role::Junk) {
-                Some(crate::mail::Bin::Spam)
-            } else {
-                Some(crate::mail::Bin::Trash)
-            }
-        };
-        // One copy of each message: not the one in Trash when there is another.
-        let mut chosen: BTreeMap<String, (Folder, u32, Entry)> = BTreeMap::new();
-        for copy in copies {
-            let better = chosen
-                .get(&copy.2.message_id)
-                .is_none_or(|kept| kept.0.role == Role::Trash && copy.0.role != Role::Trash);
-            if better {
-                chosen.insert(copy.2.message_id.clone(), copy);
-            }
-        }
-        let mut messages = Vec::new();
-        for (folder, uid, entry) in chosen.into_values() {
-            let validity = self
-                .state
-                .lock()
-                .unwrap()
-                .folders
-                .get(&folder.name)
-                .map_or(0, |k| k.uid_validity);
-            let key = message_key(&folder.name, validity, uid);
-            let raw = self.raw(&key)?;
-            if let Some(mut message) =
-                crate::mime::message(&raw, &key, &self.receiver(), &self.keys())
-            {
-                if message.timestamp_ms == 0 {
-                    message.timestamp_ms = entry.timestamp_ms;
-                }
-                message.own_copy = own.contains(&entry.message_id);
-                message.unread = read.get(&entry.message_id) == Some(&false);
-                message.bin = bin_of(&entry.message_id);
-                messages.push(message);
-            }
-        }
-        messages.sort_by_key(|m| m.timestamp_ms);
-        Ok(messages)
+        self.read_copies(copies)
     }
 
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
@@ -4409,11 +4578,14 @@ impl Provider for Client {
             .expect("one result for one thread")
     }
 
+    /// A message row's id (`mail::message_row_id`) changes that message's copies alone.
     fn change_many(&self, ids: &[String], change: Change) -> Vec<Result<()>> {
+        let parts: Vec<Result<(&str, Option<&str>)>> = ids.iter().map(|id| row_parts(id)).collect();
+        let threads: Vec<&str> = parts.iter().flatten().map(|(thread, _)| *thread).collect();
         let copies = if matches!(change, Change::Trash | Change::Spam) {
             let looked = self.with(true, |connection| {
                 let folders = self.folders(connection)?;
-                Ok(self.copies_of(&folders, ids.iter().map(String::as_str)))
+                Ok(self.copies_of(&folders, threads.iter().copied()))
             });
             match looked {
                 Ok(copies) => copies,
@@ -4427,7 +4599,15 @@ impl Provider for Client {
         };
         let items: Vec<Relabel> = ids
             .iter()
-            .map(|id| self.relabel_for(id, change, copies.get(id).map_or(&[], Vec::as_slice)))
+            .zip(&parts)
+            .map(|(id, parts)| match parts {
+                Ok((thread, message)) => {
+                    let copies = copies.get(*thread).map_or(&[][..], Vec::as_slice);
+                    self.relabel_for(thread, *message, change, &of_message(copies, *message))
+                }
+                // Refused as it is (`plan_relabel`).
+                Err(_) => Relabel::of(id, &[], &[]),
+            })
             .collect();
         self.relabel_all(&items)
     }
@@ -4617,13 +4797,18 @@ impl Provider for Client {
         Ok(deleted)
     }
 
+    /// A message row's id (`mail::message_row_id`) deletes that message's copies alone.
     fn delete_thread(&self, id: &str) -> Result<()> {
-        if !is_thread_id(id) {
-            bail!("unexpected thread id");
-        }
+        let (id, message) = row_parts(id)?;
         let mut touched = HashSet::new();
         self.with(false, |connection| {
-            for copy in self.copies(connection, id)? {
+            let copies = of_message(&self.copies(connection, id)?, message);
+            if copies.is_empty() && message.is_some() {
+                bail!(crate::mail::Answered::gone(
+                    "That message is not here any more."
+                ));
+            }
+            for copy in copies {
                 self.delete_copy(connection, &copy)?;
                 touched.insert(copy.0.name.clone());
             }
@@ -4752,7 +4937,17 @@ impl Provider for Client {
     }
 
     fn relabel_many(&self, ids: &[String], add: &[&str], remove: &[&str]) -> Vec<Result<()>> {
-        let items: Vec<Relabel> = ids.iter().map(|id| Relabel::of(id, add, remove)).collect();
+        let items: Vec<Relabel> = ids
+            .iter()
+            .map(|id| match row_parts(id) {
+                Ok((thread, message)) => Relabel {
+                    message: message.map(str::to_string),
+                    ..Relabel::of(thread, add, remove)
+                },
+                // Refused as it is (`plan_relabel`).
+                Err(_) => Relabel::of(id, add, remove),
+            })
+            .collect();
         self.relabel_all(&items)
     }
 
@@ -5856,7 +6051,7 @@ impl PageFrom {
     fn parse(token: &str) -> Result<Self> {
         if let Some(rest) = token.strip_prefix('a') {
             let (at, id) = rest.split_once(':').context("unexpected page token")?;
-            if !is_thread_id(id) {
+            if row_parts(id).is_err() {
                 bail!("unexpected page token");
             }
             return Ok(Self::After((
@@ -5874,6 +6069,8 @@ impl PageFrom {
 /// and where each message goes back to (`relabel_back`).
 struct Relabel {
     thread: String,
+    /// Only this message's copies (`message_hash`), for a message row; else every one.
+    message: Option<String>,
     add: Vec<String>,
     remove: Vec<String>,
     back: Option<BTreeMap<String, Vec<String>>>,
@@ -5883,6 +6080,7 @@ impl Relabel {
     fn of(thread: &str, add: &[&str], remove: &[&str]) -> Self {
         Self {
             thread: thread.to_string(),
+            message: None,
             add: add.iter().map(|l| l.to_string()).collect(),
             remove: remove.iter().map(|l| l.to_string()).collect(),
             back: None,
@@ -6212,6 +6410,57 @@ fn thread_id(root: &str) -> String {
 
 fn is_thread_id(id: &str) -> bool {
     id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A message's id in a message row (`mail::message_row_id`): a hash of its Message-ID, as
+/// a thread's id is of its root's, so every copy of it (one in each of its folders) is one
+/// row, which keeps its id when the message moves.
+fn message_hash(message_id: &str) -> String {
+    thread_id(message_id)
+}
+
+/// A message row's thread and the hash of its Message-ID (`message_hash`), or the thread
+/// alone for a thread's row. Fails for an id that is neither.
+fn row_parts(id: &str) -> Result<(&str, Option<&str>)> {
+    let (thread, message) = match crate::mail::message_row(id) {
+        Some((thread, message)) => (thread, Some(message)),
+        None => (id, None),
+    };
+    if !is_thread_id(thread) || message.is_some_and(|m| !is_thread_id(m)) {
+        bail!("unexpected thread id");
+    }
+    Ok((thread, message))
+}
+
+/// Of a thread's copies, those of the message `message` (`message_hash`), or all of them.
+fn of_message<T: Clone>(copies: &[(T, u32, Entry)], message: Option<&str>) -> Vec<(T, u32, Entry)> {
+    copies
+        .iter()
+        .filter(|(_, _, entry)| message.is_none_or(|m| message_hash(&entry.message_id) == m))
+        .cloned()
+        .collect()
+}
+
+/// Each message's list row (`Provider::messages_page`), from the copies of a thread's
+/// messages: a row for each Message-ID, its copies' labels and flags together, as a
+/// thread's (`summary`).
+fn message_summaries(thread: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Vec<Summary> {
+    let mut by_message: BTreeMap<&str, Vec<(&Folder, &Entry)>> = BTreeMap::new();
+    for (folder, entry) in copies {
+        by_message
+            .entry(entry.message_id.as_str())
+            .or_default()
+            .push((folder, entry));
+    }
+    let mut rows: Vec<Summary> = by_message
+        .into_iter()
+        .map(|(message_id, copies)| {
+            let id = crate::mail::message_row_id(thread, &message_hash(message_id));
+            summary(&id, &copies, recipient)
+        })
+        .collect();
+    rows.sort_by_key(|row| row.timestamp_ms);
+    rows
 }
 
 /// How a server writes a folder inside another: the separator its LIST gives (often "/",
@@ -8368,6 +8617,148 @@ mod tests {
         }
     }
 
+    /// A thread of two messages: `<a@x>` unread in the inbox, `<b@x>` read in the inbox
+    /// with the account's copy of it in Sent too. The folders, and the thread's id.
+    fn two_messages(client: &Client) -> (Vec<Folder>, String) {
+        let thread = thread_id("<a@x>");
+        let folders = vec![
+            Folder {
+                name: "INBOX".into(),
+                role: Role::Inbox,
+            },
+            Folder {
+                name: "Sent".into(),
+                role: Role::Sent,
+            },
+        ];
+        let indexed = |messages: Vec<(u32, Entry)>| Indexed {
+            uid_validity: 7,
+            uid_next: 10,
+            oldest: 1,
+            complete: true,
+            messages: messages.into_iter().collect(),
+            ..Default::default()
+        };
+        let mut state = client.state.lock().unwrap();
+        state.folders.insert(
+            "INBOX".into(),
+            indexed(vec![
+                (1, entry("<a@x>", &thread, 1_000, false)),
+                (2, entry("<b@x>", &thread, 2_000, true)),
+            ]),
+        );
+        state.folders.insert(
+            "Sent".into(),
+            indexed(vec![(3, entry("<b@x>", &thread, 2_000, true))]),
+        );
+        drop(state);
+        *client.folders.lock().unwrap() = Some(folders.clone());
+        (folders, thread)
+    }
+
+    #[test]
+    fn messages_are_listed_one_row_each_however_many_folders_hold_them() {
+        let client = offline_client();
+        let (folders, thread) = two_messages(&client);
+        let (a, b) = (message_hash("<a@x>"), message_hash("<b@x>"));
+        let rows = client.rows(&folders, false, true);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        let (row_a, row_b) = (
+            crate::mail::message_row_id(&thread, &a),
+            crate::mail::message_row_id(&thread, &b),
+        );
+        // Newest first; the copy in Sent is the same message, not a row of its own.
+        assert_eq!(ids, [row_b.as_str(), row_a.as_str()]);
+        assert!(rows.iter().all(|r| r.message_count == 1));
+        assert!(rows[1].unread && !rows[0].unread);
+        assert!(rows[0].labels.contains(&"SENT".to_string()));
+        assert!(!rows[1].labels.contains(&"SENT".to_string()));
+        assert_eq!(rows[0].snippet, "snippet <b@x>");
+        // Threads, as before.
+        let threads = client.rows(&folders, false, false);
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].id, thread);
+        // The feed's threads, as message rows.
+        let found = client
+            .message_rows(&[thread.clone(), thread_id("<gone@x>")], false)
+            .unwrap();
+        let ids: Vec<&str> = found[0].iter().flatten().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, [row_a.as_str(), row_b.as_str()]);
+        assert!(found[1].is_none());
+        // A page token after a message row reads back.
+        let token = PageFrom::after(&rows[0]);
+        assert_eq!(
+            PageFrom::parse(&token).unwrap(),
+            PageFrom::After((2_000, row_b.clone()))
+        );
+        assert!(PageFrom::parse("a1:m:x:y").is_err());
+    }
+
+    #[test]
+    fn a_message_row_opens_its_one_message() {
+        let client = offline_client();
+        let (_, thread) = two_messages(&client);
+        let raw = b"Message-ID: <b@x>\r\nFrom: Ben <ben@example.com>\r\nSubject: Trip\r\n\
+                    Date: Tue, 1 Dec 2026 10:00:00 +0000\r\n\r\nSee you there.\r\n";
+        client
+            .raw
+            .lock()
+            .unwrap()
+            .push_back((message_key("INBOX", 7, 2), Arc::new(raw.to_vec())));
+        let id = crate::mail::message_row_id(&thread, &message_hash("<b@x>"));
+        let message = client.message(&id).unwrap();
+        assert_eq!(message.key, message_key("INBOX", 7, 2));
+        assert_eq!(message.address, "ben@example.com");
+        // Its copy in Sent makes it the account's own, as in its thread.
+        assert!(message.own_copy);
+        // A message not in the thread is gone; a thread's id is no message's.
+        let other = crate::mail::message_row_id(&thread, &message_hash("<c@x>"));
+        assert!(
+            client
+                .message(&other)
+                .is_err_and(|e| crate::mail::is_gone(&e))
+        );
+        assert!(client.message(&thread).is_err());
+    }
+
+    #[test]
+    fn a_change_to_a_message_row_takes_only_its_copies_and_its_way_back() {
+        let client = offline_client();
+        let (folders, thread) = two_messages(&client);
+        let copies = client.copies_in(&folders, &thread);
+        let b = message_hash("<b@x>");
+        let mine = of_message(&copies, Some(&b));
+        assert_eq!(mine.len(), 2);
+        assert!(mine.iter().all(|(_, _, e)| e.message_id == "<b@x>"));
+        assert_eq!(of_message(&copies, None).len(), 3);
+        // The thread's way back from before, for `<a@x>`, stays when `<b@x>` comes back.
+        client.state.lock().unwrap().kept_from.insert(
+            thread.clone(),
+            BTreeMap::from([("<a@x>".to_string(), vec!["INBOX".to_string()])]),
+        );
+        let trash = client.relabel_for(&thread, Some(&b), Change::Trash, &mine);
+        assert_eq!(trash.message.as_deref(), Some(b.as_str()));
+        assert_eq!(trash.thread, thread);
+        assert_eq!(trash.remove, ["INBOX", "SENT"]);
+        let back = client.relabel_for(&thread, Some(&b), Change::Untrash, &[]);
+        let back = back.back.expect("a way back");
+        assert_eq!(back.keys().collect::<Vec<_>>(), ["<b@x>"]);
+        let kept = client.state.lock().unwrap().kept_from.get(&thread).cloned();
+        assert_eq!(
+            kept.unwrap().keys().collect::<Vec<_>>(),
+            ["<a@x>"],
+            "the rest of the thread keeps its way back"
+        );
+        // Ids handed back are checked.
+        let row = crate::mail::message_row_id(&thread, &b);
+        assert_eq!(
+            row_parts(&row).unwrap(),
+            (thread.as_str(), Some(b.as_str()))
+        );
+        assert_eq!(row_parts(&thread).unwrap(), (thread.as_str(), None));
+        assert!(row_parts("m:t:b").is_err() && row_parts("x").is_err());
+    }
+
     #[test]
     fn the_horizon_is_the_newest_edge_of_the_folders_not_indexed_whole() {
         assert_eq!(horizon(&[]), None);
@@ -8819,11 +9210,11 @@ mod tests {
             // Archived long ago: in All Mail alone.
             (all.clone(), 12, labelled("<o@x>", None)),
         ];
-        let trash = client.relabel_for("t", Change::Trash, &copies);
+        let trash = client.relabel_for("t", None, Change::Trash, &copies);
         assert_eq!(trash.add, ["TRASH"]);
         assert_eq!(trash.remove, ["INBOX", "SENT"]);
         let back = client
-            .relabel_for("t", Change::Untrash, &[])
+            .relabel_for("t", None, Change::Untrash, &[])
             .back
             .expect("a way back");
         assert_eq!(back["<a@x>"], ["INBOX"]);
@@ -10204,6 +10595,7 @@ mod live {
                     name: "INBOX".into(),
                     role: Role::Inbox,
                 }],
+                false,
                 false,
             )
             .into_iter()

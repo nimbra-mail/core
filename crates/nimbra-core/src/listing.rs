@@ -211,8 +211,12 @@ impl Earlier {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Row {
-    /// The provider's thread id; `None` for built-in sample data.
+    /// The provider's thread id, or for a message listed on its own its row id
+    /// (`mail::message_row_id`); `None` for built-in sample data.
     pub id: Option<String>,
+    /// For a message listed on its own (`Provider::messages_page`), the provider's id of
+    /// the message (`mail::message_row`); `None` for a conversation's row.
+    pub message: Option<String>,
     pub sender: String,
     /// The address of whoever `sender` names (`Summary::sender_address`). Empty for rows
     /// kept before it was (until the thread changes) and for sample data.
@@ -275,6 +279,7 @@ impl Row {
     /// A list row for a thread. Its messages are filled in by [`Row::fill`].
     pub fn from_summary(summary: Summary) -> Self {
         Row {
+            message: mail::message_row(&summary.id).map(|(_, message)| message.to_string()),
             id: Some(summary.id),
             participants: summary.sender.clone(),
             sender: summary.sender,

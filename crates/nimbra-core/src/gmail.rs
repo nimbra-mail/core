@@ -1798,6 +1798,159 @@ impl Client {
         Ok((people, listing.next_page_token))
     }
 
+    /// A page of a mailbox's messages, one row each (`Provider::messages_page`): the ids
+    /// from `messages.list` (5 quota units), then each message's metadata in batch
+    /// requests (`message_path`, 5 units each). A message gone since it was listed is left
+    /// out. Blocking (network).
+    pub fn messages_page(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        limit: usize,
+        page: Option<&str>,
+    ) -> Result<(Vec<Summary>, Option<String>)> {
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct Ids {
+            #[serde(default)]
+            messages: Vec<Id>,
+            next_page_token: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Id {
+            id: String,
+        }
+        let mut request = http()
+            .get(&format!("{API}/messages"))
+            .query("maxResults", &limit.clamp(1, 500).to_string())
+            .query("fields", "messages(id),nextPageToken");
+        if let Some(page) = page {
+            if page.len() > 512 || !page.chars().all(|c| c.is_ascii_graphic()) {
+                bail!("unexpected page token");
+            }
+            request = request.query("pageToken", page);
+        }
+        let Some(scope) = Scope::of(view, label_id)? else {
+            return Ok((Vec::new(), None));
+        };
+        let listing: Ids = self.send(scope.apply(request, None), None)?;
+        let ids: Vec<String> = listing
+            .messages
+            .into_iter()
+            .map(|m| m.id)
+            .filter(|id| is_id(id))
+            .collect();
+        let recipient = matches!(view.base(), View::Sent | View::Drafts);
+        let rows = self.read_batched(
+            &ids,
+            message_path,
+            |id, body| {
+                serde_json::from_str::<RawMessage>(body)
+                    .ok()
+                    .filter(|m| m.id == id)
+                    .and_then(|m| message_summary(m, recipient))
+            },
+            |id| {
+                let mut request = http().get(&format!("{API}/messages/{id}"));
+                for (name, value) in metadata_with(MESSAGE_FIELDS) {
+                    request = request.query(name, value);
+                }
+                Ok(message_summary(self.send(request, None)?, recipient))
+            },
+        )?;
+        Ok((
+            rows.into_iter().flatten().collect(),
+            listing.next_page_token,
+        ))
+    }
+
+    /// Each thread's message rows (`Provider::message_rows`), from its metadata in batch
+    /// requests (10 quota units a thread, as its row). Blocking (network).
+    pub fn message_rows(
+        &self,
+        threads: &[String],
+        recipient: bool,
+    ) -> Result<Vec<Option<Vec<Summary>>>> {
+        if threads.iter().any(|id| !is_id(id)) {
+            bail!("unexpected thread id");
+        }
+        self.read_batched(
+            threads,
+            thread_messages_path,
+            |id, body| {
+                serde_json::from_str::<Thread>(body)
+                    .ok()
+                    .filter(|t| t.id == id)
+                    .map(|t| message_summaries(t, recipient))
+            },
+            |id| {
+                let mut request = http().get(&format!("{API}/threads/{id}"));
+                for (name, value) in metadata_with(THREAD_MESSAGE_FIELDS) {
+                    request = request.query(name, value);
+                }
+                Ok(Some(message_summaries(
+                    self.send(request, None)?,
+                    recipient,
+                )))
+            },
+        )
+    }
+
+    /// Reads `ids` in batch requests of `MOST_CALLS` (`batched_reads`: `path` each one's
+    /// call, `read` its answer), and those the batches leave one by one (`one`). Each
+    /// `None` when gone. Fails as `summaries` does. Blocking (network).
+    fn read_batched<T>(
+        &self,
+        ids: &[String],
+        path: impl Fn(&str) -> String,
+        read: impl Fn(&str, &str) -> Option<T>,
+        one: impl Fn(&str) -> Result<Option<T>>,
+    ) -> Result<Vec<Option<T>>> {
+        let size = crate::quota::batch_size(crate::quota::current(), THREAD_UNITS)
+            .clamp(1, gmail_batch::MOST_CALLS.max(1));
+        let mut found = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(size) {
+            let settled = batched_reads(
+                chunk,
+                &path,
+                &read,
+                |paths| self.batch(paths),
+                || self.quota.slow_down(None),
+            )?;
+            for (id, row) in chunk.iter().zip(settled) {
+                found.push(match row {
+                    Some(row) => row,
+                    None => match one(id) {
+                        Ok(row) => row,
+                        Err(error) if is_gone(&error) => None,
+                        Err(error) => return Err(error),
+                    },
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    /// One message of a message row (`Provider::message`, `id` its row's): its full
+    /// content, as `thread` reads each. Blocking (network: one request).
+    pub fn open_message(&self, id: &str) -> Result<Message> {
+        let path = target(id)
+            .filter(|_| message_row(id).is_some())
+            .context("unexpected message id")?;
+        let raw: RawMessage = self.send(
+            http().get(&format!("{API}/{path}")).query("format", "full"),
+            None,
+        )?;
+        let mut message = self.message(&raw);
+        if let (Some(html), Some(payload)) = (message.html.as_mut(), raw.payload.as_ref())
+            && !raw.is_smime()
+            && html.contains("cid:")
+        {
+            self.inline_images(html, payload, &raw.id);
+        }
+        Ok(message)
+    }
+
     /// Every message in a thread, oldest first, as plain text.
     pub fn thread(&self, id: &str) -> Result<Vec<Message>> {
         if !is_id(id) {
@@ -1931,6 +2084,9 @@ impl Client {
     /// Applies one change to a thread. Nothing here deletes mail permanently: trash is
     /// Gmail's 30-day bin and can be undone.
     pub fn change(&self, id: &str, change: Change) -> Result<()> {
+        if message_row(id).is_some() {
+            return self.change_message(id, change);
+        }
         if !is_id(id) {
             bail!("unexpected thread id");
         }
@@ -1970,6 +2126,26 @@ impl Client {
         Ok(())
     }
 
+    /// `change` for one message (`id` its row's, `message_row_id`): the message's own
+    /// `modify`, `trash` or `untrash`, as the thread's are. Out of Trash it goes back to
+    /// the inbox, as a thread does. Blocking (network: one request, two for Restore).
+    fn change_message(&self, id: &str, change: Change) -> Result<()> {
+        let path = target(id).context("unexpected message id")?;
+        let (action, body) = match change {
+            Change::NotSpam => ("modify", labels_body(&["INBOX"], &["SPAM"])),
+            Change::Untrash => {
+                self.send::<serde_json::Value>(
+                    http().post(&format!("{API}/{path}/untrash")),
+                    Some(serde_json::json!({})),
+                )?;
+                ("modify", labels_body(&["INBOX"], &[]))
+            }
+            plain => one_call(plain).expect("a change of one call"),
+        };
+        self.send::<serde_json::Value>(http().post(&format!("{API}/{path}/{action}")), Some(body))?;
+        Ok(())
+    }
+
     /// `change` for many threads, in batch requests of `MOST_CALLS` (50) calls each: a
     /// selection of 100 is two requests where it was 100. Each thread gets its own result,
     /// in order, as `change` would give it: a thread no longer in Gmail fails as gone, one
@@ -1986,7 +2162,7 @@ impl Client {
         };
         self.send_many(
             ids,
-            |id| gmail_batch::Call::post(format!("{API_PATH}/threads/{id}/{action}"), &body),
+            |path| gmail_batch::Call::post(format!("{API_PATH}/{path}/{action}"), &body),
             |id| self.change(id, change),
         )
     }
@@ -2000,13 +2176,14 @@ impl Client {
         let body = labels_body(add, remove);
         self.send_many(
             ids,
-            |id| gmail_batch::Call::post(format!("{API_PATH}/threads/{id}/modify"), &body),
+            |path| gmail_batch::Call::post(format!("{API_PATH}/{path}/modify"), &body),
             |id| self.relabel(id, add, remove),
         )
     }
 
-    /// Sends `call` for each thread in batch requests (`batched_changes`), and `one` for a
-    /// thread the batches leave to go on its own (or whose id is not one: `one` refuses it).
+    /// Sends `call` for each thread or message row in batch requests (`batched_changes`),
+    /// given where it goes (`target`), and `one` for a row the batches leave to go on its
+    /// own (or whose id is not one: `one` refuses it).
     fn send_many(
         &self,
         ids: &[String],
@@ -2014,10 +2191,14 @@ impl Client {
         one: impl Fn(&str) -> Result<()>,
     ) -> Vec<Result<()>> {
         let mut results: Vec<Option<Result<()>>> = ids.iter().map(|_| None).collect();
-        let batched: Vec<usize> = (0..ids.len()).filter(|&i| is_id(&ids[i])).collect();
+        let targets: Vec<Option<String>> = ids.iter().map(|id| target(id)).collect();
+        let batched: Vec<usize> = (0..ids.len()).filter(|&i| targets[i].is_some()).collect();
         let mut failed: Option<Errors> = None;
         for chunk in batched.chunks(gmail_batch::MOST_CALLS) {
-            let calls: Vec<gmail_batch::Call> = chunk.iter().map(|&i| call(&ids[i])).collect();
+            let calls: Vec<gmail_batch::Call> = chunk
+                .iter()
+                .filter_map(|&i| targets[i].as_deref().map(&call))
+                .collect();
             let settled = batched_changes(
                 &calls,
                 |calls| self.batch_calls(calls, THREAD_UNITS, true),
@@ -2034,7 +2215,7 @@ impl Client {
             .map(|(id, result)| match (result, &mut failed) {
                 (Some(result), _) => result,
                 // Nothing more is sent once a batch failed as a whole.
-                (None, Some(errors)) if is_id(id) => Err(errors.next()),
+                (None, Some(errors)) if target(id).is_some() => Err(errors.next()),
                 (None, _) => one(id),
             })
             .collect()
@@ -2500,11 +2681,10 @@ impl Client {
     }
 
     /// Deletes a thread for good (it does not go to Trash). Needs full mail access.
+    /// Given a message row's id (`message_row_id`), the message alone.
     pub fn delete_thread(&self, id: &str) -> Result<()> {
-        if !is_id(id) {
-            bail!("unexpected thread id");
-        }
-        match self.send::<serde_json::Value>(http().delete(&format!("{API}/threads/{id}")), None) {
+        let path = target(id).context("unexpected thread id")?;
+        match self.send::<serde_json::Value>(http().delete(&format!("{API}/{path}")), None) {
             Err(error) if error.to_string().to_lowercase().contains("insufficient") => {
                 Err(NeedsFullAccess.into())
             }
@@ -2566,11 +2746,12 @@ impl Client {
 
     /// Adds and removes labels in one change (a move: add the label, leave the inbox).
     pub fn relabel(&self, id: &str, add: &[&str], remove: &[&str]) -> Result<()> {
-        if !is_id(id) || !add.iter().all(is_relabel_id) || !remove.iter().all(is_relabel_id) {
+        let path = target(id).context("unexpected id")?;
+        if !add.iter().all(is_relabel_id) || !remove.iter().all(is_relabel_id) {
             bail!("unexpected id");
         }
         self.send::<serde_json::Value>(
-            http().post(&format!("{API}/threads/{id}/modify")),
+            http().post(&format!("{API}/{path}/modify")),
             Some(labels_body(add, remove)),
         )?;
         Ok(())
@@ -2603,11 +2784,12 @@ impl Client {
 
     /// Adds one of the user's labels to a thread.
     pub fn add_label(&self, id: &str, label_id: &str) -> Result<()> {
-        if !is_id(id) || !is_label_id(label_id) {
+        let path = target(id).context("unexpected id")?;
+        if !is_label_id(label_id) {
             bail!("unexpected id");
         }
         self.send::<serde_json::Value>(
-            http().post(&format!("{API}/threads/{id}/modify")),
+            http().post(&format!("{API}/{path}/modify")),
             Some(serde_json::json!({ "addLabelIds": [label_id] })),
         )?;
         Ok(())
@@ -2819,6 +3001,28 @@ impl Provider for Client {
         page: Option<&str>,
     ) -> Result<(Vec<Summary>, Option<String>)> {
         Client::threads_page(self, view, label_id, limit, page)
+    }
+    fn lists_messages(&self) -> bool {
+        true
+    }
+    fn messages_page(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        limit: usize,
+        page: Option<&str>,
+    ) -> Result<(Vec<Summary>, Option<String>)> {
+        Client::messages_page(self, view, label_id, limit, page)
+    }
+    fn message_rows(
+        &self,
+        threads: &[String],
+        recipient: bool,
+    ) -> Result<Vec<Option<Vec<Summary>>>> {
+        Client::message_rows(self, threads, recipient)
+    }
+    fn message(&self, id: &str) -> Result<Message> {
+        Client::open_message(self, id)
     }
     fn page_after(
         &self,
@@ -3518,6 +3722,82 @@ const METADATA: &[(&str, &str)] = &[
     ),
 ];
 
+/// What a message row asks of a message (`messages.get`): `METADATA`'s headers, the
+/// message's own fields.
+const MESSAGE_FIELDS: &str = "id,threadId,snippet,labelIds,internalDate,payload/headers";
+/// What message rows ask of a thread (`threads.get`): each message's `MESSAGE_FIELDS`.
+const THREAD_MESSAGE_FIELDS: &str =
+    "id,messages(id,threadId,snippet,labelIds,internalDate,payload/headers)";
+
+/// `METADATA` with other fields (partial response).
+fn metadata_with(fields: &'static str) -> Vec<(&'static str, &'static str)> {
+    METADATA
+        .iter()
+        .map(|&(name, value)| (name, if name == "fields" { fields } else { value }))
+        .collect()
+}
+
+/// A message's metadata call for its row (`message_summary`), as a path on Gmail's host
+/// (for a batch). `id` is checked.
+fn message_path(id: &str) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(metadata_with(MESSAGE_FIELDS))
+        .finish();
+    format!("{API_PATH}/messages/{id}?{query}")
+}
+
+/// A thread's metadata call for its message rows, as a path on Gmail's host. `id` is
+/// checked.
+fn thread_messages_path(id: &str) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(metadata_with(THREAD_MESSAGE_FIELDS))
+        .finish();
+    format!("{API_PATH}/threads/{id}?{query}")
+}
+
+/// One message's list row (`Provider::messages_page`): a thread's row of it alone, named
+/// by `message_row_id`. `None` when Gmail's ids are not ones.
+fn message_summary(message: RawMessage, recipient: bool) -> Option<Summary> {
+    if !is_id(&message.id) || !is_id(&message.thread_id) {
+        return None;
+    }
+    let id = message_row_id(&message.thread_id, &message.id);
+    let mut row = summary_of(
+        Thread {
+            id: String::new(),
+            messages: vec![message],
+        },
+        recipient,
+    );
+    row.id = id;
+    Some(row)
+}
+
+/// A thread's message rows, oldest first, from its metadata (`thread_messages_path`).
+fn message_summaries(thread: Thread, recipient: bool) -> Vec<Summary> {
+    thread
+        .messages
+        .into_iter()
+        .filter_map(|mut message| {
+            if message.thread_id.is_empty() {
+                message.thread_id = thread.id.clone();
+            }
+            message_summary(message, recipient)
+        })
+        .collect()
+}
+
+/// Where a change to a row goes: `threads/<id>`, or for a message row (`message_row`)
+/// `messages/<id>`. `None` for an id that is neither.
+fn target(id: &str) -> Option<String> {
+    match message_row(id) {
+        Some((thread, message)) => {
+            (is_id(thread) && is_id(message)).then(|| format!("messages/{message}"))
+        }
+        None => is_id(id).then(|| format!("threads/{id}")),
+    }
+}
+
 /// A thread's metadata call, as a path on Gmail's host (for a batch). `id` is checked.
 fn metadata_path(id: &str) -> String {
     let query = url::form_urlencoded::Serializer::new(String::new())
@@ -3644,17 +3924,39 @@ fn batched_changes(
 fn batched_rows(
     ids: &[String],
     recipient: bool,
+    batch: impl FnMut(&[String]) -> Result<Option<Vec<Option<gmail_batch::Reply>>>>,
+    busy: impl FnMut(),
+) -> Result<Vec<Option<Option<Summary>>>> {
+    batched_reads(
+        ids,
+        metadata_path,
+        |id, body| match serde_json::from_str::<Thread>(body) {
+            // Only the thread asked for.
+            Ok(thread) if thread.id == id => Some(summary_of(thread, recipient)),
+            _ => None,
+        },
+        batch,
+        busy,
+    )
+}
+
+/// `batched_rows` for any read: `path` is each id's call, `read` what its answer gives
+/// (`None`: not usable, asked again on its own).
+fn batched_reads<T>(
+    ids: &[String],
+    path: impl Fn(&str) -> String,
+    read: impl Fn(&str, &str) -> Option<T>,
     mut batch: impl FnMut(&[String]) -> Result<Option<Vec<Option<gmail_batch::Reply>>>>,
     mut busy: impl FnMut(),
-) -> Result<Vec<Option<Option<Summary>>>> {
-    enum Slot {
+) -> Result<Vec<Option<Option<T>>>> {
+    enum Slot<T> {
         /// Not answered yet (or not usably): asked again, else one by one.
         Open,
         /// Gmail is too busy for it.
         Busy(u16, String),
-        Done(Option<Box<Summary>>),
+        Done(Option<Box<T>>),
     }
-    let mut slots: Vec<Slot> = ids.iter().map(|_| Slot::Open).collect();
+    let mut slots: Vec<Slot<T>> = ids.iter().map(|_| Slot::Open).collect();
     for attempt in 0..=1 {
         let asked: Vec<usize> = (0..ids.len())
             .filter(|&i| !matches!(slots[i], Slot::Done(_)))
@@ -3665,21 +3967,16 @@ fn batched_rows(
         if attempt > 0 {
             busy();
         }
-        let paths: Vec<String> = asked.iter().map(|&i| metadata_path(&ids[i])).collect();
+        let paths: Vec<String> = asked.iter().map(|&i| path(&ids[i])).collect();
         let Some(replies) = batch(&paths)? else {
             break;
         };
         for (&i, reply) in asked.iter().zip(replies) {
             slots[i] = match reply {
-                Some(gmail_batch::Reply { status: 200, body }) => {
-                    match serde_json::from_str::<Thread>(&body) {
-                        // Only the thread asked for.
-                        Ok(thread) if thread.id == ids[i] => {
-                            Slot::Done(Some(Box::new(summary_of(thread, recipient))))
-                        }
-                        _ => Slot::Open,
-                    }
-                }
+                Some(gmail_batch::Reply { status: 200, body }) => match read(&ids[i], &body) {
+                    Some(found) => Slot::Done(Some(Box::new(found))),
+                    None => Slot::Open,
+                },
                 Some(gmail_batch::Reply { status: 404, .. }) => Slot::Done(None),
                 Some(gmail_batch::Reply {
                     status: status @ (403 | 429),
@@ -6444,5 +6741,200 @@ mod tests {
         let changes = client.history("50").unwrap();
         assert_eq!(changes.new_unread_inbox, ["t1", "t2"]);
         assert_eq!(changes.latest, "60");
+    }
+
+    /// Gmail with two messages of one thread, `t1`: `m1` in the inbox, `m2` (newer) read
+    /// and starred. Batches go unanswered (500), so each message is read on its own.
+    fn messages_server() -> crate::fetching::serve::Server {
+        use crate::fetching::serve::{Reply, Server};
+        crate::testing::keychain_in_memory();
+        let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
+        let message = |id: &str, labels: &[&str], at: &str, from: &str, snippet: &str| {
+            serde_json::json!({"id": id, "threadId": "t1", "snippet": snippet,
+            "labelIds": labels, "internalDate": at,
+            "payload": {"headers": [
+                {"name": "From", "value": from},
+                {"name": "Subject", "value": "Plans"},
+            ]}})
+        };
+        let m1 = message(
+            "m1",
+            &["INBOX", "UNREAD"],
+            "1000",
+            "Ana <ana@example.com>",
+            "first",
+        );
+        let m2 = message(
+            "m2",
+            &["INBOX", "STARRED"],
+            "2000",
+            "Ben <ben@example.com>",
+            "second",
+        );
+        let thread = serde_json::json!({"id": "t1", "messages": [m1.clone(), m2.clone()]});
+        server.handle(move |asked| {
+            let path = asked.path.as_str();
+            Some(if path == "/token" {
+                Reply::json(
+                    200,
+                    &serde_json::json!({"access_token": "fresh", "expires_in": 3600}),
+                )
+            } else if path.starts_with("/batch/") {
+                Reply::status(500)
+            } else if path.starts_with("/gmail/v1/users/me/messages?") {
+                Reply::json(
+                    200,
+                    &serde_json::json!({"messages": [{"id": "m2"}, {"id": "m1"}],
+                    "nextPageToken": "p2"}),
+                )
+            } else if path.starts_with("/gmail/v1/users/me/messages/m1?") {
+                Reply::json(200, &m1)
+            } else if path.starts_with("/gmail/v1/users/me/messages/m2?") {
+                Reply::json(200, &m2)
+            } else if path.starts_with("/gmail/v1/users/me/threads/t1?") {
+                Reply::json(200, &thread)
+            } else if asked.method == "POST" || asked.method == "DELETE" {
+                Reply::json(200, &serde_json::json!({}))
+            } else {
+                Reply::status(404)
+            })
+        });
+        server
+    }
+
+    #[test]
+    fn messages_are_listed_one_row_each_with_their_own_labels() {
+        let server = messages_server();
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "m1".into());
+        let (rows, next) = client.messages_page(View::Inbox, None, 50, None).unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["m:t1:m2", "m:t1:m1"]);
+        assert_eq!(next.as_deref(), Some("p2"));
+        assert!(rows.iter().all(|r| r.message_count == 1));
+        assert_eq!(
+            (rows[0].sender.as_str(), rows[0].snippet.as_str()),
+            ("Ben", "second")
+        );
+        assert!(rows[0].starred && !rows[0].unread);
+        assert!(rows[1].unread && !rows[1].starred);
+        // The list asked for the inbox's messages, not its threads.
+        let asked = server.log();
+        let list = asked
+            .iter()
+            .find(|a| a.path.starts_with("/gmail/v1/users/me/messages?"))
+            .unwrap();
+        assert!(list.path.contains("labelIds=INBOX"));
+        // As a row of the list.
+        let row = crate::listing::Row::from_summary(rows[1].clone());
+        assert_eq!(row.message.as_deref(), Some("m1"));
+        assert_eq!(row.thread, None);
+    }
+
+    #[test]
+    fn a_threads_message_rows_come_from_its_metadata_oldest_first() {
+        let _server = messages_server();
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "m2".into());
+        let rows = client
+            .message_rows(&["t1".to_string(), "gone".to_string()], false)
+            .unwrap();
+        let ids: Vec<&str> = rows[0].iter().flatten().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["m:t1:m1", "m:t1:m2"]);
+        assert!(rows[1].is_none());
+    }
+
+    #[test]
+    fn a_change_to_a_message_row_goes_to_the_message_alone() {
+        let server = messages_server();
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "m3".into());
+        Provider::change(&client, "m:t1:m1", Change::Archive).unwrap();
+        Provider::change(&client, "m:t1:m1", Change::Trash).unwrap();
+        Provider::change(&client, "m:t1:m1", Change::Untrash).unwrap();
+        Provider::relabel(&client, "m:t1:m2", &["Label_1"], &["INBOX"]).unwrap();
+        Provider::delete_thread(&client, "m:t1:m2").unwrap();
+        // A thread's row still changes the whole thread.
+        Provider::change(&client, "t1", Change::Star).unwrap();
+        let sent: Vec<(String, String)> = server
+            .log()
+            .into_iter()
+            .filter(|a| a.path.starts_with("/gmail/v1/users/me/"))
+            .map(|a| (a.method, a.path))
+            .collect();
+        let me = |path: &str| format!("/gmail/v1/users/me/{path}");
+        assert_eq!(
+            sent,
+            [
+                ("POST".into(), me("messages/m1/modify")),
+                ("POST".into(), me("messages/m1/trash")),
+                ("POST".into(), me("messages/m1/untrash")),
+                ("POST".into(), me("messages/m1/modify")),
+                ("POST".into(), me("messages/m2/modify")),
+                ("DELETE".into(), me("messages/m2")),
+                ("POST".into(), me("threads/t1/modify")),
+            ]
+        );
+        // A row id that is neither is refused before anything is sent.
+        assert!(Provider::change(&client, "m:t1:m/1", Change::Archive).is_err());
+    }
+
+    #[test]
+    fn many_changes_send_each_message_row_to_its_message() {
+        let server = messages_server();
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "m4".into());
+        let ids = ["m:t1:m1".to_string(), "t2".to_string()];
+        // The batch goes unanswered (500): each goes on its own, where it belongs.
+        let results = Provider::change_many(&client, &ids, Change::MarkRead);
+        assert!(results.iter().all(Result::is_ok));
+        let posted: Vec<String> = server
+            .log()
+            .into_iter()
+            .filter(|a| a.method == "POST" && a.path.starts_with("/gmail/v1/users/me/"))
+            .map(|a| a.path)
+            .collect();
+        assert_eq!(
+            posted,
+            [
+                "/gmail/v1/users/me/messages/m1/modify",
+                "/gmail/v1/users/me/threads/t2/modify"
+            ]
+        );
+        let batch = server
+            .log()
+            .into_iter()
+            .find(|a| a.path.starts_with("/batch/"))
+            .unwrap();
+        let body = String::from_utf8_lossy(&batch.body).to_string();
+        assert!(body.contains("/gmail/v1/users/me/messages/m1/modify"));
+        assert!(body.contains("/gmail/v1/users/me/threads/t2/modify"));
+    }
+
+    #[test]
+    fn a_message_row_opens_its_one_message() {
+        use crate::fetching::serve::{Reply, Server};
+        crate::testing::keychain_in_memory();
+        let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
+        let body = URL_SAFE_NO_PAD.encode("Hello there");
+        let full = serde_json::json!({"id": "m1", "threadId": "t1", "snippet": "Hello",
+            "labelIds": ["INBOX"], "internalDate": "1000",
+            "payload": {"mimeType": "text/plain", "headers": [
+                {"name": "From", "value": "Ana <ana@example.com>"},
+                {"name": "Subject", "value": "Plans"},
+            ], "body": {"data": body}}});
+        server.handle(move |asked| {
+            Some(if asked.path == "/token" {
+                Reply::json(
+                    200,
+                    &serde_json::json!({"access_token": "fresh", "expires_in": 3600}),
+                )
+            } else if asked.path == "/gmail/v1/users/me/messages/m1?format=full" {
+                Reply::json(200, &full)
+            } else {
+                Reply::status(404)
+            })
+        });
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "m5".into());
+        let message = Provider::message(&client, "m:t1:m1").unwrap();
+        assert_eq!(message.key, "m1");
+        assert_eq!(message.address, "ana@example.com");
+        assert!(Provider::message(&client, "t1").is_err());
     }
 }

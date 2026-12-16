@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- Mail listed one message at a time, as well as in conversations, for an app's "Conversation view: off": `Provider::messages_page`, `Provider::message_rows` and `Provider::message` (one message of a row), with `Provider::lists_messages` saying whether the provider does it (Gmail, IMAP and JMAP do). A message's row is named `mail::message_row_id(thread, message)` (`m:<thread>:<message>`, read back with `mail::message_row`), and the actions that take a thread's id (`change`, `change_many`, `relabel`, `relabel_many`, `add_label`, `remove_label`, `delete_thread`) take it too and change that message alone. `mailstore::messages_page` keeps these lists under their own mailboxes (`mailstore::stored_messages_name`) beside the conversations, with no change to the database's tables, and `sync` keeps them up to date (when it cannot read the messages, it still keeps the conversations and drops the lists of messages, to be listed afresh); `MailStore::forget_messages` drops them all when the user goes back to conversations, and `recheck` takes a message row's id too; searches, the sidebar's counts and the badge stay counts of conversations. `Row::message` is the message of a message row, and `Settings::conversations` (on unless turned off) is the user's choice. Each new trait method has a default, so other providers and the Swift API are unchanged.
+
 ## [0.1.83] - 2026-12-16
 
 ### Breaking

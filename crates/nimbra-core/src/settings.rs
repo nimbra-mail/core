@@ -75,6 +75,10 @@ pub struct Settings {
     /// A list row shows the subject and the start of the email on lines of their own,
     /// rather than side by side. On unless it was turned off (settings kept before it too).
     pub subject_own_line: bool,
+    /// Lists group messages into conversations, one row a thread. Off, each message is a
+    /// row of its own (`Provider::messages_page`), as Gmail's "Conversation view: off". On
+    /// unless it was turned off (settings kept before it too).
+    pub conversations: bool,
     /// The last few searches, newest first.
     pub recent_searches: Vec<String>,
     /// When an opened thread counts as read.
@@ -859,6 +863,7 @@ impl Default for Settings {
             list_width: 452.,
             newest_first: false,
             subject_own_line: true,
+            conversations: true,
             recent_searches: Vec::new(),
             mark_read: MarkRead::Open,
             check_every: 30,
@@ -1827,6 +1832,19 @@ mod tests {
         };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
         assert!(back.newest_first && !back.subject_own_line);
+    }
+
+    #[test]
+    fn conversations_stay_on_for_settings_kept_before_the_choice() {
+        let old: Settings = serde_json::from_str(r#"{"list_width":500}"#).unwrap();
+        assert!(old.conversations);
+        let set = Settings {
+            conversations: false,
+            ..Settings::default()
+        };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert!(!back.conversations);
+        assert!(Settings::default().conversations);
     }
 
     #[test]

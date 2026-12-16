@@ -682,6 +682,32 @@ impl<P: Provider> Provider for Learning<P> {
         }
         Ok(listed)
     }
+    fn lists_messages(&self) -> bool {
+        self.inner.lists_messages()
+    }
+    fn messages_page(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        limit: usize,
+        page: Option<&str>,
+    ) -> Result<(Vec<Summary>, Option<String>)> {
+        let listed = self.inner.messages_page(view, label_id, limit, page)?;
+        if view != View::Spam {
+            self.rows(&listed.0);
+        }
+        Ok(listed)
+    }
+    fn message_rows(
+        &self,
+        threads: &[String],
+        recipient: bool,
+    ) -> Result<Vec<Option<Vec<Summary>>>> {
+        self.inner.message_rows(threads, recipient)
+    }
+    fn message(&self, id: &str) -> Result<Message> {
+        self.inner.message(id)
+    }
     fn page_after(
         &self,
         view: View,

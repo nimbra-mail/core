@@ -139,13 +139,45 @@ impl Client {
                 None => self.thread_emails(id)?,
             },
         };
+        self.read_emails(&emails)
+    }
+
+    /// One message of a message row (`Provider::message`, `id` its row's): read as
+    /// `read_thread` reads each. Blocking (network: one request, and its blob unless kept).
+    pub(super) fn read_message(&self, id: &str) -> Result<Message> {
+        let (thread, email) = crate::mail::message_row(id)
+            .filter(|(thread, email)| super::is_thread_id(thread) && super::is_id(email))
+            .ok_or_else(|| anyhow!("unexpected message id"))?;
+        let mut properties = META.to_vec();
+        properties.push("bodyStructure");
+        let asked = [email.to_string()];
+        let emails = match super::reported(self.emails(&asked, &properties))? {
+            Some(emails) => emails,
+            None => self.emails(&asked, META)?,
+        };
+        let emails: Vec<Email> = emails
+            .into_iter()
+            .filter(|e| e.thread_id == thread)
+            .collect();
+        if emails.is_empty() {
+            return Err(gone("message"));
+        }
+        self.learn(&emails);
+        self.read_emails(&emails)?
+            .pop()
+            .ok_or_else(|| anyhow!("That message could not be read."))
+    }
+
+    /// Messages read from their metadata (`META`, perhaps with `bodyStructure`), oldest
+    /// first: one for each Message-ID (`by_message`).
+    fn read_emails(&self, emails: &[Email]) -> Result<Vec<Message>> {
         let mailboxes = self.mailboxes()?;
         let receiver = self.receiver();
         let keys = self.keys();
         let mut messages = Vec::new();
         // One message for each Message-ID (`by_message`): the account's own when any copy
         // of it is.
-        let copies = super::by_message(&emails, mailboxes.role_id("trash"));
+        let copies = super::by_message(emails, mailboxes.role_id("trash"));
         // The metadata request loaded the session. If the server just invalidated
         // it, keep this read sequential until the new budget is known.
         let limit = self

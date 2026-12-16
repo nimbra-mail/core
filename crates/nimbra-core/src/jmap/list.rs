@@ -260,6 +260,99 @@ impl Client {
         Ok((rows, next))
     }
 
+    /// A page of a mailbox's messages, one row each (`Provider::messages_page`): one
+    /// `Email/query` not collapsed into threads and, by back-reference, its messages. The
+    /// token for the next page is as `page`'s. Nothing is kept: each page is read afresh.
+    /// Blocking (network: one request).
+    pub(super) fn messages_page(
+        &self,
+        view: View,
+        label_id: Option<&str>,
+        limit: usize,
+        page: Option<&str>,
+    ) -> Result<(Vec<Summary>, Option<String>)> {
+        let (offset, anchor) = query::cursor(page)?;
+        let mailboxes = self.mailboxes()?;
+        let Some(filter) = mailboxes.filter(view, label_id)? else {
+            return Ok((Vec::new(), None));
+        };
+        let limit = self.page_limit(limit)?;
+        let account = self.account_id()?;
+        let mut batch = Batch::new();
+        let mut args = json!({ "accountId": account, "filter": filter, "sort": newest_first(),
+            "collapseThreads": false, "position": offset, "limit": limit + 1 });
+        if let Some(anchor) = anchor {
+            args.as_object_mut().unwrap().remove("position");
+            args["anchor"] = json!(anchor);
+            args["anchorOffset"] = json!(1);
+        }
+        let query = batch.add("Email/query", args);
+        let emails = batch.add(
+            "Email/get",
+            json!({ "accountId": account, "#ids": back(&query, "Email/query", "/ids"),
+                "properties": ROW }),
+        );
+        let answers = self.call(&batch)?;
+        let answer = match answers.of(&query, "Email/query") {
+            Err(error) if anchor.is_some() && refused_for(&error, "anchorNotFound") => {
+                return self.messages_page(view, label_id, limit, Some(&offset.to_string()));
+            }
+            answer => answer?,
+        };
+        let matched = query::strict_ids(&answer["ids"]).context("invalid query ids")?;
+        if matched.len() > limit + 1 {
+            return Err(anyhow!("too many query ids"));
+        }
+        let position = query::number(&answer["position"]).unwrap_or(offset);
+        let emails = emails_in(answers.of(&emails, "Email/get")?);
+        self.learn(&emails);
+        let recipient = matches!(view.base(), View::Sent | View::Drafts);
+        let receiver = self.receiver();
+        let by_id: HashMap<&str, &Email> = emails.iter().map(|e| (e.id.as_str(), e)).collect();
+        let rows: Vec<Summary> = matched
+            .iter()
+            .take(limit)
+            .filter_map(|id| by_id.get(id.as_str()))
+            .filter_map(|email| message_row(email, recipient, &mailboxes, &receiver))
+            .collect();
+        let next = if matched.len() > limit {
+            matched
+                .get(limit - 1)
+                .map(|id| query::token(id, position.saturating_add(limit)))
+        } else {
+            None
+        };
+        Ok((rows, next))
+    }
+
+    /// Each thread's message rows, oldest first (`Provider::message_rows`): `None` for a
+    /// thread the server no longer has. Blocking (network: a request per part the
+    /// server's limits allow).
+    pub(super) fn message_rows_of(
+        &self,
+        ids: &[String],
+        recipient: bool,
+    ) -> Result<Vec<Option<Vec<Summary>>>> {
+        for id in ids {
+            checked_thread(id)?;
+        }
+        let mailboxes = self.mailboxes()?;
+        let found = self.threads_emails(ids, ROW)?;
+        let receiver = self.receiver();
+        Ok(ids
+            .iter()
+            .map(|id| {
+                let emails = found.get(id).filter(|emails| !emails.is_empty())?;
+                let mut rows: Vec<Summary> = emails
+                    .iter()
+                    .filter_map(|email| message_row(email, recipient, &mailboxes, &receiver))
+                    .collect();
+                rows.sort_by_key(|row| row.timestamp_ms);
+                Some(rows)
+            })
+            .collect())
+    }
+
     /// A page's length: what was asked, no more than one `Email/get` (less the one past
     /// the page) and 500.
     fn page_limit(&self, limit: usize) -> Result<usize> {
@@ -424,6 +517,27 @@ fn thread_emails(answer: &Value) -> Vec<String> {
         .flatten()
         .flat_map(|thread| ids_in(thread, "emailIds"))
         .collect()
+}
+
+/// One message's row (`Provider::messages_page`): a thread's row of it alone, named by
+/// `message_row_id`. `None` for ids that are not ones.
+fn message_row(
+    email: &Email,
+    recipient: bool,
+    mailboxes: &Mailboxes,
+    receiver: &crate::mail::Receiver,
+) -> Option<Summary> {
+    if !super::is_id(&email.id) || !super::is_thread_id(&email.thread_id) {
+        return None;
+    }
+    let id = crate::mail::message_row_id(&email.thread_id, &email.id);
+    Some(row(
+        &id,
+        std::slice::from_ref(email),
+        recipient,
+        mailboxes,
+        receiver,
+    ))
 }
 
 /// A thread's row from its messages, as IMAP makes one (`imap_mail::summary`): the latest
