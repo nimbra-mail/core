@@ -763,12 +763,14 @@ pub fn fetch_image(url: &str) -> Result<(ImageKind, Vec<u8>)> {
     const MAX_REDIRECTS: usize = 3;
     let mut url = image_url(url)?;
     // The checked addresses are the ones connected to: no second lookup can swap them.
-    let agent = crate::tls::https_agent()
-        .redirects(0)
-        .https_only(true)
-        .resolver(public_addresses)
-        .timeout(Duration::from_secs(10))
-        .build();
+    let agent = crate::http::build(
+        crate::http::settings()
+            .max_redirects(0)
+            .https_only(true)
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build(),
+        Some(public_addresses),
+    );
     let mut redirects = 0;
     let response = loop {
         let response = agent

@@ -427,7 +427,7 @@ pub(crate) fn parse_session(value: &Value) -> Result<Session> {
 }
 
 /// Reads at most `most` bytes of an answer; more is an error.
-fn read_capped(response: ureq::Response, most: u64) -> Result<Vec<u8>> {
+fn read_capped(response: crate::http::Response, most: u64) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     response
         .into_reader()
@@ -462,17 +462,17 @@ pub(crate) fn fetch_session(url: &str, authorization: &str, account: &str) -> Re
 /// that asks to slow down `RateLimited`, a connection that never reached the server
 /// `Offline`, and one that may have (it broke later, or the server failed) `Offline` with
 /// `MayHaveArrived`, as Gmail's are.
-fn failed(error: ureq::Error, account: &str) -> anyhow::Error {
+fn failed(error: crate::http::Error, account: &str) -> anyhow::Error {
     match error {
-        ureq::Error::Status(401, _) => SignedOut {
+        crate::http::Error::Status(401, _) => SignedOut {
             account: account.to_string(),
         }
         .into(),
-        ureq::Error::Status(429, _) => crate::mail::RateLimited.into(),
-        ureq::Error::Status(404, _) => anyhow!(crate::mail::Answered::gone(
+        crate::http::Error::Status(429, _) => crate::mail::RateLimited.into(),
+        crate::http::Error::Status(404, _) => anyhow!(crate::mail::Answered::gone(
             "That is not on the server any more."
         )),
-        ureq::Error::Status(code, response) => {
+        crate::http::Error::Status(code, response) => {
             let detail = response
                 .into_string()
                 .ok()
@@ -496,10 +496,10 @@ fn failed(error: ureq::Error, account: &str) -> anyhow::Error {
                 refused
             }
         }
-        ureq::Error::Transport(transport) if crate::gmail::never_left(transport.kind()) => {
+        crate::http::Error::Transport(transport) if crate::http::never_left(&transport) => {
             Offline.into()
         }
-        ureq::Error::Transport(_) => anyhow::Error::new(Offline).context(MayHaveArrived),
+        crate::http::Error::Transport(_) => anyhow::Error::new(Offline).context(MayHaveArrived),
     }
 }
 

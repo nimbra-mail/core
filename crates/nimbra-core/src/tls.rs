@@ -75,16 +75,11 @@ fn make_config(post_quantum: bool) -> Arc<ClientConfig> {
     )
 }
 
-/// The TLS settings for HTTPS (ureq's `tls_config`), so a request to Google, Microsoft or a
+/// The TLS settings for HTTPS (`http::Https`), so a request to Google, Microsoft or a
 /// JMAP server takes the same certificates as IMAP and SMTP do (`Trust`). Without ML-KEM:
 /// ureq has no second try for a firewall that drops the larger hello.
 pub fn https_config() -> Arc<ClientConfig> {
     config(false)
-}
-
-/// An HTTPS agent's builder with `https_config`.
-pub(crate) fn https_agent() -> ureq::AgentBuilder {
-    ureq::AgentBuilder::new().tls_config(https_config())
 }
 
 /// How every certificate is checked (see the module): Mozilla's roots, then the system's

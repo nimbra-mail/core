@@ -107,22 +107,6 @@ enum Payload<'a> {
     Bytes(&'a [u8]),
 }
 
-/// Whether a failed request certainly never left this Mac.
-pub(crate) fn never_left(kind: ureq::ErrorKind) -> bool {
-    use ureq::ErrorKind as E;
-    matches!(
-        kind,
-        E::Dns
-            | E::ConnectionFailed
-            | E::InvalidUrl
-            | E::UnknownScheme
-            | E::InsecureRequestHttpsOnly
-            | E::InvalidProxyUrl
-            | E::ProxyConnect
-            | E::ProxyUnauthorized
-    )
-}
-
 /// Permanent deletion needs a permission this sign-in does not have yet.
 #[derive(Debug)]
 pub struct NeedsFullAccess;
@@ -295,7 +279,7 @@ pub fn revoke_refresh_token(account: &str) {
 
 pub(crate) fn random_token() -> Result<String> {
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).map_err(|e| anyhow!("no secure random source: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| anyhow!("no secure random source: {e}"))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
@@ -316,7 +300,7 @@ struct TokenResponse {
 fn token_request(form: &[(&str, &str)], timeout: Duration) -> Result<TokenResponse> {
     match http().post(TOKEN_URL).timeout(timeout).send_form(form) {
         Ok(response) => response.into_json().context("reading Google's token reply"),
-        Err(ureq::Error::Status(code, response)) => {
+        Err(crate::http::Error::Status(code, response)) => {
             #[derive(Deserialize, Default)]
             struct OAuthError {
                 #[serde(default)]
@@ -700,14 +684,14 @@ impl Client {
                 };
             }
             // Not turned on in the Cloud project, or not for this sign-in: the basic profile.
-            Err(ureq::Error::Status(400..=499, _)) => {}
+            Err(crate::http::Error::Status(400..=499, _)) => {}
             Err(error) => return Err(error.into()),
         }
         let response =
             self.authorized(&http().get(USERINFO).timeout(HTTP_TIMEOUT), Payload::None)?;
         let info: serde_json::Value = match response {
             Ok(response) => response.into_json()?,
-            Err(ureq::Error::Status(401 | 403, _)) => return Ok(Photo::NotAllowed),
+            Err(crate::http::Error::Status(401 | 403, _)) => return Ok(Photo::NotAllowed),
             Err(error) => return Err(error.into()),
         };
         let link = info.get("picture").and_then(|p| p.as_str());
@@ -812,9 +796,9 @@ impl Client {
     /// has ended only the renewal can say: see `access_token`.
     fn authorized(
         &self,
-        request: &ureq::Request,
+        request: &crate::http::Request,
         payload: Payload<'_>,
-    ) -> Result<Result<ureq::Response, ureq::Error>> {
+    ) -> Result<Result<crate::http::Response, crate::http::Error>> {
         let cost = crate::quota::cost_of(request.method(), request.url());
         self.authorized_as(request, payload, request.method() != "GET", cost)
     }
@@ -824,11 +808,11 @@ impl Client {
     /// (waiting for them when Gmail's rate limit would be passed).
     fn authorized_as(
         &self,
-        request: &ureq::Request,
+        request: &crate::http::Request,
         payload: Payload<'_>,
         write: bool,
         cost: u32,
-    ) -> Result<Result<ureq::Response, ureq::Error>> {
+    ) -> Result<Result<crate::http::Response, crate::http::Error>> {
         let mut renewed = false;
         loop {
             self.quota.take_by(cost, self.deadline)?;
@@ -847,7 +831,7 @@ impl Client {
                 Payload::Json(value) => call.send_json(value),
                 Payload::Bytes(bytes) => call.send_bytes(bytes),
             };
-            if renewed || !matches!(result, Err(ureq::Error::Status(401, _))) {
+            if renewed || !matches!(result, Err(crate::http::Error::Status(401, _))) {
                 // Whatever the answer: a write with a lost one may have been carried out.
                 if write {
                     self.writes.fetch_add(1, Ordering::Relaxed);
@@ -869,7 +853,7 @@ impl Client {
 
     fn send<T: serde::de::DeserializeOwned>(
         &self,
-        request: ureq::Request,
+        request: crate::http::Request,
         body: Option<serde_json::Value>,
     ) -> Result<T> {
         // Gmail limits how many requests a user may make per minute. When it says so, the
@@ -881,7 +865,7 @@ impl Client {
                 &request.clone().timeout(self.timeout(HTTP_TIMEOUT)?),
                 body.as_ref().map_or(Payload::None, Payload::Json),
             )?;
-            if let Err(ureq::Error::Status(code @ (403 | 429), response)) = result {
+            if let Err(crate::http::Error::Status(code @ (403 | 429), response)) = result {
                 let asked = retry_after(response.header("Retry-After"));
                 let text = response.into_string().unwrap_or_default();
                 if is_rate_limited(code, &text) {
@@ -922,7 +906,7 @@ impl Client {
     /// (Gmail's media upload, needed for messages with attachments).
     fn upload<T: serde::de::DeserializeOwned>(
         &self,
-        request: ureq::Request,
+        request: crate::http::Request,
         metadata: serde_json::Value,
         raw: &[u8],
     ) -> Result<T> {
@@ -948,18 +932,21 @@ impl Client {
     }
 
     /// Turns a ureq result into the response or a readable error.
-    fn finish(&self, result: Result<ureq::Response, ureq::Error>) -> Result<ureq::Response> {
+    fn finish(
+        &self,
+        result: Result<crate::http::Response, crate::http::Error>,
+    ) -> Result<crate::http::Response> {
         match result {
             Ok(response) => Ok(response),
             // Refused with a new token as well. The sign-in just gave that token, so this
             // is Gmail's trouble, and no reason to sign out and delete anything.
-            Err(ureq::Error::Status(401, _)) => Err(anyhow!(
+            Err(crate::http::Error::Status(401, _)) => Err(anyhow!(
                 "Gmail did not accept the request. Try again in a moment."
             )),
-            Err(ureq::Error::Status(code, response)) => {
+            Err(crate::http::Error::Status(code, response)) => {
                 Err(api_error(code, &response.into_string().unwrap_or_default()))
             }
-            Err(error) if never_left(error.kind()) => Err(Offline.into()),
+            Err(error) if error.never_left() => Err(Offline.into()),
             Err(_) => Err(anyhow::Error::new(Offline).context(MayHaveArrived)),
         }
     }
@@ -1596,7 +1583,7 @@ impl Client {
                     };
                     return Ok(gmail_batch::parse(&content_type, &text, calls.len()).ok());
                 }
-                Err(ureq::Error::Status(code @ (403 | 429), response)) => {
+                Err(crate::http::Error::Status(code @ (403 | 429), response)) => {
                     let asked = retry_after(response.header("Retry-After"));
                     let text = response.into_string().unwrap_or_default();
                     if !is_rate_limited(code, &text) {
@@ -1611,10 +1598,10 @@ impl Client {
                     retried = true;
                 }
                 // Gmail answered, but not to the batch.
-                Err(ureq::Error::Status(..)) => return Ok(None),
+                Err(crate::http::Error::Status(..)) => return Ok(None),
                 // A read never left, or was lost on the way: nothing is unclear about what
                 // Gmail did. A change that never left was not made either.
-                Err(error) if !write || never_left(error.kind()) => {
+                Err(error) if !write || error.never_left() => {
                     return Err(Offline.into());
                 }
                 Err(_) => return Err(lost()),
@@ -2693,7 +2680,7 @@ impl Client {
     /// page token), from its first page or from `from`. Stops at COUNT_CAP.
     fn count_pages(
         &self,
-        request: impl Fn(Option<&str>) -> Result<ureq::Request>,
+        request: impl Fn(Option<&str>) -> Result<crate::http::Request>,
         from: Option<&str>,
     ) -> Result<u32> {
         #[derive(Deserialize)]
@@ -3015,7 +3002,7 @@ impl Scope {
 
     /// A list request of this mailbox, with `more` search words (`has:attachment …`) after
     /// its own, if any: Gmail's search takes words side by side as all of them.
-    fn apply(&self, mut request: ureq::Request, more: Option<&str>) -> ureq::Request {
+    fn apply(&self, mut request: crate::http::Request, more: Option<&str>) -> crate::http::Request {
         for label in &self.labels {
             request = request.query("labelIds", label);
         }
@@ -3189,7 +3176,7 @@ struct CountPage {
 }
 
 /// `labels.get` of a label's id and unread threads (`CountKind::Label`).
-fn label_count_request(label_id: &str) -> Result<ureq::Request> {
+fn label_count_request(label_id: &str) -> Result<crate::http::Request> {
     if !is_label_id(label_id) {
         bail!("unexpected label id");
     }
@@ -3878,7 +3865,7 @@ fn search_query(query: Option<&str>) -> Result<String> {
 
 /// The request for a search's count: `threads.list` with the same `q` as the search's
 /// list (`Client::list`), one thread, and only the estimate in the answer.
-fn count_request(query: &str) -> Result<ureq::Request> {
+fn count_request(query: &str) -> Result<crate::http::Request> {
     Ok(http()
         .get(&format!("{API}/threads"))
         .query("maxResults", "1")
@@ -3891,7 +3878,7 @@ fn count_request(query: &str) -> Result<ureq::Request> {
 /// draft in Trash, which keeps its DRAFT label, is no more counted than listed; a tab counts
 /// its unread threads in the inbox. Without `includeSpamTrash`, Gmail leaves Spam and Trash
 /// out of both.
-fn count_page_request(label_id: &str, page: Option<&str>) -> Result<ureq::Request> {
+fn count_page_request(label_id: &str, page: Option<&str>) -> Result<crate::http::Request> {
     if !is_label_id(label_id) {
         bail!("unexpected label id");
     }
@@ -3906,7 +3893,7 @@ fn count_page_request(label_id: &str, page: Option<&str>) -> Result<ureq::Reques
 }
 
 /// A page of the thread ids `query` finds (`Client::unread_elsewhere`).
-fn elsewhere_page_request(query: &str, page: Option<&str>) -> Result<ureq::Request> {
+fn elsewhere_page_request(query: &str, page: Option<&str>) -> Result<crate::http::Request> {
     let request = http()
         .get(&format!("{API}/threads"))
         .query("maxResults", "500")
@@ -3916,7 +3903,7 @@ fn elsewhere_page_request(query: &str, page: Option<&str>) -> Result<ureq::Reque
 }
 
 /// `request` asking for the page at `page`, a token Gmail gave (checked first).
-fn paged(request: ureq::Request, page: Option<&str>) -> Result<ureq::Request> {
+fn paged(request: crate::http::Request, page: Option<&str>) -> Result<crate::http::Request> {
     let Some(page) = page else {
         return Ok(request);
     };
@@ -4635,7 +4622,7 @@ mod tests {
             assert_eq!(request.method(), "GET");
             let url = request.request_url().unwrap();
             // Never `labels/DRAFT`: its threadsTotal still counts a draft moved to Trash.
-            assert!(url.as_url().path().ends_with("/gmail/v1/users/me/threads"));
+            assert!(url.path().ends_with("/gmail/v1/users/me/threads"));
             assert_eq!(crate::quota::cost_of("GET", request.url()), 10);
             url.query_pairs()
                 .into_iter()
@@ -4686,7 +4673,7 @@ mod tests {
         let request = elsewhere_page_request(&query, Some("next")).unwrap();
         assert_eq!(request.method(), "GET");
         let url = request.request_url().unwrap();
-        assert!(url.as_url().path().ends_with("/gmail/v1/users/me/threads"));
+        assert!(url.path().ends_with("/gmail/v1/users/me/threads"));
         assert_eq!(crate::quota::cost_of("GET", request.url()), 10);
         let pairs: Vec<(String, String)> = url
             .query_pairs()
@@ -4729,14 +4716,17 @@ mod tests {
         let request = count_request("  from:ana invoice ").unwrap();
         assert_eq!(request.method(), "GET");
         let url = request.request_url().unwrap();
-        assert!(url.as_url().path().ends_with("/gmail/v1/users/me/threads"));
+        assert!(url.path().ends_with("/gmail/v1/users/me/threads"));
         assert_eq!(
-            url.query_pairs(),
+            url.query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect::<Vec<_>>(),
             [
                 ("maxResults", "1"),
                 ("fields", "resultSizeEstimate"),
                 ("q", "from:ana invoice"),
             ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
         );
         // The same quota as a page of the list: 10 units.
         assert_eq!(crate::quota::cost_of("GET", request.url()), 10);
@@ -5473,9 +5463,15 @@ mod tests {
 
     #[test]
     fn only_a_request_that_never_left_is_safe_to_send_again() {
-        use ureq::ErrorKind as E;
-        assert!(never_left(E::Dns) && never_left(E::ConnectionFailed));
-        assert!(!never_left(E::Io) && !never_left(E::BadStatus) && !never_left(E::BadHeader));
+        use crate::http::never_left;
+        use std::io::ErrorKind as Io;
+        use ureq::Error as E;
+        assert!(never_left(&E::HostNotFound) && never_left(&E::ConnectionFailed));
+        assert!(never_left(&E::Io(Io::ConnectionRefused.into())));
+        assert!(never_left(&E::Timeout(ureq::Timeout::Connect)));
+        assert!(!never_left(&E::Io(Io::ConnectionReset.into())));
+        assert!(!never_left(&E::Timeout(ureq::Timeout::RecvResponse)));
+        assert!(!never_left(&E::BodyExceedsLimit(1)));
         let unclear = anyhow::Error::new(Offline).context(MayHaveArrived);
         assert!(unclear.is::<Offline>() && unclear.is::<MayHaveArrived>());
         assert!(!before_sending(unclear).is::<MayHaveArrived>());

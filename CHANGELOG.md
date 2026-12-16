@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+- Dependencies: ureq 3 (was 2), base64 0.23, getrandom 0.4, resvg 0.51, tungstenite 0.30 and chacha20poly1305 0.11, and in-range updates of the rest. HTTPS keeps its behaviour: the engine's own TLS settings (`tls::https_config`, now through a connector of its own, without ureq's TLS or ring), the same timeouts, redirect limits, size caps and no proxy. The mail store's records keep their format (ChaCha20-Poly1305, 12-byte nonce, the record's name as associated data), with a test that one sealed by the old crate still reads.
+
 ## [0.1.82] - 2026-12-16
 
 ### Added

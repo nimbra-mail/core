@@ -189,7 +189,7 @@ fn answers_jmap(url: &str) -> bool {
                     None => return false,
                 }
             }
-            Err(ureq::Error::Status(401, _)) => return true,
+            Err(crate::http::Error::Status(401, _)) => return true,
             _ => return false,
         }
     }

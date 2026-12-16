@@ -361,23 +361,23 @@ impl Device {
                 "The push server answered in a way Nimbra does not know ({}).",
                 response.status()
             ),
-            Err(ureq::Error::Status(401, _)) => Err(DeviceRejected.into()),
+            Err(crate::http::Error::Status(401, _)) => Err(DeviceRejected.into()),
             // The proof failed: Google or Microsoft said the token is not this account's.
             // (When the server could not reach them it answers 502, below.)
-            Err(ureq::Error::Status(403, _)) => Err(ProofFailed.into()),
-            Err(ureq::Error::Status(404, _)) => Err(UnknownDevice.into()),
-            Err(ureq::Error::Status(413, _)) => {
+            Err(crate::http::Error::Status(403, _)) => Err(ProofFailed.into()),
+            Err(crate::http::Error::Status(404, _)) => Err(UnknownDevice.into()),
+            Err(crate::http::Error::Status(413, _)) => {
                 bail!("The push server refused a request that was too large.")
             }
-            Err(ureq::Error::Status(429, _)) => Err(RateLimited.into()),
+            Err(crate::http::Error::Status(429, _)) => Err(RateLimited.into()),
             // The server could not reach Google or Microsoft for its proof: try again later.
-            Err(ureq::Error::Status(502, _)) => {
+            Err(crate::http::Error::Status(502, _)) => {
                 Err(anyhow!(Offline).context("the push server could not reach the provider"))
             }
-            Err(ureq::Error::Status(status, _)) if status >= 500 => {
+            Err(crate::http::Error::Status(status, _)) if status >= 500 => {
                 Err(anyhow!(Offline).context(format!("the push server failed ({status})")))
             }
-            Err(ureq::Error::Status(status, _)) => {
+            Err(crate::http::Error::Status(status, _)) => {
                 bail!("The push server refused the request ({status}).")
             }
             Err(_) => Err(Offline.into()),

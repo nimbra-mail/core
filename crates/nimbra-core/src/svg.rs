@@ -158,13 +158,15 @@ pub fn to_png(bytes: &[u8], pixels: u32) -> Option<Vec<u8>> {
     std::panic::catch_unwind(|| {
         let options = usvg::Options {
             resources_dir: None,
-            image_href_resolver: usvg::ImageHrefResolver {
-                resolve_data: Box::new(|_, _, _| None),
-                resolve_string: Box::new(|_, _| None),
-            },
             ..Default::default()
         };
-        let tree = usvg::Tree::from_data(bytes, &options).ok()?;
+        let resolvers = usvg::Resolvers {
+            image_href: usvg::ImageHrefResolver {
+                resolve_data: Box::new(|_, _, _, _| None),
+                resolve_string: Box::new(|_, _, _| None),
+            },
+        };
+        let tree = usvg::Tree::from_data(bytes, &options, &resolvers).ok()?;
         // `is_plain` already refused these as written; this is what usvg made of it.
         if !(tree.filters().is_empty()
             && tree.masks().is_empty()

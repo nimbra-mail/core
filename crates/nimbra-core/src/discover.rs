@@ -105,11 +105,14 @@ pub fn discover(email: &str) -> Result<Found> {
         format!("https://autoconfig.{domain}/mail/config-v1.1.xml?emailaddress={address}"),
         format!("https://{domain}/.well-known/autoconfig/mail/config-v1.1.xml"),
     ];
-    let agent = crate::tls::https_agent()
-        .timeout(TIMEOUT)
-        .https_only(true)
-        .redirects(MAX_REDIRECTS)
-        .build();
+    let agent = crate::http::build(
+        crate::http::settings()
+            .timeout_global(Some(TIMEOUT))
+            .https_only(true)
+            .max_redirects(MAX_REDIRECTS)
+            .build(),
+        None,
+    );
     let from = |url: &str| parse(&fetch(&agent, url)?, email);
     if let Some(found) = own.iter().find_map(|url| from(url)) {
         return Ok(found);
@@ -315,7 +318,7 @@ fn url_domain(email: &str) -> Option<String> {
 
 /// The body of an HTTPS answer, or `None` for any failure (no answer, not 200, too big,
 /// not text, or redirected away from HTTPS).
-fn fetch(agent: &ureq::Agent, url: &str) -> Option<String> {
+fn fetch(agent: &crate::http::Agent, url: &str) -> Option<String> {
     let response = agent.get(url).call().ok()?;
     if response.status() != 200 || !response.get_url().starts_with("https://") {
         return None;

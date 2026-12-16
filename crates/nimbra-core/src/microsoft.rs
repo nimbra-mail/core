@@ -286,7 +286,7 @@ fn token_request_with(
                 .map_err(|_| anyhow!(Offline).context("reading Microsoft's token reply"))?;
             parse_token_reply(&body)
         }
-        Err(ureq::Error::Status(code, response)) => {
+        Err(crate::http::Error::Status(code, response)) => {
             Err(refused(code, &response.into_string().unwrap_or_default()))
         }
         Err(_) => Err(Offline.into()),

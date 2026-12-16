@@ -102,11 +102,11 @@ fn fetch(
         }
         let response = match request.call() {
             Ok(response) => response,
-            Err(ureq::Error::Status(status, _)) => return Ok(Answer::Status(status)),
-            Err(ureq::Error::Transport(transport)) if refused(&transport) => {
+            Err(crate::http::Error::Status(status, _)) => return Ok(Answer::Status(status)),
+            Err(crate::http::Error::Transport(transport)) if refused(&transport) => {
                 return Ok(Answer::Missing);
             }
-            Err(ureq::Error::Transport(_)) => return Err(anyhow!("could not be reached")),
+            Err(crate::http::Error::Transport(_)) => return Err(anyhow!("could not be reached")),
         };
         let status = response.status();
         if (300..400).contains(&status) {
@@ -169,36 +169,29 @@ fn answer_to(status: u16) -> Result<Fetched> {
 }
 
 /// Whether the request was refused here, because the host's addresses are not public.
-fn refused(transport: &ureq::Transport) -> bool {
-    let mut source = std::error::Error::source(transport);
-    while let Some(error) = source {
-        if let Some(io) = error.downcast_ref::<std::io::Error>()
-            && io.kind() == std::io::ErrorKind::PermissionDenied
-        {
-            return true;
-        }
-        source = error.source();
-    }
-    false
+/// The name lookup (`http::Lookup`) says so with `PermissionDenied`.
+fn refused(transport: &ureq::Error) -> bool {
+    matches!(transport, ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 /// With names looked up at 1.1.1.1 or the system's resolver, as set (`private_net::Route`),
 /// and only public addresses connected to.
 #[cfg(not(test))]
-fn agent() -> Result<ureq::Agent> {
+fn agent() -> Result<crate::http::Agent> {
     let route = crate::private_net::route();
-    let builder = crate::tls::https_agent()
-        .redirects(0)
-        .https_only(true)
-        .timeout_connect(CONNECT_TIMEOUT)
-        .timeout(TIMEOUT)
-        .user_agent("Nimbra");
-    let builder = if route.secure_dns {
-        builder.resolver(crate::private_net::doh_addresses)
+    let lookup: crate::http::Lookup = if route.secure_dns {
+        crate::private_net::doh_addresses
     } else {
-        builder.resolver(crate::rich::public_addresses)
+        crate::rich::public_addresses
     };
-    Ok(builder.build())
+    let config = crate::http::settings()
+        .max_redirects(0)
+        .https_only(true)
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_global(Some(TIMEOUT))
+        .user_agent("Nimbra")
+        .build();
+    Ok(crate::http::build(config, Some(lookup)))
 }
 
 #[cfg(not(test))]
@@ -238,23 +231,15 @@ pub(crate) fn port_of(host: &str) -> Option<u16> {
     ROUTES.with(|routes| routes.borrow().get(host).copied())
 }
 
+// The test build's agents look names up in `ROUTES` (`http::build`).
 #[cfg(test)]
-fn agent() -> Result<ureq::Agent> {
-    Ok(ureq::AgentBuilder::new()
-        .redirects(0)
-        .resolver(|netloc: &str| {
-            let host = netloc.rsplit_once(':').map_or(netloc, |(host, _)| host);
-            match port_of(host) {
-                Some(port) => Ok(vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))]),
-                None => Err(std::io::Error::new(
-                    std::io::ErrorKind::NotConnected,
-                    "no route in tests",
-                )),
-            }
-        })
-        .timeout_connect(CONNECT_TIMEOUT)
-        .timeout(TIMEOUT)
-        .build())
+fn agent() -> Result<crate::http::Agent> {
+    let config = crate::http::settings()
+        .max_redirects(0)
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_global(Some(TIMEOUT))
+        .build();
+    Ok(crate::http::build(config, None))
 }
 
 #[cfg(test)]

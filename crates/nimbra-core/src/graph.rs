@@ -162,17 +162,17 @@ fn call(
                     .map_err(|_| anyhow!(Offline).context("reading Microsoft Graph's answer"))?;
                 return Ok(Answer::Body(text));
             }
-            Err(ureq::Error::Status(401, _)) => access.refused(&token),
+            Err(crate::http::Error::Status(401, _)) => access.refused(&token),
             // A 403 is Graph refusing this request (a mailbox it may not open, a policy),
             // not the sign-in: it is a refusal with Graph's code below. Only the token
             // endpoint says the sign-in lacks a permission (`NeedsSignIn` above).
-            Err(ureq::Error::Status(404, _)) => return Ok(Answer::Gone),
-            Err(ureq::Error::Status(429 | 503, _)) => return Err(RateLimited.into()),
-            Err(ureq::Error::Status(status, response)) if status >= 500 => {
+            Err(crate::http::Error::Status(404, _)) => return Ok(Answer::Gone),
+            Err(crate::http::Error::Status(429 | 503, _)) => return Err(RateLimited.into()),
+            Err(crate::http::Error::Status(status, response)) if status >= 500 => {
                 drop(response);
                 return Err(anyhow!(Offline).context(format!("Microsoft Graph failed ({status})")));
             }
-            Err(ureq::Error::Status(status, response)) => {
+            Err(crate::http::Error::Status(status, response)) => {
                 #[derive(Deserialize, Default)]
                 struct Error {
                     #[serde(default)]

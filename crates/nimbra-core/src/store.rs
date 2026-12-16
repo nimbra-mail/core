@@ -296,7 +296,7 @@ impl Store {
         }
         Ok(Self {
             dir,
-            cipher: ChaCha20Poly1305::new(Key::from_slice(&key)),
+            cipher: ChaCha20Poly1305::new(&Key::from(key)),
             writer: Writer::global(),
             db_key: DbKey::from_store_key(&key),
         })
@@ -329,7 +329,7 @@ impl Store {
         remove_stale_writes(&dir);
         Ok(Self {
             dir,
-            cipher: ChaCha20Poly1305::new(Key::from_slice(key)),
+            cipher: ChaCha20Poly1305::new(&Key::from(*key)),
             writer,
             db_key: DbKey::from_store_key(key),
         })
@@ -348,7 +348,7 @@ impl Store {
     #[cfg(any(test, feature = "test-support"))]
     pub fn temp() -> Self {
         let mut id = [0u8; 8];
-        getrandom::getrandom(&mut id).unwrap();
+        getrandom::fill(&mut id).unwrap();
         let name: String = id.iter().map(|b| format!("{b:02x}")).collect();
         Self::open_at(
             std::env::temp_dir().join(format!("nimbra-test-{name}")),
@@ -388,13 +388,13 @@ impl Store {
         let path = self.path(name)?;
         let plain = serde_json::to_vec(value)?;
         let mut nonce = [0u8; 12];
-        getrandom::getrandom(&mut nonce).map_err(|e| anyhow!("no secure random source: {e}"))?;
+        getrandom::fill(&mut nonce).map_err(|e| anyhow!("no secure random source: {e}"))?;
         // The record name is bound in as associated data, so one record cannot be swapped
         // in for another.
         let sealed = self
             .cipher
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 chacha20poly1305::aead::Payload {
                     msg: &plain,
                     aad: name.as_bytes(),
@@ -434,10 +434,11 @@ impl Store {
         if file.len() < 13 || file[0] != FORMAT {
             return None;
         }
+        let nonce = Nonce::try_from(&file[1..13]).ok()?;
         let plain = self
             .cipher
             .decrypt(
-                Nonce::from_slice(&file[1..13]),
+                &nonce,
                 chacha20poly1305::aead::Payload {
                     msg: &file[13..],
                     aad: name.as_bytes(),
@@ -768,7 +769,7 @@ fn remove_stale_writes(dir: &Path) {
 
 fn random_suffix() -> Result<String> {
     let mut id = [0u8; 6];
-    getrandom::getrandom(&mut id).map_err(|e| anyhow!("no secure random source: {e}"))?;
+    getrandom::fill(&mut id).map_err(|e| anyhow!("no secure random source: {e}"))?;
     Ok(id.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -882,7 +883,7 @@ fn key_for(user: &str, dir: &Path) -> Result<[u8; 32]> {
         return Ok(key); // made meanwhile
     }
     let mut key = [0u8; 32];
-    getrandom::getrandom(&mut key).map_err(|e| anyhow!("no secure random source: {e}"))?;
+    getrandom::fill(&mut key).map_err(|e| anyhow!("no secure random source: {e}"))?;
     entry
         .set_password(&STANDARD.encode(key))
         .context("saving the mail store key to the keychain")?;
@@ -929,7 +930,7 @@ mod tests {
     fn temp_store(key: u8) -> Store {
         let mut dir = std::env::temp_dir();
         let mut id = [0u8; 8];
-        getrandom::getrandom(&mut id).unwrap();
+        getrandom::fill(&mut id).unwrap();
         dir.push(format!(
             "nimbra-store-test-{}",
             STANDARD.encode(id).replace(['/', '+', '='], "")
@@ -939,6 +940,33 @@ mod tests {
 
     fn held_store() -> (Arc<Store>, mpsc::Sender<()>) {
         Store::temp_held()
+    }
+
+    /// A record as the store has always written it (format byte, 12-byte nonce, then
+    /// ChaCha20-Poly1305 with the record's name as associated data), sealed once with
+    /// chacha20poly1305 0.10. It must keep reading back after any change to the cipher crate.
+    #[test]
+    fn a_record_written_by_an_earlier_version_reads_back() {
+        let store = temp_store(7);
+        let sealed = "b7312fd97ed61e5d0febf89d7a5c05e0ca7476249352def3c12329bf6e83cca1e017f5";
+        let mut file = vec![FORMAT];
+        file.extend(1..=12u8);
+        file.extend(
+            (0..sealed.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&sealed[at..at + 2], 16).unwrap()),
+        );
+        std::fs::write(store.path("fixed-record").unwrap(), &file).unwrap();
+        let read: serde_json::Value = store.read("fixed-record").unwrap();
+        assert_eq!(read, serde_json::json!({ "subject": "Hello" }));
+        // Under another name the associated data differs, and nothing reads.
+        std::fs::rename(
+            store.path("fixed-record").unwrap(),
+            store.path("other").unwrap(),
+        )
+        .unwrap();
+        assert!(store.read::<serde_json::Value>("other").is_none());
+        std::fs::remove_dir_all(&store.dir).unwrap();
     }
 
     /// Counts how often it is written out.

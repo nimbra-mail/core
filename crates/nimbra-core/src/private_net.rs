@@ -42,14 +42,17 @@ pub(crate) fn route() -> Route {
 }
 
 /// An agent for the engine's own requests to 1.1.1.1.
-fn agent() -> ureq::Agent {
-    crate::tls::https_agent()
-        .redirects(0)
-        .https_only(true)
-        .timeout_connect(CONNECT_TIMEOUT)
-        .timeout(TIMEOUT)
-        .user_agent("Nimbra")
-        .build()
+fn agent() -> crate::http::Agent {
+    crate::http::build(
+        crate::http::settings()
+            .max_redirects(0)
+            .https_only(true)
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_global(Some(TIMEOUT))
+            .user_agent("Nimbra")
+            .build(),
+        None,
+    )
 }
 
 // ---------------------------------------------------------------- DNS over HTTPS
@@ -97,7 +100,7 @@ fn doh(name: &str, kind: u16) -> Result<Vec<String>> {
     doh_with(&agent(), name, kind)
 }
 
-fn doh_with(agent: &ureq::Agent, name: &str, kind: u16) -> Result<Vec<String>> {
+fn doh_with(agent: &crate::http::Agent, name: &str, kind: u16) -> Result<Vec<String>> {
     if !is_dns_name(name) {
         bail!("not a domain name");
     }

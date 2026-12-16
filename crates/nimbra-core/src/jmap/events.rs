@@ -300,7 +300,7 @@ fn listen(
         .call();
     let response = match answer {
         Ok(response) => response,
-        Err(ureq::Error::Status(401 | 403, _)) => return Ended::Refused,
+        Err(crate::http::Error::Status(401 | 403, _)) => return Ended::Refused,
         Err(_) => return Ended::Dropped,
     };
     let mut reader = BufReader::new(response.into_reader());
