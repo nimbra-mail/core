@@ -42,6 +42,6 @@ mentions and no co-author lines.
 
 CI runs by itself for collaborators and for everyone in [`.github/VOUCHED.td`](.github/VOUCHED.td): people who
 have had a pull request merged. For anyone else it waits until a maintainer adds the `run-ci` label; you don't
-need to push again. After your first merged pull request, the maintainer adds you to the list.
+need to push again. After your first merged pull request, the maintainer adds you to the list. Until then, your issues and pull requests carry the `unverified` label, which a maintainer takes off once the issue is confirmed or the pull request reviewed.
 
 Found a security problem? Don't open an issue: see [SECURITY.md](SECURITY.md).
