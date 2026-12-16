@@ -2072,7 +2072,6 @@ impl Client {
                             .collect();
                         drop_vanished(&mut known, &gone, &mut touched);
                     }
-                    known.swept = Some(now_secs());
                 }
             }
             if uncounted {
@@ -2083,7 +2082,8 @@ impl Client {
             known.uid_next = next_uid;
             known.exists = next_exists;
         }
-        if fresh {
+        // Swept, or indexed afresh: an empty folder too, or it would be due every look.
+        if fresh || sweep {
             known.swept = Some(now_secs());
         }
         known.mod_seq = now.mod_seq;
@@ -11694,6 +11694,27 @@ mod live {
         c.sync_watched(false).unwrap();
         let quiet = commands_since(&c, before);
         assert!(quiet <= 2, "{quiet} commands for the look after a sweep");
+    }
+
+    /// An empty folder swept is not due again for `SWEEP_EVERY`: it has no newest flags to
+    /// read, and would otherwise take one of a look's sweeps every time.
+    #[test]
+    #[ignore]
+    fn live_an_empty_folder_swept_waits_for_its_next_sweep() {
+        let user = format!("se{}@example.org", std::process::id());
+        let c = client(&user);
+        c.threads_page(View::Done, None, 30, None).unwrap();
+        let long_ago = now_secs() - SWEEP_EVERY.as_secs();
+        {
+            let mut state = c.state.lock().unwrap();
+            let archive = state.folders.get_mut("Archive").unwrap();
+            assert!(archive.messages.is_empty() && archive.mod_seq.is_some());
+            archive.swept = Some(long_ago);
+        }
+        c.sync_watched(false).unwrap();
+        let state = c.state.lock().unwrap();
+        let archive = &state.folders["Archive"];
+        assert!(!sweep_due(archive, now_secs()), "{:?}", archive.swept);
     }
 
     /// A message just sent comes with the next look for changes, also while IDLE listens
