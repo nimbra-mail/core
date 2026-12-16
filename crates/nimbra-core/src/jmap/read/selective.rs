@@ -3,7 +3,7 @@
 //! the original. It is never kept as raw mail or used to serve an attachment.
 use anyhow::Result;
 use base64::Engine as _;
-use mail_parser::{MessageParser, MimeHeaders};
+use mail_parser::MessageParser;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 

@@ -13,7 +13,7 @@
 
 use std::borrow::Cow;
 
-use mail_parser::{MessageParser, MimeHeaders};
+use mail_parser::MessageParser;
 
 use super::cms::{self, Kind};
 use super::{Certificate, Encryption, Keys, Security, Signature, Verdict};
@@ -105,7 +105,7 @@ fn detached(raw: &[u8], boundary: &str) -> Peeled {
     };
     let Some(der) = MessageParser::default()
         .parse(*signature)
-        .map(|part| part.root_part().contents().to_vec())
+        .map(|part| part.root_part().decoded().into_owned())
     else {
         return Peeled::Plain;
     };
@@ -122,8 +122,9 @@ fn opaque(raw: &[u8], keys: &Keys) -> Peeled {
     let Some(parsed) = MessageParser::default().parse(raw) else {
         return Peeled::Plain;
     };
-    let der = parsed.root_part().contents();
-    let body = parsed.root_part().raw_body_offset() as usize;
+    let decoded = parsed.root_part().decoded();
+    let der: &[u8] = &decoded;
+    let body = parsed.root_part().offset_body() as usize;
     match cms::kind(der) {
         Kind::Signed => {
             let checked = cms::verify(der, None);

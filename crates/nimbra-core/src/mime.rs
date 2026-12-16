@@ -8,7 +8,9 @@
 //!   converters to text and blocks. Nothing is fetched.
 
 use base64::Engine as _;
-use mail_parser::{Addr, Address, HeaderValue, MessageParser, MessagePart, MimeHeaders, PartType};
+use mail_parser::{
+    AddressList, Charset, Encoding, HeaderValue, Mailbox, MessageParser, MessagePart, PartKind,
+};
 
 use crate::mail::{
     self, Attachment, Draft, INLINE_IMAGE_BUDGET, MAX_BODY_CHARS, MAX_HTML_BYTES,
@@ -85,17 +87,15 @@ pub fn message(
         // Still encrypted, its one file is the encrypted message (`smime.p7m`), as it was
         // before S/MIME was read: it can be saved, to open where its certificate is.
         attachments: attachments(&parsed, message_key),
-        unsubscribe: parsed
-            .header_raw("List-Unsubscribe")
-            .and_then(unsubscribe_link),
-        message_id: ids(parsed.header("Message-ID"))
+        unsubscribe: header_raw(&parsed, "List-Unsubscribe").and_then(unsubscribe_link),
+        message_id: ids(parsed.headers().value("Message-ID"))
             .into_iter()
             .next()
             .unwrap_or_default(),
-        references: crate::mail::capped_references(ids(parsed.header("References"))),
+        references: crate::mail::capped_references(ids(parsed.headers().value("References"))),
         // HTML is read through the blocks: the text converter marks up bold and links.
         snippet: match first_plain(&parsed) {
-            Some(text) => preview(text),
+            Some(text) => preview(&text),
             None => preview(&blocks_text(&blocks)),
         },
         timestamp_ms: timestamp_ms(&parsed),
@@ -114,8 +114,8 @@ pub fn attachment(raw: &[u8], attachment_id: &str, keys: &smime::Keys) -> Option
     let index: usize = attachment_id.parse().ok()?;
     let opened = smime::open(raw, keys);
     let parsed = parse(&opened.raw)?;
-    let part = parsed.parts.get(index)?;
-    is_attachment(&parsed, part).then(|| part.contents().to_vec())
+    let part = own_parts(&parsed).nth(index)?;
+    is_attachment(&parsed, &part).then(|| part.decoded().into_owned())
 }
 
 /// Whether `id` is an attachment id `message` gives: a part's place.
@@ -151,12 +151,13 @@ pub fn draft(
         return None;
     }
     let parsed = parse(&opened.raw)?;
-    let protection = parsed
-        .header_raw(smime::PROTECTION_HEADER)
+    let protection = header_raw(&parsed, smime::PROTECTION_HEADER)
         .map(smime::protection_of)
         .unwrap_or_default();
     let (body, quoted) = split_quote(&body_text(&parsed));
-    let in_reply_to = ids(parsed.header("In-Reply-To")).into_iter().next();
+    let in_reply_to = ids(parsed.headers().value("In-Reply-To"))
+        .into_iter()
+        .next();
     let from = Some(from_of(&parsed)).filter(|from| is_address(&from.address));
     let mut html = html_of(&parsed);
     // Images embedded in the draft (`cid:` links) are inlined back as data URLs so
@@ -180,7 +181,7 @@ pub fn draft(
         html,
         reply: in_reply_to.map(|message_id| ReplyTo {
             thread_id: thread_id.to_string(),
-            references: answered_references(ids(parsed.header("References")), &message_id),
+            references: answered_references(ids(parsed.headers().value("References")), &message_id),
             message_id,
         }),
         protection,
@@ -190,17 +191,19 @@ pub fn draft(
 /// Reads a header block alone (what `BODY.PEEK[HEADER.FIELDS (...)]` returns).
 pub fn headers(raw_header_bytes: &[u8]) -> Option<Headers> {
     let parsed = MessageParser::default().parse_headers(raw_header_bytes)?;
-    if parsed.parts.first()?.headers.is_empty() {
+    if parsed.headers().is_empty() {
         return None;
     }
     // The first names the thread's root; the last are the closest.
-    let references = crate::mail::capped_references(ids(parsed.header("References")));
+    let references = crate::mail::capped_references(ids(parsed.headers().value("References")));
     Some(Headers {
-        message_id: ids(parsed.header("Message-ID"))
+        message_id: ids(parsed.headers().value("Message-ID"))
             .into_iter()
             .next()
             .unwrap_or_default(),
-        in_reply_to: ids(parsed.header("In-Reply-To")).into_iter().next(),
+        in_reply_to: ids(parsed.headers().value("In-Reply-To"))
+            .into_iter()
+            .next(),
         references,
         from: from_of(&parsed),
         to: people_of(parsed.all_to()),
@@ -217,14 +220,8 @@ fn delivered_to(parsed: &Parsed) -> Vec<String> {
     let values = |name: &str| -> Vec<String> {
         parsed
             .headers()
-            .iter()
-            .filter(|h| h.name().eq_ignore_ascii_case(name))
-            .filter_map(|h| {
-                parsed
-                    .raw_message()
-                    .get(h.offset_start as usize..h.offset_end as usize)
-            })
-            .map(|raw| String::from_utf8_lossy(raw).into_owned())
+            .all(name)
+            .map(|h| String::from_utf8_lossy(h.raw_value()).into_owned())
             .collect()
     };
     mail::delivered_to(&values("Delivered-To"), &values("X-Original-To"))
@@ -236,15 +233,22 @@ fn delivered_to(parsed: &Parsed) -> Vec<String> {
 fn authentication_results(parsed: &Parsed) -> Vec<String> {
     parsed
         .headers()
-        .iter()
-        .filter(|h| h.name().eq_ignore_ascii_case("Authentication-Results"))
-        .filter_map(|h| {
-            parsed
-                .raw_message()
-                .get(h.offset_start as usize..h.offset_end as usize)
-        })
-        .map(|raw| String::from_utf8_lossy(raw).trim().to_string())
+        .all("Authentication-Results")
+        .map(|h| String::from_utf8_lossy(h.raw_value()).trim().to_string())
         .collect()
+}
+
+/// The last header of this name, as written (after the colon, line break included); `None`
+/// when missing or not UTF-8.
+fn header_raw<'a>(parsed: &'a Parsed, name: &str) -> Option<&'a str> {
+    std::str::from_utf8(parsed.headers().get(name)?.raw_value()).ok()
+}
+
+/// The message's own parts in order, the root first, without those of messages attached to
+/// it: an attachment's id is its place here, as mail-parser 0.11 numbered them, so ids
+/// kept from before stay the same.
+fn own_parts<'a>(parsed: &'a Parsed) -> impl Iterator<Item = MessagePart<'a>> {
+    parsed.root().parts()
 }
 
 /// A short preview from the start of a message, which may be cut off anywhere.
@@ -255,24 +259,22 @@ pub fn snippet(partial_raw: &[u8]) -> String {
     // The parser leaves a part it never saw the end of undecoded, and out of its body
     // lists, so the parts are walked here: the first plain text, else the first HTML.
     let mut html = None;
-    for part in &parsed.parts {
-        if is_attachment(&parsed, part) {
+    for part in own_parts(&parsed) {
+        if is_attachment(&parsed, &part) {
             continue;
         }
-        let Some(text) = cut_text(part) else {
+        let Some(text) = cut_text(&part) else {
             continue;
         };
-        if matches!(part.body, PartType::Html(_))
+        if matches!(part.kind(), PartKind::Html)
             || part.is_content_type("text", "html")
             || is_html_document(&text)
         {
             html.get_or_insert(text);
         } else if part.content_type().is_none() || part.is_content_type("text", "plain") {
             // Beside an HTML version, the plain one is a text version of it.
-            let text_version = parsed
-                .parts
-                .iter()
-                .any(|p| p.is_content_type("multipart", "alternative"));
+            let text_version =
+                own_parts(&parsed).any(|p| p.is_content_type("multipart", "alternative"));
             return preview(&plain_preview(&text, text_version));
         }
     }
@@ -292,29 +294,24 @@ pub fn snippet(partial_raw: &[u8]) -> String {
 
 /// A text part's text, decoding it here when the cut left it raw.
 fn cut_text(part: &MessagePart) -> Option<String> {
-    let (PartType::Text(text) | PartType::Html(text)) = &part.body else {
-        return None;
-    };
-    if !part.is_encoding_problem {
-        return Some(text.to_string());
+    let (text, problems) = part.text_checked()?;
+    if problems.is_empty() {
+        return Some(text.into_owned());
     }
-    let raw = text.as_bytes();
-    let encoding = part
-        .content_transfer_encoding()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let bytes = match encoding.as_str() {
-        "quoted-printable" => {
+    let raw = part.raw_body();
+    let bytes = match part.encoding() {
+        Encoding::QuotedPrintable => {
             // An escape cut in half would fail the whole part.
             let end = raw
                 .iter()
                 .rposition(|&b| b == b'=')
                 .filter(|&at| raw.len() - at < 3)
                 .unwrap_or(raw.len());
-            mail_parser::decoders::quoted_printable::quoted_printable_decode(raw.get(..end)?)?
+            Encoding::QuotedPrintable
+                .decode(raw.get(..end)?)
+                .into_owned()
         }
-        "base64" => {
+        Encoding::Base64 => {
             // Group by group, so padding mid-stream or a cut group only ends it early.
             let clean: Vec<u8> = raw
                 .iter()
@@ -332,14 +329,12 @@ fn cut_text(part: &MessagePart) -> Option<String> {
         }
         _ => raw.to_vec(),
     };
-    let decoder = part
+    let charset = part
         .content_type()
         .and_then(|ct| ct.attribute("charset"))
-        .and_then(|charset| {
-            mail_parser::decoders::charsets::map::charset_decoder(charset.as_bytes())
-        });
-    let text = match decoder {
-        Some(decode) => decode(&bytes),
+        .and_then(|charset| Charset::from_label(charset.as_bytes()));
+    let text = match charset {
+        Some(charset) => charset.decode(&bytes).into_owned(),
         None => String::from_utf8_lossy(&bytes).into_owned(),
     };
     // A character cut in half at the end.
@@ -553,10 +548,7 @@ fn tag_len(text: &str) -> usize {
 // ------------------------------------------------------------------ parsing
 
 fn parse(raw: &[u8]) -> Option<Parsed<'_>> {
-    // The parser's header accessors index the first part, so make sure there is one.
-    MessageParser::default()
-        .parse(raw)
-        .filter(|parsed| !parsed.parts.is_empty())
+    MessageParser::default().parse(raw)
 }
 
 /// The answered message's References, from a saved reply's own: those, less the answered
@@ -569,11 +561,11 @@ pub(crate) fn answered_references(mut references: Vec<String>, answered: &str) -
 }
 
 /// Message-IDs in a header, each in angle brackets; malformed ones are dropped.
-fn ids(value: Option<&HeaderValue>) -> Vec<String> {
+fn ids(value: Option<HeaderValue>) -> Vec<String> {
     value
-        .and_then(HeaderValue::as_text_list)
-        .unwrap_or_default()
-        .iter()
+        .and_then(|value| value.as_text_list())
+        .into_iter()
+        .flat_map(|list| list.iter())
         .map(|id| id.trim().trim_start_matches('<').trim_end_matches('>'))
         .filter(|id| !id.is_empty())
         .map(|id| format!("<{id}>"))
@@ -597,7 +589,7 @@ fn timestamp_ms(parsed: &Parsed) -> i64 {
         .unwrap_or(0)
 }
 
-fn person_of(addr: &Addr) -> Person {
+fn person_of(addr: Mailbox) -> Person {
     let address = addr.address().map(clean_header).unwrap_or_default();
     let name = addr
         .name()
@@ -608,10 +600,10 @@ fn person_of(addr: &Addr) -> Person {
 }
 
 /// Everyone in some address headers who has a valid address.
-fn people_of<'a>(lists: impl IntoIterator<Item = &'a Address<'a>>) -> Vec<Person> {
+fn people_of<'a>(lists: impl IntoIterator<Item = AddressList<'a>>) -> Vec<Person> {
     lists
         .into_iter()
-        .flat_map(Address::iter)
+        .flat_map(|list| list.mailboxes())
         .map(person_of)
         .filter(|p| is_address(&p.address))
         .collect()
@@ -621,7 +613,7 @@ fn people_of<'a>(lists: impl IntoIterator<Item = &'a Address<'a>>) -> Vec<Person
 fn from_of(parsed: &Parsed) -> Person {
     parsed
         .from()
-        .and_then(Address::first)
+        .and_then(|list| list.first())
         .map(person_of)
         .unwrap_or_default()
 }
@@ -636,7 +628,7 @@ fn sender_of(from: &Person) -> String {
 
 /// An address list as the composer's fields take it. A name that could split the list
 /// or break the address is left out.
-fn address_text<'a>(lists: impl IntoIterator<Item = &'a Address<'a>>) -> String {
+fn address_text<'a>(lists: impl IntoIterator<Item = AddressList<'a>>) -> String {
     people_of(lists)
         .into_iter()
         .map(|p| {
@@ -652,39 +644,33 @@ fn address_text<'a>(lists: impl IntoIterator<Item = &'a Address<'a>>) -> String 
 
 /// The first HTML body, unless it is too large for the web view.
 fn html_of(parsed: &Parsed) -> Option<String> {
-    first_html(parsed)
-        .filter(|html| html.len() <= MAX_HTML_BYTES)
-        .map(str::to_string)
+    first_html(parsed).filter(|html| html.len() <= MAX_HTML_BYTES)
 }
 
-fn first_html<'a>(parsed: &'a Parsed) -> Option<&'a str> {
+fn first_html(parsed: &Parsed) -> Option<String> {
     parsed
-        .html_body
-        .iter()
-        .filter_map(|&id| parsed.parts.get(id as usize))
-        .find_map(|part| match &part.body {
-            PartType::Html(html) => Some(html.as_ref()),
-            _ => None,
-        })
+        .html_body()
+        .filter(|part| matches!(part.kind(), PartKind::Html))
+        .find_map(|part| part.text())
+        .map(String::from)
 }
 
 /// Prefers the plain-text alternative; otherwise converts HTML to text.
 fn body_text(parsed: &Parsed) -> String {
     match first_plain(parsed) {
-        Some(text) => text.to_string(),
-        None => first_html(parsed).map(html_to_text).unwrap_or_default(),
+        Some(text) => text,
+        None => first_html(parsed)
+            .map(|html| html_to_text(&html))
+            .unwrap_or_default(),
     }
 }
 
-fn first_plain<'a>(parsed: &'a Parsed) -> Option<&'a str> {
+fn first_plain(parsed: &Parsed) -> Option<String> {
     parsed
-        .text_body
-        .iter()
-        .filter_map(|&id| parsed.parts.get(id as usize))
-        .find_map(|part| match &part.body {
-            PartType::Text(text) => Some(text.as_ref()),
-            _ => None,
-        })
+        .text_body()
+        .filter(|part| matches!(part.kind(), PartKind::Text))
+        .find_map(|part| part.text())
+        .map(String::from)
 }
 
 fn html_to_text(html: &str) -> String {
@@ -695,7 +681,7 @@ fn html_to_text(html: &str) -> String {
 /// the formatting), otherwise the plain text.
 fn body_blocks(parsed: &Parsed) -> Vec<crate::rich::Block> {
     if let Some(html) = first_html(parsed) {
-        let blocks = crate::rich::from_html(prefix(html, MAX_READ_HTML_BYTES));
+        let blocks = crate::rich::from_html(prefix(&html, MAX_READ_HTML_BYTES));
         if !blocks.is_empty() {
             return blocks;
         }
@@ -729,7 +715,7 @@ fn preview(text: &str) -> String {
 /// whatever their disposition says (Outlook names its signature images `image001.png`
 /// and often gives them none).
 fn is_attachment(parsed: &Parsed, part: &MessagePart) -> bool {
-    if matches!(part.body, PartType::Multipart(_)) {
+    if part.is_multipart() {
         return false;
     }
     if part
@@ -744,15 +730,16 @@ fn is_attachment(parsed: &Parsed, part: &MessagePart) -> bool {
     let inline = part
         .content_disposition()
         .is_some_and(|d| d.ctype().eq_ignore_ascii_case("inline"));
-    !(inline || crate::mail::shown_by_cid(html_parts(parsed), cid))
+    let html = html_parts(parsed);
+    !(inline || crate::mail::shown_by_cid(html.iter().map(String::as_str), cid))
 }
 
 /// Every HTML part of a message, for the `cid:` links in them.
-fn html_parts<'a>(parsed: &'a Parsed) -> impl Iterator<Item = &'a str> {
-    parsed.parts.iter().filter_map(|part| match &part.body {
-        PartType::Html(html) => Some(html.as_ref()),
-        _ => None,
-    })
+fn html_parts(parsed: &Parsed) -> Vec<String> {
+    own_parts(parsed)
+        .filter(|part| matches!(part.kind(), PartKind::Html))
+        .filter_map(|part| part.text().map(String::from))
+        .collect()
 }
 
 /// A part's content type, when it looks like one; else one guessed from the file name.
@@ -777,9 +764,7 @@ fn mime_of(part: &MessagePart, name: &str) -> String {
 
 /// One entry per attachment; its id is the part's place in the parser's part list.
 fn attachments(parsed: &Parsed, message_key: &str) -> Vec<Attachment> {
-    parsed
-        .parts
-        .iter()
+    own_parts(parsed)
         .enumerate()
         .filter(|(_, part)| is_attachment(parsed, part))
         .map(|(index, part)| {
@@ -787,9 +772,9 @@ fn attachments(parsed: &Parsed, message_key: &str) -> Vec<Attachment> {
             Attachment {
                 message_id: message_key.to_string(),
                 attachment_id: index.to_string(),
-                mime: mime_of(part, &name),
+                mime: mime_of(&part, &name),
                 name,
-                size: part.len() as u64,
+                size: part.decoded_len() as u64,
             }
         })
         .collect()
@@ -798,7 +783,7 @@ fn attachments(parsed: &Parsed, message_key: &str) -> Vec<Attachment> {
 /// Replaces `cid:` image links in `html` with the image data from the message's parts.
 fn inline_images(html: &mut String, parsed: &Parsed) {
     let mut budget = INLINE_IMAGE_BUDGET;
-    for part in &parsed.parts {
+    for part in own_parts(parsed) {
         let Some(cid) = part
             .content_id()
             .map(|v| v.trim().trim_matches(['<', '>']).to_string())
@@ -806,7 +791,7 @@ fn inline_images(html: &mut String, parsed: &Parsed) {
         else {
             continue;
         };
-        let mime = mime_of(part, "");
+        let mime = mime_of(&part, "");
         if !matches!(
             mime.as_str(),
             "image/png" | "image/jpeg" | "image/gif" | "image/webp"
@@ -816,12 +801,11 @@ fn inline_images(html: &mut String, parsed: &Parsed) {
         if !html.contains(&format!("cid:{cid}")) {
             continue;
         }
-        let bytes = match &part.body {
-            PartType::Binary(bytes) | PartType::InlineBinary(bytes) => bytes.as_ref(),
-            _ => continue,
-        };
+        if !matches!(part.kind(), PartKind::Binary | PartKind::InlineBinary) {
+            continue;
+        }
         // One image too large for what is left skips it, not the smaller ones after it.
-        let _ = inline_image(html, &cid, &mime, bytes, &mut budget);
+        let _ = inline_image(html, &cid, &mime, &part.decoded(), &mut budget);
     }
 }
 
@@ -1044,6 +1028,64 @@ mod tests {
                 "{id:?}"
             );
         }
+    }
+
+    /// A forwarded message as a file, its own attachment inside, then a file of the outer
+    /// message's.
+    const FORWARDED: &str = "From: Ana <ana@example.com>\n\
+         Subject: Fwd\n\
+         Content-Type: multipart/mixed; boundary=\"out\"\n\
+         \n\
+         --out\n\
+         Content-Type: text/plain; charset=utf-8\n\
+         \n\
+         See below.\n\
+         --out\n\
+         Content-Type: message/rfc822; name=\"old.eml\"\n\
+         Content-Disposition: attachment; filename=\"old.eml\"\n\
+         \n\
+         From: Bo <bo@example.com>\n\
+         Subject: Old\n\
+         Content-Type: multipart/mixed; boundary=\"in\"\n\
+         \n\
+         --in\n\
+         Content-Type: text/plain\n\
+         \n\
+         Inner.\n\
+         --in\n\
+         Content-Type: application/zip\n\
+         Content-Disposition: attachment; filename=\"inner.zip\"\n\
+         Content-Transfer-Encoding: base64\n\
+         \n\
+         UEsDBA==\n\
+         --in--\n\
+         --out\n\
+         Content-Type: application/pdf\n\
+         Content-Disposition: attachment; filename=\"plan.pdf\"\n\
+         Content-Transfer-Encoding: base64\n\
+         \n\
+         JVBERi0xLjQKaGVsbG8=\n\
+         --out--\n";
+
+    #[test]
+    fn attachment_ids_count_the_messages_own_parts_only() {
+        // The ids mail-parser 0.11 gave (the forwarded message one part, its own parts not
+        // counted), which are kept with the mail: they must find the same files.
+        let raw = crlf(FORWARDED);
+        let keys = crate::smime::Keys::none();
+        let m = message(&raw, "k", &crate::mail::Receiver::Nobody, &keys).unwrap();
+        let listed: Vec<(&str, &str)> = m
+            .attachments
+            .iter()
+            .map(|a| (a.attachment_id.as_str(), a.name.as_str()))
+            .collect();
+        assert_eq!(listed, [("2", "old.eml"), ("3", "plan.pdf")]);
+        assert_eq!(
+            attachment(&raw, "3", &keys).as_deref(),
+            Some(&b"%PDF-1.4\nhello"[..])
+        );
+        assert!(attachment(&raw, "2", &keys).is_some_and(|eml| eml.starts_with(b"From: Bo")));
+        assert_eq!(attachment(&raw, "4", &keys), None);
     }
 
     /// Outlook's shape: related( alternative(text, html), images with a Content-ID and

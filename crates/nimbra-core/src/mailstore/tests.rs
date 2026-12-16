@@ -91,6 +91,39 @@ fn the_database_is_encrypted_with_the_systems_crypto() {
     remove_db(&db);
 }
 
+/// A database written by an older SQLCipher (4.20.0, rusqlite 0.43, with the test key
+/// and our raw-key PRAGMA, 301 rows over several pages) still opens with the one
+/// bundled now. One that did not open would be removed and made afresh, so the table
+/// being there proves the file was read, not replaced.
+#[test]
+fn a_database_from_an_older_sqlcipher_still_opens() {
+    let dir = std::env::temp_dir().join(format!("nimbra-db-test-{}", mail::random_hex(8).unwrap()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(FILE);
+    std::fs::write(
+        &path,
+        include_bytes!("../../testdata/mailstore-sqlcipher-4.20.db"),
+    )
+    .unwrap();
+    let db = Arc::new(MailStore::open_at(&path, DbKey::from_bytes([3; 32])).unwrap());
+    let (rows, written_by, last): (i64, String, String) = db
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT count(*),
+                        (SELECT word FROM fixture WHERE n = 0),
+                        (SELECT word FROM fixture WHERE n = 300)
+                 FROM fixture",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(rows, 301);
+    assert!(written_by.starts_with("4.20.0"), "{written_by}");
+    assert!(last.starts_with("row 300 x"), "{last}");
+    remove_db(&db);
+}
+
 /// The bytes of page cache a connection holds.
 fn cache_used(c: &Connection) -> i32 {
     let (mut used, mut most) = (0, 0);

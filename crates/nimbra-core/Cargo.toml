@@ -28,7 +28,7 @@ keyring = { version = "3", features = ["apple-native", "windows-native"] }
 imap = { version = "=3.0.0-alpha.15", default-features = false }
 # Its protocol types (folder attributes, appended UIDs), which it does not re-export.
 imap-proto = "0.16"
-mail-parser = { version = "0.11", features = ["full_encoding"] }
+mail-parser = { version = "1.0", features = ["full_encoding"] }
 # The Public Suffix List, compiled in: a sender's organisational domain (`mail::organisation`).
 psl = "2.1.266"
 # Draws SVG logos and icons into PNGs, without text, raster images or file access.
@@ -52,7 +52,7 @@ webpki-roots = "1"
 # The mail database (`mailstore`): SQLite with SQLCipher, on CommonCrypto on Apple targets
 # (no OpenSSL; never build with OPENSSL_DIR set, which would link it instead) and on
 # OpenSSL's libcrypto on Linux and Windows.
-rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
+rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher"] }
 # The operating system's certificate check, for a certificate none of Mozilla's roots signed
 # (`tls::Trust`): roots that antivirus or a work network installed in the system.
 rustls-platform-verifier = "0.7"
@@ -88,4 +88,4 @@ regex = "1"
 # Android has neither CommonCrypto nor a system libcrypto to link: SQLCipher gets OpenSSL's
 # libcrypto built from source into the engine (`scripts/build-android-core.sh`).
 [target.'cfg(target_os = "android")'.dependencies]
-rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }
