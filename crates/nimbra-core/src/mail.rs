@@ -2273,6 +2273,13 @@ pub trait Provider: Send + Sync {
     fn lists_messages_cheaply(&self) -> bool {
         true
     }
+    /// How many rows the background fill lists in one step (`mailstore::Backfill`): more
+    /// where a page costs about the same whatever its size (IMAP reads its own index, a
+    /// pass over all of it for any page), so an account is listed in fewer passes. Not
+    /// blocking.
+    fn fill_page(&self) -> usize {
+        50
+    }
     /// A page of a mailbox's messages, one row each, newest first, and where the next page
     /// starts: as `threads_page`, each row a single message (`message_row_id`, a
     /// `message_count` of 1, the message's own labels). The default, where the provider

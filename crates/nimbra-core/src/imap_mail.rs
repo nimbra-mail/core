@@ -4727,6 +4727,12 @@ impl Provider for Client {
         true
     }
 
+    /// A page is made from the index in a pass over every folder shown (All Mail's: all of
+    /// them), about as long for 500 rows as for 50.
+    fn fill_page(&self) -> usize {
+        500
+    }
+
     /// From the index, as `threads_page`: a row for each Message-ID (`message_summaries`),
     /// whichever folders its copies are in.
     fn messages_page(

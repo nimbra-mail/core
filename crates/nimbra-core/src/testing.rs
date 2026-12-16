@@ -3,7 +3,7 @@
 //! process.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Result, anyhow};
@@ -71,6 +71,8 @@ pub struct Fake {
     /// Each message listed costs a request of its own, as on Gmail
     /// (`lists_messages_cheaply` false).
     pub messages_cost: AtomicBool,
+    /// The rows the background fill lists in a step (`Provider::fill_page`).
+    pub fill_page: AtomicUsize,
     clock: crate::listing::CountClock,
     serial: AtomicU64,
 }
@@ -98,6 +100,7 @@ impl Fake {
             message_rows_asked: AtomicU64::new(0),
             message_rows_fail: AtomicBool::new(false),
             messages_cost: AtomicBool::new(false),
+            fill_page: AtomicUsize::new(50),
             clock: crate::listing::CountClock::default(),
             serial: AtomicU64::new(0),
         })
@@ -392,6 +395,9 @@ impl Provider for Fake {
     }
     fn lists_messages_cheaply(&self) -> bool {
         !self.messages_cost.load(Ordering::SeqCst)
+    }
+    fn fill_page(&self) -> usize {
+        self.fill_page.load(Ordering::SeqCst)
     }
     fn messages_page(
         &self,

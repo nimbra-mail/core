@@ -16,7 +16,7 @@ use anyhow::Result;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use super::network::{Extended, FETCH, extend};
+use super::network::{Extended, extend};
 use super::{MailStore, all_mail_of, down_to_window, locked, mailboxes, rows_of};
 use crate::mail::{self, View};
 
@@ -111,6 +111,9 @@ pub struct Progress {
     /// such list then opens from the store. True when they are not (no list of messages
     /// kept, or a provider whose messages each cost a request).
     pub messages_listed: bool,
+    /// Rows of All Mail's messages one by one listed so far (`messages_listed`), 0 when
+    /// they are not kept.
+    pub messages: u64,
     /// Threads kept with their messages, and without them yet.
     pub with_messages: u64,
     pub without_messages: u64,
@@ -121,7 +124,27 @@ pub struct Progress {
     pub paused: bool,
     /// Why the last step failed, when it did (it tries again later).
     pub error: Option<String>,
+    /// When the step under way started; `None` between steps.
+    pub step_since: Option<Instant>,
 }
+
+impl Progress {
+    /// What the fill is at, in a few words for the log; `None` once done.
+    pub fn stage(&self) -> Option<&'static str> {
+        if self.done {
+            None
+        } else if !self.listed {
+            Some("listing conversations")
+        } else if !self.messages_listed {
+            Some("listing messages")
+        } else {
+            Some("downloading messages")
+        }
+    }
+}
+
+/// A step that takes this long is said in the log, with what it was at.
+const SLOW_STEP: Duration = Duration::from_secs(60);
 
 /// One step of the fill: the page of All Mail past what the store has, kept, back to the
 /// store's window; once there, the same of All Mail's messages one by one when they are
@@ -155,9 +178,10 @@ fn step(
     if !now.listed || !now.messages_listed {
         // The conversations first, then the messages.
         let name = all_mail_of(now.listed);
+        let size = client.fill_page().clamp(1, 500);
         return background(&mut || {
             Ok(
-                match extend(client, db, &name, View::AllMail, None, FETCH, None)? {
+                match extend(client, db, &name, View::AllMail, None, size, None)? {
                     Extended::More => Step::More,
                     // What is left next, if anything: the messages' list, or the threads'
                     // messages.
@@ -269,27 +293,36 @@ pub fn progress(db: &MailStore) -> Result<Progress> {
             params![name],
             |r| r.get(0),
         )?;
-        let messages_listed = match all.iter().find(|m| m.name == messages) {
-            Some(listed) => down_to_window(db, listed)?,
-            None => true,
+        let (messages_listed, messages_count) = match all.iter().find(|m| m.name == messages) {
+            Some(listed) => (
+                down_to_window(db, listed)?,
+                db.query_row(
+                    "SELECT count(*) FROM members WHERE mailbox = ?1",
+                    params![messages],
+                    |r| r.get::<_, i64>(0),
+                )?,
+            ),
+            None => (true, 0),
         };
         Ok(Some((
             threads,
             kept.edge.map(|e| e.timestamp_ms),
             down_to_window(db, kept)?,
             messages_listed,
+            messages_count,
         )))
     })?
     else {
         return Ok(Progress::default());
     };
-    let (threads, oldest_ms, listed, messages_listed) = listed;
+    let (threads, oldest_ms, listed, messages_listed, messages) = listed;
     let (with_messages, without_messages) = message_counts(db)?;
     Ok(Progress {
         threads: threads.max(0) as u64,
         oldest_ms,
         listed,
         messages_listed,
+        messages: messages.max(0) as u64,
         with_messages,
         without_messages,
         done: listed && messages_listed && without_messages == 0,
@@ -409,6 +442,11 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, adapt
     let mut wait = pace.pause;
     // Threads whose messages could not be had, passed over until the next run.
     let mut passed = HashSet::new();
+    let mut stage = {
+        let progress = locked(&shared.control).progress.clone();
+        say(&progress);
+        progress.stage()
+    };
     loop {
         {
             let control = locked(&shared.control);
@@ -421,16 +459,31 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, adapt
             }
         }
         let started = Instant::now();
+        locked(&shared.control).progress.step_since = Some(started);
         let step = step(client, db, Some(&shared.hold), &mut passed);
         let mut control = locked(&shared.control);
+        control.progress.step_since = None;
         if let Ok(now) = progress(db) {
             control.progress.threads = now.threads;
             control.progress.oldest_ms = now.oldest_ms;
             control.progress.listed = now.listed;
             control.progress.messages_listed = now.messages_listed;
+            control.progress.messages = now.messages;
             control.progress.with_messages = now.with_messages;
             control.progress.without_messages = now.without_messages;
             control.progress.done = now.done;
+            if now.stage() != stage && now.stage().is_some() {
+                say(&now);
+            }
+            stage = now.stage();
+        }
+        let took = started.elapsed();
+        if took >= SLOW_STEP {
+            eprintln!(
+                "nimbra: older mail: a step took {} s ({})",
+                took.as_secs(),
+                stage.unwrap_or("done")
+            );
         }
         match step {
             Ok(Step::Done) => {
@@ -483,6 +536,16 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, adapt
         }
     }
     locked(&shared.control).progress.running = false;
+}
+
+/// Says in the log what the fill is at, and how far it has come: never what the mail says.
+fn say(progress: &Progress) {
+    if let Some(stage) = progress.stage() {
+        eprintln!(
+            "nimbra: older mail: {stage} ({} threads, {} messages listed, {} without their messages)",
+            progress.threads, progress.messages, progress.without_messages
+        );
+    }
 }
 
 /// Why a step failed, in a few words (never what the server said about the mail), or

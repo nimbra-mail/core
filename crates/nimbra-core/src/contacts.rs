@@ -688,6 +688,9 @@ impl<P: Provider> Provider for Learning<P> {
     fn lists_messages_cheaply(&self) -> bool {
         self.inner.lists_messages_cheaply()
     }
+    fn fill_page(&self) -> usize {
+        self.inner.fill_page()
+    }
     fn messages_page(
         &self,
         view: View,

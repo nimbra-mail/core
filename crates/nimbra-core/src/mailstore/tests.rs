@@ -1788,6 +1788,81 @@ fn a_whole_list_stays_whole_through_syncs_until_mail_past_the_window_joins_it() 
 }
 
 #[test]
+fn the_fill_lists_as_many_rows_a_step_as_the_provider_says() {
+    let db = MailStore::temp();
+    let fake = Fake::new("me@example.com");
+    for n in 0..120 {
+        fake.add(Fake::thread(
+            &format!("t{n:03}"),
+            &["INBOX"],
+            now_ms() - DAY + n,
+        ));
+    }
+    // 50 a step by default: the first step lists 50.
+    backfill_step(&*fake, &db).unwrap();
+    assert_eq!(backfill_progress(&db).unwrap().threads, 50);
+    // 500 a step (IMAP's): the rest in one.
+    fake.fill_page.store(500, Ordering::SeqCst);
+    backfill_step(&*fake, &db).unwrap();
+    let progress = backfill_progress(&db).unwrap();
+    assert_eq!(progress.threads, 120);
+    assert!(progress.listed);
+    remove_db(&db);
+}
+
+#[test]
+fn the_fill_says_how_many_messages_it_has_listed_and_what_it_is_at() {
+    let db = MailStore::temp();
+    // Its 3 messages, and 60 more.
+    let fake = messages();
+    for n in 0..60 {
+        fake.add_message(
+            &format!("t{}", n / 2),
+            &format!("m{n:02}"),
+            &["INBOX"],
+            now_ms() - DAY + n,
+        );
+    }
+    assert_eq!(
+        backfill_progress(&db).unwrap().stage(),
+        Some("listing conversations")
+    );
+    // Conversations first: the messages' All Mail is not kept yet.
+    backfill_step(&*fake, &db).unwrap();
+    let progress = backfill_progress(&db).unwrap();
+    assert!(progress.listed);
+    assert_eq!(progress.messages, 0);
+    // A list of messages kept: the fill lists them, 50 a step, and says how many so far.
+    messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert_eq!(
+        backfill_progress(&db).unwrap().stage(),
+        Some("listing messages")
+    );
+    backfill_step(&*fake, &db).unwrap();
+    let progress = backfill_progress(&db).unwrap();
+    // 50, and any the inbox's page had listed already among them.
+    assert!(
+        (50..63).contains(&progress.messages),
+        "{}",
+        progress.messages
+    );
+    assert!(!progress.messages_listed);
+    assert_eq!(progress.stage(), Some("listing messages"));
+    backfill_step(&*fake, &db).unwrap();
+    let progress = backfill_progress(&db).unwrap();
+    assert_eq!(progress.messages, 63);
+    assert!(progress.messages_listed);
+    assert_eq!(progress.stage(), Some("downloading messages"));
+    for _ in 0..20 {
+        if backfill_step(&*fake, &db).unwrap() == Step::Done {
+            break;
+        }
+    }
+    assert_eq!(backfill_progress(&db).unwrap().stage(), None);
+    remove_db(&db);
+}
+
+#[test]
 fn a_list_of_messages_opens_from_the_store_once_the_fill_has_all_mail() {
     let db = MailStore::temp();
     let fake = messages();
