@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+- The mail store says in the log any write that took 3 s or more, with where in the code it was handed over (a file and line, never anything of the mail). When a read waits for the writer longer than it may, its log line now says which write was running, for how long, and how many were waiting behind it.
+
 ## [0.1.87] - 2026-12-16
 
 ### Breaking

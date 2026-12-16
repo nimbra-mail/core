@@ -23,6 +23,7 @@ mod network;
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak, mpsc};
@@ -80,6 +81,22 @@ type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 struct Tickets {
     counts: Mutex<(u64, u64)>,
     done: Condvar,
+    /// The write running now: where in the code it was handed over, and since when.
+    running: Mutex<Option<(&'static Location<'static>, Instant)>>,
+}
+
+/// A write that takes this long is said in the log, with where it was handed over.
+const SLOW_WRITE: Duration = Duration::from_secs(3);
+
+/// Where in this crate's code a write was handed over, for the log: the file and line,
+/// never anything of the mail.
+fn handed_from(from: &Location) -> String {
+    let file = from
+        .file()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(from.file());
+    format!("{file}:{}", from.line())
 }
 
 impl Tickets {
@@ -116,7 +133,7 @@ pub struct KeptMail {
 pub struct MailStore {
     path: PathBuf,
     key: DbKey,
-    jobs: Mutex<Option<mpsc::Sender<Job>>>,
+    jobs: Mutex<Option<mpsc::Sender<(Job, &'static Location<'static>)>>>,
     tickets: Arc<Tickets>,
     /// The writer thread, joined on `close` and on drop: its connection closes before
     /// they return, never while the process exits (SQLCipher frees its memory at exit).
@@ -187,7 +204,7 @@ impl MailStore {
             restrict(&file, 0o600);
         }
         let tickets = Arc::new(Tickets::default());
-        let (sender, jobs) = mpsc::channel::<Job>();
+        let (sender, jobs) = mpsc::channel::<(Job, &'static Location<'static>)>();
         let done = tickets.clone();
         let readers: Arc<Mutex<Vec<Connection>>> = Arc::default();
         let used = Arc::new(AtomicBool::new(false));
@@ -199,12 +216,23 @@ impl MailStore {
                 let mut connection = connection;
                 loop {
                     match jobs.recv_timeout(QUIET) {
-                        Ok(job) => {
+                        Ok((job, from)) => {
                             idle.store(true, Ordering::SeqCst);
+                            let started = Instant::now();
+                            *locked(&done.running) = Some((from, started));
                             // A write that panics must not take the ones after it down too.
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 job(&mut connection)
                             }));
+                            *locked(&done.running) = None;
+                            let took = started.elapsed();
+                            if took >= SLOW_WRITE {
+                                eprintln!(
+                                    "nimbra: a mail database write took {:.1} s ({})",
+                                    took.as_secs_f32(),
+                                    handed_from(from)
+                                );
+                            }
                             done.finish();
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -246,7 +274,9 @@ impl MailStore {
 
     // ------------------------------------------------------------ the writer and readers
 
+    #[track_caller]
     fn hand_over(&self, job: Job) -> u64 {
+        let from = Location::caller();
         let jobs = locked(&self.jobs);
         let ticket = {
             let mut counts = locked(&self.tickets.counts);
@@ -254,7 +284,7 @@ impl MailStore {
             counts.0
         };
         let sent = match jobs.as_ref() {
-            Some(sender) if !self.closed.load(Ordering::SeqCst) => sender.send(job).is_ok(),
+            Some(sender) if !self.closed.load(Ordering::SeqCst) => sender.send((job, from)).is_ok(),
             _ => false,
         };
         if !sent {
@@ -266,6 +296,7 @@ impl MailStore {
 
     /// Runs `work` in one transaction on the writer, after everything handed over before,
     /// and waits for its answer. Blocking. Not from inside another write.
+    #[track_caller]
     pub fn write<R: Send + 'static>(
         &self,
         work: impl FnOnce(&Transaction) -> Result<R> + Send + 'static,
@@ -284,6 +315,7 @@ impl MailStore {
 
     /// Hands `work` to the writer and returns at once. A failure is reported (without its
     /// data) and rolled back.
+    #[track_caller]
     pub fn write_soon(&self, work: impl FnOnce(&Transaction) -> Result<()> + Send + 'static) {
         self.hand_over(Box::new(move |connection| {
             if let Err(error) = in_transaction(connection, work) {
@@ -314,7 +346,21 @@ impl MailStore {
         if after_writes && !ON_WRITER.get() {
             let asked = locked(&self.tickets.counts).0;
             if !self.tickets.wait_for(asked, READ_WAIT) {
-                eprintln!("nimbra: read the mail database before the writer got to it");
+                let waiting = {
+                    let counts = locked(&self.tickets.counts);
+                    counts.0.saturating_sub(counts.1)
+                };
+                let running = match *locked(&self.tickets.running) {
+                    Some((from, since)) => format!(
+                        "a write from {} running for {} s",
+                        handed_from(from),
+                        since.elapsed().as_secs()
+                    ),
+                    None => "no write running".into(),
+                };
+                eprintln!(
+                    "nimbra: read the mail database before the writer got to it ({running}, {waiting} writes waiting)"
+                );
             }
         }
         let connection = locked(&self.readers).pop();

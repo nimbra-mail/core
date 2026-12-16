@@ -2087,3 +2087,27 @@ fn a_reload_puts_right_what_the_feed_never_named() {
     assert!(!relist_kept(&*fake, &db, View::Label(1), Some("Label_2"), false).unwrap());
     remove_db(&db);
 }
+
+#[test]
+fn a_running_write_says_where_it_was_handed_over() {
+    let db = MailStore::temp();
+    let (started, go) = (
+        Arc::new(std::sync::Barrier::new(2)),
+        std::sync::mpsc::channel::<()>(),
+    );
+    let (go_on, wait) = go;
+    let at_writer = started.clone();
+    let line = line!() + 1;
+    db.write_soon(move |_| {
+        at_writer.wait();
+        wait.recv().ok();
+        Ok(())
+    });
+    started.wait();
+    let (from, _) = locked(&db.tickets.running).expect("a write is running");
+    assert_eq!(handed_from(from), format!("tests.rs:{line}"));
+    go_on.send(()).unwrap();
+    db.read(|_| Ok(())).unwrap();
+    assert!(locked(&db.tickets.running).is_none());
+    remove_db(&db);
+}
