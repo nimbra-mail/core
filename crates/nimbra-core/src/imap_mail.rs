@@ -87,6 +87,14 @@ const SPARE_IDLE: Duration = Duration::from_secs(10 * 60);
 const LOG_KEEP: usize = 5000;
 /// Folders other than the inbox, Sent and Drafts are looked at this often by the feed.
 const SLOW_SYNC: Duration = Duration::from_secs(300);
+/// How often a folder's newest flags are all read again (`sweep_due`), where a look
+/// otherwise asks only for what CONDSTORE says changed: some servers leave a change out.
+const SWEEP_EVERY: Duration = Duration::from_secs(600);
+/// The newest messages a sweep reads the flags of.
+const SWEEP_NEWEST: usize = 200;
+/// The folders one look sweeps at most, so many due at once (after an update, or a long
+/// sleep) are spread over the looks that follow.
+const SWEEPS_A_LOOK: usize = 2;
 /// After sending, Sent is looked at this often, this many times, for the copy a server
 /// files itself (some take a few seconds) before Nimbra files one.
 const SENT_LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -282,6 +290,9 @@ struct Indexed {
     /// launch does not look at every folder again at once. (None in an index saved before.)
     #[serde(default)]
     synced: Option<u64>,
+    /// When its newest flags were last all read (`sweep_due`), in seconds since 1970.
+    #[serde(default)]
+    swept: Option<u64>,
 }
 
 impl Indexed {
@@ -965,6 +976,16 @@ fn in_gmail_inbox(entry: &Entry) -> bool {
 /// looked at, `SLOW_SYNC` gone by, or a clock that went back.
 fn looked_long_ago(synced: Option<u64>, now: u64) -> bool {
     synced.is_none_or(|at| at > now || now - at >= SLOW_SYNC.as_secs())
+}
+
+/// A folder known by CONDSTORE (`mod_seq`) is due a sweep of its newest flags: never swept,
+/// `SWEEP_EVERY` gone by, or a clock that went back. Without CONDSTORE every look reads
+/// every flag already.
+fn sweep_due(known: &Indexed, now: u64) -> bool {
+    known.mod_seq.is_some()
+        && known
+            .swept
+            .is_none_or(|at| at > now || now - at >= SWEEP_EVERY.as_secs())
 }
 
 /// Whether a row on Gmail's servers is Done: in no inbox, and with a message that is not
@@ -1856,7 +1877,8 @@ impl Client {
     /// the flags changed since the last look, and the UIDs there are (no flags) only when
     /// the count says some may have gone. Without it, every indexed message's flags.
     fn sync_folder(&self, connection: &mut Connection, folder: &Folder) -> Result<()> {
-        self.sync_folder_changed(connection, folder).map(|_| ())
+        self.sync_folder_changed(connection, folder, false)
+            .map(|_| ())
     }
 
     /// Notes a look at `folder` that found nothing moved.
@@ -1890,7 +1912,13 @@ impl Client {
         still
     }
 
-    fn sync_folder_changed(&self, connection: &mut Connection, folder: &Folder) -> Result<bool> {
+    /// `sweep`: the newest flags are read again too, though nothing moved (`sweep_due`).
+    fn sync_folder_changed(
+        &self,
+        connection: &mut Connection,
+        folder: &Folder,
+        sweep: bool,
+    ) -> Result<bool> {
         let started = std::time::Instant::now();
         let lock = self.folder_lock(&folder.name);
         let _indexing = lock.lock().unwrap();
@@ -1912,7 +1940,8 @@ impl Client {
             .get(&folder.name)
             .cloned()
             .unwrap_or_default();
-        if stands(&known, validity, now) {
+        let sweep = sweep && now.mod_seq.is_some();
+        if !sweep && stands(&known, validity, now) {
             self.looked_at(&folder.name);
             return Ok(false);
         }
@@ -2021,6 +2050,30 @@ impl Client {
                         drop_gone(&mut known, &present, &mut touched);
                     }
                 }
+                // What CONDSTORE may have left out: the newest flags, all of them, and which
+                // of those messages went.
+                if sweep {
+                    let newest: Vec<u32> = known
+                        .messages
+                        .range(known.oldest..)
+                        .rev()
+                        .take(SWEEP_NEWEST)
+                        .map(|(uid, _)| *uid)
+                        .collect();
+                    if let (Some(last), Some(first)) = (newest.first(), newest.last()) {
+                        let fetched = connection
+                            .session
+                            .uid_fetch(format!("{first}:{last}"), flags)?;
+                        let present = take_flags(&mut known, &fetched, &mut touched);
+                        let gone: Vec<_> = newest
+                            .iter()
+                            .filter(|uid| !present.contains(uid))
+                            .map(|uid| *uid..=*uid)
+                            .collect();
+                        drop_vanished(&mut known, &gone, &mut touched);
+                    }
+                    known.swept = Some(now_secs());
+                }
             }
             if uncounted {
                 recheck_attachments(self, connection, &folder.name, &mut known, &mut touched)?;
@@ -2029,6 +2082,9 @@ impl Client {
                 next_uid_cursor(known.uid_next, known.exists, next, now.exists, max_found);
             known.uid_next = next_uid;
             known.exists = next_exists;
+        }
+        if fresh {
+            known.swept = Some(now_secs());
         }
         known.mod_seq = now.mod_seq;
         known.synced = Some(now_secs());
@@ -3107,7 +3163,7 @@ impl Client {
                 // A first page is a fresh look: what is shown is synced now.
                 for folder in self.view_folders(connection, view, label_id)? {
                     crate::quota::go_on()?;
-                    indexed |= self.sync_folder_changed(connection, &folder)?;
+                    indexed |= self.sync_folder_changed(connection, &folder, false)?;
                 }
             }
             self.listed_from(
@@ -4497,18 +4553,38 @@ impl Client {
             // looked at each time, not every `SLOW_SYNC`.
             let cheap = connection.abilities.list_status && connection.abilities.condstore;
             let open = self.open_folder(connection)?;
-            // Each folder: whether it is indexed, whether this look is for it, and whether
-            // it is watched for filed mail (looked at when its UIDNEXT moved).
-            let plan: Vec<(&Folder, bool, bool, bool)> = folders
+            // The folders whose newest flags this look reads again (`sweep_due`), the
+            // inbox's first.
+            let sweeping: HashSet<&str> = {
+                let state = self.state.lock().unwrap();
+                let mut due: Vec<&Folder> = folders
+                    .iter()
+                    .filter(|f| {
+                        let known = state.folders.get(&f.name);
+                        known.is_some_and(|known| sweep_due(known, now_secs()))
+                    })
+                    .collect();
+                due.sort_by_key(|folder| folder.role != Role::Inbox);
+                due.iter()
+                    .take(SWEEPS_A_LOOK)
+                    .map(|f| f.name.as_str())
+                    .collect()
+            };
+            // Each folder: whether it is indexed, whether this look is for it, whether it
+            // is watched for filed mail (looked at when its UIDNEXT moved), and whether it
+            // is swept.
+            let plan: Vec<(&Folder, bool, bool, bool, bool)> = folders
                 .iter()
                 .map(|folder| {
+                    let sweep = sweeping.contains(folder.name.as_str());
                     let (indexed, due) = {
                         let state = self.state.lock().unwrap();
                         match state.folders.get(&folder.name) {
                             Some(known) => (
                                 true,
                                 (cheap && folder.role != Role::Inbox && known.mod_seq.is_some())
-                                    || looked_long_ago(known.synced, now_secs()),
+                                    || looked_long_ago(known.synced, now_secs())
+                                    || sweep,
                             ),
                             None => (false, false),
                         }
@@ -4523,7 +4599,7 @@ impl Client {
                         quiet,
                     };
                     let filed = indexed && elsewhere && self.files_mail(folder);
-                    (folder, indexed, look.wanted(), filed)
+                    (folder, indexed, look.wanted(), filed, sweep)
                 })
                 .collect();
             // Two folders or more to ask (one, where looks are `cheap`): every folder's
@@ -4531,7 +4607,7 @@ impl Client {
             // needs no SELECT, and filed mail no STATUS of its own.
             let asks = plan
                 .iter()
-                .filter(|(_, _, look, filed)| *look || *filed)
+                .filter(|(_, _, look, filed, _)| *look || *filed)
                 .count();
             let items = if connection.abilities.condstore {
                 "(MESSAGES UIDNEXT UIDVALIDITY HIGHESTMODSEQ)"
@@ -4544,16 +4620,18 @@ impl Client {
                 connection.selected.as_deref(),
                 items,
             );
-            for (folder, indexed, look, filed) in plan {
+            for (folder, indexed, look, filed, sweep) in plan {
                 let wanted = look || (filed && self.mail_came(connection, folder, listed.as_ref()));
                 if wanted {
                     let still = listed
                         .as_ref()
                         .and_then(|listed| listed.get(&folder.name))
-                        .is_some_and(|status| indexed && self.stands_by_status(folder, status));
+                        .is_some_and(|status| {
+                            indexed && !sweep && self.stands_by_status(folder, status)
+                        });
                     let changed = match still {
                         true => false,
-                        false => match self.sync_folder_changed(connection, folder) {
+                        false => match self.sync_folder_changed(connection, folder, sweep) {
                             Ok(changed) => changed,
                             Err(error) if self.passed_over(folder, &error) => continue,
                             Err(error) => return Err(error),
@@ -9160,6 +9238,28 @@ mod tests {
     }
 
     #[test]
+    fn newest_flags_are_swept_every_ten_minutes_with_condstore_only() {
+        let now = 1_000_000;
+        let known = |mod_seq, swept| Indexed {
+            mod_seq,
+            swept,
+            ..Default::default()
+        };
+        assert!(sweep_due(&known(Some(9), None), now));
+        assert!(!sweep_due(&known(Some(9), Some(now - 10)), now));
+        assert!(sweep_due(
+            &known(Some(9), Some(now - SWEEP_EVERY.as_secs())),
+            now
+        ));
+        assert!(
+            sweep_due(&known(Some(9), Some(now + 60)), now),
+            "clock went back"
+        );
+        // Without CONDSTORE every look reads every flag.
+        assert!(!sweep_due(&known(None, None), now));
+    }
+
+    #[test]
     fn a_first_page_waits_for_the_folders_shown_sent_and_drafts_only() {
         let f = |name: &str, role: Role| Folder {
             name: name.into(),
@@ -11548,6 +11648,52 @@ mod live {
         let state = c.state.lock().unwrap();
         assert!(state.folders["Pile 3"].messages.values().all(|e| e.seen));
         assert_eq!(state.folders["Pile 7"].messages.len(), 2);
+    }
+
+    /// A flag change and a message gone that the look never noticed (HIGHESTMODSEQ and the
+    /// count did not move) are put right by the next sweep, and only that look pays for it.
+    #[test]
+    #[ignore]
+    fn live_a_change_condstore_left_out_comes_with_the_next_sweep() {
+        let user = format!("sw{}@example.org", std::process::id());
+        let c = client(&user);
+        for n in 0..4 {
+            let raw = mail(&format!("<sw{n}@x>"), "Hi", "", "Hi.");
+            put(&c, "INBOX", &raw, false);
+        }
+        elsewhere(&c, |s| {
+            s.uid_store("2", "+FLAGS.SILENT (\\Deleted)")?;
+            s.uid_expunge("2").map(drop)
+        });
+        c.threads_page(View::Inbox, None, 30, None).unwrap();
+        c.sync_watched(true).unwrap();
+        // (messages, read) in the index.
+        let index = |c: &Client| {
+            let state = c.state.lock().unwrap();
+            let inbox = &state.folders["INBOX"].messages;
+            (inbox.len(), inbox.values().filter(|e| e.seen).count())
+        };
+        assert_eq!(index(&c), (3, 0));
+        // Missed changes, as the index sees them: read what the server has unread, and a
+        // message the server no longer has, the count left as it was.
+        let miss = |c: &Client, swept: u64| {
+            let mut state = c.state.lock().unwrap();
+            let inbox = state.folders.get_mut("INBOX").unwrap();
+            inbox.messages.values_mut().for_each(|e| e.seen = true);
+            let stray = inbox.messages[&1].clone();
+            inbox.messages.insert(2, stray);
+            inbox.swept = Some(swept);
+        };
+        miss(&c, now_secs());
+        c.sync_watched(false).unwrap();
+        assert_eq!(index(&c), (4, 4), "not due: nothing moved, nothing asked");
+        miss(&c, now_secs() - SWEEP_EVERY.as_secs());
+        c.sync_watched(false).unwrap();
+        assert_eq!(index(&c), (3, 0), "the sweep put it right");
+        let before = commands_sent(&c);
+        c.sync_watched(false).unwrap();
+        let quiet = commands_since(&c, before);
+        assert!(quiet <= 2, "{quiet} commands for the look after a sweep");
     }
 
     /// A message just sent comes with the next look for changes, also while IDLE listens
