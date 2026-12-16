@@ -8,22 +8,89 @@
 //! itself. Elsewhere, and in tests here and in the apps (`test-support`), which keep their
 //! secrets in memory (`testing::keychain_in_memory`), this does nothing.
 
-/// Makes the default collection if there is none. Blocks until it exists or the person
-/// cancels the desktop's prompt; once per run, on the first use of the store.
-pub(crate) fn prepare() {
+use std::time::Duration;
+
+/// The system's secret store did not start: on Linux, D-Bus starts it on first use, and a
+/// keyring installed but unable to take its name (a second daemon that hands over to one
+/// on another session) made every use wait out D-Bus's two minutes, again and again.
+/// Every use fails with this for the rest of the run instead.
+#[derive(Debug)]
+pub struct Unavailable;
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the system keyring (Secret Service) did not start")
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+/// Whether `error` is the secret store not starting (`Unavailable`), for an app to say so
+/// in its own words.
+pub fn unavailable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<Unavailable>())
+}
+
+/// How long the secret store is given to start. Starting needs no one, and takes a moment
+/// where there is one; what may follow (the desktop asking for a new keyring's password)
+/// waits for the person however long they take.
+#[cfg_attr(
+    not(all(target_os = "linux", not(any(test, feature = "test-support")))),
+    allow(dead_code)
+)]
+const START_WAIT: Duration = Duration::from_secs(20);
+
+/// The credential `user` of `service`, once the store is ready (`prepare`).
+pub(crate) fn entry(service: &str, user: &str) -> keyring::Result<keyring::Entry> {
+    prepare()?;
+    keyring::Entry::new(service, user)
+}
+
+/// Starts the store and makes its default collection if there is none, once per run, on
+/// its first use. Blocks until that collection exists or the person cancels the desktop's
+/// prompt; `Unavailable` when the store did not start within `START_WAIT`.
+fn prepare() -> keyring::Result<()> {
     #[cfg(all(target_os = "linux", not(any(test, feature = "test-support"))))]
     {
-        static PREPARED: std::sync::Once = std::sync::Once::new();
-        PREPARED.call_once(make_default_collection);
+        static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*STARTED.get_or_init(|| started_within(START_WAIT, make_default_collection)) {
+            return Err(keyring::Error::NoStorageAccess(Box::new(Unavailable)));
+        }
+    }
+    Ok(())
+}
+
+/// Runs `start` on a thread of its own: whether it said it `started` (by calling it)
+/// within `wait`. Once it has, what it does after is waited for whole. One that ends
+/// without saying so (an error, a panic) counts as started, for its error to come from
+/// the store itself.
+#[cfg_attr(
+    not(all(target_os = "linux", not(any(test, feature = "test-support")))),
+    allow(dead_code)
+)]
+fn started_within(wait: Duration, start: impl FnOnce(&dyn Fn()) + Send + 'static) -> bool {
+    let (told, heard) = std::sync::mpsc::channel();
+    let starting = std::thread::spawn(move || start(&|| _ = told.send(())));
+    match heard.recv_timeout(wait) {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            eprintln!("nimbra: {Unavailable} within {}s", wait.as_secs());
+            false
+        }
+        _ => {
+            let _ = starting.join();
+            true
+        }
     }
 }
 
 #[cfg(all(target_os = "linux", not(any(test, feature = "test-support"))))]
-fn make_default_collection() {
+fn make_default_collection(started: &dyn Fn()) {
     use secret_service::EncryptionType;
     use secret_service::blocking::SecretService;
+    let service = SecretService::connect(EncryptionType::Dh);
+    started();
     // No service at all: keyring reports that on every use, with nothing to make here.
-    let Ok(service) = SecretService::connect(EncryptionType::Dh) else {
+    let Ok(service) = service else {
         return;
     };
     if service.get_default_collection().is_ok() {
@@ -52,7 +119,7 @@ fn splits() -> bool {
 const PARTS: &str = "nimbra-parts:";
 
 fn part(service: &str, user: &str, at: usize) -> keyring::Result<keyring::Entry> {
-    keyring::Entry::new(service, &format!("{user}.part{at}"))
+    entry(service, &format!("{user}.part{at}"))
 }
 
 /// How many parts the secret saved as `user` is in (0 when it is whole or there is none).
@@ -70,8 +137,7 @@ fn parts_of(split: bool, read: impl FnOnce() -> keyring::Result<String>) -> usiz
 
 /// Saves `secret` as `user` of `service`, in parts when it is too long for one credential.
 pub(crate) fn save(service: &str, user: &str, secret: &str) -> keyring::Result<()> {
-    prepare();
-    let entry = keyring::Entry::new(service, user)?;
+    let entry = entry(service, user)?;
     if !splits() {
         return entry.set_password(secret);
     }
@@ -105,8 +171,7 @@ pub(crate) fn save(service: &str, user: &str, secret: &str) -> keyring::Result<(
 /// The secret saved as `user` of `service` (`save`), whole or put back together from its
 /// parts. `Error::NoEntry` when there is none, or a part is missing.
 pub(crate) fn load(service: &str, user: &str) -> keyring::Result<String> {
-    prepare();
-    let saved = keyring::Entry::new(service, user)?.get_password()?;
+    let saved = entry(service, user)?.get_password()?;
     let Some(count) = saved
         .strip_prefix(PARTS)
         .and_then(|n| n.parse::<usize>().ok())
@@ -121,8 +186,7 @@ pub(crate) fn load(service: &str, user: &str) -> keyring::Result<String> {
 /// Forgets the secret saved as `user` of `service`, with its parts. Nothing when there is
 /// none.
 pub(crate) fn forget(service: &str, user: &str) {
-    prepare();
-    let Ok(entry) = keyring::Entry::new(service, user) else {
+    let Ok(entry) = entry(service, user) else {
         return;
     };
     for at in 1..=parts_of(splits(), || entry.get_password()) {
@@ -136,6 +200,42 @@ pub(crate) fn forget(service: &str, user: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_that_starts_is_waited_for_whole_and_one_that_does_not_is_given_up() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Instant;
+        let wait = Duration::from_millis(200);
+
+        // Started at once, then a prompt that takes longer than `wait`: waited for.
+        let answered = Arc::new(AtomicBool::new(false));
+        let prompt = answered.clone();
+        assert!(started_within(wait, move |started| {
+            started();
+            std::thread::sleep(wait * 2);
+            prompt.store(true, Ordering::SeqCst);
+        }));
+        assert!(answered.load(Ordering::SeqCst));
+
+        // Never started: given up after `wait`, not after it ends.
+        let asked = Instant::now();
+        assert!(!started_within(wait, |_| std::thread::sleep(
+            Duration::from_secs(5)
+        )));
+        assert!(asked.elapsed() < Duration::from_secs(2));
+
+        // Ended without saying so (an error): the store's own error is the answer.
+        assert!(started_within(wait, |_| {}));
+    }
+
+    #[test]
+    fn its_not_starting_is_told_apart_through_the_context_given_it() {
+        let error = anyhow::Error::from(keyring::Error::NoStorageAccess(Box::new(Unavailable)))
+            .context("saving the password to the system keychain");
+        assert!(unavailable(&error));
+        assert!(!unavailable(&anyhow::anyhow!("refused")));
+    }
 
     #[test]
     fn whole_credentials_need_no_read_to_clean_up_parts() {

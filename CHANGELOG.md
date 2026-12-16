@@ -6,9 +6,14 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Added
 - `contacts::fold`: text as typing is matched against it, lowercase and without accents (Unicode NFD, nonspacing marks dropped).
+- `secret_store::Unavailable` and `secret_store::unavailable(&error)`: the system's secret store did not start, for an app to say so in its own words.
+
+### Changed
+- Every keychain entry is opened through `secret_store::entry`, which makes the store ready first, instead of each caller doing so.
 
 ### Fixed
 - **Address suggestions ignore accents** ([desktop#579](https://github.com/nimbra-mail/desktop/issues/579)). `eva` finds Éva and `éva` finds Eva, in the people learnt from mail (`contacts::rank_with`, `Contacts::suggest`, `contacts::people`) and in saved contacts (`SystemBook::matches`), as the search index already did. Accents written as separate combining marks match too.
+- **Linux: a keyring that never starts no longer hangs every use of it** ([desktop#577](https://github.com/nimbra-mail/desktop/issues/577)). D-Bus starts the Secret Service on first use; a keyring installed but unable to take its name made each keychain call wait out D-Bus's two minutes, and adding an account looked stuck. Starting is now given 20 seconds, once per run; after that every keychain use fails at once with `Unavailable`. The desktop's prompts that follow (a new keyring's password) still wait for the person.
 
 ## [0.1.81] - 2026-12-15
 
