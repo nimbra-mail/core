@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result, anyhow};
 use serde_json::{Value, json};
 
 use super::mapping::Mailboxes;
-use super::{Batch, Client, Email, ROW, back, checked, emails_in, ids_in, refused_for};
+use super::{Batch, Client, Email, ROW, back, checked_thread, emails_in, ids_in, refused_for};
 use crate::mail::{Met, Person, SearchCount, Summary, View};
 
 /// Messages of a page of people (`people_page`).
@@ -56,7 +56,7 @@ impl Client {
         Ok(emails)
     }
 
-    /// Each thread's messages by thread id (ids already `checked`), as the thread lists
+    /// Each thread's messages by thread id (ids already `checked_thread`), as the thread lists
     /// them; a thread the server no longer has is not there, or has none. Learns their
     /// threads. Blocking (network: a request per part the server's limits allow, two when
     /// the threads have more messages than one `Email/get` takes).
@@ -120,7 +120,7 @@ impl Client {
     /// has. Blocking (network: a request per part the server's limits allow).
     pub(super) fn rows_of(&self, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
         for id in ids {
-            checked(id, "thread")?;
+            checked_thread(id)?;
         }
         let mailboxes = self.mailboxes()?;
         let found = self.threads_emails(ids, ROW)?;
@@ -386,7 +386,7 @@ impl Client {
     /// A thread's messages with these properties: in one request, or when the server reads
     /// fewer at once, in parts. Gone when it has none. Blocking (network).
     pub(super) fn thread_messages(&self, id: &str, properties: &[&str]) -> Result<Vec<Email>> {
-        checked(id, "thread")?;
+        checked_thread(id)?;
         let account = self.account_id()?;
         let mut batch = Batch::new();
         let thread = batch.add("Thread/get", json!({ "accountId": account, "ids": [id] }));

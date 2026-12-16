@@ -213,6 +213,51 @@ fn ids_handed_back_are_checked() {
     let client = fake.client();
     assert!(client.thread("../etc").is_err());
     assert!(client.summary("a\"b", false).is_err());
+    // A thread's id may be more than that, but never spaces or control characters.
+    assert!(is_thread_id("T4.1765@mail.x.test") && is_thread_id("a/b+$c"));
+    for bad in ["", "a b", "a\nb", "é", &"x".repeat(256)] {
+        assert!(!is_thread_id(bad), "{bad}");
+        assert!(client.summary(bad, false).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn threads_named_after_a_message_id_are_listed_synced_read_and_changed() {
+    // As Mailflare names them: after the thread's first Message-ID.
+    let fake = Fake::start();
+    let (ana, ben, _) = three_threads(&fake);
+    let named = |thread: &str| format!("{thread}.1765@mail.x.test");
+    for mail in fake.model().emails.values_mut() {
+        mail.thread = named(&mail.thread);
+    }
+    let (ana, ben) = (named(&ana), named(&ben));
+    let client = fake.client();
+    let (_, point) = client.profile().unwrap();
+    let (rows, _) = client.threads_page(View::Inbox, None, 10, None).unwrap();
+    assert!(rows.iter().any(|row| row.id == ana));
+
+    // A reply, then what a sync reads: the changed threads' rows.
+    let reply = fake.deliver(
+        &message(
+            "a3@x.test",
+            "Ana <ana@x.test>",
+            ME,
+            "Re: Lunch",
+            "In-Reply-To: <a1@x.test>\r\nReferences: <a1@x.test>\r\n",
+            "Done.",
+        ),
+        "inbox",
+        &[],
+        5_000,
+    );
+    assert_eq!(fake.model().emails[&reply].thread, ana);
+    let changes = client.history(&point).unwrap();
+    assert!(changes.threads.contains(&ana), "{:?}", changes.threads);
+    let found = client.summaries(&changes.threads, false).unwrap();
+    assert!(found.iter().flatten().any(|row| row.id == ana));
+    assert_eq!(client.thread(&ana).unwrap().len(), 3);
+    let results = client.change_many(std::slice::from_ref(&ben), Change::Trash);
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
 }
 
 #[test]

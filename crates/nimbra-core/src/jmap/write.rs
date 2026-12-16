@@ -21,7 +21,7 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value, json};
 
 use super::mapping::{self, Mailboxes};
-use super::{Batch, Client, Email, MethodError, back, checked, emails_in, gone};
+use super::{Batch, Client, Email, MethodError, back, checked, checked_thread, emails_in, gone};
 use crate::mail::{Change, Errors, Label};
 
 /// What a change needs to know of each message.
@@ -368,7 +368,7 @@ impl Client {
     ) -> Vec<Result<()>> {
         let mut results: Vec<Option<Result<()>>> = ids
             .iter()
-            .map(|id| checked(id, "thread").err().map(Err))
+            .map(|id| checked_thread(id).err().map(Err))
             .collect();
         let asked: Vec<String> = waiting(&results).map(|at| ids[at].clone()).collect();
         let mut found = match self.threads_emails(&asked, FLAGS) {

@@ -49,7 +49,7 @@ impl Index {
     pub(crate) fn learn(&mut self, emails: &[Email]) {
         self.clock += 1;
         for email in emails {
-            if super::is_id(&email.thread_id) {
+            if super::is_thread_id(&email.thread_id) {
                 self.threads
                     .insert(email.id.clone(), (email.thread_id.clone(), self.clock));
             }

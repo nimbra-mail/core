@@ -247,9 +247,27 @@ pub(crate) fn is_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Whether `id` can be a thread's id: 1 to 255 printable ASCII characters, no spaces. A
+/// thread's id only ever travels inside JSON and the mail database (never in a URL, a file
+/// name or a store record's name), and not every server keeps to `is_id` for it: Mailflare
+/// makes it the first message's Message-ID (`abc.123@example.com`). Everything else keeps
+/// to `is_id`.
+pub(crate) fn is_thread_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 255 && id.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// Refuses an id handed back that is not a JMAP id.
 pub(crate) fn checked(id: &str, what: &str) -> Result<()> {
-    if is_id(id) {
+    require(is_id(id), what)
+}
+
+/// Refuses a thread's id that is not one (`is_thread_id`).
+pub(crate) fn checked_thread(id: &str) -> Result<()> {
+    require(is_thread_id(id), "thread")
+}
+
+fn require(valid: bool, what: &str) -> Result<()> {
+    if valid {
         Ok(())
     } else {
         bail!("unexpected {what} id")
@@ -672,7 +690,8 @@ fn people(value: Option<&Value>) -> Vec<Person> {
 }
 
 impl Email {
-    /// A message from `Email/get`'s list; `None` without a valid id.
+    /// A message from `Email/get`'s list; `None` without a valid id, or with a thread id
+    /// asked for that is not one.
     pub(crate) fn from_json(value: &Value) -> Option<Email> {
         let id = value
             .get("id")?
@@ -698,9 +717,14 @@ impl Email {
                 })
                 .unwrap_or_default()
         };
+        // Empty when not asked for (or null); one that is there must be one.
+        let thread_id = match value.get("threadId").and_then(Value::as_str) {
+            None => String::new(),
+            Some(id) => Some(id).filter(|id| is_thread_id(id))?.to_string(),
+        };
         Some(Email {
             id,
-            thread_id: text("threadId"),
+            thread_id,
             blob_id: text("blobId"),
             mailbox_ids: set("mailboxIds")
                 .into_iter()

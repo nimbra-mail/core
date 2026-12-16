@@ -10,7 +10,7 @@
 //! more changes than one answer, a mailbox layout that changed) reads the page afresh.
 use std::collections::HashSet;
 
-use super::super::{Answers, reported};
+use super::super::{Answers, checked, reported};
 
 use super::*;
 
