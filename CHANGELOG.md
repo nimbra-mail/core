@@ -6,9 +6,18 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Added
 - `mailstore::relist_kept(client, db, view, label_id, messages)`: lists a kept mailbox's first page afresh from the server, as an expired change feed does for every mailbox, so rows the feed missed are put right (for an app's Reload, and once a session). Whether the mailbox was kept. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- `quota::unless(stop, work)` and `quota::go_on()`: work an app stops waiting for (a newer load took its place, or it ran out of time) is given up on once `stop` is set. Its requests waiting for units fail with `quota::Held`, and long work between requests (an IMAP page, a mail store page, the fill) stops at its next `go_on`. `quota::with`, `interactive` and `background` now keep what holds the caller, so a stop reaches every priority its parts ask at.
+- `Provider::lists_messages_cheaply`: whether listing messages one by one costs no request for each (IMAP and JMAP; not Gmail, where each message's row is a request of its own). Defaults to true.
 
 ### Changed
 - IMAP: where the server has LIST-STATUS (RFC 5819), a look at the folders asks every folder's numbers in one command, and with CONDSTORE opens only the folders where something moved. Folders other than the inbox are then looked at with every check rather than every five minutes, so a read or a filed message elsewhere shows within the check interval. The sidebar's counts take one command too. Servers without LIST-STATUS work as before. Measured on a local server with 45 folders and 120 ms round trips: a look where nothing moved went from 46 commands and 5.6 s to 2 commands and 0.3 s.
+- An IMAP mailbox's page now costs what it shows, not the whole account: only the threads with a copy in the folders shown are read, rows are placed by their time before they are made, and only as many are made as the page needs. On an account of 200,000 messages a 10-message inbox lists in about 27 ms, from 450 ms (conversations) and 820 ms (messages one by one). The index is saved only when a page changed it.
+- Lists of messages one by one open from the mail store like conversations: the fill keeps the messages' All Mail (IMAP and JMAP only, see `lists_messages_cheaply`), so other lists of messages are adopted from it, and `sync` keeps each kept list up to date from the change feed. `Progress::messages_listed` says when the messages' All Mail is down to the window; `done` waits for it.
+- When `sync` cannot read the messages of the threads that changed, the lists of messages keep what they have and those threads are read again with the next changes (at most 500), rather than every list of messages being dropped and listed afresh.
+- Telling message rows from conversations' in the mail store uses the index on `threads.id`.
+
+### Fixed
+- A mailbox the store had all of was marked as kept only down to the window at every sync, so a short list (an inbox of a few conversations) was listed from the server again each time it was opened, showing mail the change feed had not announced yet without keeping it. A whole mailbox now stays whole until the feed brings it mail older than the window.
 
 ## [0.1.85] - 2026-12-16
 

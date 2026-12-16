@@ -17,8 +17,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use super::network::{Extended, FETCH, extend};
-use super::{MailStore, cutoff_of, locked, mailbox};
-use crate::listing;
+use super::{MailStore, all_mail_of, down_to_window, locked, mailboxes, rows_of};
 use crate::mail::{self, View};
 
 /// How long mail is kept on the device: the setting "Keep mail on this Mac for". It
@@ -107,6 +106,11 @@ pub struct Progress {
     pub oldest_ms: Option<i64>,
     /// All Mail's rows are kept back to the window or the account's oldest mail.
     pub listed: bool,
+    /// So are its messages' rows, one each (`super::stored_messages_name`), when they are
+    /// kept for the lists of messages one by one (`network::keep_messages_all_mail`): every
+    /// such list then opens from the store. True when they are not (no list of messages
+    /// kept, or a provider whose messages each cost a request).
+    pub messages_listed: bool,
     /// Threads kept with their messages, and without them yet.
     pub with_messages: u64,
     pub without_messages: u64,
@@ -119,12 +123,10 @@ pub struct Progress {
     pub error: Option<String>,
 }
 
-fn all_mail() -> String {
-    listing::record(View::AllMail, None)
-}
-
 /// One step of the fill: the page of All Mail past what the store has, kept, back to the
-/// store's window; once there, the messages of the newest few threads kept without them.
+/// store's window; once there, the same of All Mail's messages one by one when they are
+/// kept (`Progress::messages_listed`); then the messages of the newest few threads
+/// kept without them.
 /// A thread whose messages cannot be had (gone from the server) is passed over in this
 /// step. Blocking (network).
 /// Its requests go in the background (`quota::background`): they wait for what Gmail's
@@ -150,17 +152,20 @@ fn step(
         Some(hold) => crate::quota::background_unless(hold, work),
         None => crate::quota::background(work),
     };
-    if !now.listed {
+    if !now.listed || !now.messages_listed {
+        // The conversations first, then the messages.
+        let name = all_mail_of(now.listed);
         return background(&mut || {
             Ok(
-                match extend(client, db, &all_mail(), View::AllMail, None, FETCH, None)? {
+                match extend(client, db, &name, View::AllMail, None, FETCH, None)? {
                     Extended::More => Step::More,
-                    // The messages next, if any thread is without them.
+                    // What is left next, if anything: the messages' list, or the threads'
+                    // messages.
                     Extended::End | Extended::AtWindow(_) => {
-                        if message_counts(db)?.1 > 0 {
-                            Step::More
-                        } else {
+                        if progress(db)?.done {
                             Step::Done
+                        } else {
+                            Step::More
                         }
                     }
                 },
@@ -182,12 +187,13 @@ fn keep_messages(
     let wanted = {
         let most = (passed.len() + THREADS_A_STEP) as i64;
         db.read(move |db| {
-            let mut statement = db.prepare_cached(
+            let mut statement = db.prepare_cached(&format!(
                 "SELECT t.id FROM threads t
                  WHERE NOT EXISTS (SELECT 1 FROM contents c WHERE c.thread = t.rowid)
-                   AND substr(t.id, 1, 2) <> 'm:'
+                   AND {}
                  ORDER BY t.timestamp_ms DESC LIMIT ?1",
-            )?;
+                rows_of(false)
+            ))?;
             let ids = statement
                 .query_map(params![most], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?;
@@ -205,6 +211,7 @@ fn keep_messages(
     // Every one passed over: none left that can be had (until a later run).
     let mut all_passed = true;
     for id in wanted {
+        crate::quota::go_on()?;
         // As listed now: kept only if still so once its messages are here.
         let Some(before) = db.thread(&id)? else {
             continue;
@@ -252,8 +259,9 @@ fn message_counts(db: &MailStore) -> Result<(u64, u64)> {
 /// How far the fill is, from the store (also when no job runs). Blocking (disk).
 pub fn progress(db: &MailStore) -> Result<Progress> {
     let Some(listed) = db.read(move |db| {
-        let name = all_mail();
-        let Some(kept) = mailbox(db, &name)? else {
+        let (name, messages) = (all_mail_of(false), all_mail_of(true));
+        let all = mailboxes(db)?;
+        let Some(kept) = all.iter().find(|m| m.name == name) else {
             return Ok(None);
         };
         let threads: i64 = db.query_row(
@@ -261,28 +269,30 @@ pub fn progress(db: &MailStore) -> Result<Progress> {
             params![name],
             |r| r.get(0),
         )?;
-        let oldest_ms = kept.edge.map(|e| e.timestamp_ms);
-        // At the window, and the window no longer than when it got there.
-        let at_window = kept.at_window
-            && cutoff_of(db)?.is_some_and(|cutoff| oldest_ms.is_none_or(|edge| cutoff >= edge));
+        let messages_listed = match all.iter().find(|m| m.name == messages) {
+            Some(listed) => down_to_window(db, listed)?,
+            None => true,
+        };
         Ok(Some((
             threads,
-            oldest_ms,
-            !kept.stale && (kept.complete || at_window),
+            kept.edge.map(|e| e.timestamp_ms),
+            down_to_window(db, kept)?,
+            messages_listed,
         )))
     })?
     else {
         return Ok(Progress::default());
     };
-    let (threads, oldest_ms, listed) = listed;
+    let (threads, oldest_ms, listed, messages_listed) = listed;
     let (with_messages, without_messages) = message_counts(db)?;
     Ok(Progress {
         threads: threads.max(0) as u64,
         oldest_ms,
         listed,
+        messages_listed,
         with_messages,
         without_messages,
-        done: listed && without_messages == 0,
+        done: listed && messages_listed && without_messages == 0,
         ..Default::default()
     })
 }
@@ -417,6 +427,7 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, adapt
             control.progress.threads = now.threads;
             control.progress.oldest_ms = now.oldest_ms;
             control.progress.listed = now.listed;
+            control.progress.messages_listed = now.messages_listed;
             control.progress.with_messages = now.with_messages;
             control.progress.without_messages = now.without_messages;
             control.progress.done = now.done;

@@ -2265,6 +2265,14 @@ pub trait Provider: Send + Sync {
     fn lists_messages(&self) -> bool {
         false
     }
+    /// Whether `messages_page` lists messages with no request for each one (IMAP reads its
+    /// index, JMAP has a page in one request), so listing every message of a mailbox costs
+    /// about what its conversations do. False where each message is a request of its own
+    /// (Gmail: its metadata, 5 quota units): the mail store then lists messages only as a
+    /// list of them is opened, never all of All Mail's in the background. Not blocking.
+    fn lists_messages_cheaply(&self) -> bool {
+        true
+    }
     /// A page of a mailbox's messages, one row each, newest first, and where the next page
     /// starts: as `threads_page`, each row a single message (`message_row_id`, a
     /// `message_count` of 1, the message's own labels). The default, where the provider

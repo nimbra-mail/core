@@ -685,6 +685,9 @@ impl<P: Provider> Provider for Learning<P> {
     fn lists_messages(&self) -> bool {
         self.inner.lists_messages()
     }
+    fn lists_messages_cheaply(&self) -> bool {
+        self.inner.lists_messages_cheaply()
+    }
     fn messages_page(
         &self,
         view: View,

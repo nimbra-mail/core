@@ -3,16 +3,16 @@
 //! than the window (`Window`) is kept: past it, pages come from the server alone. Blocking
 //! (network): call it from a background thread.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context as _, Result};
 use rusqlite::{Transaction, params};
 
 use super::{
-    Cursor, HISTORY, MailStore, Mailbox, PAST_WINDOW, add_mailbox, cutoff_of, delete_messages_of,
-    delete_thread, forget_messages_in, get_value, in_window, lists_messages, mailbox, mailboxes,
-    names_recipient, place, put_thread, set_edge, set_value, stored_name, stored_name_of,
-    stored_thread,
+    Cursor, HISTORY, MESSAGES_DUE, MailStore, Mailbox, PAST_WINDOW, add_mailbox, all_mail_of,
+    cutoff_of, delete_messages_of, delete_thread, get_value, in_window, lists_messages, mailbox,
+    mailboxes, names_recipient, past_window_in, place, put_thread, set_edge, set_value,
+    stored_name, stored_name_of, stored_thread,
 };
 use crate::listing::Row;
 use crate::mail::{self, HistoryExpired, Summary, View};
@@ -75,8 +75,9 @@ pub fn initial_page(
 /// after a relaunch). Past the window, pages come from the server and are not kept. A
 /// mailbox the store does not keep (a search, Snoozed, every account's) comes from the
 /// server alone, `cursor` being the server's page token. A mailbox listed before comes
-/// from the store: `sync` brings it up to date. Blocking (network, unless the store has
-/// the whole page).
+/// from the store: `sync` brings it up to date. Given up on (`quota::unless`), it stops
+/// before its next page of the server with `quota::Held`. Blocking (network, unless the
+/// store has the whole page).
 pub fn page(
     client: &mail::Client,
     db: &MailStore,
@@ -102,7 +103,28 @@ pub fn messages_page(
     count: usize,
 ) -> Result<Page> {
     let messages = client.lists_messages();
+    if messages && client.lists_messages_cheaply() {
+        keep_messages_all_mail(db)?;
+    }
     page_at(client, db, view, label_id, cursor, count, None, messages)
+}
+
+/// Keeps the messages' All Mail, empty until the background fill lists it (`Backfill`),
+/// once a list of messages is kept: every other list of them then opens from the store
+/// (`adopt`). Only where listing messages costs no request each
+/// (`Provider::lists_messages_cheaply`). Blocking (disk).
+fn keep_messages_all_mail(db: &MailStore) -> Result<()> {
+    let name = all_mail_of(true);
+    let read = name.clone();
+    if db.read(move |db| Ok(mailbox(db, &read)?.is_some()))? {
+        return Ok(());
+    }
+    db.write(move |tx| {
+        if mailbox(tx, &name)?.is_none() {
+            add_mailbox(tx, &name, View::AllMail, None)?;
+        }
+        Ok(())
+    })
 }
 
 /// A page from the server: of a mailbox's messages one by one (`messages`), or its
@@ -153,6 +175,7 @@ fn page_at(
     let mut pages = 0;
     let mut fetched = false;
     loop {
+        crate::quota::go_on()?;
         let stored = db.page_of(view, label_id, cursor, count, messages)?;
         if !stored.at_edge || stored.end || pages >= MOST_PAGES {
             return Ok(Page {
@@ -223,6 +246,7 @@ fn past_window(
     };
     let mut token = token.map(String::from);
     for _ in 0..MOST_PAGES {
+        crate::quota::go_on()?;
         let (threads, next) = list(
             client,
             lists_messages(name),
@@ -291,9 +315,11 @@ pub(crate) fn extend(
         }
         Some(kept) => match kept.next_page.clone() {
             Some(token) => Some(token),
-            // A list of messages always has its token: from the top again.
+            // The messages' All Mail, kept before its first page for the fill
+            // (`keep_messages_all_mail`): from the top. (`page_after` below counts
+            // conversations.)
             None if kept.messages => None,
-            // Kept before page tokens were (imported): where the page after them is.
+            // Imported: where the page after them is.
             None => match listed_count(db, kept)? {
                 0 => None,
                 listed => match client.page_after(view, label_id, listed)? {
@@ -642,9 +668,11 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
             None => synced.gone.push(id.clone()),
         }
     }
-    // Never in the way of the conversations: when the messages could not be read, the
-    // lists of them are dropped, to be listed afresh when next asked for.
-    let messages = message_rows(client, &kept, &rows).ok();
+    // Never in the way of the conversations: when the messages cannot be read, the lists of
+    // them keep what they have, and are brought up to date with the next changes.
+    let asked = with_messages_due(db, &rows)?;
+    let messages = message_rows(client, &kept, &asked).ok();
+    let asked: Vec<String> = asked.into_iter().map(|(id, _)| id).collect();
     let latest = changes.latest.clone();
     db.write(move |tx| {
         let all = mailboxes(tx)?;
@@ -653,7 +681,7 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
             let named = recipients.get(&id).map(|(n, a)| (n.as_str(), a.as_str()));
             apply(tx, &id, row.as_ref(), named, &all, cutoff)?;
         }
-        keep_message_rows(tx, messages, &all, cutoff)?;
+        keep_message_rows(tx, &asked, messages, &all, cutoff)?;
         move_point(tx, &latest)
     })?;
     // When something changed, and once a session (and every `COUNT_EVERY`) when not.
@@ -742,19 +770,68 @@ fn message_rows_of(
     Ok(rows)
 }
 
-/// Keeps what `message_rows` read (`apply_messages`), or, when it failed (`None`), drops
-/// every list of messages (`forget_messages_in`).
+/// The changed threads (`rows`), and those whose message rows a sync before could not read
+/// (`MESSAGES_DUE`), each as the store has it now (`None` when it no longer does): the
+/// threads whose message rows are read now. Blocking (disk).
+fn with_messages_due(
+    db: &MailStore,
+    rows: &[(String, Option<Summary>)],
+) -> Result<Vec<(String, Option<Summary>)>> {
+    let changed: HashSet<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+    let due: Vec<String> = db
+        .value::<BTreeSet<String>>(MESSAGES_DUE)?
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| !changed.contains(id.as_str()))
+        .collect();
+    let mut asked = rows.to_vec();
+    if !due.is_empty() {
+        asked.extend(db.read(move |db| {
+            due.into_iter()
+                .map(|id| Ok((id.clone(), stored_thread(db, &id)?.map(|kept| kept.summary))))
+                .collect::<Result<Vec<_>>>()
+        })?);
+    }
+    Ok(asked)
+}
+
+/// The most threads due (`MESSAGES_DUE`): a provider that keeps failing never makes every
+/// sync read more than these again.
+pub(super) const MOST_DUE: usize = if cfg!(test) { 2 } else { 500 };
+
+/// Keeps what `message_rows` read of the threads `asked` (`apply_messages`). When it could
+/// not be read (`None`), each list of messages keeps what it has, and those threads are
+/// due (`MESSAGES_DUE`): their message rows are read again with the next changes, so one
+/// failure never drops a list nor leaves it behind for good.
 fn keep_message_rows(
     tx: &Transaction,
+    asked: &[String],
     messages: Option<Vec<(String, Option<Vec<MessageRow>>)>>,
     all: &[Mailbox],
     cutoff: Option<i64>,
 ) -> Result<()> {
-    let Some(messages) = messages else {
-        return forget_messages_in(tx);
-    };
-    for (thread, rows) in messages {
-        apply_messages(tx, &thread, rows.as_deref(), all, cutoff)?;
+    let mut due: BTreeSet<String> = get_value(tx, MESSAGES_DUE)?.unwrap_or_default();
+    match messages {
+        Some(messages) => {
+            for (thread, rows) in messages {
+                apply_messages(tx, &thread, rows.as_deref(), all, cutoff)?;
+            }
+            for id in asked {
+                due.remove(id);
+            }
+        }
+        None => {
+            due.extend(asked.iter().cloned());
+            // Past the most, the rest wait for their threads' next change.
+            while due.len() > MOST_DUE {
+                due.pop_last();
+            }
+        }
+    }
+    if due.is_empty() {
+        tx.execute("DELETE FROM state WHERE key = ?1", params![MESSAGES_DUE])?;
+    } else {
+        set_value(tx, MESSAGES_DUE, &due)?;
     }
     Ok(())
 }
@@ -771,9 +848,11 @@ fn apply_messages(
 ) -> Result<()> {
     let mut keep = HashSet::new();
     for (summary, named) in rows.into_iter().flatten() {
-        if mail::message_row(&summary.id).is_none_or(|(t, _)| t != thread)
-            || !in_window(summary, cutoff)
-        {
+        if mail::message_row(&summary.id).is_none_or(|(t, _)| t != thread) {
+            continue;
+        }
+        if !in_window(summary, cutoff) {
+            past_window_in(tx, summary, all, cutoff)?;
             continue;
         }
         let named = named.as_ref().map(|(n, a)| (n.as_str(), a.as_str()));
@@ -800,7 +879,11 @@ fn apply(
             let rowid = put_thread(tx, summary, named)?;
             place(tx, rowid, summary, all)
         }
-        _ => delete_thread(tx, id),
+        Some(summary) => {
+            past_window_in(tx, summary, all, cutoff)?;
+            delete_thread(tx, id)
+        }
+        None => delete_thread(tx, id),
     }
 }
 
@@ -847,7 +930,7 @@ pub fn recheck(client: &mail::Client, db: &MailStore, row_id: &str) -> Result<Op
         let named = named.as_ref().map(|(n, a)| (n.as_str(), a.as_str()));
         let (all, cutoff) = (mailboxes(tx)?, cutoff_of(tx)?);
         apply(tx, &id, kept_row.as_ref(), named, &all, cutoff)?;
-        keep_message_rows(tx, messages, &all, cutoff)
+        keep_message_rows(tx, std::slice::from_ref(&id), messages, &all, cutoff)
     })?;
     Ok(match message {
         Some(message) => message,
@@ -882,6 +965,7 @@ fn relist(
 ) -> Result<Synced> {
     let (_, point) = client.profile()?;
     for listed in kept {
+        crate::quota::go_on()?;
         relist_mailbox(client, db, listed)?;
     }
     db.write(move |tx| set_value(tx, HISTORY, &point))?;

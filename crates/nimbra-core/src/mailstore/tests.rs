@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -1663,7 +1663,7 @@ fn a_change_made_here_to_a_message_row_is_kept_at_once() {
 }
 
 #[test]
-fn messages_that_cannot_be_read_never_hold_up_the_conversations() {
+fn messages_that_cannot_be_read_never_hold_up_the_conversations_nor_drop_their_lists() {
     let db = MailStore::temp();
     let fake = messages();
     page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
@@ -1678,18 +1678,240 @@ fn messages_that_cannot_be_read_never_hold_up_the_conversations() {
         ["a"]
     );
     assert_eq!(db.history().unwrap().as_deref(), Some("2"));
-    // The lists of messages are dropped, to be listed afresh.
+    // The list of messages keeps what it has.
+    let inbox = |db: &MailStore| ids(&db.page_of(View::Inbox, None, None, 10, true).unwrap().rows);
+    assert_eq!(inbox(&db), [row("b", "b1"), row("a", "a1")]);
+    // The next sync reads that thread's messages again, though the feed names nothing.
+    fake.message_rows_fail.store(false, Ordering::SeqCst);
+    changed(&fake, &[]);
+    sync(&*fake, &db, &[]).unwrap();
+    let again = messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert!(!again.fetched);
+    assert_eq!(ids(&again.rows), [row("a", "a1")]);
+    // Then nothing is due: the sync after reads no message rows.
+    let asked = fake.message_rows_asked.load(Ordering::SeqCst);
+    changed(&fake, &[]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(fake.message_rows_asked.load(Ordering::SeqCst), asked);
+    remove_db(&db);
+}
+
+#[test]
+fn a_list_of_messages_is_kept_current_by_sync_without_being_listed_again() {
+    let db = MailStore::temp();
+    let fake = messages();
     assert!(
-        db.page_of(View::Inbox, None, None, 10, true)
+        messages_page(&*fake, &db, View::Inbox, None, None, 10)
+            .unwrap()
+            .fetched
+    );
+    // Elsewhere: a new conversation, a reply in another, a message archived, and one
+    // deleted for good.
+    let now = now_ms();
+    fake.add_message("c", "c1", &["INBOX", "UNREAD"], now - 1_000);
+    fake.add_message("b", "b2", &["INBOX"], now - 2_000);
+    fake.relabel(&row("a", "a1"), &[], &["INBOX"]).unwrap();
+    fake.delete_thread(&row("b", "b1")).unwrap();
+    changed(&fake, &["a", "b", "c"]);
+    sync(&*fake, &db, &[]).unwrap();
+    // From the store alone, as the server lists it now.
+    let listed = messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert!(!listed.fetched);
+    assert_eq!(ids(&listed.rows), [row("c", "c1"), row("b", "b2")]);
+    assert!(listed.rows[0].unread);
+    // The whole conversation gone: its message with it.
+    fake.delete_thread("c").unwrap();
+    changed(&fake, &["c"]);
+    sync(&*fake, &db, &[]).unwrap();
+    let listed = messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert!(!listed.fetched);
+    assert_eq!(ids(&listed.rows), [row("b", "b2")]);
+    remove_db(&db);
+}
+
+#[test]
+fn a_kept_list_follows_the_change_feed_instead_of_listing_again() {
+    for messages in [false, true] {
+        let db = MailStore::temp();
+        let fake = self::messages();
+        let list = |db: &MailStore| {
+            let listed = if messages {
+                messages_page(&*fake, db, View::Inbox, None, None, 10)
+            } else {
+                page(&*fake, db, View::Inbox, None, None, 10)
+            };
+            listed.unwrap()
+        };
+        assert!(list(&db).fetched);
+        let settled = ids(&list(&db).rows);
+        // On the server, not yet in the feed: each check shows the list as kept.
+        fake.add_message("c", "c1", &["INBOX"], now_ms() - 1_000);
+        for _ in 0..3 {
+            changed(&fake, &[]);
+            sync(&*fake, &db, &[]).unwrap();
+            let again = list(&db);
+            assert!(!again.fetched, "messages: {messages}");
+            assert_eq!(ids(&again.rows), settled, "messages: {messages}");
+        }
+        // Once the feed names it, it is listed.
+        changed(&fake, &["c"]);
+        sync(&*fake, &db, &[]).unwrap();
+        let fed = list(&db);
+        assert!(!fed.fetched);
+        let c = if messages { row("c", "c1") } else { "c".into() };
+        assert_eq!(ids(&fed.rows)[0], c, "messages: {messages}");
+        remove_db(&db);
+    }
+}
+
+#[test]
+fn a_whole_list_stays_whole_through_syncs_until_mail_past_the_window_joins_it() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["STARRED"], 1_000)]);
+    assert!(
+        page(&*fake, &db, View::Starred, None, None, 10)
+            .unwrap()
+            .fetched
+    );
+    changed(&fake, &[]);
+    sync(&*fake, &db, &[]).unwrap();
+    let again = page(&*fake, &db, View::Starred, None, None, 10).unwrap();
+    assert!(!again.fetched && !again.more);
+    // A conversation older than the window starred elsewhere: from the server, past it.
+    fake.add(Fake::thread("old", &["STARRED"], now_ms() - 400 * DAY));
+    changed(&fake, &["old"]);
+    sync(&*fake, &db, &[]).unwrap();
+    let paged = page(&*fake, &db, View::Starred, None, None, 10).unwrap();
+    assert!(paged.fetched);
+    assert_eq!(ids(&paged.rows), ["a", "old"]);
+    remove_db(&db);
+}
+
+#[test]
+fn a_list_of_messages_opens_from_the_store_once_the_fill_has_all_mail() {
+    let db = MailStore::temp();
+    let fake = messages();
+    fake.add_message("c", "c1", &["STARRED"], now_ms() - DAY + 4_000);
+    // The fill lists messages too once a list of them is kept.
+    messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert!(!backfill_progress(&db).unwrap().messages_listed);
+    for _ in 0..20 {
+        if backfill_step(&*fake, &db).unwrap() == Step::Done {
+            break;
+        }
+    }
+    let progress = backfill_progress(&db).unwrap();
+    assert!(progress.listed && progress.messages_listed && progress.done);
+    // Another list of messages, never opened, opens offline.
+    fake.offline.store(true, Ordering::SeqCst);
+    let starred = messages_page(&*fake, &db, View::Starred, None, None, 10).unwrap();
+    assert!(!starred.fetched);
+    assert_eq!(ids(&starred.rows), [row("c", "c1")]);
+    assert!(!starred.more);
+    // And so does a list of conversations: each kind from its own All Mail.
+    let threads = page(&*fake, &db, View::Starred, None, None, 10).unwrap();
+    assert_eq!(ids(&threads.rows), ["c"]);
+    remove_db(&db);
+}
+
+#[test]
+fn where_each_message_costs_a_request_the_fill_never_lists_them_all() {
+    let db = MailStore::temp();
+    let fake = messages();
+    fake.messages_cost.store(true, Ordering::SeqCst);
+    assert!(
+        messages_page(&*fake, &db, View::Inbox, None, None, 10)
+            .unwrap()
+            .fetched
+    );
+    for _ in 0..20 {
+        if backfill_step(&*fake, &db).unwrap() == Step::Done {
+            break;
+        }
+    }
+    assert!(backfill_progress(&db).unwrap().done);
+    // The messages' All Mail is not kept: another list of messages comes from the server.
+    let all = all_mail_of(true);
+    assert!(db.read(move |db| mailbox(db, &all)).unwrap().is_none());
+    assert!(
+        messages_page(&*fake, &db, View::AllMail, None, None, 10)
+            .unwrap()
+            .fetched
+    );
+    remove_db(&db);
+}
+
+#[test]
+fn threads_due_for_their_messages_are_bounded() {
+    let db = MailStore::temp();
+    let fake = messages();
+    fake.add_message("c", "c1", &["INBOX"], now_ms() - 1_000);
+    messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    fake.message_rows_fail.store(true, Ordering::SeqCst);
+    changed(&fake, &["a", "b", "c"]);
+    sync(&*fake, &db, &[]).unwrap();
+    let due = || db.value::<BTreeSet<String>>(MESSAGES_DUE).unwrap();
+    assert_eq!(due().map(|due| due.len()), Some(network::MOST_DUE));
+    // Failing again, the next change adds none past the most.
+    changed(&fake, &["a"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(due().map(|due| due.len()), Some(network::MOST_DUE));
+    // Read at last: none is due.
+    fake.message_rows_fail.store(false, Ordering::SeqCst);
+    changed(&fake, &[]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(due(), None);
+    remove_db(&db);
+}
+
+#[test]
+fn rows_of_one_kind_are_found_through_the_index_on_their_ids() {
+    let db = MailStore::temp();
+    let plan = |sql: String| -> Vec<String> {
+        db.read(move |c| {
+            let mut statement = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+            let steps = statement
+                .query_map(params![MESSAGES, past_prefix(MESSAGES)], |r| {
+                    r.get::<_, String>(3)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(steps)
+        })
+        .unwrap()
+    };
+    let (threads, messages) = (rows_of(false), rows_of(true));
+    for sql in [
+        format!("SELECT count(*) FROM threads WHERE {threads} AND ?1 <> ?2"),
+        format!(
+            "SELECT count(*), sum(message_count), min(timestamp_ms) FROM threads
+             WHERE {threads} AND ?1 <> ?2"
+        ),
+        format!("SELECT id FROM threads WHERE {messages} AND ?1 <> ?2"),
+        "SELECT thread FROM members WHERE mailbox >= ?1 AND mailbox < ?2".into(),
+    ] {
+        let steps = plan(sql.clone());
+        assert!(
+            steps.iter().any(|s| s.starts_with("SEARCH"))
+                && !steps.iter().any(|s| s.starts_with("SCAN")),
+            "{sql}: {steps:?}"
+        );
+    }
+    remove_db(&db);
+}
+
+#[test]
+fn a_page_given_up_on_asks_the_server_no_more() {
+    let db = MailStore::temp();
+    let fake = inbox(3);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let given_up = crate::quota::unless(&stop, || page(&*fake, &db, View::Inbox, None, None, 10));
+    assert!(given_up.is_err_and(|e| e.is::<crate::quota::Held>()));
+    assert!(
+        db.page(View::Inbox, None, None, 10)
             .unwrap()
             .rows
             .is_empty()
     );
-    assert!(db.thread(&row("a", "a1")).unwrap().is_none());
-    fake.message_rows_fail.store(false, Ordering::SeqCst);
-    let again = messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
-    assert!(again.fetched);
-    assert_eq!(ids(&again.rows), [row("a", "a1")]);
     remove_db(&db);
 }
 

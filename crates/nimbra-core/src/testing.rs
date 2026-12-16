@@ -68,6 +68,9 @@ pub struct Fake {
     pub message_rows_asked: AtomicU64,
     /// `message_rows` fails (the server had no room for it) while the rest is answered.
     pub message_rows_fail: AtomicBool,
+    /// Each message listed costs a request of its own, as on Gmail
+    /// (`lists_messages_cheaply` false).
+    pub messages_cost: AtomicBool,
     clock: crate::listing::CountClock,
     serial: AtomicU64,
 }
@@ -94,6 +97,7 @@ impl Fake {
             counts_asked: AtomicU64::new(0),
             message_rows_asked: AtomicU64::new(0),
             message_rows_fail: AtomicBool::new(false),
+            messages_cost: AtomicBool::new(false),
             clock: crate::listing::CountClock::default(),
             serial: AtomicU64::new(0),
         })
@@ -385,6 +389,9 @@ impl Provider for Fake {
     /// Once a message was added (`add_message`).
     fn lists_messages(&self) -> bool {
         !locked(&self.messages).is_empty()
+    }
+    fn lists_messages_cheaply(&self) -> bool {
+        !self.messages_cost.load(Ordering::SeqCst)
     }
     fn messages_page(
         &self,

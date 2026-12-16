@@ -146,11 +146,13 @@ pub(crate) fn enter(context: &Context) -> impl Drop + use<> {
     Restore(Some(CONTEXT.replace(context.clone())))
 }
 
-/// Runs `work` with requests at `priority`, then puts the thread's own back.
+/// Runs `work` with requests at `priority`, then puts the thread's own back. What holds
+/// the caller (`unless`) holds `work` too: a load given up on stops whatever priority its
+/// parts ask at.
 pub fn with<R>(priority: Priority, work: impl FnOnce() -> R) -> R {
     let _restore = enter(&Context {
         priority,
-        hold: None,
+        hold: CONTEXT.with_borrow(|c| c.hold.clone()),
     });
     work()
 }
@@ -174,6 +176,24 @@ pub fn background_unless<R>(hold: &Arc<AtomicBool>, work: impl FnOnce() -> R) ->
         hold: Some(hold.clone()),
     });
     work()
+}
+
+/// Runs `work` at the calling thread's priority, given up on once `stop` is set: a request
+/// waiting for units then gives up its place and fails with `Held`, and work between
+/// requests (a pass over an index) stops at its next `go_on`. For a load nobody waits for
+/// any more (a newer one took its place, or the app stopped waiting).
+pub fn unless<R>(stop: &Arc<AtomicBool>, work: impl FnOnce() -> R) -> R {
+    let _restore = enter(&Context {
+        priority: current(),
+        hold: Some(stop.clone()),
+    });
+    work()
+}
+
+/// `Held` once what the calling thread does was given up on (`unless`,
+/// `background_unless`), else nothing: where long work between requests stops.
+pub fn go_on() -> Result<(), Held> {
+    if held() { Err(Held) } else { Ok(()) }
 }
 
 /// A background request gave up its place: what started it was paused or stopped.
@@ -1069,6 +1089,24 @@ mod tests {
         assert!(background_unless(&hold, || quota.take(10)).is_err());
         // The foreground is never held.
         assert!(quota.take(10).is_ok());
+    }
+
+    #[test]
+    fn work_given_up_on_stops_at_its_next_look_and_keeps_its_priority() {
+        let stop = Arc::new(AtomicBool::new(false));
+        interactive(|| {
+            unless(&stop, || {
+                assert_eq!(current(), Priority::Interactive);
+                assert!(go_on().is_ok());
+                stop.store(true, Ordering::SeqCst);
+                assert!(go_on().is_err());
+            });
+        });
+        // A priority asked for inside it is held by it too.
+        unless(&stop, || background(|| assert!(go_on().is_err())));
+        // Outside it, nothing is held.
+        assert!(go_on().is_ok());
+        assert_eq!(current(), Priority::Foreground);
     }
 
     #[test]

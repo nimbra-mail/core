@@ -394,11 +394,12 @@ impl MailStore {
     /// What the database keeps: its threads, their messages, and the oldest thread's
     /// time. Blocking (disk).
     pub fn kept(&self) -> Result<KeptMail> {
+        let kind = rows_of(false);
         self.read(|db| {
             let (threads, messages, oldest_ms) = db.query_row(
                 &format!(
                     "SELECT count(*), coalesce(sum(message_count), 0), min(timestamp_ms)
-                     FROM threads WHERE {A_THREAD}"
+                     FROM threads WHERE {kind}"
                 ),
                 [],
                 |r| {
@@ -491,7 +492,6 @@ impl MailStore {
         // Only a mailbox that can be adopted takes a write (Trash, Spam, Sent and Drafts
         // are opened often and never are).
         if after.is_none()
-            && !messages
             && stored.rows.is_empty()
             && stored.at_edge
             && in_all_mail(view)
@@ -537,11 +537,13 @@ impl MailStore {
         };
         // More than asked for: some may not be found in the end.
         let asked = count.saturating_mul(4);
+        let kind = rows_of(false);
         let rows = self.read(move |db| {
             let mut statement = db.prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM search s JOIN threads t ON t.rowid = s.rowid
                  LEFT JOIN contents c ON c.thread = t.rowid
-                 WHERE search MATCH ?1 AND {A_THREAD} ORDER BY t.timestamp_ms DESC, t.rowid DESC LIMIT ?2"
+                 WHERE search MATCH ?1 AND {kind}
+                 ORDER BY t.timestamp_ms DESC, t.rowid DESC LIMIT ?2"
             ))?;
             let rows = statement
                 .query_map(params![matching, asked as i64], |row| {
@@ -564,16 +566,17 @@ impl MailStore {
 
     /// How many threads are kept, and how many with their messages. Blocking (disk).
     pub fn counts(&self) -> Result<(u64, u64)> {
+        let kind = rows_of(false);
         self.read(|db| {
             let threads: i64 = db.query_row(
-                &format!("SELECT count(*) FROM threads WHERE {A_THREAD}"),
+                &format!("SELECT count(*) FROM threads WHERE {kind}"),
                 [],
                 |r| r.get(0),
             )?;
             let contents: i64 = db.query_row(
                 &format!(
                     "SELECT count(*) FROM contents c JOIN threads t ON t.rowid = c.thread
-                     WHERE {A_THREAD}"
+                     WHERE {kind}"
                 ),
                 [],
                 |r| r.get(0),
@@ -731,12 +734,35 @@ fn prune_window(tx: &Transaction, cutoff: i64) -> Result<()> {
     )?;
     // Each mailbox that had more than the window now has it down to the window; where
     // the server's page past it starts is found again from the top (`network::extend`).
+    // One the store has all of, inside the window, stays whole (`past_window_in`).
     tx.execute(
         "UPDATE mailboxes SET edge_ms = ?1, edge_id = ?2, next_page = NULL, complete = 0,
          at_window = 1
-         WHERE view <> ?3 AND (complete = 1 OR edge_ms < ?1)",
+         WHERE view <> ?3 AND edge_ms < ?1",
         params![cutoff, i64::MIN, View::Drafts.number() as i64],
     )?;
+    Ok(())
+}
+
+/// A row older than the window, so not kept, now in kept mailboxes (the feed named it):
+/// each that the store had all of has it only down to the window from now on, as the
+/// prune leaves one (`prune_window`), so paging past its rows finds that row on the server.
+fn past_window_in(
+    tx: &Transaction,
+    summary: &Summary,
+    all: &[Mailbox],
+    cutoff: Option<i64>,
+) -> Result<()> {
+    let Some(cutoff) = cutoff else {
+        return Ok(());
+    };
+    let edge = Cursor {
+        timestamp_ms: cutoff,
+        thread: i64::MIN,
+    };
+    for kept in all.iter().filter(|m| m.complete && m.takes(summary)) {
+        set_edge(tx, &kept.name, Some(edge), None, false, true)?;
+    }
     Ok(())
 }
 
@@ -1152,9 +1178,30 @@ pub fn stored_name(view: View, label_id: Option<&str>) -> Option<String> {
 /// conversations' name (`stored_messages_name`).
 const MESSAGES: &str = "messages/";
 
-/// A kept row that is a conversation's, not one message's: `!mail::is_message_row(id)`,
-/// in SQL on `threads` (as `t`, or alone).
-const A_THREAD: &str = "substr(id, 1, 2) <> 'm:'";
+/// The kept rows of one kind, in SQL on `threads.id` (as `t`, or alone): message rows
+/// (`mail::is_message_row`) with `messages`, else conversations'. A range on the id, from
+/// `mail::MESSAGE_ROW`, so the index on `threads.id` answers it without reading every row.
+fn rows_of(messages: bool) -> &'static str {
+    static KINDS: LazyLock<[String; 2]> = LazyLock::new(|| {
+        let (from, to) = (mail::MESSAGE_ROW, past_prefix(mail::MESSAGE_ROW));
+        [
+            format!("(id < '{from}' OR id >= '{to}')"),
+            format!("(id >= '{from}' AND id < '{to}')"),
+        ]
+    });
+    &KINDS[usize::from(messages)]
+}
+
+/// What sorts right after every text that starts with `prefix` (ASCII, never empty): those
+/// texts are the ones from `prefix` up to it, a range an index answers.
+fn past_prefix(prefix: &str) -> String {
+    let (head, last) = prefix.split_at(prefix.len() - 1);
+    format!("{head}{}", char::from(last.as_bytes()[0] + 1))
+}
+
+/// The state key of the threads whose message rows a sync could not read: read again with
+/// the next changes (`network::keep_message_rows`).
+const MESSAGES_DUE: &str = "messages_due";
 
 /// The mailbox a view's messages are kept under when listed one by one
 /// (`Provider::messages_page`), beside its conversations' (`stored_name`): both lists are
@@ -1310,10 +1357,12 @@ fn add_mailbox(
     };
     // A label's threads all carry it: only those are read (a store can hold tens of
     // thousands), then each is asked as any other.
+    // A list of messages takes message rows alone, and a list of conversations none.
     let label = matches!(view, View::Label(_)).then_some(label_id).flatten();
     let mut every = tx.prepare(&format!(
         "SELECT {COLUMNS} FROM threads t LEFT JOIN contents c ON 0
-         WHERE ?1 IS NULL OR EXISTS (SELECT 1 FROM json_each(t.labels) WHERE value = ?1)"
+         WHERE {} AND (?1 IS NULL OR EXISTS (SELECT 1 FROM json_each(t.labels) WHERE value = ?1))",
+        rows_of(added.messages)
     ))?;
     let threads = every
         .query_map(params![label], read_stored)?
@@ -1331,26 +1380,29 @@ fn add_mailbox(
 
 /// Starts keeping a mailbox never listed from what the store has, as far down as All
 /// Mail, when it is part of All Mail and the fill has All Mail down to the window: it
-/// opens without the server, and `sync` keeps it up to date. Whether it did.
+/// opens without the server, and `sync` keeps it up to date. A list of messages one by one
+/// (`stored_messages_name`) is adopted so from the messages' All Mail. Whether it did.
 fn adopt(tx: &Transaction, name: &str, view: View, label_id: Option<&str>) -> Result<bool> {
-    if !in_all_mail(view)
-        || names_recipient(view)
-        || lists_messages(name)
-        || mailbox(tx, name)?.is_some()
-    {
+    if !in_all_mail(view) || names_recipient(view) || mailbox(tx, name)?.is_some() {
         return Ok(false);
     }
-    let Some(all) = mailbox(tx, &listing::record(View::AllMail, None))? else {
+    let Some(all) = mailbox(tx, &all_mail_of(lists_messages(name)))? else {
         return Ok(false);
     };
-    let at_window = all.at_window
-        && cutoff_of(tx)?.is_some_and(|cutoff| all.edge.is_none_or(|e| cutoff >= e.timestamp_ms));
-    if all.stale || !(all.complete || at_window) {
+    if !down_to_window(tx, &all)? {
         return Ok(false);
     }
     add_mailbox(tx, name, view, label_id)?;
     set_edge(tx, name, all.edge, None, all.complete, all.at_window)?;
     Ok(true)
+}
+
+/// Whether the store has all of a kept mailbox, or all of it down to the window (and the
+/// window no longer than when it got there), and is not checking it again (`stale`).
+fn down_to_window(db: &Connection, kept: &Mailbox) -> Result<bool> {
+    let at_window = kept.at_window
+        && cutoff_of(db)?.is_some_and(|cutoff| kept.edge.is_none_or(|e| cutoff >= e.timestamp_ms));
+    Ok(!kept.stale && (kept.complete || at_window))
 }
 
 fn set_edge(
@@ -1768,7 +1820,7 @@ fn delete_thread(tx: &Transaction, id: &str) -> Result<()> {
 pub(super) fn forget_messages_in(tx: &Transaction) -> Result<()> {
     let ids = {
         let mut statement =
-            tx.prepare(&format!("SELECT id FROM threads WHERE NOT ({A_THREAD})"))?;
+            tx.prepare(&format!("SELECT id FROM threads WHERE {}", rows_of(true)))?;
         statement
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?
@@ -1777,21 +1829,20 @@ pub(super) fn forget_messages_in(tx: &Transaction) -> Result<()> {
         delete_thread(tx, &id)?;
     }
     for table in [
-        "DELETE FROM members WHERE substr(mailbox, 1, length(?1)) = ?1",
-        "DELETE FROM mailboxes WHERE substr(name, 1, length(?1)) = ?1",
+        "DELETE FROM members WHERE mailbox >= ?1 AND mailbox < ?2",
+        "DELETE FROM mailboxes WHERE name >= ?1 AND name < ?2",
     ] {
-        tx.execute(table, params![MESSAGES])?;
+        tx.execute(table, params![MESSAGES, past_prefix(MESSAGES)])?;
     }
+    tx.execute("DELETE FROM state WHERE key = ?1", params![MESSAGES_DUE])?;
     Ok(())
 }
 
 /// The ids of a thread's kept message rows (`mail::message_row_id`).
 fn messages_of(db: &Connection, thread: &str) -> Result<Vec<String>> {
-    // Every message row of the thread sorts between these two (`:` is before `;`).
-    let (from, to) = (
-        mail::message_row_id(thread, ""),
-        format!("{}{thread};", mail::MESSAGE_ROW),
-    );
+    // Every message row of the thread starts so.
+    let from = mail::message_row_id(thread, "");
+    let to = past_prefix(&from);
     let mut statement = db.prepare_cached("SELECT id FROM threads WHERE id >= ?1 AND id < ?2")?;
     let ids = statement
         .query_map(params![from, to], |r| r.get::<_, String>(0))?

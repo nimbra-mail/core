@@ -3005,6 +3005,10 @@ impl Provider for Client {
     fn lists_messages(&self) -> bool {
         true
     }
+    /// Each message listed is a metadata request of its own (5 quota units).
+    fn lists_messages_cheaply(&self) -> bool {
+        false
+    }
     fn messages_page(
         &self,
         view: View,
