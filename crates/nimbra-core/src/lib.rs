@@ -11,6 +11,8 @@
 //!   picture (the provider's, Gravatar's or one the user chose), and what removing it
 //!   deletes. `graph`: the account's own photo in Microsoft Graph, and its push
 //!   subscription.
+//! - `delegated`: a Microsoft account's shared mailboxes (Microsoft 365 mailboxes its user
+//!   has Full Access to), each read over IMAP beside its own with the account's sign-in.
 //! - `servers`, `discover`, `dns`: an account's servers, found from its address (`dns` can
 //!   be answered by the app: iOS).
 //! - `mime`, `rich`: raw mail into the model, and HTML or text as styled blocks. `smime`:
@@ -47,6 +49,7 @@ pub mod bimi;
 pub mod blocking;
 pub mod composing;
 pub mod contacts;
+pub mod delegated;
 pub mod discover;
 pub mod dns;
 pub mod fetching;
@@ -75,6 +78,7 @@ pub mod quota;
 pub mod remote_images;
 pub mod rich;
 pub mod scheduled;
+mod scoping;
 pub mod secret_store;
 pub mod sending;
 pub mod servers;

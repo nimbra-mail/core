@@ -203,6 +203,7 @@ impl Connection {
             Connection::Jmap { server } => (None, None, Some(server)),
         };
         AccountRef {
+            shared_mailboxes: Vec::new(),
             id,
             email: email.to_string(),
             name: String::new(),
@@ -245,6 +246,11 @@ pub struct AccountBackup {
     /// The addresses typed for it in Settings (those a server lists come back from it).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<AliasBackup>,
+    /// The addresses of the shared mailboxes a Microsoft account opens
+    /// (`AccountRef::shared_mailboxes`). Importing adds those it does not open yet, and
+    /// keeps those it does.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared_mailboxes: Vec<String>,
     /// Its signatures, shared ones too. Their ids hold only within the file.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub signatures: Vec<SignatureBackup>,
@@ -479,6 +485,11 @@ pub fn export(settings: &Settings, app: BTreeMap<String, serde_json::Value>) -> 
                         name: alias.name.clone(),
                     })
                     .collect(),
+                shared_mailboxes: account
+                    .shared_mailboxes
+                    .iter()
+                    .map(|mailbox| mailbox.address.clone())
+                    .collect(),
                 signatures: settings
                     .signatures
                     .iter()
@@ -683,6 +694,15 @@ impl Backup {
                     // One that is not an address, or is there already, is passed over.
                     let _ = local.add_alias(&alias.address, &alias.name);
                 }
+                // One that is not an address, is there already or is too many, or an account
+                // that is not Microsoft's, is passed over.
+                for address in account
+                    .shared_mailboxes
+                    .iter()
+                    .take(crate::settings::MOST_SHARED_MAILBOXES)
+                {
+                    let _ = local.add_shared_mailbox(address);
+                }
             }
             match account.default_signature.as_deref() {
                 Some("") => settings.set_default_signature(id, None),
@@ -731,6 +751,7 @@ mod tests {
 
     fn account(id: &str, email: &str) -> AccountRef {
         AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id: id.into(),
@@ -810,6 +831,43 @@ mod tests {
         // The file's account had none: that is what it is set to.
         assert_eq!(into.accounts[1].nickname, "");
         assert_eq!(into.accounts[1].color, None);
+    }
+
+    #[test]
+    fn a_microsoft_accounts_shared_mailboxes_come_back_by_address() {
+        let microsoft = |id: &str| AccountRef {
+            servers: Some(crate::microsoft::servers("me@contoso.com")),
+            oauth: Some(crate::microsoft::PROVIDER.into()),
+            ..account(id, "me@contoso.com")
+        };
+        let mut from = Settings {
+            accounts: vec![microsoft("a1")],
+            ..Settings::default()
+        };
+        from.accounts[0]
+            .add_shared_mailbox("support@contoso.com")
+            .unwrap();
+        let mut into = Settings {
+            accounts: vec![microsoft("b1")],
+            ..Settings::default()
+        };
+        into.accounts[0]
+            .add_shared_mailbox("billing@contoso.com")
+            .unwrap();
+        round_trip(&from, &mut into);
+        let kept: Vec<&str> = into.accounts[0]
+            .shared_mailboxes
+            .iter()
+            .map(|m| m.address.as_str())
+            .collect();
+        // Added to those it opens: none is taken away, nor its mail with it.
+        assert_eq!(kept, ["billing@contoso.com", "support@contoso.com"]);
+        // Ids are the device's own: the file holds addresses alone.
+        let file = String::from_utf8(export(&from, BTreeMap::new()).unwrap()).unwrap();
+        assert!(!file.contains(&from.accounts[0].shared_mailboxes[0].id));
+        // Again: nothing doubles.
+        round_trip(&from, &mut into);
+        assert_eq!(into.accounts[0].shared_mailboxes.len(), 2);
     }
 
     #[test]

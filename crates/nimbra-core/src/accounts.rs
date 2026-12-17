@@ -76,7 +76,10 @@ pub fn stored_credential(
 
 /// The connection to an account with its own servers, from its saved password or
 /// sign-in: `None` when there is none (yet, or any more), or it is not an IMAP or
-/// Microsoft account.
+/// Microsoft account. A Microsoft account reads its shared mailboxes
+/// (`AccountRef::shared_mailboxes`) beside its own, with the same sign-in
+/// (`delegated::Delegated`); with none, it is its own mailbox's connection as it was, and
+/// what was kept of one removed is deleted. Nothing is asked of the server until it is used.
 pub fn imap_connection(
     account: &AccountRef,
     credential: Option<Credential>,
@@ -85,15 +88,55 @@ pub fn imap_connection(
         return None;
     }
     let servers = account.servers.clone()?;
+    let credential = credential?;
+    let own = crate::imap_mail::Client::new(
+        account.id.clone(),
+        account.email.clone(),
+        servers.clone(),
+        credential.clone(),
+    );
+    if account.kind() != Kind::Microsoft {
+        return Some(contacts::wrap(own, &account.email));
+    }
+    let shares = account
+        .shared_mailboxes
+        .iter()
+        .map(|mailbox| crate::delegated::Share {
+            id: mailbox.id.clone(),
+            address: mailbox.address.clone(),
+            client: Arc::new(crate::imap_mail::Client::shared_mailbox(
+                mailbox.id.clone(),
+                mailbox.address.clone(),
+                &servers,
+                credential.clone(),
+            )),
+        })
+        .collect();
     Some(contacts::wrap(
-        crate::imap_mail::Client::new(
-            account.id.clone(),
-            account.email.clone(),
-            servers,
-            credential?,
-        ),
+        crate::delegated::Delegated::new(Arc::new(own), shares),
         &account.email,
     ))
+}
+
+/// Checks that Microsoft lets a Microsoft account's user into the shared mailbox at
+/// `address`, before it is added (`AccountRef::add_shared_mailbox`): an IMAP sign-in with
+/// the account's own sign-in (`credential`, `stored_credential`) and the mailbox's address
+/// as its user name. Refused as `add_shared_mailbox` refuses (`SharedMailboxRefused`),
+/// then by the server: `delegated::Unavailable` (no Full Access, or IMAP off for it, which
+/// Exchange does not tell apart), `mail::SignedOut` when the account's own sign-in has
+/// ended, `mail::Offline` when Microsoft could not be reached. Blocking (network).
+pub fn check_shared_mailbox(
+    account: &AccountRef,
+    credential: Credential,
+    address: &str,
+) -> Result<()> {
+    let mut trial = account.clone();
+    trial.add_shared_mailbox(address)?;
+    let servers = account
+        .servers
+        .as_ref()
+        .context("This account has no mail servers.")?;
+    crate::imap_mail::check_shared_mailbox(servers, credential, address.trim())
 }
 
 /// Checks that both of an account's servers take their passwords, as adding an account
@@ -414,6 +457,7 @@ mod tests {
 
     fn account(id: &str, email: &str) -> AccountRef {
         AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id: id.into(),
@@ -689,6 +733,7 @@ mod tests {
     #[test]
     fn every_kind_of_account_is_told_apart() {
         let account = |servers: bool, oauth: Option<&str>, jmap: bool| AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id: "a".into(),
@@ -716,5 +761,94 @@ mod tests {
         assert!(imap_connection(&jmap, Some(Credential::Password("pw".into()))).is_none());
         assert!(jmap_connection(&account(true, None, false), Some("t".into())).is_none());
         assert!(jmap_connection(&jmap, None).is_none());
+    }
+
+    /// Every test here that keeps files keeps them in one fresh folder of the process's
+    /// temporary folder, with keys in a keychain in memory: never the app's own.
+    fn test_folders() -> &'static std::path::Path {
+        static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        crate::testing::keychain_in_memory();
+        let dir = DIR.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!(
+                "nimbra-accounts-test-{}",
+                crate::mail::random_hex(8).unwrap()
+            ));
+            crate::paths::set(&dir.join("data"), &dir.join("cache")).unwrap();
+            dir
+        });
+        let data = dir.join("data");
+        assert_eq!(crate::paths::data_dir(), Some(data.as_path()));
+        crate::paths::data_dir().unwrap()
+    }
+
+    fn microsoft(id: &str) -> AccountRef {
+        AccountRef {
+            servers: Some(microsoft::servers("me@contoso.com")),
+            oauth: Some(microsoft::PROVIDER.into()),
+            ..account(id, "me@contoso.com")
+        }
+    }
+
+    #[test]
+    fn removing_an_account_wipes_its_shared_mailboxes_stores() {
+        let data = test_folders();
+        let mut account = microsoft("a1b2c3d4e5f6");
+        let team = account
+            .add_shared_mailbox("support@contoso.com")
+            .unwrap()
+            .id
+            .clone();
+        let store = store::Store::open(&account.id).unwrap();
+        let shared = store.within(&team).unwrap();
+        shared.save("imap-index", &1u32).unwrap();
+        let folder = data.join(format!("store-{}", account.id));
+        assert!(folder.join(format!("shared-{team}")).is_dir());
+        drop((store, shared));
+        let mut settings = Settings {
+            accounts: vec![account.clone()],
+            ..Settings::default()
+        };
+        sign_out(&account.id);
+        remove(&mut settings, &account.id);
+        assert!(settings.accounts.is_empty());
+        assert!(!folder.exists());
+        // Taken out of the account alone, its store goes when the connection next takes
+        // up the account's (`delegated`).
+        let store = Arc::new(store::Store::open(&account.id).unwrap());
+        store.within(&team).unwrap();
+        assert_eq!(store.within_ids(), [team]);
+        assert!(account.remove_shared_mailbox("support@contoso.com"));
+        let connection = imap_connection(&account, Some(Credential::Password("pw".into())));
+        connection.unwrap().keep_rows_in(&store);
+        assert!(store.within_ids().is_empty());
+        account.add_shared_mailbox("billing@contoso.com").unwrap();
+        imap_connection(&account, Some(Credential::Password("pw".into())))
+            .unwrap()
+            .keep_rows_in(&store);
+        assert_eq!(store.within_ids(), [account.shared_mailboxes[0].id.clone()]);
+        forget_secrets_and_mail(&account.id);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_shared_mailbox_is_checked_as_it_would_be_added_before_the_server_is_asked() {
+        let ms = microsoft("a1");
+        let credential = || Credential::Password("pw".into());
+        for address in ["not an address", "me@contoso.com"] {
+            let error = check_shared_mailbox(&ms, credential(), address).unwrap_err();
+            assert!(
+                error.is::<crate::settings::SharedMailboxRefused>(),
+                "{address}: {error:#}"
+            );
+        }
+        let imap = AccountRef {
+            servers: Some(microsoft::servers("me@contoso.com")),
+            ..account("b1", "me@example.com")
+        };
+        let error = check_shared_mailbox(&imap, credential(), "team@example.com").unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<crate::settings::SharedMailboxRefused>(),
+            Some(&crate::settings::SharedMailboxRefused::NotMicrosoft)
+        );
     }
 }

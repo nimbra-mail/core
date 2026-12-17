@@ -448,6 +448,7 @@ impl Engine {
             }
         };
         self.keep_account(AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id: account,
@@ -540,6 +541,7 @@ impl Engine {
                 .ok_or_else(|| NimbraError::invalid("That account was removed meanwhile."));
         }
         self.keep_account(AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id,
@@ -592,6 +594,7 @@ impl Engine {
         let id = mail::new_account_id()?;
         servers::store_password(&id, &password)?;
         self.keep_account(AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id,
@@ -2138,6 +2141,7 @@ impl Engine {
         let id = mail::new_account_id()?;
         jmap::store_token(&id, secret)?;
         self.keep_account(AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id,
@@ -2294,6 +2298,7 @@ pub(crate) mod tests {
     /// An account with its own IMAP servers (never connected), as `fake_imap_account` keeps.
     pub(crate) fn imap_account(id: &str, email: &str) -> AccountRef {
         AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id: id.to_string(),
@@ -2402,6 +2407,7 @@ pub(crate) mod tests {
         engine
             .change_settings(|settings| {
                 settings.accounts.push(AccountRef {
+                    shared_mailboxes: Vec::new(),
                     nickname: String::new(),
                     color: None,
                     id: id.clone(),
@@ -3037,6 +3043,7 @@ pub(crate) mod tests {
         engine
             .change_settings(|settings| {
                 settings.accounts.push(AccountRef {
+                    shared_mailboxes: Vec::new(),
                     nickname: String::new(),
                     color: None,
                     id: id.clone(),
@@ -3082,6 +3089,7 @@ pub(crate) mod tests {
     fn the_same_address_is_kept_once_however_many_adds_finish() {
         let engine = engine();
         let account = |id: String| AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id,

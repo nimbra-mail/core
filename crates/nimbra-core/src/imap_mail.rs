@@ -1522,6 +1522,9 @@ pub struct Client {
     elsewhere_kept: Mutex<ElsewhereKept>,
     /// The searches for old threads' replies made (`older_replies`).
     replies_searched: Mutex<RepliesSearched>,
+    /// A whole mailbox read as a shared one (`Client::shared_mailbox`): every folder is a
+    /// folder of this `Shared` (`whole_mailbox`). `None` for an account's own mailbox.
+    delegate: Option<Shared>,
 }
 
 /// A count of the unread outside the inbox, kept so that the next ones return it until it
@@ -1743,7 +1746,54 @@ impl Client {
             no_all_mail_said: std::sync::atomic::AtomicBool::new(false),
             elsewhere_kept: Mutex::default(),
             replies_searched: Mutex::default(),
+            delegate: None,
         }
+    }
+
+    /// A Microsoft 365 shared mailbox the account's user has Full Access to, read over IMAP
+    /// with the account's own sign-in (`credential`, its tokens shared with the account's
+    /// own connection): XOAUTH2 with the user's token and `address` as its user name, as
+    /// Microsoft documents for shared mailboxes. `id` is the mailbox's
+    /// (`settings::SharedMailbox::id`), its `Shared::group`; `servers` the account's.
+    ///
+    /// The whole mailbox is a shared one (`mail::Shared`): every folder, its Inbox too, is a
+    /// label with `Label::shared` set and its role there, every row carries `mail::SHARED`,
+    /// and its folders are never renamed or deleted here. Exchange limits the connections a
+    /// user holds, so it has one alone: no reader, background, search or IDLE connection.
+    /// A refused sign-in is `delegated::Unavailable` (never `SignedOut`, and the token is
+    /// kept: it is the account's own, which the account's connection still uses), and is
+    /// not tried again until a wait (`watching::Refusals`). Nothing is asked of the server
+    /// until it is used.
+    pub fn shared_mailbox(
+        id: String,
+        address: String,
+        servers: &Servers,
+        credential: Credential,
+    ) -> Self {
+        let servers = Servers {
+            username: address.clone(),
+            ..servers.clone()
+        };
+        let place = Shared {
+            group: id.clone(),
+            name: address.clone(),
+            role: None,
+        };
+        let mut client = Client::new(id, address, servers, credential);
+        client.delegate = Some(place);
+        client
+    }
+
+    /// As though the server had just refused the sign-in (`watching::Refusals`), for tests
+    /// elsewhere.
+    #[cfg(test)]
+    pub(crate) fn refuse_for_now(&self) {
+        self.refusals.refused();
+    }
+
+    /// The shared mailbox's address, for a whole mailbox read as one (`shared_mailbox`).
+    fn delegated_address(&self) -> Option<&str> {
+        self.delegate.as_ref().map(|place| place.name.as_str())
     }
 
     // ---------------------------------------------------------------- connection
@@ -1752,7 +1802,8 @@ impl Client {
     /// broke is opened again once, for work that can safely be done twice (`again`).
     /// Work in the background (`quota::background`) has a connection of its own.
     fn with<R>(&self, again: bool, work: impl FnMut(&mut Connection) -> Result<R>) -> Result<R> {
-        if crate::quota::current() == crate::quota::Priority::Background {
+        if crate::quota::current() == crate::quota::Priority::Background && self.delegate.is_none()
+        {
             return self.run_on(&mut self.background.lock().unwrap(), again, work);
         }
         self.run_on(&mut self.connection.lock().unwrap(), again, work)
@@ -1775,6 +1826,10 @@ impl Client {
     /// background connection, as in `with`: never in the way of what someone is waiting
     /// for.
     fn with_free<R>(&self, work: impl FnMut(&mut Connection) -> Result<R>) -> Result<R> {
+        // A shared mailbox has its one connection alone (`shared_mailbox`).
+        if self.delegate.is_some() {
+            return self.run_on(&mut self.connection.lock().unwrap(), true, work);
+        }
         if crate::quota::current() == crate::quota::Priority::Background {
             return self.run_on(&mut self.background.lock().unwrap(), true, work);
         }
@@ -1876,6 +1931,16 @@ impl Client {
                 Ok((session, before, socket))
             })
         };
+        if let Some(address) = self.delegated_address() {
+            // Refused a moment ago: asked again only after a wait, not on every look.
+            if self.refusals.holding() {
+                return Err(crate::delegated::Unavailable::of(address));
+            }
+            // A sign-in Microsoft ended is the account's own (`SignedOut`, its id).
+            let secret = self.credential.secret()?;
+            let signed_in = delegate_refused(attempt(&secret), address, &self.refusals);
+            return self.signed_in(signed_in, known);
+        }
         // Refused a moment ago: asked again only after a wait, not on every look.
         if self.refusals.holding() {
             return Err(SignedOut {
@@ -1898,15 +1963,27 @@ impl Client {
             }
             result => result,
         };
+        if let Err(error) = &signed_in
+            && error.is::<SignedOut>()
+        {
+            self.refusals.refused();
+        }
+        self.signed_in(signed_in, known)
+    }
+
+    /// The connection, once signed in (`open`): what the server can do, asked or as
+    /// `known`, and CONDSTORE or QRESYNC turned on where it has them.
+    fn signed_in(
+        &self,
+        signed_in: Result<(Session, Vec<String>, Option<TcpStream>)>,
+        known: Option<Known>,
+    ) -> Result<Connection> {
         let (mut session, before, socket) = match signed_in {
             Ok(signed_in) => {
                 self.refusals.accepted();
                 signed_in
             }
             Err(error) => {
-                if error.is::<SignedOut>() {
-                    self.refusals.refused();
-                }
                 // What was known may be what failed: the next sign-in asks.
                 if known.is_some() {
                     self.watch.keep_known(None);
@@ -2098,6 +2175,10 @@ impl Client {
             self.servers.is_gmail(),
             self.servers.imap.is_zoho(),
         );
+        let folders = match &self.delegate {
+            Some(place) => whole_mailbox(folders, place),
+            None => folders,
+        };
         self.state.lock().unwrap().rescope(&folders);
         *self.hierarchy.lock().unwrap() = hierarchy;
         *self.folders.lock().unwrap() = Some(folders.clone());
@@ -3778,7 +3859,11 @@ impl Client {
         folders: &[Folder],
         job: impl Fn(&mut Connection, &Folder) -> Result<T> + Sync,
     ) -> Result<Vec<T>> {
-        let helpers = folders.len().min(SEARCH_CONNECTIONS).saturating_sub(1);
+        let helpers = match self.delegate {
+            // A shared mailbox has its one connection alone (`shared_mailbox`).
+            Some(_) => 0,
+            None => folders.len().min(SEARCH_CONNECTIONS).saturating_sub(1),
+        };
         let mut results = Vec::new();
         if helpers == 0 {
             for folder in folders {
@@ -4929,7 +5014,12 @@ impl Client {
                         }
                     };
                     let look = Look {
-                        role: folder.role,
+                        // A shared mailbox read as a whole has no IDLE: its Inbox is looked
+                        // at each time, as an account's own is without one.
+                        role: match self.delegate {
+                            Some(_) if folder.role_in_place() == Role::Inbox => Role::Inbox,
+                            _ => folder.role,
+                        },
                         indexed,
                         due,
                         everything,
@@ -8019,6 +8109,44 @@ fn listed_folders(
     (folders, hierarchy)
 }
 
+/// A whole mailbox's folders as a shared mailbox's (`Client::shared_mailbox`): each a
+/// folder of `place` (`Role::Shared`), with its role there (`Shared::role`), so its rows
+/// carry `mail::SHARED` and its Inbox, Trash, Spam and Archive act inside it. Gmail's All
+/// Mail is left out: no Microsoft mailbox has one.
+fn whole_mailbox(folders: Vec<Folder>, place: &Shared) -> Vec<Folder> {
+    folders
+        .into_iter()
+        .filter(|folder| folder.role != Role::All)
+        .map(|folder| Folder {
+            role: Role::Shared,
+            shared: Some(Shared {
+                role: folder.role_in_place().shared(),
+                ..place.clone()
+            }),
+            name: folder.name,
+        })
+        .collect()
+}
+
+/// A shared mailbox's sign-in (`Client::shared_mailbox`), as it came: one the server
+/// refused is `delegated::Unavailable` and waits before the next (`refusals`). Exchange
+/// says only "AUTHENTICATE failed", whether the user lacks Full Access or IMAP is off for
+/// the mailbox. It is never `SignedOut`, which would sign the account out, and the token
+/// is not dropped: the account's own connection signs in with it still.
+fn delegate_refused<T>(
+    signed_in: Result<T>,
+    address: &str,
+    refusals: &crate::watching::Refusals,
+) -> Result<T> {
+    match signed_in {
+        Err(error) if error.is::<SignedOut>() => {
+            refusals.refused();
+            Err(crate::delegated::Unavailable::of(address))
+        }
+        result => result,
+    }
+}
+
 /// Whether a folder is one of Proton Mail Bridge's labels ("Labels/Todo", `mail::Proton`),
 /// on a server that is Bridge.
 fn is_bridge_label(folder: &Folder) -> bool {
@@ -8338,6 +8466,53 @@ fn decode_utf7(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The threads an index kept in `store` holds (`Provider::keep_rows_in`), each once: what a
+/// shared mailbox no longer read leaves behind (`delegated`). None when it keeps none.
+/// Blocking (disk).
+pub(crate) fn indexed_threads(store: &Store) -> Vec<String> {
+    let Some(state) = store.load::<State>(INDEX) else {
+        return Vec::new();
+    };
+    let mut threads: Vec<String> = state
+        .folders
+        .values()
+        .flat_map(|known| known.messages.values().map(|entry| entry.thread.clone()))
+        .collect();
+    threads.sort();
+    threads.dedup();
+    threads
+}
+
+/// Keeps an index in `store` with a message in each of these threads, as a client would
+/// (`indexed_threads`), for tests elsewhere.
+#[cfg(test)]
+pub(crate) fn keep_index_of(store: &Store, threads: &[&str]) {
+    let mut state = State::default();
+    let mut inbox = Indexed::default();
+    for (uid, thread) in (1..).zip(threads) {
+        let message = format!("<{thread}@x>");
+        inbox
+            .messages
+            .insert(uid, tests::entry(&message, thread, i64::from(uid), true));
+    }
+    state.folders.insert("INBOX".into(), inbox);
+    store.save(INDEX, &state).unwrap();
+}
+
+/// Checks that Microsoft lets the account's user into the shared mailbox at `address`
+/// (`Client::shared_mailbox`), with the account's servers and sign-in, without reading any
+/// mail: `delegated::Unavailable` when it does not. Blocking (network).
+pub fn check_shared_mailbox(
+    servers: &Servers,
+    credential: Credential,
+    address: &str,
+) -> Result<()> {
+    let client = Client::shared_mailbox(String::new(), address.to_string(), servers, credential);
+    let mut connection = client.open()?;
+    let _ = connection.session.logout();
+    Ok(())
 }
 
 /// Checks that an account's IMAP server takes its password (or token), for setting it up. The mail
@@ -11129,7 +11304,7 @@ mod tests {
         )
     }
 
-    fn entry(id: &str, thread: &str, at: i64, seen: bool) -> Entry {
+    pub(super) fn entry(id: &str, thread: &str, at: i64, seen: bool) -> Entry {
         Entry {
             message_id: id.into(),
             thread: thread.into(),
@@ -12618,6 +12793,163 @@ mod tests {
         // Any other SMTP failure is SMTP's.
         let (sent, _) = sent_microsoft(Sender(None), MICROSOFT_MAIL, || Err(anyhow!("busy")));
         assert_eq!(sent.unwrap_err().to_string(), "busy");
+    }
+
+    /// A shared mailbox read as a whole, of an account on `imap.example.com` (STARTTLS, so
+    /// a scripted sign-in reads no greeting).
+    fn shared_support() -> Client {
+        let servers = Servers {
+            username: "me@example.com".into(),
+            imap: crate::servers::Server::new("imap.example.com", 143, Security::StartTls),
+            smtp: crate::servers::Server::new("smtp.example.com", 587, Security::StartTls),
+        };
+        Client::shared_mailbox(
+            "a1b2c3".into(),
+            "support@example.com".into(),
+            &servers,
+            Credential::Password("unused".into()),
+        )
+    }
+
+    #[test]
+    fn a_shared_mailbox_signs_in_with_the_users_token_as_its_own_address() {
+        use base64::Engine as _;
+        let client = shared_support();
+        assert_eq!(client.servers.username, "support@example.com");
+        assert_eq!(client.servers.imap.host, "imap.example.com");
+        let caps = "* CAPABILITY IMAP4rev1 AUTH=XOAUTH2\r\na1 OK done\r\n";
+        let (result, sent) = scripted_sign_in_to(
+            &client.servers,
+            &format!("{caps}+ \r\na2 OK AUTHENTICATE completed.\r\n"),
+            &Secret::Bearer("EwBdelegate".into()),
+        );
+        assert!(result.is_ok(), "{result:?}");
+        let initial = base64::engine::general_purpose::STANDARD
+            .encode("user=support@example.com\x01auth=Bearer EwBdelegate\x01\x01");
+        assert_eq!(
+            sent,
+            format!("a1 CAPABILITY\r\na2 AUTHENTICATE XOAUTH2\r\n{initial}\r\n")
+        );
+    }
+
+    #[test]
+    fn a_whole_shared_mailbox_lists_every_folder_as_its_own_with_its_role() {
+        use crate::mail::Role as R;
+        let place = shared_support().delegate.clone().unwrap();
+        let folders = whole_mailbox(
+            vec![
+                Folder::own("INBOX", Role::Inbox),
+                Folder::own("Sent Items", Role::Sent),
+                Folder::own("Drafts", Role::Drafts),
+                Folder::own("Deleted Items", Role::Trash),
+                Folder::own("Junk Email", Role::Junk),
+                Folder::own("Archive", Role::Archive),
+                Folder::own("Clients", Role::Label),
+                Folder::own("[Gmail]/All Mail", Role::All),
+            ],
+            &place,
+        );
+        let roles: Vec<(&str, Option<R>)> = folders
+            .iter()
+            .map(|f| {
+                assert_eq!(f.role, Role::Shared, "{}", f.name);
+                let shared = f.shared.as_ref().unwrap();
+                assert_eq!(shared.group, "a1b2c3");
+                assert_eq!(shared.name, "support@example.com");
+                (f.name.as_str(), shared.role)
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                ("INBOX", Some(R::Inbox)),
+                ("Sent Items", Some(R::Sent)),
+                ("Drafts", Some(R::Drafts)),
+                ("Deleted Items", Some(R::Trash)),
+                ("Junk Email", Some(R::Spam)),
+                ("Archive", Some(R::Archive)),
+                ("Clients", None),
+            ]
+        );
+        // None is the account's own: no system label, so its rows stay out of the
+        // account's mailboxes, and each is a label of the shared mailbox.
+        assert!(folders.iter().all(|f| f.label().starts_with('f')));
+        let labels: Vec<Label> = folders
+            .iter()
+            .cloned()
+            .map(|f| {
+                folder_label(
+                    f,
+                    &Hierarchy::default(),
+                    &Namespaces::default(),
+                    false,
+                    "outlook.office365.com",
+                )
+            })
+            .collect();
+        assert_eq!(labels[0].id, label_id("INBOX"));
+        assert_eq!(labels[0].name, "INBOX");
+        assert!(labels.iter().all(|l| l.shared.is_some() && !l.fixed));
+        // Inside it, its Inbox, Trash, Spam and Archive act as its own (`in_place`).
+        let inside = in_place(&folders, Some("a1b2c3"));
+        for role in [Role::Inbox, Role::Trash, Role::Junk, Role::Archive] {
+            assert_eq!(
+                inside.iter().filter(|f| f.role == role).count(),
+                1,
+                "{role:?}"
+            );
+        }
+        assert!(in_place(&folders, None).is_empty());
+    }
+
+    #[test]
+    fn a_refused_shared_mailbox_is_unavailable_and_never_signed_out() {
+        let refusals = crate::watching::Refusals::default();
+        let refused: Result<()> = Err(anyhow!(SignedOut {
+            account: "a1b2c3".into(),
+        })
+        .context(ServerSaid("AUTHENTICATE failed.".into())));
+        let error = delegate_refused(refused, "support@example.com", &refusals).unwrap_err();
+        assert!(!error.chain().any(|e| e.is::<SignedOut>()), "{error:#}");
+        assert_eq!(
+            error.downcast_ref::<crate::delegated::Unavailable>(),
+            Some(&crate::delegated::Unavailable {
+                address: "support@example.com".into()
+            })
+        );
+        assert_eq!(
+            error.to_string(),
+            "Microsoft didn't let you open support@example.com. Check that you have Full Access to it and that IMAP is on for it (your admin can check both). A new permission can take up to an hour to work."
+        );
+        assert!(refusals.holding());
+        // Anything else is as it was: a busy server is not a refusal.
+        let busy: Result<()> = Err(anyhow!(RateLimited));
+        let refusals = crate::watching::Refusals::default();
+        let error = delegate_refused(busy, "support@example.com", &refusals).unwrap_err();
+        assert!(error.is::<RateLimited>());
+        assert!(!refusals.holding());
+        // While it waits after a refusal, nothing is asked of the server.
+        let client = shared_support();
+        client.refusals.refused();
+        let error = client.open().err().unwrap();
+        assert!(error.is::<crate::delegated::Unavailable>(), "{error:#}");
+        assert!(!error.chain().any(|e| e.is::<SignedOut>()));
+    }
+
+    #[test]
+    fn the_threads_an_index_kept_are_read_back() {
+        let store = Store::temp();
+        assert!(indexed_threads(&store).is_empty());
+        let mut state = State::default();
+        let mut inbox = Indexed::default();
+        inbox.messages.insert(1, entry("<a@x>", "t1", 1, true));
+        inbox.messages.insert(2, entry("<b@x>", "t2", 2, true));
+        let mut sent = Indexed::default();
+        sent.messages.insert(9, entry("<c@x>", "t1", 3, true));
+        state.folders.insert("INBOX".into(), inbox);
+        state.folders.insert("Sent".into(), sent);
+        store.save(INDEX, &state).unwrap();
+        assert_eq!(indexed_threads(&store), ["t1", "t2"]);
     }
 }
 

@@ -420,7 +420,66 @@ pub struct AccountRef {
     /// selected while it is shown; None for the app's own. Set with `set_color`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// For a Microsoft account: the shared mailboxes it opens beside its own (a Microsoft
+    /// 365 mailbox it has Full Access to), each read over IMAP with the account's own
+    /// sign-in (`delegated`), in the order they were added. Empty for every other kind.
+    /// Set with `add_shared_mailbox` and `remove_shared_mailbox`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_mailboxes: Vec<SharedMailbox>,
 }
+
+/// A shared mailbox a Microsoft account opens beside its own (`AccountRef::shared_mailboxes`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedMailbox {
+    /// Its id (`mail::new_account_id`'s kind): what its mail's ids, labels and kept index
+    /// go by, inside its account's store. Never shown.
+    pub id: String,
+    /// Its address (`mail::is_address`), which the IMAP server is signed in to as.
+    pub address: String,
+}
+
+/// The most shared mailboxes an account opens: each is a connection of its own, and
+/// Microsoft limits how many one user may hold.
+pub const MOST_SHARED_MAILBOXES: usize = 10;
+
+/// Why a shared mailbox was not added (`AccountRef::add_shared_mailbox`). Its text is
+/// shown as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedMailboxRefused {
+    /// Not a plain email address.
+    NotAnAddress,
+    /// The account's own address, or one of its aliases.
+    OwnAddress,
+    /// Added already, in any case.
+    AlreadyThere,
+    /// The account does not sign in with Microsoft.
+    NotMicrosoft,
+    /// It has `MOST_SHARED_MAILBOXES` already.
+    TooMany,
+    /// The system gave no random id for it (`mail::new_account_id`).
+    NoId,
+}
+
+impl std::fmt::Display for SharedMailboxRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SharedMailboxRefused::NotAnAddress => "That is not an email address.",
+            SharedMailboxRefused::OwnAddress => {
+                "That is this account’s own address. Add a mailbox shared with it."
+            }
+            SharedMailboxRefused::AlreadyThere => "That shared mailbox is already there.",
+            SharedMailboxRefused::NotMicrosoft => {
+                "Only a Microsoft account can open a shared mailbox this way."
+            }
+            SharedMailboxRefused::TooMany => {
+                "This account has as many shared mailboxes as it can open."
+            }
+            SharedMailboxRefused::NoId => "Nimbra could not add it. Try again.",
+        })
+    }
+}
+
+impl std::error::Error for SharedMailboxRefused {}
 
 /// What Gmail keeps for an account's own address in "Send mail as", as `Alias` has for
 /// the others.
@@ -603,6 +662,64 @@ impl AccountRef {
                 address: self.email.clone(),
             }
         })
+    }
+
+    /// The shared mailbox with this address, in any case.
+    pub fn shared_mailbox(&self, address: &str) -> Option<&SharedMailbox> {
+        let address = address.trim();
+        self.shared_mailboxes
+            .iter()
+            .find(|m| m.address.eq_ignore_ascii_case(address))
+    }
+
+    /// Adds a shared mailbox for a Microsoft account to open beside its own, with a new id,
+    /// and gives it back. Refused when it is not a plain address, is the account's own
+    /// address or one of its aliases, is there already (any case), when the account is not
+    /// a Microsoft one, or has `MOST_SHARED_MAILBOXES`. Nothing is asked of the server: the
+    /// app checks it first (`accounts::check_shared_mailbox`).
+    pub fn add_shared_mailbox(
+        &mut self,
+        address: &str,
+    ) -> Result<&SharedMailbox, SharedMailboxRefused> {
+        let address = address.trim();
+        if self.kind() != crate::accounts::Kind::Microsoft {
+            return Err(SharedMailboxRefused::NotMicrosoft);
+        }
+        if !crate::mail::is_address(address) {
+            return Err(SharedMailboxRefused::NotAnAddress);
+        }
+        if self.email.trim().eq_ignore_ascii_case(address) || self.alias(address).is_some() {
+            return Err(SharedMailboxRefused::OwnAddress);
+        }
+        if self.shared_mailbox(address).is_some() {
+            return Err(SharedMailboxRefused::AlreadyThere);
+        }
+        if self.shared_mailboxes.len() >= MOST_SHARED_MAILBOXES {
+            return Err(SharedMailboxRefused::TooMany);
+        }
+        let id = loop {
+            // Never the account's own id, nor another's here (a 48-bit id: once in a while).
+            let id = crate::mail::new_account_id().map_err(|_| SharedMailboxRefused::NoId)?;
+            if id != self.id && self.shared_mailboxes.iter().all(|m| m.id != id) {
+                break id;
+            }
+        };
+        self.shared_mailboxes.push(SharedMailbox {
+            id,
+            address: address.to_string(),
+        });
+        Ok(self.shared_mailboxes.last().expect("just added"))
+    }
+
+    /// Takes a shared mailbox away (any case). Whether there was one. What was kept of its
+    /// mail goes when the account's next connection (`accounts::imap_connection`) takes up
+    /// its store, or with the account's store.
+    pub fn remove_shared_mailbox(&mut self, address: &str) -> bool {
+        let address = address.trim();
+        let before = self.shared_mailboxes.len();
+        self.shared_mailboxes
+            .retain(|m| !m.address.eq_ignore_ascii_case(address));
+        self.shared_mailboxes.len() != before
     }
 
     /// The alias with this address, in any case.
@@ -1604,6 +1721,7 @@ mod tests {
 
     fn three() -> Settings {
         let account = |id: &str| AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id: id.into(),
@@ -2021,6 +2139,7 @@ mod tests {
         Settings {
             accounts: vec![
                 AccountRef {
+                    shared_mailboxes: Vec::new(),
                     nickname: String::new(),
                     color: None,
                     id: String::new(),
@@ -2033,6 +2152,7 @@ mod tests {
                     own: Default::default(),
                 },
                 AccountRef {
+                    shared_mailboxes: Vec::new(),
                     nickname: String::new(),
                     color: None,
                     id: "bbbbbbbbbbbb".into(),
@@ -2195,6 +2315,7 @@ mod tests {
 
     fn gmail_account() -> AccountRef {
         AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id: "g".into(),
@@ -2205,6 +2326,108 @@ mod tests {
             aliases: Vec::new(),
             jmap: None,
             own: Default::default(),
+        }
+    }
+
+    fn microsoft_account() -> AccountRef {
+        AccountRef {
+            email: "me@contoso.com".into(),
+            servers: Some(crate::microsoft::servers("me@contoso.com")),
+            oauth: Some(crate::microsoft::PROVIDER.into()),
+            id: "a1".into(),
+            ..gmail_account()
+        }
+    }
+
+    #[test]
+    fn settings_kept_before_shared_mailboxes_load_and_keep_none() {
+        // As an older version wrote it: no `shared_mailboxes`, which is not written when
+        // there are none.
+        let mut value = serde_json::to_value(microsoft_account()).unwrap();
+        assert!(value.get("shared_mailboxes").is_none());
+        value.as_object_mut().unwrap().remove("shared_mailboxes");
+        let old = format!(r#"{{"accounts":[{value}]}}"#);
+        let old = old.as_str();
+        let settings: Settings = serde_json::from_str(old).unwrap();
+        let account = &settings.accounts[0];
+        assert_eq!(account.kind(), crate::accounts::Kind::Microsoft);
+        assert!(account.shared_mailboxes.is_empty());
+        // None is not written, as before; some are, and read back.
+        let written = serde_json::to_string(account).unwrap();
+        assert!(!written.contains("shared_mailboxes"), "{written}");
+        let mut account = account.clone();
+        account.add_shared_mailbox("support@contoso.com").unwrap();
+        let back: AccountRef =
+            serde_json::from_str(&serde_json::to_string(&account).unwrap()).unwrap();
+        assert_eq!(back.shared_mailboxes, account.shared_mailboxes);
+    }
+
+    #[test]
+    fn a_shared_mailbox_is_another_address_added_once_to_a_microsoft_account() {
+        let mut account = microsoft_account();
+        account.add_alias("sales@contoso.com", "").unwrap();
+        let added = account
+            .add_shared_mailbox(" support@contoso.com ")
+            .unwrap()
+            .clone();
+        assert_eq!(added.address, "support@contoso.com");
+        assert!(crate::mail::is_account_id(&added.id) && added.id.len() == 12);
+        assert_ne!(added.id, account.id);
+        for (address, why) in [
+            ("not an address", SharedMailboxRefused::NotAnAddress),
+            ("", SharedMailboxRefused::NotAnAddress),
+            ("ME@contoso.com", SharedMailboxRefused::OwnAddress),
+            ("sales@contoso.com", SharedMailboxRefused::OwnAddress),
+            ("Support@Contoso.com", SharedMailboxRefused::AlreadyThere),
+        ] {
+            assert_eq!(
+                account.add_shared_mailbox(address).err(),
+                Some(why),
+                "{address}"
+            );
+        }
+        let second = account
+            .add_shared_mailbox("billing@contoso.com")
+            .unwrap()
+            .id
+            .clone();
+        assert_ne!(second, added.id);
+        assert_eq!(
+            account
+                .shared_mailbox("BILLING@contoso.com")
+                .map(|m| m.id.as_str()),
+            Some(second.as_str())
+        );
+        // Only so many: each is a connection of its own.
+        for n in account.shared_mailboxes.len()..MOST_SHARED_MAILBOXES {
+            account
+                .add_shared_mailbox(&format!("team{n}@contoso.com"))
+                .unwrap();
+        }
+        assert_eq!(
+            account.add_shared_mailbox("one-more@contoso.com").err(),
+            Some(SharedMailboxRefused::TooMany)
+        );
+        // Microsoft accounts alone.
+        assert_eq!(
+            gmail_account()
+                .add_shared_mailbox("support@contoso.com")
+                .err(),
+            Some(SharedMailboxRefused::NotMicrosoft)
+        );
+        assert!(account.remove_shared_mailbox(" SUPPORT@contoso.com"));
+        assert!(!account.remove_shared_mailbox("support@contoso.com"));
+        assert!(account.shared_mailbox("support@contoso.com").is_none());
+        assert!(account.shared_mailbox("billing@contoso.com").is_some());
+        for why in [
+            SharedMailboxRefused::NotAnAddress,
+            SharedMailboxRefused::OwnAddress,
+            SharedMailboxRefused::AlreadyThere,
+            SharedMailboxRefused::NotMicrosoft,
+            SharedMailboxRefused::TooMany,
+            SharedMailboxRefused::NoId,
+        ] {
+            assert!(!why.to_string().contains('\u{2014}'));
         }
     }
 
@@ -2609,6 +2832,7 @@ mod tests {
 
     fn jmap(id: &str) -> AccountRef {
         AccountRef {
+            shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
             id: id.into(),
