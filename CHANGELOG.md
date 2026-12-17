@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- `leaving::Step::end_all`: ends steps that are not to go out (an action cancelled before its turn came) with an error of the app's choosing, without asking the server. Each still waits for its thread's change before it, so a change after it (an Undo) is not held up.
+- `testing::Fake::refused_threads`: changes to these threads are refused while the rest go through, to test how an app puts them back.
+
 ### Changed
 - The mail store says in the log any write that took 3 s or more, with where in the code it was handed over (a file and line, never anything of the mail). When a read waits for the writer longer than it may, its log line now says which write was running, for how long, and how many were waiting behind it.
 

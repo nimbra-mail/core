@@ -52,6 +52,8 @@ pub struct Fake {
     /// Changes to these threads fail as offline while the server answers the rest (a
     /// server that drops the connection on one request).
     pub unreachable_threads: Mutex<Vec<String>>,
+    /// Changes to these threads are refused (the server says no) while it answers the rest.
+    pub refused_threads: Mutex<Vec<String>>,
     /// These threads come with no messages, as an IMAP server answers a thread it no
     /// longer has.
     pub empty_threads: Mutex<Vec<String>>,
@@ -92,6 +94,7 @@ impl Fake {
             draft_threads: Mutex::new(HashMap::new()),
             offline: AtomicBool::new(false),
             unreachable_threads: Mutex::new(Vec::new()),
+            refused_threads: Mutex::new(Vec::new()),
             empty_threads: Mutex::new(Vec::new()),
             sending_unreachable: AtomicBool::new(false),
             busy: AtomicBool::new(false),
@@ -486,6 +489,9 @@ impl Provider for Fake {
         }
         if locked(&self.unreachable_threads).iter().any(|t| t == id) {
             return Err(anyhow!(Offline).context("the server closed the connection"));
+        }
+        if locked(&self.refused_threads).iter().any(|t| t == id) {
+            return Err(anyhow!("the server refused the change"));
         }
         locked(&self.asked).push((id.to_string(), format!("{change:?}")));
         let (add, remove): (&[&str], &[&str]) = match change {

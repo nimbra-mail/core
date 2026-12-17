@@ -96,6 +96,17 @@ impl Step {
         Self::run_all_with(steps, |ids| change.make_many(client, ids))
     }
 
+    /// Ends steps that are not to go out (an action cancelled before its turn came), each
+    /// with `error()`, without asking the server. Each still waits for its thread's change
+    /// before it, as `run_all` does, so what follows them (an Undo) is never held up. One
+    /// result for each, in order. Blocking.
+    pub fn end_all(
+        steps: &[Arc<Step>],
+        error: impl Fn() -> anyhow::Error,
+    ) -> Vec<anyhow::Result<()>> {
+        Self::run_all_with(steps, |ids| ids.iter().map(|_| Err(error())).collect())
+    }
+
     fn run_all_with<S: std::borrow::Borrow<Step>>(
         steps: &[S],
         make: impl FnOnce(&[String]) -> Vec<anyhow::Result<()>>,
@@ -449,6 +460,32 @@ mod tests {
         assert!(next.run_with(|| Ok(())).is_ok());
         assert_eq!(steps.settle("", "t").len(), 2);
         assert!(Arc::ptr_eq(&steps.all()[0], &other));
+    }
+
+    #[test]
+    fn an_ended_step_is_not_sent_and_does_not_hold_up_the_next() {
+        let mut steps = Steps::default();
+        let new = |steps: &mut Steps, id: &str, change| {
+            steps.start(String::new(), id.to_string(), change)
+        };
+        let picked: Vec<Arc<Step>> = ["a", "b"]
+            .iter()
+            .map(|id| new(&mut steps, id, mail::Change::Archive))
+            .collect();
+        let undo = new(&mut steps, "a", mail::Change::Unarchive);
+        let after = std::thread::spawn({
+            let undo = undo.clone();
+            move || undo.run_with(|| Ok(()))
+        });
+        let results = Step::end_all(&picked, || anyhow::anyhow!("cancelled"));
+        assert!(results.iter().all(|result| result.is_err()));
+        assert!(
+            after.join().unwrap().is_ok(),
+            "the Undo after it still goes"
+        );
+        let ends: Vec<Option<End>> = picked.iter().map(|step| step.end()).collect();
+        assert_eq!(ends, [Some(End::Failed), Some(End::Failed)]);
+        assert_eq!(steps.settle("", "a").len(), 2);
     }
 
     #[test]
