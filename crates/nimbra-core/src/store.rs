@@ -335,6 +335,17 @@ impl Store {
         })
     }
 
+    /// Another handle on the same records, key and writer: for the account's mail database,
+    /// which reads the account's labels from them (`mailstore::MailStore::for_store`).
+    pub(crate) fn reader(&self) -> Store {
+        Store {
+            dir: self.dir.clone(),
+            cipher: self.cipher.clone(),
+            writer: self.writer.clone(),
+            db_key: self.db_key.clone(),
+        }
+    }
+
     /// The store's folder (the mail database lives in a folder inside it).
     pub(crate) fn dir(&self) -> &Path {
         &self.dir

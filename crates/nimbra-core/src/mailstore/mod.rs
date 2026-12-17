@@ -142,6 +142,9 @@ pub struct MailStore {
     /// Read or written since the connections last let go of their pages (`QUIET`).
     used: Arc<AtomicBool>,
     closed: AtomicBool,
+    /// The account's record store, where the apps keep its labels (`listing::META`):
+    /// whether a label is a shared mailbox's folder. `None` for a database of its own.
+    records: Option<Store>,
 }
 
 impl Drop for MailStore {
@@ -168,7 +171,9 @@ impl MailStore {
         {
             return Ok(db);
         }
-        let db = Arc::new(Self::open_at(&path, store.db_key().clone())?);
+        let mut db = Self::open_at(&path, store.db_key().clone())?;
+        db.records = Some(store.reader());
+        let db = Arc::new(db);
         open.retain(|_, db| db.strong_count() > 0);
         open.insert(path.clone(), Arc::downgrade(&db));
         // Under the lock, so that a second open of the account waits for it.
@@ -254,6 +259,7 @@ impl MailStore {
             readers,
             used,
             closed: AtomicBool::new(false),
+            records: None,
         })
     }
 
@@ -533,7 +539,9 @@ impl MailStore {
             Some(cursor) => Some(Cursor::parse(cursor)?),
             None => None,
         };
-        let read = |name: String| self.read(move |db| stored_page(db, &name, view, after, count));
+        let shared = self.shared_label(view, label_id);
+        let read =
+            |name: String| self.read(move |db| stored_page(db, &name, view, after, count, shared));
         let stored = read(name.clone())?;
         // Only a mailbox that can be adopted takes a write (Trash, Spam, Sent and Drafts
         // are opened often and never are).
@@ -545,11 +553,26 @@ impl MailStore {
         {
             let label_id = label_id.map(String::from);
             let named = name.clone();
-            if self.write(move |tx| adopt(tx, &named, view, label_id.as_deref()))? {
+            if self.write(move |tx| adopt(tx, &named, view, label_id.as_deref(), shared))? {
                 return read(name);
             }
         }
         Ok(stored)
+    }
+
+    /// Whether a label is a shared mailbox's folder (`mail::Label::shared`), as the
+    /// account's labels kept beside the database say; `None` when they do not know it, and
+    /// for any other mailbox. Blocking (disk).
+    fn shared_label(&self, view: View, label_id: Option<&str>) -> Option<bool> {
+        if !matches!(view, View::Label(_)) {
+            return None;
+        }
+        let meta: listing::Meta = self.records.as_ref()?.load(listing::META)?;
+        let label = meta
+            .labels
+            .iter()
+            .find(|l| Some(l.id.as_str()) == label_id)?;
+        Some(label.shared.is_some())
     }
 
     /// A thread as kept: its row, with its messages when they are kept and still current.
@@ -571,7 +594,8 @@ impl MailStore {
     /// The kept threads a search surely finds (`Query::matches`), newest first: its words
     /// from the index (in the subject, the people or the text, any case and accents, words
     /// starting so), the rest from each row. `label` is the id of a label (`in:`) by its
-    /// name. Nothing when the kept mail cannot answer it (`can_search`). Blocking (disk).
+    /// name. Nothing when the kept mail cannot answer it (`can_search`), and never a shared
+    /// mailbox's (`mail::SHARED`), as no search on the server finds it. Blocking (disk).
     pub fn search(
         &self,
         query: &Query,
@@ -589,10 +613,11 @@ impl MailStore {
                 "SELECT {COLUMNS} FROM search s JOIN threads t ON t.rowid = s.rowid
                  LEFT JOIN contents c ON c.thread = t.rowid
                  WHERE search MATCH ?1 AND {kind}
+                   AND NOT EXISTS (SELECT 1 FROM json_each(t.labels) WHERE value = ?3)
                  ORDER BY t.timestamp_ms DESC, t.rowid DESC LIMIT ?2"
             ))?;
             let rows = statement
-                .query_map(params![matching, asked as i64], |row| {
+                .query_map(params![matching, asked as i64, mail::SHARED], |row| {
                     read_row(row, false, None)
                 })?
                 .map(|row| row.map(|(_, row)| row))
@@ -1042,12 +1067,43 @@ const LEFT_SPAM_AND_TRASH: &str = "left_spam_and_trash";
 fn tidy(connection: &mut Connection) -> Result<()> {
     keep_attachments(connection)?;
     keep_listed(connection)?;
+    forget_misnamed(connection)?;
     if get_value::<bool>(connection, LEFT_SPAM_AND_TRASH)?.is_some() {
         return Ok(());
     }
     let tx = connection.transaction()?;
     leave_spam_and_trash(&tx)?;
     set_value(&tx, LEFT_SPAM_AND_TRASH, &true)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Takes out the kept labels with a long id still kept under its old record
+/// (`listing::old_record`): named by the start of their id alone, labels whose ids began
+/// alike (an IMAP shared mailbox's folders) shared one and showed each other's mail. Each
+/// is listed afresh under its own. Every other mailbox is left as it is.
+fn forget_misnamed(connection: &mut Connection) -> Result<()> {
+    let misnamed: Vec<String> = mailboxes(connection)?
+        .into_iter()
+        .filter(|m| {
+            // A list of messages is named so after `MESSAGES`.
+            let name = m.name.strip_prefix(MESSAGES).unwrap_or(&m.name);
+            matches!(m.view, View::Label(_))
+                && m.label_id
+                    .as_deref()
+                    .and_then(listing::old_record)
+                    .is_some_and(|old| name == old)
+        })
+        .map(|m| m.name)
+        .collect();
+    if misnamed.is_empty() {
+        return Ok(());
+    }
+    let tx = connection.transaction()?;
+    for name in misnamed {
+        tx.execute("DELETE FROM members WHERE mailbox = ?1", params![name])?;
+        tx.execute("DELETE FROM mailboxes WHERE name = ?1", params![name])?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -1280,9 +1336,51 @@ fn all_mail_of(messages: bool) -> String {
     }
 }
 
-/// Mailboxes whose threads are all in All Mail: All Mail's edge is theirs too.
+/// Mailboxes whose threads are all in All Mail: All Mail's edge is theirs too. A label's
+/// are only when it is the account's own (`borrows_all_mail`).
 fn in_all_mail(view: View) -> bool {
     !matches!(view, View::Spam | View::Trash | View::AllMail)
+}
+
+/// Whether a kept mailbox (`name`) goes as far down as All Mail: one in All Mail, but a
+/// shared mailbox's folder, which never is. `shared`: whether the label is one, as the
+/// account's labels say (`MailStore::shared_label`); not known there, as a thread kept with
+/// it says (`shared_by_rows`).
+fn borrows_all_mail(
+    db: &Connection,
+    view: View,
+    name: &str,
+    label_id: Option<&str>,
+    shared: Option<bool>,
+) -> Result<bool> {
+    if !in_all_mail(view) || !matches!(view, View::Label(_)) {
+        return Ok(in_all_mail(view));
+    }
+    let shared = match shared {
+        Some(shared) => shared,
+        None => shared_by_rows(db, name, label_id)?,
+    };
+    Ok(!shared)
+}
+
+/// Whether a thread kept with a label (the first in its kept mailbox `name`, else any)
+/// carries `mail::SHARED`: the label is a shared mailbox's folder. None kept: not.
+fn shared_by_rows(db: &Connection, name: &str, label_id: Option<&str>) -> Result<bool> {
+    let Some(label_id) = label_id else {
+        return Ok(false);
+    };
+    let shared: Option<bool> = db
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM json_each(labels) WHERE value = ?3) FROM threads
+             WHERE rowid = coalesce(
+               (SELECT thread FROM members WHERE mailbox = ?1 LIMIT 1),
+               (SELECT t.rowid FROM threads t
+                WHERE EXISTS (SELECT 1 FROM json_each(t.labels) WHERE value = ?2) LIMIT 1))",
+            params![name, label_id, mail::SHARED],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(shared == Some(true))
 }
 
 /// In Sent and Drafts a row names its recipient.
@@ -1425,11 +1523,20 @@ fn add_mailbox(
 }
 
 /// Starts keeping a mailbox never listed from what the store has, as far down as All
-/// Mail, when it is part of All Mail and the fill has All Mail down to the window: it
+/// Mail, when it is part of All Mail (`borrows_all_mail`) and the fill has All Mail down to the window: it
 /// opens without the server, and `sync` keeps it up to date. A list of messages one by one
 /// (`stored_messages_name`) is adopted so from the messages' All Mail. Whether it did.
-fn adopt(tx: &Transaction, name: &str, view: View, label_id: Option<&str>) -> Result<bool> {
-    if !in_all_mail(view) || names_recipient(view) || mailbox(tx, name)?.is_some() {
+fn adopt(
+    tx: &Transaction,
+    name: &str,
+    view: View,
+    label_id: Option<&str>,
+    shared: Option<bool>,
+) -> Result<bool> {
+    if names_recipient(view)
+        || mailbox(tx, name)?.is_some()
+        || !borrows_all_mail(tx, view, name, label_id, shared)?
+    {
         return Ok(false);
     }
     let Some(all) = mailbox(tx, &all_mail_of(lists_messages(name)))? else {
@@ -1475,10 +1582,10 @@ fn set_edge(
 }
 
 /// How far down a mailbox's rows can be shown from the store: its own edge, or All Mail's
-/// when that is further down and the mailbox is part of All Mail; never past the window
+/// when that is further down and the mailbox is part of All Mail (`borrows_all_mail`); never past the window
 /// (but in Drafts). The second: whether the server has nothing past it.
-fn shown_down_to(db: &Connection, kept: &Mailbox) -> Result<(Cursor, bool)> {
-    let known = known_down_to(db, kept)?;
+fn shown_down_to(db: &Connection, kept: &Mailbox, shared: Option<bool>) -> Result<(Cursor, bool)> {
+    let known = known_down_to(db, kept, shared)?;
     let floor = match cutoff_of(db)? {
         Some(cutoff) if kept.view != View::Drafts => known.max(Cursor {
             timestamp_ms: cutoff,
@@ -1489,12 +1596,12 @@ fn shown_down_to(db: &Connection, kept: &Mailbox) -> Result<(Cursor, bool)> {
     Ok((floor, known == Cursor::BOTTOM))
 }
 
-fn known_down_to(db: &Connection, kept: &Mailbox) -> Result<Cursor> {
+fn known_down_to(db: &Connection, kept: &Mailbox, shared: Option<bool>) -> Result<Cursor> {
     if kept.complete {
         return Ok(Cursor::BOTTOM);
     }
     let own = kept.edge.unwrap_or(Cursor::TOP);
-    if !in_all_mail(kept.view) {
+    if !borrows_all_mail(db, kept.view, &kept.name, kept.label_id.as_deref(), shared)? {
         return Ok(own);
     }
     let all_mail = mailbox(db, &all_mail_of(kept.messages))?;
@@ -1523,6 +1630,7 @@ fn stored_page(
     view: View,
     after: Option<Cursor>,
     count: usize,
+    shared: Option<bool>,
 ) -> Result<StoredPage> {
     let Some(kept) = mailbox(db, name)? else {
         return Ok(StoredPage {
@@ -1530,7 +1638,7 @@ fn stored_page(
             ..Default::default()
         });
     };
-    let (floor, all_known) = shown_down_to(db, &kept)?;
+    let (floor, all_known) = shown_down_to(db, &kept, shared)?;
     let after = after.unwrap_or(Cursor::TOP);
     let mut statement = db.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM members m JOIN threads t ON t.rowid = m.thread

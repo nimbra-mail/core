@@ -15,6 +15,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Fixed
 - IMAP: a shared mailbox's folders (a public `Sent`, say) are no longer taken for the account's own Sent, Drafts, Trash, Spam or Archive, and are no longer mixed into All Mail, Starred, search, or the unread counts of other folders.
 - IMAP: a folder named `Junk Mail` without a special-use attribute is known as Spam.
+- Folders with long names that begin alike (on IMAP, the first two dozen or so characters of their path) no longer show each other's mail: the mail store kept them under one record (`listing::record`), named by the start of their id alone. A long id's record now ends in a digest of the whole id; shorter ids keep theirs. Mailboxes kept under such a shared record are dropped when the store opens and listed afresh.
 
 ## [0.1.88] - 2026-12-17
 

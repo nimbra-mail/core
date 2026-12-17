@@ -570,19 +570,49 @@ pub fn view_number(view: View) -> usize {
     view.number()
 }
 
+/// The most of a label id's letters, digits, `-` and `_` a record name holds as they are
+/// (`record`).
+const RECORD_ID: usize = 50;
+/// The hex digits of a long label id's SHA-256 in its record name (`record`).
+const RECORD_DIGEST: usize = 16;
+
 /// The store record a mailbox is kept under. A label's is named by its id (`label_id`),
-/// which outlives its place in the list; without one it goes by its place.
+/// which outlives its place in the list: its letters, digits, `-` and `_`; past
+/// `RECORD_ID` of those (an IMAP folder's id, its name in hex), the start of them, `-` and
+/// the start of the whole id's SHA-256 in hex, one longer than `RECORD_ID`, so no two ids
+/// share one and none is another's. Without an id it goes by its place.
 pub fn record(view: View, label_id: Option<&str>) -> String {
     match (view, label_id) {
-        (View::Label(_), Some(id)) => format!(
-            "label-{}",
-            id.chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                .take(50)
-                .collect::<String>()
-        ),
+        (View::Label(_), Some(id)) => {
+            let kept = record_chars(id);
+            if kept.len() <= RECORD_ID {
+                return format!("label-{kept}");
+            }
+            use sha2::Digest as _;
+            let digest: String = sha2::Sha256::digest(id.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let start = RECORD_ID - RECORD_DIGEST;
+            format!("label-{}-{}", &kept[..start], &digest[..RECORD_DIGEST])
+        }
         (view, _) => format!("view-{}", view_number(view)),
     }
+}
+
+/// A label id's characters a record name holds: its letters, digits, `-` and `_`.
+fn record_chars(id: &str) -> String {
+    id.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
+}
+
+/// The record a label with a long id (past `RECORD_ID`) was kept under before `record`
+/// named it with a digest: by the start of its id alone, which others shared. `None` for
+/// an id that fits, whose record never changed.
+pub(crate) fn old_record(label_id: &str) -> Option<String> {
+    let kept = record_chars(label_id);
+    (kept.len() > RECORD_ID).then(|| format!("label-{}", &kept[..RECORD_ID]))
 }
 
 /// The account's sidebar state and sync points, kept beside its mailboxes.
@@ -1876,6 +1906,37 @@ mod tests {
         assert_eq!(record(View::Reminders, None), "view-15");
         assert_eq!(record(View::Label(3), Some("Label_7/x")), "label-Label_7x");
         assert_eq!(record(View::Label(3), None), "view-103");
+        // An id that fits is named as before: its record is still the same.
+        let fits = "a".repeat(RECORD_ID);
+        assert_eq!(record(View::Label(0), Some(&fits)), format!("label-{fits}"));
+        // IMAP's folders, by their names in hex, under one long shared beginning: each its
+        // own, one longer than any id that fits, and the same each time.
+        let folder = |name: &str| {
+            let hex: String = name.bytes().map(|b| format!("{b:02x}")).collect();
+            format!("f{hex}")
+        };
+        let one = folder("Shared Folders/team@lab.test/Projects");
+        let two = folder("Shared Folders/team@lab.test/Invoices");
+        let (a, b) = (
+            record(View::Label(0), Some(&one)),
+            record(View::Label(0), Some(&two)),
+        );
+        assert_ne!(a, b);
+        assert_eq!(a, record(View::Label(1), Some(&one)));
+        assert_eq!(a.len(), "label-".len() + RECORD_ID + 1);
+        assert!(a.starts_with(&format!("label-{}", &one[..10])));
+        // JMAP's shared mailboxes (`<key>;jmap-<id>`): a UUID fits as before; longer ids
+        // under one key stay apart too.
+        let uuid = "0b2c6f1e-8d4a-4c3b-9e7f-1a2b3c4d5e6f";
+        assert_eq!(
+            record(View::Label(0), Some(&format!("_1a2b3c4d;jmap-{uuid}"))),
+            format!("label-_1a2b3c4djmap-{uuid}")
+        );
+        let long = |n: u8| format!("_1a2b3c4d;jmap-{}{n}", "m".repeat(60));
+        assert_ne!(
+            record(View::Label(0), Some(&long(1))),
+            record(View::Label(0), Some(&long(2)))
+        );
     }
 
     fn summary(id: &str, labels: &[&str], at: i64) -> Summary {

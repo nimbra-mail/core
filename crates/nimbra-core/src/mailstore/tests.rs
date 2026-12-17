@@ -610,6 +610,16 @@ fn search_finds_words_in_the_subject_people_and_text() {
             "{typed}"
         );
     }
+    // A shared mailbox's thread is kept, but no search finds it.
+    let mut shared = Fake::thread("shared", &[mail::SHARED, "S1"], now_ms() - DAY + 3_000);
+    shared.subject = "Invoice shared".into();
+    fake.add(shared);
+    page(&*fake, &db, View::Label(0), Some("S1"), None, 10).unwrap();
+    assert_eq!(
+        ids(&db.page(View::Label(0), Some("S1"), None, 10).unwrap().rows),
+        ["shared"]
+    );
+    assert_eq!(ids(&db.typed("invoice", 10).unwrap()), ["a"]);
     // A deleted thread is not found.
     fake.threads.lock().unwrap().retain(|t| t.id != "a");
     changed(&fake, &["a"]);
@@ -757,6 +767,91 @@ fn a_mailbox_never_listed_opens_from_the_store_once_all_mail_is_filled() {
     let first = page(&*fake, &db, View::Label(0), Some("Label_1"), None, 20).unwrap();
     assert_eq!(first.rows.len(), 20);
     assert!(!first.fetched);
+    remove_db(&db);
+}
+
+/// An account's mail database opened beside its record store, where its labels are kept
+/// as the apps keep them.
+fn with_labels(labels: Vec<mail::Label>) -> (Store, Arc<MailStore>) {
+    let store = Store::temp();
+    let meta = Meta {
+        labels,
+        ..Default::default()
+    };
+    store.save(listing::META, &meta).unwrap();
+    let db = MailStore::for_store(&store).unwrap();
+    (store, db)
+}
+
+fn remove_with_labels(store: &Store, db: &MailStore) {
+    db.close();
+    let _ = std::fs::remove_dir_all(store.dir());
+}
+
+#[test]
+fn a_shared_mailboxs_folder_never_goes_as_far_as_all_mail() {
+    let folder = mail::Label {
+        shared: Some(mail::Shared {
+            group: "shared/team".into(),
+            name: "team".into(),
+            role: None,
+        }),
+        ..mail::Label::new("S1", "shared/team/Projects")
+    };
+    let (store, db) = with_labels(vec![folder]);
+    let now = now_ms();
+    let fake = Fake::new("me@example.com");
+    for n in 0..20 {
+        fake.add(Fake::thread(&format!("t{n}"), &["INBOX"], now - n * 60_000));
+    }
+    // A shared mailbox's folder, older and longer than a page of the server's.
+    for n in 0..80 {
+        let at = now - (100 + n) * 60_000;
+        fake.add(Fake::thread(&format!("s{n}"), &[mail::SHARED, "S1"], at));
+    }
+    while backfill_step(&*fake, &db).unwrap() == Step::More {}
+    // All Mail is whole, and has none of it: the folder is not, never listed.
+    let kept = db.page(View::Label(0), Some("S1"), None, 20).unwrap();
+    assert!(kept.rows.is_empty());
+    assert!(!kept.end);
+    let first = page(&*fake, &db, View::Label(0), Some("S1"), None, 20).unwrap();
+    assert!(first.fetched);
+    assert_eq!(ids(&first.rows)[0], "s0");
+    // Scrolled past what the server gave first, it is asked for the rest.
+    let mut rows = first.rows;
+    let mut cursor = first.cursor.filter(|_| first.more);
+    while let Some(at) = cursor {
+        let next = page(&*fake, &db, View::Label(0), Some("S1"), Some(&at), 20).unwrap();
+        rows.extend(next.rows);
+        cursor = next.cursor.filter(|_| next.more);
+    }
+    assert_eq!(rows.len(), 80);
+    // The account's own mailboxes still open from the store once the fill has All Mail.
+    fake.offline.store(true, Ordering::SeqCst);
+    let starred = page(&*fake, &db, View::Starred, None, None, 20).unwrap();
+    assert!(!starred.fetched && !starred.more);
+    remove_with_labels(&store, &db);
+}
+
+#[test]
+fn an_empty_label_never_listed_opens_from_the_store_once_all_mail_is_filled() {
+    let fake = inbox(5);
+    let opens_from_the_store = |db: &MailStore| {
+        while backfill_step(&*fake, db).unwrap() == Step::More {}
+        fake.offline.store(true, Ordering::SeqCst);
+        let empty = page(&*fake, db, View::Label(0), Some("Label_9"), None, 20).unwrap();
+        assert!(empty.rows.is_empty());
+        assert!(!empty.fetched && !empty.more);
+        fake.offline.store(false, Ordering::SeqCst);
+    };
+    // Known to be the account's own...
+    let (store, db) = with_labels(vec![mail::Label::new("Label_9", "Empty")]);
+    opens_from_the_store(&db);
+    remove_with_labels(&store, &db);
+    // ...or not known at all, with no shared mailbox's thread kept with it: as before
+    // there were shared mailboxes.
+    let db = MailStore::temp();
+    opens_from_the_store(&db);
     remove_db(&db);
 }
 
@@ -1333,6 +1428,81 @@ fn the_old_mailbox_records_come_in_once() {
     assert_eq!(db.counts().unwrap().0, 0);
     db.close();
     let _ = std::fs::remove_dir_all(store.dir());
+}
+
+#[test]
+fn folders_whose_long_ids_begin_alike_are_kept_apart_and_an_old_shared_one_goes() {
+    let db = MailStore::temp();
+    let folder = |name: &str| {
+        let hex: String = name.bytes().map(|b| format!("{b:02x}")).collect();
+        format!("f{hex}")
+    };
+    let (one, two) = (
+        folder("Shared Folders/team@lab.test/Projects"),
+        folder("Shared Folders/team@lab.test/Invoices"),
+    );
+    let fake = fake_with(&[("p", &[one.as_str()], 2_000), ("i", &[two.as_str()], 1_000)]);
+    let listed = |id: &str| {
+        ids(&page(&*fake, &db, View::Label(0), Some(id), None, 10)
+            .unwrap()
+            .rows)
+    };
+    assert_eq!(listed(&one), ["p"]);
+    assert_eq!(listed(&two), ["i"]);
+    // Kept as an earlier version named it, by the start of its id: both folders met there.
+    let old = format!("label-{}", &one[..50]);
+    let renamed = old.clone();
+    db.write(move |tx| {
+        let name = stored_name(View::Label(0), Some(&one)).unwrap();
+        tx.execute(
+            "UPDATE members SET mailbox = ?1 WHERE mailbox = ?2",
+            params![renamed, name],
+        )?;
+        tx.execute(
+            "UPDATE mailboxes SET name = ?1 WHERE name = ?2",
+            params![renamed, name],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let path = db.path().to_path_buf();
+    db.close();
+    drop(db);
+    let db = Arc::new(MailStore::open_at(&path, DbKey::from_bytes([3; 32])).unwrap());
+    let kept = db
+        .read(|db| {
+            Ok(mailboxes(db)?
+                .into_iter()
+                .map(|m| m.name)
+                .collect::<Vec<_>>())
+        })
+        .unwrap();
+    assert!(!kept.contains(&old), "the old one goes");
+    assert!(kept.contains(&stored_name(View::Label(0), Some(&two)).unwrap()));
+    remove_db(&db);
+}
+
+#[test]
+fn a_short_ids_kept_mailbox_is_left_as_it_is_when_the_store_opens() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["Label_1"], 2_000)]);
+    page(&*fake, &db, View::Label(0), Some("Label_1"), None, 10).unwrap();
+    let name = stored_name(View::Label(0), Some("Label_1")).unwrap();
+    assert_eq!(listing::old_record("Label_1"), None);
+    let path = db.path().to_path_buf();
+    db.close();
+    drop(db);
+    let db = Arc::new(MailStore::open_at(&path, DbKey::from_bytes([3; 32])).unwrap());
+    // Still kept, with its thread: offline, it opens from the store.
+    fake.offline.store(true, Ordering::SeqCst);
+    let kept = page(&*fake, &db, View::Label(0), Some("Label_1"), None, 10).unwrap();
+    assert!(!kept.fetched);
+    assert_eq!(ids(&kept.rows), ["a"]);
+    assert!(
+        db.read(move |db| Ok(mailbox(db, &name)?.is_some()))
+            .unwrap()
+    );
+    remove_db(&db);
 }
 
 #[test]
