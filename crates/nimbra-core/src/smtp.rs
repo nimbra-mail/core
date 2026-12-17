@@ -285,7 +285,10 @@ fn check_envelope(from: &str, recipients: &[String]) -> Result<()> {
     }
     for address in std::iter::once(from).chain(recipients.iter().map(String::as_str)) {
         if !is_plain_address(address) {
-            bail!("“{}” is not an email address.", mail::sanitize(address));
+            bail!(
+                "“{}” is not an email address.",
+                mail::sanitize_address(address)
+            );
         }
     }
     Ok(())

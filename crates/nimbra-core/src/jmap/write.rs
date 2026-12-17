@@ -684,13 +684,16 @@ impl Client {
 
     /// The mailboxes to create for `parts` (a label's path), under the ones there are:
     /// `create` gets each one missing, by creation id ("m0"...); the parent the last one
-    /// goes under (an id, or a creation id as "#m1"), or `None` for the top.
+    /// goes under (an id, or a creation id as "#m1"), or `None` for the top (`home`, where
+    /// the server keeps the account's own in one mailbox).
     fn missing_path(
         mailboxes: &Mailboxes,
         parts: &[String],
         create: &mut Map<String, Value>,
     ) -> Option<String> {
-        let mut parent: Option<String> = None;
+        // At the top: in the mailbox the account's own are kept in, where there is one
+        // (Mailflare makes none outside it).
+        let mut parent: Option<String> = mailboxes.home().map(str::to_string);
         for (at, name) in parts.iter().enumerate() {
             let path = parts[..=at].join("/");
             if create.is_empty()
@@ -739,7 +742,7 @@ impl Client {
         let id = answer
             .pointer(&format!("/created/{last}/id"))
             .and_then(Value::as_str)
-            .filter(|id| super::is_id(id))
+            .filter(|id| super::is_mailbox_id(id))
             .ok_or_else(|| anyhow!("The mail server did not make the label."))?;
         self.forget_mailboxes();
         Ok(Label {
@@ -757,7 +760,7 @@ impl Client {
         let mailboxes = self.fresh_mailboxes()?;
         let mailbox = id
             .strip_prefix("jmap-")
-            .filter(|m| super::is_id(m))
+            .filter(|m| super::is_mailbox_id(m))
             .ok_or_else(|| anyhow!("unexpected label id"))?;
         match mailboxes.get(mailbox) {
             Some(found) if found.role.is_none() => {}

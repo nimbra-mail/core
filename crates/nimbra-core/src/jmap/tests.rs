@@ -399,6 +399,63 @@ fn roles_are_system_labels_and_other_mailboxes_labels() {
 }
 
 #[test]
+fn a_mailflare_box_is_the_home_of_its_mailboxes() {
+    // One box holds the account's own: its roles and folders, ids with `~`.
+    let mailboxes = boxes(json!([
+        { "id": "mb1", "name": "ana@example.com" },
+        { "id": "mb1~inbox", "name": "Inbox", "role": "inbox", "parentId": "mb1" },
+        { "id": "mb1~sent", "name": "Sent", "role": "sent", "parentId": "mb1" },
+        { "id": "mb1~trash", "name": "Trash", "role": "trash", "parentId": "mb1" },
+        { "id": "mb1~f~work", "name": "Work", "parentId": "mb1" },
+    ]));
+    assert_eq!(mailboxes.home(), Some("mb1"));
+    assert_eq!(mailboxes.label_of("mb1~inbox").as_deref(), Some("INBOX"));
+    assert_eq!(mailboxes.mailbox_of("TRASH"), Some("mb1~trash"));
+    // The box is no label; its folders are named from it down.
+    assert_eq!(mailboxes.label_of("mb1"), None);
+    assert_eq!(mailboxes.mailbox_of("jmap-mb1"), None);
+    let labels: Vec<(String, String)> = mailboxes
+        .labels()
+        .into_iter()
+        .map(|l| (l.id, l.name))
+        .collect();
+    assert_eq!(
+        labels,
+        [("jmap-mb1~f~work".to_string(), "Work".to_string())]
+    );
+    assert_eq!(
+        mailboxes.by_path("Work").map(|m| m.id.as_str()),
+        Some("mb1~f~work")
+    );
+    assert!(mailboxes.by_path("ana@example.com").is_none());
+    // A server that keeps its Inbox at the top has no home, nor one with a folder that
+    // only holds an Inbox.
+    let plain = boxes(json!([
+        { "id": "i", "name": "Inbox", "role": "inbox" },
+        { "id": "w", "name": "Work" },
+    ]));
+    assert_eq!(plain.home(), None);
+    let nested = boxes(json!([
+        { "id": "w", "name": "Work" },
+        { "id": "i", "name": "Inbox", "role": "inbox", "parentId": "w" },
+    ]));
+    assert_eq!(nested.home(), None);
+    assert_eq!(nested.label_of("w").as_deref(), Some("jmap-w"));
+}
+
+#[test]
+fn mailbox_and_identity_ids_may_be_mailflares() {
+    assert!(is_mailbox_id("mb1~f~work") && is_mailbox_id("M12"));
+    for bad in ["", "a/b", "a.b", "a@b", "a b", "#m", &"x".repeat(256)] {
+        assert!(!is_mailbox_id(bad), "{bad}");
+    }
+    assert!(is_identity_id("mb1~ana@example.com") && is_identity_id("I1"));
+    for bad in ["", "a b", "a\nb", "é", &"x".repeat(256)] {
+        assert!(!is_identity_id(bad), "{bad}");
+    }
+}
+
+#[test]
 fn mailboxes_are_filters_and_searches_leave_out_spam_trash_and_hidden() {
     let mailboxes = boxes(json!([
         { "id": "i", "name": "Inbox", "role": "inbox" },

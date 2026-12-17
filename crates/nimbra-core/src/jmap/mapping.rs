@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use super::{Email, is_id};
+use super::{Email, is_mailbox_id};
 use crate::mail::{Label, Role, Shared, View};
 use crate::query::{Flag, Place, Query, What};
 
@@ -69,7 +69,7 @@ impl Mailbox {
         let id = value
             .get("id")?
             .as_str()
-            .filter(|id| is_id(id))?
+            .filter(|id| is_mailbox_id(id))?
             .to_string();
         let count = |name: &str| {
             value
@@ -83,7 +83,7 @@ impl Mailbox {
             parent_id: value
                 .get("parentId")
                 .and_then(Value::as_str)
-                .filter(|id| is_id(id))
+                .filter(|id| is_mailbox_id(id))
                 .map(str::to_string),
             role: value
                 .get("role")
@@ -137,6 +137,23 @@ impl Mailboxes {
         self.all.iter().find(|m| m.id == id)
     }
 
+    /// The mailbox the account's own are kept in, where a server puts them all in one (a
+    /// Mailflare box, `<box>`, holding `<box>~inbox`, `<box>~sent`... and the user's
+    /// folders): a top-level mailbox without a role, holding the Inbox and another mailbox
+    /// with a role. It is not a label: the labels in it are named from it down ("Work",
+    /// not "<box>/Work"), and a new one is made in it.
+    pub(crate) fn home(&self) -> Option<&str> {
+        let inbox = self.with_role("inbox")?;
+        let home = self.get(inbox.parent_id.as_deref()?)?;
+        let roles_in = self
+            .all
+            .iter()
+            .filter(|m| m.role.is_some() && m.parent_id.as_deref() == Some(home.id.as_str()))
+            .count();
+        (home.role.is_none() && home.parent_id.is_none() && roles_in >= 2)
+            .then_some(home.id.as_str())
+    }
+
     /// The label a mailbox is shown as: its role's system label (in a shared account a
     /// label of its own too), or a label of its own. `None` for one that is not shown.
     pub(crate) fn label_of(&self, id: &str) -> Option<String> {
@@ -152,6 +169,7 @@ impl Mailboxes {
                     }
                 })
             }
+            (None, None) if self.home() == Some(id) => None,
             (None, None) => Some(format!("{LABEL_PREFIX}{id}")),
             (Some(_), None) => None,
         }
@@ -168,7 +186,7 @@ impl Mailboxes {
         let mailbox = self.get(id)?;
         let shown = match &self.shared {
             Some(_) => self.label_of(id).is_some(),
-            None => mailbox.role.is_none(),
+            None => mailbox.role.is_none() && self.home() != Some(id),
         };
         shown.then_some(mailbox.id.as_str())
     }
@@ -186,10 +204,11 @@ impl Mailboxes {
     /// A mailbox's name with its parents' before it ("Work/Clients"), as the app shows
     /// nested labels. A loop in the parents (a server's mistake) ends the path.
     pub(crate) fn path(&self, id: &str) -> String {
+        let home = self.home();
         let mut names = Vec::new();
         let mut at = self.get(id);
         while let Some(mailbox) = at {
-            if names.len() > 32 {
+            if names.len() > 32 || home == Some(mailbox.id.as_str()) {
                 break;
             }
             names.push(mailbox.name.as_str());
@@ -204,9 +223,11 @@ impl Mailboxes {
 
     /// The mailbox without a role whose path is `path`.
     pub(crate) fn by_path(&self, path: &str) -> Option<&Mailbox> {
-        self.all
-            .iter()
-            .find(|m| m.role.is_none() && self.path(&m.id).eq_ignore_ascii_case(path))
+        self.all.iter().find(|m| {
+            m.role.is_none()
+                && self.home() != Some(m.id.as_str())
+                && self.path(&m.id).eq_ignore_ascii_case(path)
+        })
     }
 
     /// The labels: every mailbox without a role, by path, in name order. In a shared
@@ -217,7 +238,7 @@ impl Mailboxes {
             .iter()
             .filter(|m| match &self.shared {
                 Some(_) => self.label_of(&m.id).is_some(),
-                None => m.role.is_none(),
+                None => m.role.is_none() && self.home() != Some(m.id.as_str()),
             })
             .map(|m| Label {
                 id: format!("{LABEL_PREFIX}{}", m.id),

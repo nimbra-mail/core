@@ -742,7 +742,10 @@ pub fn addresses(list: &str) -> Result<Vec<String>> {
         .collect();
     for address in &addresses {
         if !is_address(address) {
-            bail!("“{}” is not a valid email address.", sanitize(address));
+            bail!(
+                "“{}” is not a valid email address.",
+                sanitize_address(address)
+            );
         }
     }
     Ok(addresses)
@@ -2251,6 +2254,15 @@ pub(crate) const MAX_BODY_CHARS: usize = 20_000;
 /// The apps show the first part of a long one and the rest on asking.
 pub(crate) const MAX_TEXT_CHARS: usize = 4_000_000;
 
+/// As `sanitize`, for an address: its `@` and `+` kept, so "ana@example.com" does not
+/// show as "anaexample.com".
+pub(crate) fn sanitize_address(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || " _-.@+".contains(*c))
+        .take(80)
+        .collect()
+}
+
 /// Keeps short, printable ASCII only, for text that came from outside and is shown in the UI.
 pub(crate) fn sanitize(text: &str) -> String {
     text.chars()
@@ -2921,6 +2933,16 @@ mod references_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_shown_keeps_its_at() {
+        assert_eq!(
+            sanitize_address(" ana+news@example.com"),
+            " ana+news@example.com"
+        );
+        assert_eq!(sanitize_address("a\r\nb\"<x>@y"), "abx@y");
+        assert_eq!(sanitize("ana@example.com"), "anaexample.com");
+    }
 
     #[test]
     fn delivered_is_called_once_and_only_after_a_send_that_worked() {

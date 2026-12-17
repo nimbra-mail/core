@@ -254,6 +254,20 @@ pub(crate) fn is_blob_id(id: &str) -> bool {
     is_word(id, b"-_~")
 }
 
+/// Whether `id` can be a mailbox's id: a JMAP id (`is_id`) that may also hold `~`, as
+/// Mailflare's do (`<box>~inbox`, `<box>~f~<folder>`). It goes into JSON and into label
+/// ids, never into a URL.
+pub(crate) fn is_mailbox_id(id: &str) -> bool {
+    is_word(id, b"-_~")
+}
+
+/// Whether `id` can be an identity's id: as a thread's (`is_thread_id`), printable ASCII
+/// without spaces. Mailflare's are a box and an address (`<box>~ana@example.com`). It
+/// only goes into JSON (`EmailSubmission/set`'s `identityId`).
+pub(crate) fn is_identity_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 255 && id.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// 1 to 255 ASCII letters, digits and these characters.
 fn is_word(id: &str, also: &[u8]) -> bool {
     !id.is_empty()
@@ -749,7 +763,7 @@ impl Email {
             blob_id: text("blobId"),
             mailbox_ids: set("mailboxIds")
                 .into_iter()
-                .filter(|id| is_id(id))
+                .filter(|id| is_mailbox_id(id))
                 .collect(),
             keywords: set("keywords")
                 .into_iter()

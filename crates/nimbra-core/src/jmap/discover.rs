@@ -111,13 +111,13 @@ pub(crate) fn discover_with(
     if !crate::mail::is_address(email) {
         bail!(
             "“{}” is not an email address.",
-            crate::mail::sanitize(email)
+            crate::mail::sanitize_address(email)
         );
     }
     let Some(domain) = url_domain(email) else {
         bail!(
             "“{}” is not an email address.",
-            crate::mail::sanitize(email)
+            crate::mail::sanitize_address(email)
         );
     };
     let fastmail = || {
@@ -295,7 +295,7 @@ fn check(
     if !crate::mail::is_address(email) {
         bail!(
             "“{}” is not an email address.",
-            crate::mail::sanitize(email)
+            crate::mail::sanitize_address(email)
         );
     }
     let probe = Server {

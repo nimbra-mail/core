@@ -73,7 +73,7 @@ impl Client {
                     id: one
                         .get("id")?
                         .as_str()
-                        .filter(|id| super::is_id(id))?
+                        .filter(|id| super::is_identity_id(id))?
                         .to_string(),
                     name: one
                         .get("name")
@@ -104,7 +104,7 @@ impl Client {
         pick(&self.fresh_identities()?).ok_or_else(|| {
             anyhow!(
                 "This account cannot send from {}. Add it as an identity at your provider first.",
-                crate::mail::sanitize(address)
+                crate::mail::sanitize_address(address)
             )
         })
     }

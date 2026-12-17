@@ -88,7 +88,7 @@ pub fn discover(email: &str) -> Result<Found> {
     if !is_address(email) {
         bail!(
             "“{}” is not an email address.",
-            crate::mail::sanitize(email)
+            crate::mail::sanitize_address(email)
         );
     }
     if let Some(found) = known(email) {
@@ -97,7 +97,7 @@ pub fn discover(email: &str) -> Result<Found> {
     let Some(domain) = url_domain(email) else {
         bail!(
             "“{}” is not an email address.",
-            crate::mail::sanitize(email)
+            crate::mail::sanitize_address(email)
         );
     };
     let address: String = url::form_urlencoded::byte_serialize(email.as_bytes()).collect();
