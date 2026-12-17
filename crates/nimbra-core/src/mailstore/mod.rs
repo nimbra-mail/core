@@ -1523,9 +1523,10 @@ fn add_mailbox(
 }
 
 /// Starts keeping a mailbox never listed from what the store has, as far down as All
-/// Mail, when it is part of All Mail (`borrows_all_mail`) and the fill has All Mail down to the window: it
-/// opens without the server, and `sync` keeps it up to date. A list of messages one by one
-/// (`stored_messages_name`) is adopted so from the messages' All Mail. Whether it did.
+/// Mail, when it is part of All Mail (`borrows_all_mail`) and the fill has All Mail down
+/// to the window: it opens without the server, and `sync` keeps it up to date. A list of
+/// messages one by one (`stored_messages_name`) is adopted so from the messages' All Mail.
+/// Whether it did.
 fn adopt(
     tx: &Transaction,
     name: &str,
@@ -1582,8 +1583,9 @@ fn set_edge(
 }
 
 /// How far down a mailbox's rows can be shown from the store: its own edge, or All Mail's
-/// when that is further down and the mailbox is part of All Mail (`borrows_all_mail`); never past the window
-/// (but in Drafts). The second: whether the server has nothing past it.
+/// when that is further down and the mailbox is part of All Mail (`borrows_all_mail`);
+/// never past the window (but in Drafts). The second: whether the server has nothing past
+/// it.
 fn shown_down_to(db: &Connection, kept: &Mailbox, shared: Option<bool>) -> Result<(Cursor, bool)> {
     let known = known_down_to(db, kept, shared)?;
     let floor = match cutoff_of(db)? {
