@@ -4666,6 +4666,11 @@ impl Client {
                 Self::select(connection, &folder)?.uid_validity.unwrap_or(0)
             };
             if current != 0 && current != validity {
+                // Which of the two, for a report (#739 in the desktop app): no folder name.
+                eprintln!(
+                    "nimbra: imap: a message's folder has another UIDVALIDITY now \
+                     ({validity} when it was read, {current} on the server)"
+                );
                 bail!(crate::mail::Answered::gone(
                     "That message is not here any more."
                 ));
@@ -4674,6 +4679,7 @@ impl Client {
                 .session
                 .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")?;
             body_of(&fetched, uid).ok_or_else(|| {
+                eprintln!("nimbra: imap: the server has no message with UID {uid} in its folder");
                 anyhow!(crate::mail::Answered::gone(
                     "That message is not here any more."
                 ))
@@ -4693,7 +4699,8 @@ impl Client {
                 Ok(OutgoingFile {
                     name: att.name.clone(),
                     mime: att.mime.clone(),
-                    bytes: Provider::download(self, &att.message_id, &att.attachment_id)?,
+                    bytes: Provider::download(self, &att.message_id, &att.attachment_id)
+                        .map_err(forwarded_gone)?,
                 })
             })
             .collect()
@@ -7651,6 +7658,17 @@ fn folder_of_label(id: &str) -> Result<String> {
     Ok(name)
 }
 
+/// A forwarded message's file that could not be read: [`ForwardedGone`] when the message is
+/// gone, so it is never taken for the draft being gone (which the apps show as "sent or
+/// deleted from another device"). Anything else as it was.
+fn forwarded_gone(error: anyhow::Error) -> anyhow::Error {
+    if crate::mail::is_gone(&error) {
+        crate::mail::ForwardedGone.into()
+    } else {
+        error
+    }
+}
+
 /// A message's key: folder (hex), the folder's UIDVALIDITY and the UID. Attachment and
 /// draft ids are these.
 fn message_key(folder: &str, validity: u32, uid: u32) -> String {
@@ -9483,6 +9501,19 @@ mod tests {
         assert_eq!(decode_utf7("&ZeVnLIqe-"), "日本語");
         // Not valid: kept as it is rather than lost.
         assert_eq!(decode_utf7("odd&"), "odd&");
+    }
+
+    #[test]
+    fn a_forwarded_message_that_is_gone_is_not_the_draft_gone() {
+        let gone = anyhow!(crate::mail::Answered::gone(
+            "That message is not here any more."
+        ));
+        let error = forwarded_gone(gone);
+        assert!(error.is::<crate::mail::ForwardedGone>());
+        assert!(!crate::mail::is_gone(&error));
+        // Anything else is left as it was.
+        let other = forwarded_gone(anyhow!("timed out"));
+        assert_eq!(other.to_string(), "timed out");
     }
 
     #[test]
