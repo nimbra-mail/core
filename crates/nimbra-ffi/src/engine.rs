@@ -512,7 +512,9 @@ impl Engine {
             Some(id) => NimbraError::from(error).for_account(id),
             None => NimbraError::from(error),
         };
-        let (email, tokens) = authorization.finish(config, &callback_url).map_err(named)?;
+        let (signed_in, tokens) = authorization.finish(config, &callback_url).map_err(named)?;
+        let servers = signed_in.servers();
+        let email = signed_in.email;
         if let Some(id) = &existing {
             let expected = self
                 .account(id)?
@@ -522,7 +524,6 @@ impl Engine {
         } else if self.has_email(&email) {
             return Err(already_here(&email));
         }
-        let servers = microsoft::servers(&email);
         let tokens = Arc::new(tokens);
         imap_mail::check_login(&servers, Credential::Microsoft(tokens.clone())).map_err(named)?;
         let id = match existing {

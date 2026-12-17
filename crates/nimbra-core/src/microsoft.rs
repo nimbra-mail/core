@@ -313,9 +313,33 @@ fn token_request_with(
     }
 }
 
-/// The address the ID token is for: its `email`, else its `preferred_username`, whichever
-/// is an address. Its signature is not checked (see the module notes).
-fn address_from_id_token(id_token: &str) -> Result<String> {
+/// Who signed in, from the ID token (`identity_from_id_token`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedIn {
+    /// The account's address, which mail is sent from: the token's `email`, else its
+    /// `preferred_username`, whichever is an address.
+    pub email: String,
+    /// The name the mail servers are signed in to with XOAUTH2 (`Servers::username`). In a
+    /// work or school account, its sign-in name (UPN, `preferred_username`): where that
+    /// differs from `email` (an alias as the primary address), smtp.office365.com refuses
+    /// the alias with 535 5.7.3, though IMAP takes it. Else `email`.
+    pub username: String,
+}
+
+impl SignedIn {
+    /// The servers it reads and sends through, signed in to as `username`.
+    pub fn servers(&self) -> Servers {
+        servers(&self.username)
+    }
+}
+
+/// The tenant every personal Microsoft account (Outlook.com, Hotmail) signs in through:
+/// its `preferred_username` is whatever the account signs in with, kept out of the login.
+const CONSUMER_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+/// Who the ID token is for (`SignedIn`). Its signature is not checked (see the module
+/// notes).
+fn identity_from_id_token(id_token: &str) -> Result<SignedIn> {
     let unreadable = || anyhow!("Microsoft did not say which address signed in.");
     let mut parts = id_token.split('.');
     let (Some(_), Some(payload), Some(_), None) =
@@ -330,14 +354,26 @@ fn address_from_id_token(id_token: &str) -> Result<String> {
     struct Claims {
         email: Option<String>,
         preferred_username: Option<String>,
+        tid: Option<String>,
     }
     let claims: Claims = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
-    [claims.email, claims.preferred_username]
-        .into_iter()
-        .flatten()
-        .map(|address| address.trim().to_string())
-        .find(|address| is_address(address))
-        .ok_or_else(unreadable)
+    let address = |claim: &Option<String>| {
+        claim
+            .as_deref()
+            .map(str::trim)
+            .filter(|address| is_address(address))
+            .map(str::to_string)
+    };
+    let upn = address(&claims.preferred_username);
+    let email = address(&claims.email)
+        .or_else(|| upn.clone())
+        .ok_or_else(unreadable)?;
+    let work = claims
+        .tid
+        .as_deref()
+        .is_some_and(|tid| !tid.eq_ignore_ascii_case(CONSUMER_TENANT));
+    let username = upn.filter(|_| work).unwrap_or_else(|| email.clone());
+    Ok(SignedIn { email, username })
 }
 
 /// The token in `slot` while it is good for at least a minute more.
@@ -689,14 +725,14 @@ impl Authorization {
 
     /// The address the browser came back to (`callback`) is read for its code, which is
     /// exchanged as `exchange` does. Blocking.
-    pub fn finish(self, config: &Config, callback: &str) -> Result<(String, Tokens)> {
+    pub fn finish(self, config: &Config, callback: &str) -> Result<(SignedIn, Tokens)> {
         let code = crate::oauth::code(&self.redirect_uri, callback, &self.state, "Microsoft")?;
         self.exchange(config, &code)
     }
 
-    /// Exchanges the code. Returns the address that signed in and its sign-in, which is not
-    /// saved anywhere yet (see `Tokens::saved_as`). Blocking.
-    pub fn exchange(self, config: &Config, code: &str) -> Result<(String, Tokens)> {
+    /// Exchanges the code. Returns who signed in and its sign-in, which is not saved
+    /// anywhere yet (see `Tokens::saved_as`). Blocking.
+    pub fn exchange(self, config: &Config, code: &str) -> Result<(SignedIn, Tokens)> {
         let reply = token_request(
             &[
                 ("client_id", &config.client_id),
@@ -708,7 +744,7 @@ impl Authorization {
             ],
             HTTP_TIMEOUT,
         )?;
-        let email = address_from_id_token(reply.id_token.as_deref().unwrap_or_default())?;
+        let signed_in = identity_from_id_token(reply.id_token.as_deref().unwrap_or_default())?;
         let refresh = reply
             .refresh_token
             .clone()
@@ -716,7 +752,7 @@ impl Authorization {
             .ok_or_else(|| anyhow!("Microsoft did not return a long-lived sign-in"))?;
         let tokens = Tokens::new(config.clone(), refresh, String::new());
         tokens.remember(&reply.access_token, reply.expires_in);
-        Ok((email, tokens))
+        Ok((signed_in, tokens))
     }
 }
 
@@ -758,9 +794,9 @@ impl SignIn {
     }
 
     /// Blocks until the browser comes back (or the timeout passes) and exchanges the code.
-    /// Returns the address that signed in and its sign-in, which is not saved anywhere yet
-    /// (see `Tokens::saved_as`).
-    pub fn finish(self, config: &Config) -> Result<(String, Tokens)> {
+    /// Returns who signed in and its sign-in, which is not saved anywhere yet (see
+    /// `Tokens::saved_as`).
+    pub fn finish(self, config: &Config) -> Result<(SignedIn, Tokens)> {
         let code = self.wait_for_code()?;
         self.authorization.exchange(config, &code)
     }
@@ -938,15 +974,16 @@ mod tests {
 
     #[test]
     fn the_address_comes_from_the_id_token() {
+        let email = |token: &str| identity_from_id_token(token).map(|s| s.email);
         let both = id_token(
             r#"{"email":"Ana@Outlook.com","preferred_username":"ana@contoso.onmicrosoft.com"}"#,
         );
-        assert_eq!(address_from_id_token(&both).unwrap(), "Ana@Outlook.com");
+        assert_eq!(email(&both).unwrap(), "Ana@Outlook.com");
         let upn = id_token(r#"{"preferred_username":"ana@contoso.com","name":"Ana"}"#);
-        assert_eq!(address_from_id_token(&upn).unwrap(), "ana@contoso.com");
+        assert_eq!(email(&upn).unwrap(), "ana@contoso.com");
         // An `email` that is not an address gives way to the user name.
         let odd = id_token(r#"{"email":"","preferred_username":"ana@contoso.com"}"#);
-        assert_eq!(address_from_id_token(&odd).unwrap(), "ana@contoso.com");
+        assert_eq!(email(&odd).unwrap(), "ana@contoso.com");
         for garbage in [
             String::new(),
             "abc".to_string(),
@@ -958,8 +995,37 @@ mod tests {
             id_token(r#"{"email":"ana@outlook.com\r\nBcc: x@y.z"}"#),
             format!("{}.extra", id_token(r#"{"email":"ana@outlook.com"}"#)),
         ] {
-            assert!(address_from_id_token(&garbage).is_err(), "{garbage:?}");
+            assert!(identity_from_id_token(&garbage).is_err(), "{garbage:?}");
         }
+    }
+
+    #[test]
+    fn a_work_account_signs_in_to_the_servers_by_its_upn() {
+        // An alias as the primary address: sent from, but SMTP wants the UPN.
+        let alias = identity_from_id_token(&id_token(
+            r#"{"email":"john.doe@contoso.edu","preferred_username":"jdoe2-c@contoso.edu","tid":"72f988bf-86f1-41af-91ab-2d7cd011db47"}"#,
+        ))
+        .unwrap();
+        assert_eq!(alias.email, "john.doe@contoso.edu");
+        assert_eq!(alias.username, "jdoe2-c@contoso.edu");
+        assert_eq!(alias.servers().username, "jdoe2-c@contoso.edu");
+        // A personal account keeps its address, whatever it signs in with.
+        let personal = identity_from_id_token(&id_token(
+            r#"{"email":"ana@outlook.com","preferred_username":"ana@gmail.com","tid":"9188040d-6c67-4c5b-b112-36a304b66dad"}"#,
+        ))
+        .unwrap();
+        assert_eq!(personal.username, "ana@outlook.com");
+        // No tenant said, or a UPN that is not an address: the address, as before.
+        let untold = identity_from_id_token(&id_token(
+            r#"{"email":"ana@contoso.com","preferred_username":"ana2@contoso.com"}"#,
+        ))
+        .unwrap();
+        assert_eq!(untold.username, "ana@contoso.com");
+        let phone = identity_from_id_token(&id_token(
+            r#"{"email":"ana@contoso.com","preferred_username":"+15551234567","tid":"72f988bf-86f1-41af-91ab-2d7cd011db47"}"#,
+        ))
+        .unwrap();
+        assert_eq!(phone.username, "ana@contoso.com");
     }
 
     #[test]

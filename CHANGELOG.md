@@ -5,12 +5,14 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ## [Unreleased]
 
 ### Breaking
+- `microsoft::SignIn::finish`, `Authorization::finish` and `Authorization::exchange` return a `microsoft::SignedIn` (the account's `email` and the `username` the servers are signed in to with, whose `servers()` builds its `Servers`) instead of the address alone.
 - `mail::Label` has a new field, `fixed` (below): code that builds one as a struct literal adds `fixed: false`, or uses `Label::new`. In Swift and Kotlin, `Label` gains `fixed` with a default of `false`, so existing calls still build.
 
 ### Added
 - `mail::Label::fixed`: one of the server's own folders, listed like the user's own but never renamed or deleted, so the apps offer neither. Swift and Kotlin: `Label.fixed`.
 
 ### Fixed
+- Microsoft work and school accounts whose address is an alias of their sign-in name (UPN) can send: smtp.office365.com refuses XOAUTH2 for the alias with 535 5.7.3, so the servers are now signed in to with the ID token's `preferred_username` when the account is a tenant's (not a personal one) and that is an address. The account and its From address are still `email`. `Engine` signs in that way; an account added before needs Sign in again.
 - NetEase mail (163.com, 126.com, yeah.net, 188.com and their VIP and business mail): its built-in folders without an IMAP role (广告邮件, 订阅邮件, 病毒文件夹, and its Drafts, Sent, Trash and Junk where the server does not flag them) are listed with `fixed` set, and `rename_label` and `delete_label` refuse them with "That folder is one the account needs." instead of sending the server a DELETE it answers with "can't delete system mailbox".
 
 ## [0.1.90] - 2026-12-17
