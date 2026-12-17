@@ -541,8 +541,10 @@ fn msg_att_envelope(i: &[u8]) -> IResult<&[u8], AttributeValue<'_>> {
 
 fn msg_att_internal_date(i: &[u8]) -> IResult<&[u8], AttributeValue<'_>> {
     map(
-        preceded(tag_no_case("INTERNALDATE "), nstring_utf8),
-        |date| AttributeValue::InternalDate(Cow::Borrowed(date.unwrap())),
+        preceded(tag_no_case("INTERNALDATE "), nstring),
+        // Nimbra: NIL (or a date not in UTF-8) is no date, read as one that does not
+        // parse, rather than a panic.
+        |date| AttributeValue::InternalDate(String::from_utf8_lossy(date.unwrap_or_default())),
     )(i)
 }
 

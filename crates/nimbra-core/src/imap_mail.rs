@@ -132,6 +132,26 @@ const GMAIL_ROW_FETCH: &str =
     "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048> BODYSTRUCTURE X-GM-LABELS)";
 const GMAIL_ROW_FETCH_PLAIN: &str =
     "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048> X-GM-LABELS)";
+/// A row the server sends in a form that cannot be read even plain, asked for again alone
+/// with less in it, and what each leaves out (`readable`): it is listed with what reads
+/// rather than passed over. Never without its flags, which would show it new.
+const ROW_FETCH_ALONE: &[(&str, &str)] = &[
+    (
+        "(UID FLAGS BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)",
+        "its date",
+    ),
+    ("(UID FLAGS BODY.PEEK[HEADER])", "its date and preview"),
+];
+const GMAIL_ROW_FETCH_ALONE: &[(&str, &str)] = &[
+    (
+        "(UID FLAGS BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048> X-GM-LABELS)",
+        "its date",
+    ),
+    (
+        "(UID FLAGS BODY.PEEK[HEADER] X-GM-LABELS)",
+        "its date and preview",
+    ),
+];
 /// Most messages indexed before their attachments were looked at (by an older version) that
 /// one look checks, newest first: an index kept then catches up over a few looks.
 const RECOUNT: usize = 500;
@@ -759,6 +779,7 @@ fn recheck_attachments(
         &uids,
         "(UID BODYSTRUCTURE)",
         None,
+        &[],
         &mut |_, fetched| {
             for fetch in fetched.iter() {
                 let (Some(uid), Some(structure)) = (fetch.uid, fetch.bodystructure()) else {
@@ -2475,6 +2496,7 @@ impl Client {
                 &uids,
                 &query,
                 None,
+                &[],
                 &mut |_, fetched| {
                     for fetch in fetched.iter() {
                         let (Some(uid), Some(body)) = (fetch.uid, fetch.section(&path)) else {
@@ -2636,12 +2658,16 @@ impl Client {
                 ));
             }
         };
-        let (query, plain) = if self.servers.is_gmail() {
-            (GMAIL_ROW_FETCH, GMAIL_ROW_FETCH_PLAIN)
+        let (query, plain, alone) = if self.servers.is_gmail() {
+            (
+                GMAIL_ROW_FETCH,
+                GMAIL_ROW_FETCH_PLAIN,
+                GMAIL_ROW_FETCH_ALONE,
+            )
         } else {
-            (ROW_FETCH, ROW_FETCH_PLAIN)
+            (ROW_FETCH, ROW_FETCH_PLAIN, ROW_FETCH_ALONE)
         };
-        self.fetch_readable(connection, folder, uids, query, Some(plain), take)?;
+        self.fetch_readable(connection, folder, uids, query, Some(plain), alone, take)?;
         Ok(rows)
     }
 
@@ -2651,8 +2677,10 @@ impl Client {
     /// A reply the IMAP library cannot read (a message described in a way its parser does
     /// not know) fails its whole batch, and leaves the connection in the middle of it. The
     /// connection is then opened again and the batch asked with `simpler`, when given;
-    /// failing that, it is halved down to the message at fault, which is passed over. One
-    /// message never stops a folder from loading.
+    /// failing that, it is halved down to the message at fault, which is asked alone with
+    /// each of `alone` in turn and, when none reads, passed over. One message never stops a
+    /// folder from loading.
+    #[allow(clippy::too_many_arguments)]
     fn fetch_readable(
         &self,
         connection: &mut Connection,
@@ -2660,6 +2688,7 @@ impl Client {
         uids: &[u32],
         query: &str,
         simpler: Option<&str>,
+        alone: &[(&str, &str)],
         take: &mut dyn FnMut(u32, &::imap::types::Fetches),
     ) -> Result<()> {
         if uids.is_empty() {
@@ -2669,12 +2698,13 @@ impl Client {
             Self::select(connection, folder)?;
         }
         for batch in uids.chunks(100) {
-            self.fetch_part(connection, folder, batch, query, simpler, take)?;
+            self.fetch_part(connection, folder, batch, query, simpler, alone, take)?;
         }
         Ok(())
     }
 
     /// One batch of `fetch_readable` (`readable` says what is asked in what order).
+    #[allow(clippy::too_many_arguments)]
     fn fetch_part(
         &self,
         connection: &mut Connection,
@@ -2682,6 +2712,7 @@ impl Client {
         uids: &[u32],
         query: &str,
         simpler: Option<&str>,
+        alone: &[(&str, &str)],
         take: &mut dyn FnMut(u32, &::imap::types::Fetches),
     ) -> Result<()> {
         let ask = &mut |uids: &[u32], query: &str| -> Result<Option<::imap::Error>> {
@@ -2704,12 +2735,23 @@ impl Client {
             }
         };
         let host = &self.servers.imap.host;
-        readable(uids, query, simpler, ask, &mut |uid, error| {
-            eprintln!(
-                "nimbra: {host} sent UID {uid} of {folder} in a form that could not be read, \
-                 so it was passed over ({error})"
-            );
-        })
+        readable(
+            uids,
+            query,
+            simpler,
+            alone,
+            ask,
+            &mut |uid, error, left_out| match left_out {
+                Some(left_out) => eprintln!(
+                    "nimbra: {host} sent UID {uid} of {folder} in a form that could not be \
+                     read, so it was listed without {left_out} ({error})"
+                ),
+                None => eprintln!(
+                    "nimbra: {host} sent UID {uid} of {folder} in a form that could not be \
+                     read, so it was passed over ({error})"
+                ),
+            },
+        )
     }
 
     /// Makes sure the folders are indexed (once each), and keeps the index. Whether it
@@ -5288,7 +5330,15 @@ impl Provider for Client {
                     });
                 }
             };
-            self.fetch_readable(connection, &folder.name, &uids, PEOPLE_FETCH, None, take)?;
+            self.fetch_readable(
+                connection,
+                &folder.name,
+                &uids,
+                PEOPLE_FETCH,
+                None,
+                &[],
+                take,
+            )?;
             let next = uids.last().filter(|_| more).map(u32::to_string);
             Ok((people, next))
         })
@@ -6628,28 +6678,37 @@ type Ask<'a> = dyn FnMut(&[u32], &str) -> Result<Option<::imap::Error>> + 'a;
 
 /// Asks for `uids` with `query` through `ask`, which says whether the reply could not be
 /// read (a new connection is then ready): then with `simpler` for them all, when given,
-/// and failing that by halves down to each message at fault, which `passed_over` is told
-/// of. Errors other than an unreadable reply end it.
+/// and failing that by halves down to each message at fault. That one is asked with each
+/// query of `alone` in turn, and `unread` is told of it: with what the query that read
+/// left out, or none when none did (it is passed over). Errors other than an unreadable
+/// reply end it.
 fn readable(
     uids: &[u32],
     query: &str,
     simpler: Option<&str>,
+    alone: &[(&str, &str)],
     ask: &mut Ask,
-    passed_over: &mut dyn FnMut(u32, &::imap::Error),
+    unread: &mut dyn FnMut(u32, &::imap::Error, Option<&str>),
 ) -> Result<()> {
     let Some(error) = ask(uids, query)? else {
         return Ok(());
     };
     if let Some(simpler) = simpler {
-        return readable(uids, simpler, None, ask, passed_over);
+        return readable(uids, simpler, None, alone, ask, unread);
     }
     if let [uid] = uids {
-        passed_over(*uid, &error);
+        for (query, left_out) in alone {
+            if ask(uids, query)?.is_none() {
+                unread(*uid, &error, Some(left_out));
+                return Ok(());
+            }
+        }
+        unread(*uid, &error, None);
         return Ok(());
     }
     let (first, rest) = uids.split_at(uids.len() / 2);
-    readable(first, query, None, ask, passed_over)?;
-    readable(rest, query, None, ask, passed_over)
+    readable(first, query, None, alone, ask, unread)?;
+    readable(rest, query, None, alone, ask, unread)
 }
 
 /// A reply the imap crate could not read: its parser rejected a line (reported as a BYE
@@ -8623,6 +8682,7 @@ mod tests {
             &uids,
             "FULL",
             Some("PLAIN"),
+            &[],
             &mut |uids, query| {
                 asked.push((uids.to_vec(), query.to_string()));
                 if uids.iter().any(|&uid| unreadable_with(query, uid)) {
@@ -8631,7 +8691,10 @@ mod tests {
                 read.extend(uids.iter().map(|&uid| (uid, query.to_string())));
                 Ok(None)
             },
-            &mut |uid, _| passed.push(uid),
+            &mut |uid, _, left_out| {
+                assert_eq!(left_out, None);
+                passed.push(uid);
+            },
         )
         .unwrap();
         // All of them plain after the whole batch failed, 9 alone passed over.
@@ -8651,14 +8714,78 @@ mod tests {
             &[1, 2, 3],
             "FULL",
             Some("PLAIN"),
+            &[],
             &mut |_, _| {
                 calls += 1;
                 Err(anyhow!("timed out"))
             },
-            &mut |_, _| {},
+            &mut |_, _, _| {},
         );
         assert!(failed.is_err());
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_message_that_cannot_be_read_whole_is_listed_with_what_reads() {
+        // 4's date cannot be read, 6's text cannot either, 8 cannot be read at all.
+        let unreadable_with = |query: &str, uid: u32| match uid {
+            4 => query.contains("DATE"),
+            6 => query.contains("DATE") || query.contains("TEXT"),
+            8 => true,
+            _ => false,
+        };
+        let alone = [
+            ("HEADER TEXT", "its date"),
+            ("HEADER", "its date and preview"),
+        ];
+        let mut read: Vec<(u32, String)> = Vec::new();
+        let mut told: Vec<(u32, Option<String>)> = Vec::new();
+        readable(
+            &(1..=9).collect::<Vec<u32>>(),
+            "DATE HEADER TEXT",
+            None,
+            &alone,
+            &mut |uids, query| {
+                if uids.iter().any(|&uid| unreadable_with(query, uid)) {
+                    return Ok(Some(::imap::Error::ConnectionLost));
+                }
+                read.extend(uids.iter().map(|&uid| (uid, query.to_string())));
+                Ok(None)
+            },
+            &mut |uid, _, left_out| told.push((uid, left_out.map(str::to_string))),
+        )
+        .unwrap();
+        assert_eq!(
+            told,
+            [
+                (4, Some("its date".to_string())),
+                (6, Some("its date and preview".to_string())),
+                (8, None),
+            ]
+        );
+        assert!(read.contains(&(4, "HEADER TEXT".to_string())));
+        assert!(read.contains(&(6, "HEADER".to_string())));
+        assert!(read.iter().all(|(uid, _)| *uid != 8));
+        assert_eq!(read.len(), 8);
+        // Every query asked alone keeps the flags, so no message shows new for want of them.
+        for (query, _) in ROW_FETCH_ALONE.iter().chain(GMAIL_ROW_FETCH_ALONE) {
+            assert!(query.contains("FLAGS") && query.contains("BODY.PEEK[HEADER]"));
+        }
+    }
+
+    #[test]
+    fn a_row_sent_in_raw_eight_bit_text_reads() {
+        // QQ Mail: a header and text quoted, in raw UTF-8, the range echoed whole, no date.
+        let reply = "* 1 FETCH (UID 23309 FLAGS (\\Seen) INTERNALDATE NIL \
+                     BODY[HEADER] \"Subject: 你好\" BODY[TEXT]<0.2048> \"早上好\")\r\n\
+                     a3 OK done\r\n";
+        let mut session = scripted_session(reply);
+        let fetched = session.uid_fetch("23309", ROW_FETCH_PLAIN).unwrap();
+        let fetch = fetched.iter().next().unwrap();
+        assert_eq!(fetch.uid, Some(23309));
+        assert_eq!(fetch.header(), Some("Subject: 你好".as_bytes()));
+        assert_eq!(fetch.text(), Some("早上好".as_bytes()));
+        assert_eq!(fetch.internal_date(), None);
     }
 
     #[test]

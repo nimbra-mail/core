@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- IMAP on QQ Mail: the newest messages in the Inbox were passed over ("Bye Response: no explanation given") and never showed. The parser now reads raw 8-bit text (UTF-8, or another charset as bytes) in a quoted string, as IMAP4rev2 allows and as QQ Mail and other Chinese servers send a header or text; a partial range echoed whole (`BODY[TEXT]<0.2048>`); and `INTERNALDATE NIL`, which made it panic. A message whose list row still cannot be read whole is asked for again alone without its date, then without its preview too, and listed with what reads (the log says what was left out), rather than passed over. Its flags are always kept, so it never shows as new mail for want of them.
+
 ## [0.1.91] - 2026-12-17
 
 ### Breaking

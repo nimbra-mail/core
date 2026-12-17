@@ -30,6 +30,13 @@ And the `NAMESPACE` response (RFC 2342), which no imap-proto release reads
 it cannot read for a BYE and stops in the middle of the reply, so asking where a server
 keeps shared mailboxes broke the connection.
 
+And three allowances for what QQ Mail sends in a FETCH reply, each of which failed it
+whole (with tests in `src/parser/tests.rs`): raw 8-bit bytes in a quoted string, as
+IMAP4rev2 allows UTF-8 there (`quoted` in `src/parser/core.rs`; a CR or LF still is not
+one); `INTERNALDATE NIL`, read as an empty date instead of a panic (`msg_att_internal_date`);
+and a body section's partial range echoed whole, `<0.2048>`, read as its start
+(`msg_att_body_section` in `src/parser/rfc3501/body.rs`).
+
 Used through `[patch.crates-io]` in this workspace and in the desktop app. Remove this
 folder and both patches once `imap` depends on an imap-proto that does all of this.
 

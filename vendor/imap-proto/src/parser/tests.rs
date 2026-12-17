@@ -961,3 +961,56 @@ fn test_parsing_of_bye_response() {
         rsp => panic!("unexpected response {rsp:?}"),
     };
 }
+
+// Nimbra: a header's raw 8-bit text, quoted (QQ Mail), as IMAP4rev2 allows.
+#[test]
+fn test_quoted_eight_bit() {
+    let response = "* 1 FETCH (UID 9 BODY[HEADER] \"Subject: 你好\")\r\n";
+    match parse_response(response.as_bytes()) {
+        Ok((_, Response::Fetch(_, attrs))) => assert_eq!(
+            attrs[1],
+            AttributeValue::BodySection {
+                section: Some(SectionPath::Full(MessageSection::Header)),
+                index: None,
+                data: Some(Cow::Borrowed("Subject: 你好".as_bytes())),
+            }
+        ),
+        rsp => panic!("unexpected response {rsp:?}"),
+    }
+    // Not UTF-8 (GB18030) reads too, as bytes.
+    let response = b"* 1 FETCH (UID 9 BODY[TEXT]<0> \"\xc4\xe3\xba\xc3\")\r\n";
+    assert!(matches!(parse_response(response), Ok((_, Response::Fetch(..)))));
+}
+
+// Nimbra: a raw CR or LF is still not a quoted character.
+#[test]
+fn test_quoted_line_break() {
+    assert!(parse_response(b"* 1 FETCH (UID 9 BODY[TEXT] \"a\rb\")\r\n").is_err());
+}
+
+// Nimbra: INTERNALDATE NIL is no date, not a panic.
+#[test]
+fn test_internal_date_nil() {
+    match parse_response(b"* 1 FETCH (UID 9 INTERNALDATE NIL)\r\n") {
+        Ok((_, Response::Fetch(_, attrs))) => {
+            assert_eq!(attrs[1], AttributeValue::InternalDate(Cow::Borrowed("")))
+        }
+        rsp => panic!("unexpected response {rsp:?}"),
+    }
+}
+
+// Nimbra: a partial range echoed whole (`<0.2048>`) reads as its start.
+#[test]
+fn test_body_section_range_echoed() {
+    match parse_response(b"* 1 FETCH (UID 9 BODY[TEXT]<0.2048> {2}\r\nhi)\r\n") {
+        Ok((_, Response::Fetch(_, attrs))) => assert_eq!(
+            attrs[1],
+            AttributeValue::BodySection {
+                section: Some(SectionPath::Full(MessageSection::Text)),
+                index: Some(0),
+                data: Some(Cow::Borrowed(b"hi")),
+            }
+        ),
+        rsp => panic!("unexpected response {rsp:?}"),
+    }
+}

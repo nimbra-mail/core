@@ -67,11 +67,14 @@ pub fn string_utf8(i: &[u8]) -> IResult<&[u8], &str> {
 }
 
 // quoted = DQUOTE *QUOTED-CHAR DQUOTE
+//
+// Nimbra: a QUOTED-CHAR may also be any byte from 0x80 up, as IMAP4rev2 (RFC 9051) allows
+// UTF-8 there. Servers such as QQ Mail send a header's raw 8-bit text quoted.
 pub fn quoted(i: &[u8]) -> IResult<&[u8], &[u8]> {
     delimited(
         char('"'),
         escaped(
-            take_while1(|byte| is_text_char(byte) && !is_quoted_specials(byte)),
+            take_while1(|byte| (is_text_char(byte) || byte >= 0x80) && !is_quoted_specials(byte)),
             '\\',
             one_of("\\\""),
         ),
