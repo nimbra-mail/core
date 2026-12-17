@@ -203,7 +203,7 @@ fn row_of(id: &str) -> Result<(&str, Option<&str>)> {
 }
 
 /// The labels a change adds and removes.
-fn labels_of(change: Change) -> (&'static [&'static str], &'static [&'static str]) {
+pub(super) fn labels_of(change: Change) -> (&'static [&'static str], &'static [&'static str]) {
     match change {
         Change::Archive => (&[], &["INBOX"]),
         Change::Unarchive => (&["INBOX"], &["ARCHIVE"]),
@@ -320,6 +320,7 @@ impl Client {
             return Ok(());
         }
         let session = self.session()?;
+        let account = self.account_id()?;
         let total = updates.len();
         let mut missing = 0;
         for part in updates.chunks(session.limits.set.max(1)) {
@@ -329,7 +330,7 @@ impl Client {
                 .collect();
             let answer = self.call_one(
                 "Email/set",
-                json!({ "accountId": session.account_id, "update": update }),
+                json!({ "accountId": account, "update": update }),
             )?;
             if let Some(failed) = answer.get("notUpdated").and_then(Value::as_object) {
                 for error in failed.values() {
@@ -347,8 +348,12 @@ impl Client {
         Ok(())
     }
 
-    /// Makes an Archive mailbox, for an account that has none. Blocking (network).
+    /// Makes an Archive mailbox, for an account that has none: never in a shared account,
+    /// which is not the user's to add to. Blocking (network).
     fn make_archive(&self) -> Result<()> {
+        if self.scope.is_some() {
+            bail!("This mailbox has no Archive.");
+        }
         let answer = self.call_one(
             "Mailbox/set",
             json!({ "accountId": self.account_id()?,
@@ -510,8 +515,20 @@ impl Client {
         if add.iter().chain(remove).any(|l| !known(&mailboxes, l)) {
             mailboxes = self.fresh_mailboxes()?;
         }
-        if add.iter().any(|l| !known(&mailboxes, l) && *l != "ARCHIVE") {
-            return Err(gone("label"));
+        if let Some(label) = add
+            .iter()
+            .find(|l| !known(&mailboxes, l) && **l != "ARCHIVE")
+        {
+            // A role the account has no mailbox for (a shared account may have only some).
+            let role = match *label {
+                "INBOX" => "Inbox",
+                "SENT" => "Sent",
+                "DRAFT" => "Drafts",
+                "TRASH" => "Trash",
+                "SPAM" => "Spam",
+                _ => return Err(gone("label")),
+            };
+            bail!("This mailbox has no {role}.");
         }
         Ok(mailboxes)
     }
@@ -522,8 +539,8 @@ impl Client {
     /// nothing more is sent. Blocking (network).
     fn update_many(&self, updates: &[Patch<'_>]) -> Updated {
         let mut outcome = Updated::default();
-        let session = match self.session() {
-            Ok(session) => session,
+        let (session, account) = match self.session().and_then(|s| Ok((s, self.account_id()?))) {
+            Ok(found) => found,
             Err(error) => {
                 outcome.fail_all(updates, error);
                 return outcome;
@@ -543,7 +560,7 @@ impl Client {
                         .collect();
                     batch.add(
                         "Email/set",
-                        json!({ "accountId": session.account_id, "update": update }),
+                        json!({ "accountId": account, "update": update }),
                     )
                 })
                 .collect();
@@ -582,20 +599,6 @@ impl Client {
         outcome
     }
 
-    /// Archives, trashes, stars, marks read... a thread (`Provider::change`), as labels
-    /// added and removed (`relabel_thread`). Blocking (network).
-    pub(super) fn change_thread(&self, id: &str, change: Change) -> Result<()> {
-        let (add, remove) = labels_of(change);
-        self.relabel_thread(id, add, remove)
-    }
-
-    /// `change_thread` for many threads (`Provider::change_many`, `relabel_threads`).
-    /// Blocking (network).
-    pub(super) fn change_threads(&self, ids: &[String], change: Change) -> Vec<Result<()>> {
-        let (add, remove) = labels_of(change);
-        self.relabel_threads(ids, add, remove)
-    }
-
     /// Deletes every message of a thread for good (`Provider::delete_thread`). Blocking
     /// (network).
     /// A message row's id (`mail::message_row_id`) deletes that message alone.
@@ -618,6 +621,7 @@ impl Client {
     /// it destroyed. Blocking (network).
     pub(super) fn destroy_bin(&self, bin: crate::mail::Bin) -> Result<usize> {
         let session = self.session()?;
+        let account = self.account_id()?;
         let role = match bin {
             crate::mail::Bin::Trash => "trash",
             crate::mail::Bin::Spam => "junk",
@@ -630,7 +634,7 @@ impl Client {
         while destroyed < crate::mail::MOST_EMPTIED {
             let answer = self.call_one(
                 "Email/query",
-                json!({ "accountId": session.account_id, "filter": { "inMailbox": mailbox },
+                json!({ "accountId": account, "filter": { "inMailbox": mailbox },
                     "position": 0, "limit": session.limits.get.max(1) }),
             )?;
             let ids = super::ids_in(&answer, "ids");
@@ -646,11 +650,12 @@ impl Client {
     /// Destroys messages, as many requests as the server's limits need. Blocking (network).
     pub(super) fn destroy(&self, ids: &[String]) -> Result<()> {
         let session = self.session()?;
+        let account = self.account_id()?;
         self.wrote();
         for part in ids.chunks(session.limits.set.max(1)) {
             let answer = self.call_one(
                 "Email/set",
-                json!({ "accountId": session.account_id, "destroy": part }),
+                json!({ "accountId": account, "destroy": part }),
             )?;
             if let Some((_, refused)) = refusal(&answer, "notDestroyed")
                 && refused.kind != "notFound"
@@ -801,18 +806,19 @@ impl Client {
             bail!("That label has labels inside it. Delete those first.");
         }
         let session = self.session()?;
+        let account = self.account_id()?;
         let mut alone: Vec<String> = Vec::new();
         let mut position = 0;
         loop {
             let mut batch = Batch::new();
             let query = batch.add(
                 "Email/query",
-                json!({ "accountId": session.account_id, "filter": { "inMailbox": mailbox },
+                json!({ "accountId": account, "filter": { "inMailbox": mailbox },
                     "position": position, "limit": session.limits.get }),
             );
             let got = batch.add(
                 "Email/get",
-                json!({ "accountId": session.account_id,
+                json!({ "accountId": account,
                     "#ids": back(&query, "Email/query", "/ids"),
                     "properties": ["id", "mailboxIds"] }),
             );
@@ -854,7 +860,7 @@ impl Client {
         }
         let answer = self.call_one(
             "Mailbox/set",
-            json!({ "accountId": session.account_id, "destroy": [mailbox],
+            json!({ "accountId": account, "destroy": [mailbox],
                 "onDestroyRemoveEmails": true }),
         )?;
         if let Some((_, refused)) = refusal(&answer, "notDestroyed") {

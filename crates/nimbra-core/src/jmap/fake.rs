@@ -96,9 +96,70 @@ pub(crate) struct Model {
     pub(crate) body_parts: HashMap<String, Value>,
     /// Every request: method and path.
     pub(crate) asked: Vec<(String, String, String)>,
+    /// The shared accounts the session lists, by id (`Fake::share`).
+    pub(crate) shared: BTreeMap<String, Other>,
+    /// Bumped as accounts are shared or no longer: the session's state.
+    pub(crate) sharings: u64,
+    /// Every call for this account fails (`serverFail`).
+    pub(crate) failing: bool,
+}
+
+/// A shared account: its name and its mail, a model of its own (whose ids may be the
+/// same as the account's own).
+pub(crate) struct Other {
+    pub(crate) name: String,
+    pub(crate) model: Model,
 }
 
 impl Model {
+    /// A model with these mailboxes (name, role), in order: `P1`, `P2`...
+    fn with_boxes(boxes: &[(&str, Option<&str>)]) -> Model {
+        let mut model = Model {
+            max_get: 4096,
+            max_set: 4096,
+            concurrent: 4,
+            max_mailboxes: Some(1000),
+            ..Model::default()
+        };
+        for (name, role) in boxes {
+            let id = model.new_id("P");
+            model.mailboxes.push(Box_ {
+                id,
+                name: name.to_string(),
+                parent: None,
+                role: role.map(str::to_string),
+            });
+        }
+        model
+    }
+
+    /// The model of an account: the account's own, or a shared one's.
+    pub(crate) fn of(&mut self, account: &str) -> Option<&mut Model> {
+        if account == ACCOUNT {
+            Some(self)
+        } else {
+            self.shared.get_mut(account).map(|other| &mut other.model)
+        }
+    }
+
+    /// The session's state: it moves as accounts are shared, so clients ask for it again.
+    fn session_state(&self) -> String {
+        format!("s{}", 1 + self.sharings)
+    }
+
+    /// Every account's mail and mailbox states, by account id.
+    fn states(&self) -> Vec<(String, u64, u64)> {
+        std::iter::once((ACCOUNT.to_string(), self.email_state, self.mailbox_state))
+            .chain(self.shared.iter().map(|(id, other)| {
+                (
+                    id.clone(),
+                    other.model.email_state,
+                    other.model.mailbox_state,
+                )
+            }))
+            .collect()
+    }
+
     fn new_id(&mut self, prefix: &str) -> String {
         self.next += 1;
         format!("{prefix}{}", self.next)
@@ -229,14 +290,7 @@ impl Fake {
         let port = listener.local_addr().unwrap().port();
         crate::fetching::route(HOST, port);
         crate::fetching::route(CONTENT, port);
-        let mut model = Model {
-            max_get: 4096,
-            max_set: 4096,
-            concurrent: 4,
-            max_mailboxes: Some(1000),
-            ..Model::default()
-        };
-        for (name, role) in [
+        let mut model = Model::with_boxes(&[
             ("Inbox", Some("inbox")),
             ("Archive", Some("archive")),
             ("Drafts", Some("drafts")),
@@ -244,15 +298,7 @@ impl Fake {
             ("Sent", Some("sent")),
             ("Spam", Some("junk")),
             ("Trash", Some("trash")),
-        ] {
-            let id = model.new_id("P");
-            model.mailboxes.push(Box_ {
-                id,
-                name: name.into(),
-                parent: None,
-                role: role.map(str::to_string),
-            });
-        }
+        ]);
         model.identities = vec![
             ("I1".into(), "Me".into(), ME.into()),
             ("I2".into(), "Team".into(), "team@example.com".into()),
@@ -302,6 +348,56 @@ impl Fake {
     ) -> String {
         let id = {
             let mut model = self.model();
+            let mailbox = model.role(role);
+            model.add(raw.as_bytes(), &[mailbox], keywords, received)
+        };
+        self.changed.notify_all();
+        id
+    }
+
+    /// Shares an account with the signed-in one (`isPersonal` false), as Stalwart shares a
+    /// team's mailbox: its Inbox, Archive, Drafts, Sent, Spam, Trash and a folder of its
+    /// own, "Clients", numbered as the account's own are (`P1`...), so their ids collide.
+    pub(crate) fn share(&self, account: &str, name: &str) {
+        let model = Model::with_boxes(&[
+            ("Inbox", Some("inbox")),
+            ("Archive", Some("archive")),
+            ("Drafts", Some("drafts")),
+            ("Clients", None),
+            ("Sent Items", Some("sent")),
+            ("Junk Mail", Some("junk")),
+            ("Deleted Items", Some("trash")),
+        ]);
+        let other = Other {
+            name: name.into(),
+            model,
+        };
+        let mut model = self.model();
+        model.shared.insert(account.into(), other);
+        model.sharings += 1;
+        drop(model);
+        self.changed.notify_all();
+    }
+
+    /// Stops sharing an account (`share`).
+    pub(crate) fn unshare(&self, account: &str) {
+        let mut model = self.model();
+        model.shared.remove(account);
+        model.sharings += 1;
+    }
+
+    /// Mail arriving in a shared account's mailbox by role, as `deliver`.
+    pub(crate) fn deliver_to(
+        &self,
+        account: &str,
+        raw: &str,
+        role: &str,
+        keywords: &[&str],
+        received: i64,
+    ) -> String {
+        let id = {
+            let mut model = self.model();
+            let model = model.of(account).expect("a shared account");
             let mailbox = model.role(role);
             model.add(raw.as_bytes(), &[mailbox], keywords, received)
         };
@@ -491,11 +587,15 @@ fn serve(mut stream: TcpStream, model: &Arc<Mutex<Model>>, changed: &Arc<Condvar
             );
         }
         ("POST", upload) if upload.starts_with("/jmap/upload/") => {
+            let account = upload.split('/').nth(3).unwrap_or_default().to_string();
             let mut model = model.lock().unwrap();
+            let Some(model) = model.of(&account) else {
+                return answer(&mut stream, 404, "text/plain", b"", "");
+            };
             let id = model.new_blob("up");
             let size = request.body.len();
             model.blobs.insert(id.clone(), request.body);
-            let body = json!({ "accountId": ACCOUNT, "blobId": id, "type": "message/rfc822", "size": size });
+            let body = json!({ "accountId": account, "blobId": id, "type": "message/rfc822", "size": size });
             answer(
                 &mut stream,
                 201,
@@ -505,12 +605,17 @@ fn serve(mut stream: TcpStream, model: &Arc<Mutex<Model>>, changed: &Arc<Condvar
             );
         }
         ("GET", download) if download.starts_with("/jmap/download/") && host == CONTENT => {
+            let account = download.split('/').nth(3).unwrap_or_default();
             let blob = download.split('/').nth(4).unwrap_or_default();
             let delay = model.lock().unwrap().download_delay;
             if !delay.is_zero() {
                 std::thread::sleep(delay);
             }
-            let bytes = model.lock().unwrap().blobs.get(blob).cloned();
+            let bytes = model
+                .lock()
+                .unwrap()
+                .of(account)
+                .and_then(|model| model.blobs.get(blob).cloned());
             match bytes {
                 Some(bytes) => answer(&mut stream, 200, "message/rfc822", &bytes, ""),
                 None => answer(&mut stream, 404, "text/plain", b"", ""),
@@ -522,6 +627,14 @@ fn serve(mut stream: TcpStream, model: &Arc<Mutex<Model>>, changed: &Arc<Condvar
 }
 
 fn session(model: &Model) -> Value {
+    let mut accounts = json!({ ACCOUNT: { "name": ME, "isPersonal": true, "accountCapabilities": {
+        super::MAIL: { "maxMailboxesPerEmail": model.max_mailboxes },
+        super::SUBMISSION: {},
+    } } });
+    for (id, other) in &model.shared {
+        accounts[id] = json!({ "name": other.name, "isPersonal": false, "isReadOnly": false,
+            "accountCapabilities": { super::MAIL: {} } });
+    }
     json!({
         "capabilities": {
             super::CORE: { "maxObjectsInGet": model.max_get, "maxObjectsInSet": model.max_set,
@@ -530,17 +643,14 @@ fn session(model: &Model) -> Value {
             super::MAIL: {},
             super::SUBMISSION: {},
         },
-        "accounts": { ACCOUNT: { "name": ME, "isPersonal": true, "accountCapabilities": {
-            super::MAIL: { "maxMailboxesPerEmail": model.max_mailboxes },
-            super::SUBMISSION: {},
-        } } },
+        "accounts": accounts,
         "primaryAccounts": { super::MAIL: ACCOUNT, super::SUBMISSION: ACCOUNT },
         "username": ME,
         "apiUrl": format!("https://{HOST}/jmap/api/"),
         "downloadUrl": format!("https://{CONTENT}/jmap/download/{{accountId}}/{{blobId}}/{{name}}?type={{type}}"),
         "uploadUrl": format!("https://{HOST}/jmap/upload/{{accountId}}/"),
         "eventSourceUrl": format!("https://{HOST}/jmap/event/?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"),
-        "state": "s1",
+        "state": model.session_state(),
     })
 }
 
@@ -552,17 +662,23 @@ fn events(mut stream: TcpStream, model: &Arc<Mutex<Model>>, changed: &Arc<Condva
     if stream.write_all(head.as_bytes()).is_err() {
         return;
     }
-    let state = |m: &Model| (m.email_state, m.mailbox_state);
-    let event = |(email, mailbox): (u64, u64)| {
+    let event = |states: &[(String, u64, u64)]| {
+        let changed: Map<String, Value> = states
+            .iter()
+            .map(|(account, email, mailbox)| {
+                let states =
+                    json!({ "Email": format!("e{email}"), "Mailbox": format!("m{mailbox}") });
+                (account.clone(), states)
+            })
+            .collect();
         format!(
             "event: state\r\ndata: {}\r\n\r\n",
-            json!({ "@type": "StateChange", "changed": { ACCOUNT: {
-                "Email": format!("e{email}"), "Mailbox": format!("m{mailbox}") } } })
+            json!({ "@type": "StateChange", "changed": changed })
         )
     };
     let mut guard = model.lock().unwrap();
-    let mut said = state(&guard);
-    if stream.write_all(event(said).as_bytes()).is_err() {
+    let mut said = guard.states();
+    if stream.write_all(event(&said).as_bytes()).is_err() {
         return;
     }
     loop {
@@ -570,10 +686,11 @@ fn events(mut stream: TcpStream, model: &Arc<Mutex<Model>>, changed: &Arc<Condva
             .wait_timeout(guard, Duration::from_millis(200))
             .unwrap();
         guard = next;
-        let now = state(&guard);
+        let now = guard.states();
         let line = if now != said {
+            let line = event(&now);
             said = now;
-            event(now)
+            line
         } else {
             ": ping\r\n\r\n".to_string()
         };
@@ -664,7 +781,7 @@ fn api(model: &mut Model, request: &Value) -> Value {
     }
     json!({
         "methodResponses": answers.into_iter().map(|(n, v, i)| json!([n, v, i])).collect::<Vec<_>>(),
-        "sessionState": "s1",
+        "sessionState": model.session_state(),
     })
 }
 
@@ -895,8 +1012,13 @@ fn method(
     created: &mut HashMap<String, String>,
 ) -> Vec<(String, Value)> {
     let one = |value: Value| vec![(name.to_string(), value)];
-    if args["accountId"].as_str() != Some(ACCOUNT) {
+    let account = args["accountId"].as_str().unwrap_or_default();
+    let Some(model) = model.of(account) else {
         let (n, v) = error("accountNotFound");
+        return vec![(n, v)];
+    };
+    if model.failing {
+        let (n, v) = error("serverFail");
         return vec![(n, v)];
     }
     let email_state = |m: &Model| format!("e{}", m.email_state);
@@ -920,11 +1042,11 @@ fn method(
                 })
                 .collect();
             one(
-                json!({ "accountId": ACCOUNT, "state": format!("m{}", model.mailbox_state), "list": all, "notFound": [] }),
+                json!({ "accountId": account, "state": format!("m{}", model.mailbox_state), "list": all, "notFound": [] }),
             )
         }
         "Mailbox/set" => {
-            let mut out = json!({ "accountId": ACCOUNT, "created": {}, "updated": {}, "destroyed": [],
+            let mut out = json!({ "accountId": account, "created": {}, "updated": {}, "destroyed": [],
                 "notCreated": {}, "notUpdated": {}, "notDestroyed": {} });
             for (creation, spec) in args["create"].as_object().cloned().unwrap_or_default() {
                 let id = model.new_id("L");
@@ -1014,7 +1136,7 @@ fn method(
                 }
             }
             one(
-                json!({ "accountId": ACCOUNT, "state": email_state(model), "list": list, "notFound": not_found }),
+                json!({ "accountId": account, "state": email_state(model), "list": list, "notFound": not_found }),
             )
         }
         "Email/query" => {
@@ -1037,7 +1159,7 @@ fn method(
             if can {
                 model.query_snapshots.insert(query_key(&state, args), mails);
             }
-            let mut out = json!({ "accountId": ACCOUNT, "queryState": state, "ids": ids,
+            let mut out = json!({ "accountId": account, "queryState": state, "ids": ids,
                 "position": position, "canCalculateChanges": can });
             if args["calculateTotal"].as_bool() == Some(true) {
                 out["total"] = json!(total);
@@ -1077,7 +1199,7 @@ fn method(
                 return vec![(n, v)];
             }
             let state = email_state(model);
-            let mut out = json!({ "accountId": ACCOUNT, "oldQueryState": since,
+            let mut out = json!({ "accountId": account, "oldQueryState": since,
                 "newQueryState": state, "removed": removed, "added": added });
             if args["calculateTotal"].as_bool() == Some(true) {
                 out["total"] = json!(now.len());
@@ -1086,7 +1208,7 @@ fn method(
             one(out)
         }
         "Email/set" => {
-            let mut out = json!({ "accountId": ACCOUNT, "oldState": email_state(model), "updated": {},
+            let mut out = json!({ "accountId": account, "oldState": email_state(model), "updated": {},
                 "destroyed": [], "notUpdated": {}, "notDestroyed": {} });
             let updates = args["update"].as_object().cloned().unwrap_or_default();
             if updates.len() as u64 > model.max_set {
@@ -1162,13 +1284,13 @@ fn method(
                 }
             }
             one(
-                json!({ "accountId": ACCOUNT, "oldState": format!("e{since}"),
+                json!({ "accountId": account, "oldState": format!("e{since}"),
                 "newState": format!("e{upto}"), "hasMoreChanges": more,
                 "created": created_ids, "updated": updated, "destroyed": destroyed }),
             )
         }
         "Email/import" => {
-            let mut out = json!({ "accountId": ACCOUNT, "created": {}, "notCreated": {} });
+            let mut out = json!({ "accountId": account, "created": {}, "notCreated": {} });
             for (creation, spec) in args["emails"].as_object().cloned().unwrap_or_default() {
                 let blob = spec["blobId"].as_str().unwrap_or_default().to_string();
                 if !model.blobs.contains_key(&blob) {
@@ -1208,7 +1330,7 @@ fn method(
                 }
             }
             one(
-                json!({ "accountId": ACCOUNT, "state": email_state(model), "list": list, "notFound": not_found }),
+                json!({ "accountId": account, "state": email_state(model), "list": list, "notFound": not_found }),
             )
         }
         "Identity/get" => {
@@ -1217,10 +1339,10 @@ fn method(
                 .iter()
                 .map(|(id, name, email)| json!({ "id": id, "name": name, "email": email, "mayDelete": false }))
                 .collect();
-            one(json!({ "accountId": ACCOUNT, "state": "i1", "list": list, "notFound": [] }))
+            one(json!({ "accountId": account, "state": "i1", "list": list, "notFound": [] }))
         }
         "EmailSubmission/set" => {
-            let mut out = json!({ "accountId": ACCOUNT, "created": {}, "notCreated": {} });
+            let mut out = json!({ "accountId": account, "created": {}, "notCreated": {} });
             let mut updates = Vec::new();
             for (creation, spec) in args["create"].as_object().cloned().unwrap_or_default() {
                 let email = resolve(spec["emailId"].as_str().unwrap_or_default(), created);
@@ -1254,7 +1376,7 @@ fn method(
             }
             let mut answers = one(out);
             if !updates.is_empty() {
-                let mut set = json!({ "accountId": ACCOUNT, "updated": {} });
+                let mut set = json!({ "accountId": account, "updated": {} });
                 for (email, update) in updates {
                     if let Some(mail) = model.emails.get_mut(&email) {
                         patch(mail, &update);

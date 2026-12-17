@@ -1551,31 +1551,31 @@ fn state_events_wake_only_when_mail_moves() {
         json!({ "@type": "StateChange", "changed": { "u1": { "Email": email, "Mailbox": mailbox, "Thread": "x" } } })
             .to_string()
     };
-    let first = events::changed_states(&event("e1", "m1"), "u1", &mut known, true);
+    let first = events::changed_states(&event("e1", "m1"), &["u1".into()], &mut known, true);
     assert_eq!(first, Some(false), "the first event says where things are");
     assert_eq!(
-        events::changed_states(&event("e1", "m1"), "u1", &mut known, false),
+        events::changed_states(&event("e1", "m1"), &["u1".into()], &mut known, false),
         Some(false)
     );
     assert_eq!(
-        events::changed_states(&event("e2", "m1"), "u1", &mut known, false),
+        events::changed_states(&event("e2", "m1"), &["u1".into()], &mut known, false),
         Some(true)
     );
     // A new stream that says something else than the last: missed while away.
     assert_eq!(
-        events::changed_states(&event("e3", "m1"), "u1", &mut known, true),
+        events::changed_states(&event("e3", "m1"), &["u1".into()], &mut known, true),
         Some(true)
     );
     assert_eq!(
-        events::changed_states(&event("e9", "m9"), "other", &mut known, false),
+        events::changed_states(&event("e9", "m9"), &["other".into()], &mut known, false),
         Some(false)
     );
     assert_eq!(
-        events::changed_states("{\"@type\":\"Other\"}", "u1", &mut known, false),
+        events::changed_states("{\"@type\":\"Other\"}", &["u1".into()], &mut known, false),
         None
     );
     assert_eq!(
-        events::changed_states("not json", "u1", &mut known, false),
+        events::changed_states("not json", &["u1".into()], &mut known, false),
         None
     );
 }

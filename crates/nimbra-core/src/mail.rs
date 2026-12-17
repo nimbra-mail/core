@@ -380,6 +380,20 @@ impl std::fmt::Display for Busy {
 
 impl std::error::Error for Busy {}
 
+/// A move or label that would take mail from its own mailbox into another: between the
+/// account's own and a shared mailbox (`Shared`), or between two shared ones. Not made;
+/// nothing was changed.
+#[derive(Debug)]
+pub struct OtherMailbox;
+
+impl std::fmt::Display for OtherMailbox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Mail can't be moved between a shared mailbox and another mailbox yet.")
+    }
+}
+
+impl std::error::Error for OtherMailbox {}
+
 /// Not made, and worth making again later by itself: the server could not be reached
 /// (`Offline`), said to slow down (`RateLimited`) or had no room for the request (`Busy`).
 pub fn retry_later(error: &anyhow::Error) -> bool {

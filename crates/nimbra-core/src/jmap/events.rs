@@ -170,7 +170,10 @@ impl Client {
             let websocket = session.web_socket_url.clone();
             let watch = self.watch.clone();
             let authorization = self.authorization.clone();
-            let account = session.account_id.clone();
+            // The account's own and every shared one's.
+            let accounts: Vec<String> = std::iter::once(session.account_id.clone())
+                .chain(session.shared.iter().map(|shared| shared.id.clone()))
+                .collect();
             #[cfg(test)]
             let routes = crate::fetching::routes();
             let spawned = std::thread::Builder::new()
@@ -183,7 +186,7 @@ impl Client {
                         websocket.as_deref(),
                         url.as_deref(),
                         &authorization,
-                        &account,
+                        &accounts,
                     );
                 });
             if spawned.is_err() {
@@ -217,10 +220,10 @@ fn watch_stream(
     mut websocket: Option<&str>,
     url: Option<&str>,
     authorization: &str,
-    account: &str,
+    accounts: &[String],
 ) {
     let mut retry = RETRY_FIRST;
-    // The states the last stream said, by type: what the next one's first event is
+    // The states the last stream said, by account and type: what the next one's first event is
     // compared with.
     let mut known: HashMap<String, String> = HashMap::new();
     let mut reconnect = false;
@@ -235,19 +238,19 @@ fn watch_stream(
                 watch,
                 socket_url,
                 authorization,
-                account,
+                accounts,
                 &mut known,
                 reconnect,
             )
         } else if let Some(url) = url {
-            listen(watch, url, authorization, account, &mut known)
+            listen(watch, url, authorization, accounts, &mut known)
         } else {
             watch.give_up();
             return;
         };
         let ended = match (ended, url) {
             (Ended::Unavailable, Some(url)) if !watch.stopped() => {
-                listen(watch, url, authorization, account, &mut known)
+                listen(watch, url, authorization, accounts, &mut known)
             }
             (ended, _) => ended,
         };
@@ -290,7 +293,7 @@ fn listen(
     watch: &Watch,
     url: &str,
     authorization: &str,
-    account: &str,
+    accounts: &[String],
     known: &mut HashMap<String, String>,
 ) -> Ended {
     let answer = crate::http::streaming(QUIET_LIMIT)
@@ -321,7 +324,7 @@ fn listen(
         if line.is_empty() {
             // The end of an event.
             if (event.is_empty() || event == "state")
-                && let Some(changed) = changed_states(&data, account, known, first)
+                && let Some(changed) = changed_states(&data, accounts, known, first)
             {
                 first = false;
                 if changed {
@@ -352,13 +355,14 @@ fn listen(
     }
 }
 
-/// Reads a state event (a `StateChange`, RFC 8620 7.1): whether the account's mail or
-/// mailboxes moved since `known`, which it updates. The first event of a stream (`first`)
+/// Reads a state event (a `StateChange`, RFC 8620 7.1): whether the mail or mailboxes of
+/// any of `accounts` (the account's own and its shared ones) moved since `known`, which it
+/// updates. The first event of a stream (`first`)
 /// moves nothing unless an earlier stream said otherwise. `None` for an event that is not a
 /// state change.
 pub(crate) fn changed_states(
     data: &str,
-    account: &str,
+    accounts: &[String],
     known: &mut HashMap<String, String>,
     first: bool,
 ) -> Option<bool> {
@@ -367,15 +371,19 @@ pub(crate) fn changed_states(
         return None;
     }
     let mut changed = false;
-    if let Some(states) = value
-        .pointer(&format!("/changed/{account}"))
-        .and_then(Value::as_object)
-    {
+    for account in accounts {
+        let Some(states) = value
+            .get("changed")
+            .and_then(|changed| changed.get(account))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
         for kind in TYPES {
             let Some(state) = states.get(kind).and_then(Value::as_str) else {
                 continue;
             };
-            let before = known.insert(kind.to_string(), state.to_string());
+            let before = known.insert(format!("{account}/{kind}"), state.to_string());
             if before.as_deref() != Some(state) && (!first || before.is_some()) {
                 changed = true;
             }

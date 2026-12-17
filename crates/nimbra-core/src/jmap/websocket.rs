@@ -110,11 +110,11 @@ pub(super) fn listen(
     watch: &Watch,
     url: &str,
     authorization: &str,
-    account: &str,
+    accounts: &[String],
     known: &mut HashMap<String, String>,
     reconnect: bool,
 ) -> Ended {
-    let ended = listen_connection(watch, url, authorization, account, known, reconnect);
+    let ended = listen_connection(watch, url, authorization, accounts, known, reconnect);
     // Stop can arrive inside a read, write or flush, including the subscription's
     // flush after the peer already received it. Cancellation takes precedence over
     // the resulting transport error so the owner never treats shutdown as a drop.
@@ -129,7 +129,7 @@ fn listen_connection(
     watch: &Watch,
     url: &str,
     authorization: &str,
-    account: &str,
+    accounts: &[String],
     known: &mut HashMap<String, String>,
     reconnect: bool,
 ) -> Ended {
@@ -221,7 +221,7 @@ fn listen_connection(
                 heard = Instant::now();
                 // A WebSocket has no synthetic initial baseline: its first event may
                 // be the first delivery after the app finished syncing.
-                if changed_states(data.as_str(), account, known, false) == Some(true) {
+                if changed_states(data.as_str(), accounts, known, false) == Some(true) {
                     watch.announce();
                 }
             }
