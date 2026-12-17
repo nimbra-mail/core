@@ -41,8 +41,8 @@ use sha2::{Digest, Sha256};
 
 use crate::mail::{
     Change, Changes, Draft, DraftGone, Errors, HistoryExpired, Label, MayHaveArrived, Message, Met,
-    Offline, Outgoing, OutgoingFile, Person, Proton, Provider, RateLimited, SavedDraft,
-    SearchCount, SignedOut, Summary, View,
+    Offline, OtherMailbox, Outgoing, OutgoingFile, Person, Proton, Provider, RateLimited,
+    SavedDraft, SearchCount, Shared, SignedOut, Summary, View,
 };
 use crate::query::{Flag, Place, Query, Term, What};
 use crate::servers::{Secret, Security, Server, Servers};
@@ -106,6 +106,8 @@ const FILL_FOR: Duration = Duration::from_secs(5);
 const RAW_KEPT: usize = 40;
 /// At most this much of them: one with large attachments is fetched again instead.
 const RAW_KEPT_BYTES: usize = 64 * 1024 * 1024;
+/// Why a shared mailbox's folder is not renamed or deleted here.
+const SHARED_FOLDER: &str = "A shared mailbox's folders are changed by whoever shares it.";
 /// The store record of the index.
 const INDEX: &str = "imap-index";
 /// The index's format (`State::format`): 1 `Entry::authenticity`, and `Entry::dmarc_domain`
@@ -164,6 +166,9 @@ enum Role {
     /// says with X-GM-LABELS (`Entry::labels`). Gmail's servers only.
     All,
     Label,
+    /// A shared mailbox's folder (`Folder::shared`, which says its role there): never one
+    /// of the account's own, whatever it is named or flagged.
+    Shared,
 }
 
 impl Role {
@@ -176,7 +181,21 @@ impl Role {
             Role::Trash => "TRASH",
             Role::Junk => "SPAM",
             Role::Archive => "ARCHIVE",
-            Role::All | Role::Label => return None,
+            Role::All | Role::Label | Role::Shared => return None,
+        })
+    }
+
+    /// The role a shared mailbox's folder has there (`Shared::role`).
+    fn shared(self) -> Option<crate::mail::Role> {
+        use crate::mail::Role as R;
+        Some(match self {
+            Role::Inbox => R::Inbox,
+            Role::Sent => R::Sent,
+            Role::Drafts => R::Drafts,
+            Role::Trash => R::Trash,
+            Role::Junk => R::Spam,
+            Role::Archive => R::Archive,
+            Role::All | Role::Label | Role::Shared => return None,
         })
     }
 }
@@ -187,14 +206,68 @@ struct Folder {
     /// Its name on the server (modified UTF-7), as commands take it.
     name: String,
     role: Role,
+    /// The shared mailbox it is a folder of, its role being `Role::Shared`; `None` for the
+    /// account's own.
+    shared: Option<Shared>,
 }
 
 impl Folder {
+    /// One of the account's own.
+    fn own(name: impl Into<String>, role: Role) -> Self {
+        Folder {
+            name: name.into(),
+            role,
+            shared: None,
+        }
+    }
+
     fn label(&self) -> String {
         self.role
             .system_label()
             .map_or_else(|| label_id(&self.name), str::to_string)
     }
+
+    /// The shared mailbox it is in (`Shared::group`); `None` for the account's own.
+    fn group(&self) -> Option<&str> {
+        self.shared.as_ref().map(|shared| shared.group.as_str())
+    }
+
+    /// As it is within its own mailbox (`in_place`): a shared mailbox's folder with its role
+    /// there, as though it were the account's own (its Trash `Role::Trash`, labelled TRASH),
+    /// so a change inside that mailbox finds its Inbox, Trash, Spam and Archive the way one
+    /// in the account's own finds the account's.
+    fn in_place(&self) -> Folder {
+        Folder {
+            role: self.role_in_place(),
+            ..self.clone()
+        }
+    }
+
+    /// Its role within its own mailbox (`in_place`).
+    fn role_in_place(&self) -> Role {
+        let Some(shared) = &self.shared else {
+            return self.role;
+        };
+        match shared.role {
+            Some(crate::mail::Role::Inbox) => Role::Inbox,
+            Some(crate::mail::Role::Sent) => Role::Sent,
+            Some(crate::mail::Role::Drafts) => Role::Drafts,
+            Some(crate::mail::Role::Trash) => Role::Trash,
+            Some(crate::mail::Role::Spam) => Role::Junk,
+            Some(crate::mail::Role::Archive) => Role::Archive,
+            None => Role::Label,
+        }
+    }
+}
+
+/// The folders of one mailbox, as they are within it (`Folder::in_place`): the account's
+/// own (`group` `None`), or a shared mailbox's.
+fn in_place(folders: &[Folder], group: Option<&str>) -> Vec<Folder> {
+    folders
+        .iter()
+        .filter(|folder| folder.group() == group)
+        .map(Folder::in_place)
+        .collect()
 }
 
 /// One message in a folder, as indexed.
@@ -293,6 +366,10 @@ struct Indexed {
     /// When its newest flags were last all read (`sweep_due`), in seconds since 1970.
     #[serde(default)]
     swept: Option<u64>,
+    /// The shared mailbox (`Shared::group`) its threads are kept apart in (`thread_in`);
+    /// none for the account's own folders, and in indexes saved before (`State::rescope`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
 }
 
 impl Indexed {
@@ -576,6 +653,33 @@ impl State {
         }
     }
 
+    /// Forgets each folder indexed as part of another mailbox than it is now (it became a
+    /// shared mailbox's, or stopped being one), its threads told as changed: it is indexed
+    /// again, its threads kept apart where they belong (`thread_in`). The account's own
+    /// folders, indexed as such, are kept as they are.
+    fn rescope(&mut self, folders: &[Folder]) {
+        for folder in folders {
+            let moved = self
+                .folders
+                .get(&folder.name)
+                .is_some_and(|known| known.group.as_deref() != folder.group());
+            if !moved {
+                continue;
+            }
+            let Some(known) = self.folders.remove(&folder.name) else {
+                continue;
+            };
+            let threads: HashSet<String> = known
+                .messages
+                .into_values()
+                .map(|entry| entry.thread)
+                .collect();
+            for thread in threads {
+                self.note(&thread, Arrival::No);
+            }
+        }
+    }
+
     fn note(&mut self, thread: &str, arrival: Arrival) {
         self.seq += 1;
         self.log.push_back((self.seq, thread.to_string(), arrival));
@@ -604,6 +708,9 @@ struct Abilities {
     preview: bool,
     /// LIST-STATUS (RFC 5819): every folder's STATUS in one command (`list_statuses`).
     list_status: bool,
+    /// NAMESPACE (RFC 2342): where the account's own folders are, and other people's and
+    /// shared ones (`Namespaces`).
+    namespace: bool,
 }
 
 /// What SELECT said of a folder, as the feed compares it with what is known.
@@ -1101,23 +1208,35 @@ impl Takes for Found<'_> {
     }
 }
 
-/// All but Trash and Junk, up to a limit (`MAX_LABEL_FOLDERS` besides the special ones),
-/// so an account with hundreds of folders is not looked at in every one.
+/// All but Trash, Junk and shared mailboxes', up to a limit (`MAX_LABEL_FOLDERS` besides
+/// the special ones), so an account with hundreds of folders is not looked at in every one.
 fn capped(folders: &[Folder]) -> Vec<Folder> {
     let mut kept: Vec<Folder> = folders
         .iter()
-        .filter(|f| !matches!(f.role, Role::Trash | Role::Junk))
+        .filter(|f| !matches!(f.role, Role::Trash | Role::Junk | Role::Shared))
         .cloned()
         .collect();
     kept.truncate(MAX_LABEL_FOLDERS + 6);
     kept
 }
 
-/// The folders `shown`, then Sent and Drafts (from `all`), where a thread's replies are.
+/// Whether All Mail, Starred and search look in a folder: one of the account's own, but
+/// Trash, Junk and Drafts.
+fn all_mail_of(folder: &Folder) -> bool {
+    !matches!(
+        folder.role,
+        Role::Trash | Role::Junk | Role::Drafts | Role::Shared
+    )
+}
+
+/// The folders `shown`, then Sent and Drafts (from `all`), where a thread's replies are:
+/// the account's own, or a shared mailbox's own when it is the one shown.
 fn first_folders(shown: &[Folder], all: &[Folder]) -> Vec<Folder> {
     let mut first: Vec<Folder> = shown.to_vec();
+    let group = shown.first().and_then(Folder::group);
     for folder in all {
-        let wanted = matches!(folder.role, Role::Sent | Role::Drafts);
+        let wanted =
+            matches!(folder.role_in_place(), Role::Sent | Role::Drafts) && folder.group() == group;
         if wanted && !first.iter().any(|f| f.name == folder.name) {
             first.push(folder.clone());
         }
@@ -1347,6 +1466,8 @@ pub struct Client {
     /// What the server's IMAP ID said, once asked: whether it is Proton's
     /// (`says_proton`). Asked only of a server laid out as Bridge is.
     said_proton: Mutex<Option<bool>>,
+    /// What the server's NAMESPACE said, once asked (`namespaces`).
+    namespaces: Mutex<Option<Namespaces>>,
     /// The mailbox the user has open, its folder looked at on every look
     /// (`Provider::watch_open`).
     open: Mutex<Option<(View, Option<String>)>>,
@@ -1572,6 +1693,7 @@ impl Client {
             elsewhere: std::sync::atomic::AtomicBool::new(false),
             proton: std::sync::atomic::AtomicBool::new(false),
             said_proton: Mutex::new(None),
+            namespaces: Mutex::new(None),
             open: Mutex::new(None),
             clock: crate::listing::CountClock::default(),
             no_all_mail_said: std::sync::atomic::AtomicBool::new(false),
@@ -1758,6 +1880,7 @@ impl Client {
                 qresync: false,
                 preview: c("PREVIEW"),
                 list_status: c("LIST-STATUS"),
+                namespace: c("NAMESPACE"),
             },
             c("IDLE"),
             c("ENABLE"),
@@ -1806,19 +1929,63 @@ impl Client {
         said
     }
 
+    /// Where the server keeps the account's own folders and other people's and shared
+    /// ones (`Namespaces`), where it says (NAMESPACE): asked once it answers. A server that
+    /// cannot say, or refuses, has no shared mailboxes this time (asked again at the next
+    /// listing); one whose answer cannot be read, none from then on. That answer leaves the
+    /// connection in the middle of it, so it fails (`broken`), to be opened again.
+    fn namespaces(&self, connection: &mut Connection) -> Result<Namespaces> {
+        if let Some(namespaces) = self.namespaces.lock().unwrap().clone() {
+            return Ok(namespaces);
+        }
+        if !connection.abilities.namespace {
+            return Ok(Namespaces::default());
+        }
+        let answer = match connection
+            .session
+            .run_command_and_read_response("NAMESPACE")
+        {
+            Ok(answer) => answer,
+            Err(::imap::Error::No(_) | ::imap::Error::Bad(_)) => return Ok(Namespaces::default()),
+            Err(error) => {
+                if unreadable(&error) {
+                    *self.namespaces.lock().unwrap() = Some(Namespaces::default());
+                }
+                return Err(error.into());
+            }
+        };
+        let namespaces = namespaces_said(&answer).unwrap_or_default();
+        *self.namespaces.lock().unwrap() = Some(namespaces.clone());
+        Ok(namespaces)
+    }
+
     /// The folders and what each is for. Special-use attributes first; names when the
-    /// server has none (Sent, Sent Items, Deleted Messages…).
+    /// server has none (Sent, Sent Items, Deleted Messages…). Those in another user's or a
+    /// shared namespace (`Namespaces`) are shared mailboxes' (`listed_folders`); such a
+    /// namespace the listing left out is listed on its own.
     fn folders(&self, connection: &mut Connection) -> Result<Vec<Folder>> {
         if let Some(folders) = self.folders.lock().unwrap().clone() {
             return Ok(folders);
         }
         let names = connection.session.list(Some(""), Some("*"))?;
-        *self.hierarchy.lock().unwrap() = Hierarchy::of(
-            names
+        let namespaces = self.namespaces(connection)?;
+        let mut more = Vec::new();
+        for (prefix, _) in &namespaces.shared {
+            if !names
                 .iter()
-                .filter(|name| folder_name_ok(name.name()))
-                .map(|name| (name.name(), name.delimiter())),
-        );
+                .any(|name| name.name().starts_with(prefix.as_str()))
+            {
+                more.push(
+                    connection
+                        .session
+                        .list(Some(""), Some(&quote(&format!("{prefix}*"))?))?,
+                );
+            }
+        }
+        let names: Vec<&::imap::types::Name> = names
+            .iter()
+            .chain(more.iter().flat_map(|more| more.iter()))
+            .collect();
         // Bridge's layout alone is not Bridge: Dovecot lists "Folders" and "Labels" the
         // same way when they are only parents (mail copied over from Proton, say), and
         // there a label's copy is the message itself. The server has to say it is Proton's.
@@ -1835,34 +2002,14 @@ impl Client {
         }));
         let proton = layout && self.says_proton(connection);
         self.proton.store(proton, Ordering::Relaxed);
-        let gmail = self.servers.is_gmail();
-        let zoho = self.servers.imap.is_zoho();
-        let found: Vec<(Folder, bool)> = names
-            .iter()
-            .filter(|name| folder_name_ok(name.name()))
-            .filter(|name| !(zoho && zoho_own_folder(name.name())))
-            .filter_map(|name| {
-                let (role, flagged) =
-                    folder_role(name.name(), name.delimiter(), name.attributes(), gmail)?;
-                Some((
-                    Folder {
-                        name: name.name().to_string(),
-                        role,
-                    },
-                    flagged,
-                ))
-            })
-            .collect();
-        let mut folders = one_per_role(found);
-        if !folders.iter().any(|f| f.role == Role::Inbox) {
-            folders.insert(
-                0,
-                Folder {
-                    name: "INBOX".into(),
-                    role: Role::Inbox,
-                },
-            );
-        }
+        let (folders, hierarchy) = listed_folders(
+            &names,
+            &namespaces,
+            self.servers.is_gmail(),
+            self.servers.imap.is_zoho(),
+        );
+        self.state.lock().unwrap().rescope(&folders);
+        *self.hierarchy.lock().unwrap() = hierarchy;
         *self.folders.lock().unwrap() = Some(folders.clone());
         Ok(folders)
     }
@@ -1994,13 +2141,14 @@ impl Client {
             }
             known = Indexed {
                 uid_validity: validity,
+                group: folder.group().map(str::to_string),
                 ..Default::default()
             };
             let (uids, whole) = newest_uids(&mut connection.session, mailbox.exists, next, FIRST)?;
             max_found = uids.iter().copied().max();
             known.oldest = uids.first().copied().unwrap_or(next.max(1));
             known.complete = whole;
-            for (uid, entry) in self.fetch_rows(connection, &folder.name, &uids)? {
+            for (uid, entry) in self.fetch_rows(connection, folder, &uids)? {
                 touched.push((entry.thread.clone(), false));
                 known.messages.insert(uid, entry);
             }
@@ -2028,7 +2176,7 @@ impl Client {
                 max_found = uids.iter().copied().max();
                 came = uids.len();
                 let filing = self.files_mail(folder);
-                for (uid, entry) in self.fetch_rows(connection, &folder.name, &uids)? {
+                for (uid, entry) in self.fetch_rows(connection, folder, &uids)? {
                     let arrival = !entry.seen
                         && (folder.role == Role::Inbox || (filing && !in_gmail_inbox(&entry)));
                     touched.push((entry.thread.clone(), arrival));
@@ -2317,7 +2465,7 @@ impl Client {
         if let Some(first) = uids.first() {
             known.oldest = *first;
         }
-        let rows = self.fetch_rows(connection, &folder.name, &uids)?;
+        let rows = self.fetch_rows(connection, folder, &uids)?;
         let mut state = self.state.lock().unwrap();
         let mut noted = joined(
             &rows,
@@ -2346,12 +2494,13 @@ impl Client {
     fn fetch_rows(
         &self,
         connection: &mut Connection,
-        folder: &str,
+        folder: &Folder,
         uids: &[u32],
     ) -> Result<Vec<(u32, Entry)>> {
         if uids.is_empty() {
             return Ok(Vec::new());
         }
+        let (group, folder) = (folder.group(), folder.name.as_str());
         if connection.selected.as_deref() != Some(folder) {
             Self::select(connection, folder)?;
         }
@@ -2387,10 +2536,13 @@ impl Client {
                 rows.push((
                     uid,
                     Entry {
-                        thread: thread_id_for(
-                            &headers.references,
-                            headers.in_reply_to.as_deref(),
-                            &message_id,
+                        thread: thread_in(
+                            group,
+                            thread_root_of(
+                                &headers.references,
+                                headers.in_reply_to.as_deref(),
+                                &message_id,
+                            ),
                         ),
                         message_id,
                         dmarc_domain,
@@ -2593,24 +2745,17 @@ impl Client {
                 .filter(|f| Some(f.label().as_str()) == label_id)
                 .cloned()
                 .collect(),
-            // A search looks in every folder, however many: one left out would hide what
-            // it holds. Only those with a match are indexed (`search_folder`).
-            View::Search => folders
-                .iter()
-                .filter(|f| !matches!(f.role, Role::Trash | Role::Junk | Role::Drafts))
-                .cloned()
-                .collect(),
+            // A search looks in every folder of the account's own, however many: one left
+            // out would hide what it holds. Only those with a match are indexed
+            // (`search_folder`).
+            View::Search => folders.iter().filter(|f| all_mail_of(f)).cloned().collect(),
             // Every folder: the background fill keeps All Mail, so nothing is left out of
             // the mail kept on the device, however many folders there are.
-            View::AllMail => folders
-                .iter()
-                .filter(|f| !matches!(f.role, Role::Trash | Role::Junk | Role::Drafts))
-                .cloned()
-                .collect(),
+            View::AllMail => folders.iter().filter(|f| all_mail_of(f)).cloned().collect(),
             View::Starred => capped(
                 &folders
                     .iter()
-                    .filter(|f| !matches!(f.role, Role::Trash | Role::Junk | Role::Drafts))
+                    .filter(|f| all_mail_of(f))
                     .cloned()
                     .collect::<Vec<_>>(),
             ),
@@ -2873,7 +3018,7 @@ impl Client {
         uids.sort_unstable();
         let uids = uids.split_off(uids.len().saturating_sub(OLDER_REPLIES));
         let rows: Vec<(u32, Entry)> = self
-            .fetch_rows(connection, &folder.name, &uids)?
+            .fetch_rows(connection, folder, &uids)?
             .into_iter()
             .filter(|(_, entry)| entry.thread == thread)
             .collect();
@@ -2909,9 +3054,10 @@ impl Client {
         thread: &str,
         copies: &[(Folder, u32, Entry)],
     ) -> Result<Option<String>> {
+        let group = copies.first().and_then(|(folder, _, _)| folder.group());
         if let Some((_, _, entry)) = copies
             .iter()
-            .find(|(_, _, entry)| thread_id(&entry.message_id) == thread)
+            .find(|(_, _, entry)| thread_in(group, &entry.message_id) == thread)
         {
             let root = entry.message_id.trim();
             return Ok(crate::mail::is_message_id(root).then(|| root.to_string()));
@@ -2940,7 +3086,10 @@ impl Client {
             .unwrap_or(&headers.message_id)
             .trim()
             .to_string();
-        Ok((thread_id(&root) == thread && crate::mail::is_message_id(&root)).then_some(root))
+        Ok(
+            (thread_in(group, &root) == thread && crate::mail::is_message_id(&root))
+                .then_some(root),
+        )
     }
 
     /// The thread a message in the index is in.
@@ -3364,7 +3513,9 @@ impl Client {
                     return folders
                         .iter()
                         .filter(|f| {
-                            !gmail || matches!(f.role, Role::All | Role::Trash | Role::Junk)
+                            f.role != Role::Shared
+                                && (!gmail
+                                    || matches!(f.role, Role::All | Role::Trash | Role::Junk))
                         })
                         .cloned()
                         .collect();
@@ -3632,9 +3783,15 @@ impl Client {
                 .copied()
                 .collect()
         };
-        let rows = self.fetch_rows(connection, &folder.name, &missing)?;
+        let rows = self.fetch_rows(connection, folder, &missing)?;
         let mut state = self.state.lock().unwrap();
-        let known = state.folders.entry(folder.name.clone()).or_default();
+        let known = state
+            .folders
+            .entry(folder.name.clone())
+            .or_insert_with(|| Indexed {
+                group: folder.group().map(str::to_string),
+                ..Default::default()
+            });
         for (uid, entry) in rows {
             known.messages.insert(uid, entry);
         }
@@ -3702,8 +3859,14 @@ impl Client {
                 // A message row's copies alone (several of a thread may be in one batch).
                 let copies = copies.get(&item.thread).map_or(&[][..], Vec::as_slice);
                 let copies = of_message(copies, item.message.as_deref());
-                match self.plan_relabel(connection, &folders, &mut held, &mut touched, item, copies)
-                {
+                // Within the thread's own mailbox: the account's, or a shared one's.
+                let group = copies.first().and_then(|(folder, _, _)| folder.group());
+                let place = in_place(&folders, group);
+                let copies = copies_in_place(copies);
+                let plan = same_place(item, &place, &folders).and_then(|()| {
+                    self.plan_relabel(connection, &place, &mut held, &mut touched, item, copies)
+                });
+                match plan {
                     // The connection is gone: nothing held goes out.
                     Err(error) if broken(&error) => return Err(error),
                     result => planned.push(result),
@@ -3921,7 +4084,9 @@ impl Client {
             bail!("unexpected thread id");
         }
         {
-            let by_label = |label: &str| folders.iter().find(|f| f.label() == label).cloned();
+            let by_label = |label: &str| labelled(folders, label).cloned();
+            // A shared mailbox's thread: `folders` are that mailbox's (`in_place`).
+            let shared = copies.iter().any(|(folder, _, _)| folder.shared.is_some());
             if copies.is_empty() {
                 bail!(crate::mail::Answered::gone(
                     "That conversation is not here any more."
@@ -4093,7 +4258,17 @@ impl Client {
                     if targets.is_empty() && !leaving.is_empty() && leaving.len() == copies.len() {
                         // Its last folder: it goes to Archive instead of nowhere.
                         if archive.is_none() {
-                            let made = self.archive(connection)?;
+                            let made = if shared {
+                                folders
+                                    .iter()
+                                    .find(|f| f.role == Role::Archive)
+                                    .cloned()
+                                    .ok_or_else(|| {
+                                        anyhow!("This shared mailbox has no Archive folder.")
+                                    })?
+                            } else {
+                                self.archive(connection)?
+                            };
                             touched.insert(made.name.clone());
                             archive = Some(made);
                         }
@@ -4326,6 +4501,7 @@ impl Client {
                     Folder {
                         name: folder.clone(),
                         role,
+                        shared: None,
                     },
                     uid,
                     entry,
@@ -5101,7 +5277,15 @@ impl Provider for Client {
             // A thread's replies are in Sent and Drafts, which the first page did not wait
             // for: indexed now when the feed has not yet.
             let folders = self.folders(connection)?;
-            let replies: Vec<Folder> = first_folders(&[], &folders);
+            // A shared mailbox's thread has its replies in that mailbox's Sent and Drafts.
+            let place: Vec<Folder> = self
+                .copies_in(&folders, id)
+                .into_iter()
+                .map(|(folder, _, _)| folder)
+                .find(|folder| folder.shared.is_some())
+                .into_iter()
+                .collect();
+            let replies: Vec<Folder> = first_folders(&place, &folders);
             self.ensure_indexed(connection, &replies)?;
             let copies = self.copies_in(&folders, id);
             // An old thread's replies may be older than Sent and Drafts are indexed back to.
@@ -5158,7 +5342,8 @@ impl Provider for Client {
             .map(|(id, parts)| match parts {
                 Ok((thread, message)) => {
                     let copies = copies.get(*thread).map_or(&[][..], Vec::as_slice);
-                    self.relabel_for(thread, *message, change, &of_message(copies, *message))
+                    let copies = copies_in_place(of_message(copies, *message));
+                    self.relabel_for(thread, *message, change, &copies)
                 }
                 // Refused as it is (`plan_relabel`).
                 Err(_) => Relabel::of(id, &[], &[]),
@@ -5378,22 +5563,12 @@ impl Provider for Client {
             self.folders(connection)
         })?;
         let hierarchy = self.hierarchy.lock().unwrap().clone();
+        let namespaces = self.namespaces.lock().unwrap().clone().unwrap_or_default();
         let proton = self.is_bridge();
         let mut labels: Vec<Label> = folders
             .into_iter()
-            .filter(|f| f.role == Role::Label)
-            .map(|f| {
-                let name = hierarchy.path(&f.name);
-                Label {
-                    id: label_id(&f.name),
-                    proton: Proton::part(&name)
-                        .filter(|_| proton)
-                        .map(|(place, _)| place),
-                    name,
-                    color: None,
-                    shared: None,
-                }
-            })
+            .filter(|f| matches!(f.role, Role::Label | Role::Shared))
+            .map(|f| folder_label(f, &hierarchy, &namespaces, proton))
             .collect();
         crate::listing::sort_labels(&mut labels);
         Ok(labels)
@@ -5440,7 +5615,13 @@ impl Provider for Client {
     fn rename_label(&self, id: &str, name: &str) -> Result<()> {
         let from = folder_of_label(id)?;
         let (to, separator) = self.with(false, |connection| {
-            self.folders(connection)?;
+            if self
+                .folders(connection)?
+                .iter()
+                .any(|f| f.name == from && f.shared.is_some())
+            {
+                bail!(SHARED_FOLDER);
+            }
             let hierarchy = self.hierarchy.lock().unwrap().clone();
             // On Proton Mail Bridge, a new path outside its Folders and Labels stays in the
             // one it was in: a folder stays a folder and a label a label.
@@ -5496,6 +5677,7 @@ impl Provider for Client {
                 .map(|f| f.role);
             match role {
                 Some(Role::Label) => {}
+                Some(Role::Shared) => bail!(SHARED_FOLDER),
                 Some(_) => bail!("That folder is one the account needs."),
                 None => bail!(crate::mail::Answered::gone(
                     "That folder is not here any more."
@@ -5559,7 +5741,7 @@ impl Provider for Client {
                     return;
                 };
                 let counted = match status.unseen.unwrap_or(0) {
-                    _ if folder.role == Role::Drafts => (0, status.exists),
+                    _ if folder.role_in_place() == Role::Drafts => (0, status.exists),
                     0 => (0, 0),
                     unseen => (
                         unread_threads(
@@ -5949,6 +6131,7 @@ fn sign_in_with<S: Read + Write>(
 fn folder_kind(folder: &Folder) -> String {
     match folder.role {
         Role::Label => "a label".into(),
+        Role::Shared => "a shared folder".into(),
         role => format!("{role:?}"),
     }
 }
@@ -6855,10 +7038,16 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
     let mut labels_of: HashMap<&str, Vec<String>> = HashMap::new();
     for (folder, entry) in copies {
         let labels = labels_of.entry(&entry.message_id).or_default();
-        // Its folder's label, and on Gmail's servers every label it has (All Mail is none).
+        // Its folder's label, and on Gmail's servers every label it has (All Mail is none);
+        // a shared mailbox's, `SHARED` too.
         let own = (folder.role != Role::All).then(|| folder.label());
+        let shared = folder
+            .shared
+            .is_some()
+            .then(|| crate::mail::SHARED.to_string());
         for label in own
             .into_iter()
+            .chain(shared)
             .chain(entry.labels.iter().flatten().cloned())
         {
             if !labels.contains(&label) {
@@ -6883,7 +7072,7 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
                 && entry.labels.as_ref().is_some_and(|l| {
                     l.iter().any(|l| l == "SENT" || l == "DRAFT") && !l.iter().any(|l| l == "INBOX")
                 });
-            if !matches!(folder.role, Role::Sent | Role::Drafts) && !own_in_all {
+            if !matches!(folder.role_in_place(), Role::Sent | Role::Drafts) && !own_in_all {
                 received = true;
                 seen |= entry.seen;
             }
@@ -7001,18 +7190,42 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
 /// thread's root (`thread_id`). For a message read elsewhere than over IMAP (Microsoft
 /// Graph, for push) to name the same thread. Memory only.
 pub fn thread_id_for(references: &[String], in_reply_to: Option<&str>, message_id: &str) -> String {
-    let root = references
+    thread_id(thread_root_of(references, in_reply_to, message_id))
+}
+
+/// A message's thread's root (`thread_id_for`).
+fn thread_root_of<'a>(
+    references: &'a [String],
+    in_reply_to: Option<&'a str>,
+    message_id: &'a str,
+) -> &'a str {
+    references
         .first()
         .map(String::as_str)
         .or(in_reply_to)
-        .unwrap_or(message_id);
-    thread_id(root)
+        .unwrap_or(message_id)
 }
 
 /// A thread's id: a hash of its first message's Message-ID (hex, so it is a safe id).
 fn thread_id(root: &str) -> String {
-    let digest = Sha256::digest(root.trim().as_bytes());
-    digest.iter().take(12).map(|b| format!("{b:02x}")).collect()
+    thread_in(None, root)
+}
+
+/// The id of the thread with this root in the account's own mail (`group` `None`,
+/// `thread_id`) or in a shared mailbox's: there a hash of the mailbox's group and the
+/// root, the same shape, so a message in both is two threads, each kept in its own.
+fn thread_in(group: Option<&str>, root: &str) -> String {
+    let mut hash = Sha256::new();
+    if let Some(group) = group {
+        hash.update(group.as_bytes());
+        hash.update([0]);
+    }
+    hash.update(root.trim().as_bytes());
+    hash.finalize()
+        .iter()
+        .take(12)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn is_thread_id(id: &str) -> bool {
@@ -7037,6 +7250,42 @@ fn row_parts(id: &str) -> Result<(&str, Option<&str>)> {
         bail!("unexpected thread id");
     }
     Ok((thread, message))
+}
+
+/// A thread's copies with their folders as they are within its own mailbox
+/// (`Folder::in_place`).
+fn copies_in_place(copies: Vec<(Folder, u32, Entry)>) -> Vec<(Folder, u32, Entry)> {
+    copies
+        .into_iter()
+        .map(|(folder, uid, entry)| (folder.in_place(), uid, entry))
+        .collect()
+}
+
+/// The folder of a label id: its own (`Folder::label`), or the id of its name, which a
+/// shared mailbox's Inbox, Trash and the like keep within it (`Folder::in_place`).
+fn labelled<'a>(folders: &'a [Folder], label: &str) -> Option<&'a Folder> {
+    folders
+        .iter()
+        .find(|f| f.label() == label || label_id(&f.name) == label)
+}
+
+/// Refuses a change that would put a thread somewhere outside its own mailbox (`place`,
+/// its folders as `in_place` has them): a folder of another one (`OtherMailbox`), or a
+/// built-in place (Trash, Spam) a shared mailbox has no folder for.
+fn same_place(item: &Relabel, place: &[Folder], all: &[Folder]) -> Result<()> {
+    let shared = place.iter().any(|f| f.shared.is_some());
+    for label in &item.add {
+        if matches!(label.as_str(), "UNREAD" | "STARRED") || labelled(place, label).is_some() {
+            continue;
+        }
+        if shared && folder_of_label(label).is_err() {
+            bail!("This shared mailbox has no folder for that.");
+        }
+        if labelled(all, label).is_some() {
+            bail!(OtherMailbox);
+        }
+    }
+    Ok(())
 }
 
 /// Of a thread's copies, those of the message `message` (`message_hash`), or all of them.
@@ -7359,6 +7608,32 @@ fn one_per_role(found: Vec<(Folder, bool)>) -> Vec<Folder> {
         .collect()
 }
 
+/// A user label's or shared mailbox's folder as a label: named by its path, a shared
+/// mailbox's by its path inside the mailbox (`SharedPath::label_path`).
+fn folder_label(
+    folder: Folder,
+    hierarchy: &Hierarchy,
+    namespaces: &Namespaces,
+    proton: bool,
+) -> Label {
+    let name = match namespaces
+        .place(&folder.name)
+        .filter(|_| folder.shared.is_some())
+    {
+        Some(path) => path.label_path(),
+        None => hierarchy.path(&folder.name),
+    };
+    Label {
+        id: label_id(&folder.name),
+        proton: Proton::part(&name)
+            .filter(|_| proton && folder.shared.is_none())
+            .map(|(place, _)| place),
+        name,
+        color: None,
+        shared: folder.shared,
+    }
+}
+
 /// A path for a new or renamed mailbox on Proton Mail Bridge: inside `place` unless it
 /// names Folders or Labels itself ("Labels/Todo"). Proton's labels do not nest.
 fn bridge_name(path: &str, place: Proton) -> Result<String> {
@@ -7377,6 +7652,183 @@ fn id_says_proton(answer: &[u8]) -> bool {
         let line = line.to_ascii_lowercase();
         line.starts_with("* id ") && line.contains("proton")
     })
+}
+
+/// Where a server keeps folders, as its NAMESPACE says (RFC 2342): the account's own
+/// namespace's prefix and separator, and those of other users' and shared folders, where
+/// each folder at the top is a shared mailbox (Dovecot's "shared/bob", Cyrus's
+/// "Other Users.bob", Stalwart's "Shared Folders/team@example.com"). An empty prefix is
+/// not one of them: every folder of the account's own would be in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Namespaces {
+    personal: Option<(String, Option<char>)>,
+    shared: Vec<(String, Option<char>)>,
+}
+
+/// A folder's place among the shared namespaces (`Namespaces::place`).
+#[derive(Debug, PartialEq, Eq)]
+struct SharedPath<'a> {
+    /// The shared mailbox's id: the folder's name up to and including the first part after
+    /// the namespace's prefix.
+    group: &'a str,
+    /// That part (encoded): the mailbox's name. Empty for the namespace itself, which is
+    /// no mailbox.
+    name: &'a str,
+    /// The folder's path inside the mailbox (encoded); empty for its top folder.
+    inside: &'a str,
+    separator: Option<char>,
+}
+
+impl Namespaces {
+    /// Where `name` (as LIST gives it) is among the shared namespaces; `None` for a folder
+    /// of the account's own.
+    fn place<'a>(&self, name: &'a str) -> Option<SharedPath<'a>> {
+        self.shared.iter().find_map(|(prefix, separator)| {
+            let rest = match separator {
+                Some(separator) => {
+                    let root = prefix.strip_suffix(*separator).unwrap_or(prefix);
+                    let rest = name.strip_prefix(root)?;
+                    if rest.is_empty() {
+                        rest
+                    } else {
+                        rest.strip_prefix(*separator)?
+                    }
+                }
+                None => name.strip_prefix(prefix.as_str())?,
+            };
+            let (mailbox, inside) = match separator {
+                Some(separator) => rest.split_once(*separator).unwrap_or((rest, "")),
+                None => (rest, ""),
+            };
+            Some(SharedPath {
+                group: &name[..name.len() - rest.len() + mailbox.len()],
+                name: mailbox,
+                inside,
+                separator: *separator,
+            })
+        })
+    }
+}
+
+impl SharedPath<'_> {
+    /// The folder's path inside its mailbox as a label's ("Projects/2026"), "INBOX" for the
+    /// mailbox's top folder.
+    fn label_path(&self) -> String {
+        if self.inside.is_empty() {
+            return "INBOX".into();
+        }
+        let decoded = decode_utf7(self.inside);
+        match self.separator {
+            Some(separator) if separator != '/' => decoded.replace(separator, "/"),
+            _ => decoded,
+        }
+    }
+}
+
+/// What a NAMESPACE answer says (`* NAMESPACE (("" "/")) (("shared/" "/")) NIL`, as
+/// `imap_proto` reads it); `None` for one without a NAMESPACE response.
+fn namespaces_said(answer: &[u8]) -> Option<Namespaces> {
+    let mut rest = answer;
+    while let Ok((next, response)) = imap_proto::parser::parse_response(rest) {
+        rest = next;
+        let imap_proto::Response::Namespace {
+            personal,
+            other,
+            shared,
+        } = response
+        else {
+            continue;
+        };
+        let pair = |namespace: imap_proto::types::Namespace<'_>| {
+            let separator = namespace.delimiter.and_then(|d| d.chars().next());
+            (namespace.prefix.into_owned(), separator)
+        };
+        return Some(Namespaces {
+            personal: personal.into_iter().next().map(pair),
+            shared: other
+                .into_iter()
+                .chain(shared)
+                .map(pair)
+                .filter(|(prefix, _)| folder_name_ok(prefix))
+                .collect(),
+        });
+    }
+    None
+}
+
+/// The folders LIST gave (`names`), and how the server writes a folder inside another
+/// (`Hierarchy`). The account's own, one per role (`one_per_role`), with the inbox even
+/// when it was not listed; then each shared mailbox's (`Namespaces::place`), with its role
+/// there by special-use, else by its name inside the mailbox, one per role in each, and
+/// never a role of the account's own (`Role::Shared`). With shared namespaces, the account's
+/// own namespace says the hierarchy, else what the listing shows.
+fn listed_folders(
+    names: &[&::imap::types::Name],
+    namespaces: &Namespaces,
+    gmail: bool,
+    zoho: bool,
+) -> (Vec<Folder>, Hierarchy) {
+    let (shared, own): (Vec<&::imap::types::Name>, Vec<&::imap::types::Name>) = names
+        .iter()
+        .copied()
+        .filter(|name| folder_name_ok(name.name()))
+        .partition(|name| namespaces.place(name.name()).is_some());
+    let mut hierarchy = Hierarchy::of(own.iter().map(|name| (name.name(), name.delimiter())));
+    if let Some((prefix, separator)) = namespaces.personal.as_ref()
+        && !namespaces.shared.is_empty()
+    {
+        hierarchy = Hierarchy {
+            separator: separator.unwrap_or(hierarchy.separator),
+            prefix: prefix.clone(),
+        };
+    }
+    let found: Vec<(Folder, bool)> = own
+        .iter()
+        .filter(|name| !(zoho && zoho_own_folder(name.name())))
+        .filter_map(|name| {
+            let (role, flagged) =
+                folder_role(name.name(), name.delimiter(), name.attributes(), gmail)?;
+            Some((Folder::own(name.name(), role), flagged))
+        })
+        .collect();
+    let mut folders = one_per_role(found);
+    if !folders.iter().any(|f| f.role == Role::Inbox) {
+        folders.insert(0, Folder::own("INBOX", Role::Inbox));
+    }
+    let mut groups: Vec<(SharedPath, Vec<(Folder, bool)>)> = Vec::new();
+    for name in shared {
+        let Some(path) = namespaces.place(name.name()).filter(|p| !p.name.is_empty()) else {
+            continue;
+        };
+        let inside = if path.inside.is_empty() {
+            "INBOX"
+        } else {
+            path.inside
+        };
+        let delimiter = path.separator.map(String::from);
+        let Some((role, flagged)) =
+            folder_role(inside, delimiter.as_deref(), name.attributes(), false)
+        else {
+            continue;
+        };
+        let found = (Folder::own(name.name(), role), flagged);
+        match groups.iter_mut().find(|(at, _)| at.group == path.group) {
+            Some((_, folders)) => folders.push(found),
+            None => groups.push((path, vec![found])),
+        }
+    }
+    for (path, found) in groups {
+        folders.extend(one_per_role(found).into_iter().map(|folder| Folder {
+            role: Role::Shared,
+            shared: Some(Shared {
+                group: path.group.to_string(),
+                name: decode_utf7(path.name),
+                role: folder.role.shared(),
+            }),
+            name: folder.name,
+        }));
+    }
+    (folders, hierarchy)
 }
 
 /// Whether a folder is one of Proton Mail Bridge's labels ("Labels/Todo", `mail::Proton`),
@@ -7519,7 +7971,7 @@ fn role_by_name(name: &str, delimiter: Option<&str>) -> Role {
         "sent" | "sent items" | "sent messages" | "sent mail" => Role::Sent,
         "drafts" | "draft" => Role::Drafts,
         "trash" | "deleted items" | "deleted messages" | "bin" => Role::Trash,
-        "junk" | "spam" | "junk e-mail" | "junk email" | "bulk mail" => Role::Junk,
+        "junk" | "spam" | "junk e-mail" | "junk email" | "junk mail" | "bulk mail" => Role::Junk,
         "archive" | "archives" | "archived" => Role::Archive,
         _ => Role::Label,
     }
@@ -8556,6 +9008,7 @@ mod tests {
         let folder = |name: &str, role: Role| Folder {
             name: name.into(),
             role,
+            shared: None,
         };
         let folders = [
             folder("INBOX", Role::Inbox),
@@ -8937,6 +9390,7 @@ mod tests {
         Folder {
             name: name.into(),
             role,
+            shared: None,
         }
     }
 
@@ -9137,6 +9591,567 @@ mod tests {
         assert!(!id_says_proton(b""));
     }
 
+    /// Dovecot's lab answers (`.swarm/shared-lab/fixtures/dovecot-imap-alice.txt`): bob's
+    /// folders shared with alice under "shared/", a team's under "Public/".
+    const DOVECOT_NAMESPACE: &[u8] =
+        b"* NAMESPACE ((\"\" \"/\")) ((\"shared/\" \"/\")) ((\"Public/\" \"/\"))\r\n";
+    const DOVECOT_LIST: &str = "* LIST (\\HasNoChildren \\Sent) \"/\" Sent\r\n\
+        * LIST (\\HasNoChildren \\Drafts) \"/\" Drafts\r\n\
+        * LIST (\\HasNoChildren \\Junk) \"/\" Junk\r\n\
+        * LIST (\\HasNoChildren \\Trash) \"/\" Trash\r\n\
+        * LIST (\\HasNoChildren \\Archive) \"/\" Archive\r\n\
+        * LIST (\\Noselect \\HasChildren) \"/\" shared\r\n\
+        * LIST (\\Noselect \\HasChildren) \"/\" Public\r\n\
+        * LIST (\\Noselect \\HasChildren) \"/\" Public/team\r\n\
+        * LIST (\\HasNoChildren) \"/\" Public/team/Clients\r\n\
+        * LIST (\\HasNoChildren \\Junk) \"/\" Public/team/Junk\r\n\
+        * LIST (\\HasNoChildren \\Trash) \"/\" Public/team/Trash\r\n\
+        * LIST (\\HasNoChildren \\Drafts) \"/\" Public/team/Drafts\r\n\
+        * LIST (\\HasNoChildren \\Sent) \"/\" Public/team/Sent\r\n\
+        * LIST (\\HasNoChildren) \"/\" Public/team/INBOX\r\n\
+        * LIST (\\HasChildren) \"/\" shared/bob\r\n\
+        * LIST (\\HasNoChildren) \"/\" shared/bob/Sent\r\n\
+        * LIST (\\HasNoChildren) \"/\" shared/bob/Projects\r\n\
+        * LIST (\\HasNoChildren) \"/\" INBOX\r\n";
+
+    /// What `listed_folders` makes of a LIST answer with these namespaces.
+    fn listing(list: &str, namespaces: &Namespaces) -> (Vec<Folder>, Hierarchy) {
+        let mut session = scripted_session(&format!("{list}a3 OK done\r\n"));
+        let names = session.list(Some(""), Some("*")).unwrap();
+        let names: Vec<&::imap::types::Name> = names.iter().collect();
+        listed_folders(&names, namespaces, false, false)
+    }
+
+    /// Each folder: its name, its role, and its shared mailbox's group, name and role there.
+    #[allow(clippy::type_complexity)]
+    fn placed(
+        folders: &[Folder],
+    ) -> Vec<(&str, Role, Option<(&str, &str, Option<crate::mail::Role>)>)> {
+        folders
+            .iter()
+            .map(|f| {
+                let shared = f
+                    .shared
+                    .as_ref()
+                    .map(|s| (s.group.as_str(), s.name.as_str(), s.role));
+                (f.name.as_str(), f.role, shared)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn namespace_says_where_the_shared_mailboxes_are() {
+        let ns = |prefix: &str, separator: Option<char>| (prefix.to_string(), separator);
+        assert_eq!(
+            namespaces_said(DOVECOT_NAMESPACE),
+            Some(Namespaces {
+                personal: Some(ns("", Some('/'))),
+                shared: vec![ns("shared/", Some('/')), ns("Public/", Some('/'))],
+            })
+        );
+        // Stalwart: other users' without a separator at the end, no shared ones.
+        let stalwart = b"* NAMESPACE ((\"\" \"/\")) ((\"Shared Folders\" \"/\")) NIL\r\na4 OK\r\n";
+        assert_eq!(
+            namespaces_said(stalwart).unwrap().shared,
+            [ns("Shared Folders", Some('/'))]
+        );
+        // Cyrus: everything under the inbox, "." between parts.
+        let cyrus = b"* NAMESPACE ((\"INBOX.\" \".\")) ((\"Other Users.\" \".\")) ((\"Shared Folders.\" \".\"))\r\n";
+        assert_eq!(
+            namespaces_said(cyrus),
+            Some(Namespaces {
+                personal: Some(ns("INBOX.", Some('.'))),
+                shared: vec![
+                    ns("Other Users.", Some('.')),
+                    ns("Shared Folders.", Some('.'))
+                ],
+            })
+        );
+        // Nobody else's: none shared.
+        let own = namespaces_said(b"* NAMESPACE ((\"\" \"/\")) NIL NIL\r\n").unwrap();
+        assert!(own.shared.is_empty());
+        // Extensions are passed over; a NIL separator is none; quotes are unescaped; an
+        // empty prefix would hold every folder of the account's own and is no shared one.
+        let odd = b"* namespace ((\"\" NIL \"X-PARAM\" (\"A\" \"(B\"))) ((\"we\\\"ird/\" \"/\")) ((\"\" \"/\"))\r\n";
+        assert_eq!(
+            namespaces_said(odd),
+            Some(Namespaces {
+                personal: Some(ns("", None)),
+                shared: vec![ns("we\"ird/", Some('/'))],
+            })
+        );
+        // What cannot be read is no namespaces (the folders are listed as before).
+        // Read through the imap crate, the connection goes on in step.
+        let (mut session, sent) = scripted(&format!(
+            "{}a3 OK done\r\n* LIST () \"/\" INBOX\r\na4 OK done\r\n",
+            String::from_utf8_lossy(DOVECOT_NAMESPACE)
+        ));
+        let answer = session.run_command_and_read_response("NAMESPACE").unwrap();
+        assert_eq!(namespaces_said(&answer).unwrap().shared.len(), 2);
+        assert_eq!(session.list(Some(""), Some("*")).unwrap().len(), 1);
+        assert_eq!(sent_after_sign_in(&sent), "a3 NAMESPACE\na4 LIST \"\" *");
+        for unreadable in [
+            &b"* NAMESPACE ((\"\" \"/\")) ({7}\r\n"[..],
+            b"* NAMESPACE ((\"\" \"/\")",
+            b"* NAMESPACE garbage",
+            b"a4 OK no namespaces\r\n",
+            b"",
+        ] {
+            assert_eq!(namespaces_said(unreadable), None);
+        }
+    }
+
+    #[test]
+    fn dovecots_shared_and_public_mailboxes_are_each_a_group_of_folders() {
+        use crate::mail::Role as R;
+        let namespaces = namespaces_said(DOVECOT_NAMESPACE).unwrap();
+        let (folders, hierarchy) = listing(DOVECOT_LIST, &namespaces);
+        let team = |role| Some(("Public/team", "team", role));
+        let bob = |role| Some(("shared/bob", "bob", role));
+        assert_eq!(
+            placed(&folders),
+            [
+                ("Sent", Role::Sent, None),
+                ("Drafts", Role::Drafts, None),
+                ("Junk", Role::Junk, None),
+                ("Trash", Role::Trash, None),
+                ("Archive", Role::Archive, None),
+                ("INBOX", Role::Inbox, None),
+                // The namespaces themselves and the team's top folder are no folders.
+                ("Public/team/Clients", Role::Shared, team(None)),
+                ("Public/team/Junk", Role::Shared, team(Some(R::Spam))),
+                ("Public/team/Trash", Role::Shared, team(Some(R::Trash))),
+                ("Public/team/Drafts", Role::Shared, team(Some(R::Drafts))),
+                ("Public/team/Sent", Role::Shared, team(Some(R::Sent))),
+                ("Public/team/INBOX", Role::Shared, team(Some(R::Inbox))),
+                // Bob's inbox is his mailbox's top folder; his Sent is known by its name.
+                ("shared/bob", Role::Shared, bob(Some(R::Inbox))),
+                ("shared/bob/Sent", Role::Shared, bob(Some(R::Sent))),
+                ("shared/bob/Projects", Role::Shared, bob(None)),
+            ]
+        );
+        assert_eq!(hierarchy, Hierarchy::default());
+        // As labels: named inside their mailbox, never among the account's own.
+        let labels: Vec<Label> = folders
+            .iter()
+            .filter(|f| f.role == Role::Shared)
+            .map(|f| folder_label(f.clone(), &hierarchy, &namespaces, false))
+            .collect();
+        let names: Vec<&str> = labels.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Clients", "Junk", "Trash", "Drafts", "Sent", "INBOX", "INBOX", "Sent", "Projects"
+            ]
+        );
+        assert!(
+            labels
+                .iter()
+                .all(|l| l.shared.is_some() && l.id.starts_with('f'))
+        );
+        // Its Drafts count every thread, as the account's own do (`Provider::counts`).
+        let drafts = &labels[3];
+        assert!(drafts.counts_total());
+        assert_eq!(folders[9].role_in_place(), Role::Drafts);
+    }
+
+    #[test]
+    fn stalwarts_shared_folders_are_known_by_their_names_inside_each_mailbox() {
+        use crate::mail::Role as R;
+        let namespaces =
+            namespaces_said(b"* NAMESPACE ((\"\" \"/\")) ((\"Shared Folders\" \"/\")) NIL\r\n")
+                .unwrap();
+        // `.swarm/shared-lab/fixtures/stalwart-imap-alice.txt`: no special-use on them.
+        let list = "* LIST (\\Trash) \"/\" \"Deleted Items\"\r\n\
+            * LIST (\\Drafts) \"/\" \"Drafts\"\r\n\
+            * LIST () \"/\" \"INBOX\"\r\n\
+            * LIST (\\Junk) \"/\" \"Junk Mail\"\r\n\
+            * LIST (\\Sent) \"/\" \"Sent Items\"\r\n\
+            * LIST (\\NoSelect) \"/\" \"Shared Folders\"\r\n\
+            * LIST (\\NoSelect) \"/\" \"Shared Folders/team@lab.test\"\r\n\
+            * LIST () \"/\" \"Shared Folders/team@lab.test/Archive\"\r\n\
+            * LIST () \"/\" \"Shared Folders/team@lab.test/Clients\"\r\n\
+            * LIST () \"/\" \"Shared Folders/team@lab.test/Deleted Items\"\r\n\
+            * LIST () \"/\" \"Shared Folders/team@lab.test/Drafts\"\r\n\
+            * LIST () \"/\" \"Shared Folders/team@lab.test/INBOX\"\r\n\
+            * LIST () \"/\" \"Shared Folders/team@lab.test/Junk Mail\"\r\n\
+            * LIST () \"/\" \"Shared Folders/team@lab.test/Sent Items\"\r\n\
+            * LIST (\\NoSelect) \"/\" \"Shared Folders/bob@lab.test\"\r\n\
+            * LIST () \"/\" \"Shared Folders/bob@lab.test/INBOX\"\r\n\
+            * LIST () \"/\" \"Shared Folders/bob@lab.test/Projects\"\r\n";
+        let (folders, _) = listing(list, &namespaces);
+        let team = |role| Some(("Shared Folders/team@lab.test", "team@lab.test", role));
+        let bob = |role| Some(("Shared Folders/bob@lab.test", "bob@lab.test", role));
+        let t = |name: &str| format!("Shared Folders/team@lab.test/{name}");
+        let (archive, clients, deleted, drafts, inbox, junk, sent) = (
+            t("Archive"),
+            t("Clients"),
+            t("Deleted Items"),
+            t("Drafts"),
+            t("INBOX"),
+            t("Junk Mail"),
+            t("Sent Items"),
+        );
+        assert_eq!(
+            placed(&folders),
+            [
+                ("Deleted Items", Role::Trash, None),
+                ("Drafts", Role::Drafts, None),
+                ("INBOX", Role::Inbox, None),
+                ("Junk Mail", Role::Junk, None),
+                ("Sent Items", Role::Sent, None),
+                (archive.as_str(), Role::Shared, team(Some(R::Archive))),
+                (clients.as_str(), Role::Shared, team(None)),
+                (deleted.as_str(), Role::Shared, team(Some(R::Trash))),
+                (drafts.as_str(), Role::Shared, team(Some(R::Drafts))),
+                (inbox.as_str(), Role::Shared, team(Some(R::Inbox))),
+                (junk.as_str(), Role::Shared, team(Some(R::Spam))),
+                (sent.as_str(), Role::Shared, team(Some(R::Sent))),
+                (
+                    "Shared Folders/bob@lab.test/INBOX",
+                    Role::Shared,
+                    bob(Some(R::Inbox))
+                ),
+                (
+                    "Shared Folders/bob@lab.test/Projects",
+                    Role::Shared,
+                    bob(None)
+                ),
+            ]
+        );
+        // A folder of the account's own named like the namespace is still its own.
+        assert_eq!(namespaces.place("Shared Folders Old"), None);
+    }
+
+    #[test]
+    fn cyrus_other_users_mailboxes_are_groups_and_the_inbox_prefix_is_the_accounts() {
+        use crate::mail::Role as R;
+        let namespaces = namespaces_said(
+            b"* NAMESPACE ((\"INBOX.\" \".\")) ((\"Other Users.\" \".\")) ((\"Shared Folders.\" \".\"))\r\n",
+        )
+        .unwrap();
+        let list = "* LIST (\\HasChildren) \".\" INBOX\r\n\
+            * LIST (\\HasNoChildren) \".\" INBOX.Sent\r\n\
+            * LIST (\\HasNoChildren) \".\" INBOX.Clients\r\n\
+            * LIST (\\HasChildren) \".\" \"Other Users.bob\"\r\n\
+            * LIST (\\HasNoChildren) \".\" \"Other Users.bob.Sent\"\r\n\
+            * LIST (\\HasNoChildren) \".\" \"Other Users.bob.Trash\"\r\n\
+            * LIST (\\HasNoChildren) \".\" \"Other Users.bob.Clients.Acme\"\r\n";
+        let (folders, hierarchy) = listing(list, &namespaces);
+        let bob = |role| Some(("Other Users.bob", "bob", role));
+        assert_eq!(
+            placed(&folders),
+            [
+                ("INBOX", Role::Inbox, None),
+                ("INBOX.Sent", Role::Sent, None),
+                ("INBOX.Clients", Role::Label, None),
+                ("Other Users.bob", Role::Shared, bob(Some(R::Inbox))),
+                ("Other Users.bob.Sent", Role::Shared, bob(Some(R::Sent))),
+                ("Other Users.bob.Trash", Role::Shared, bob(Some(R::Trash))),
+                ("Other Users.bob.Clients.Acme", Role::Shared, bob(None)),
+            ]
+        );
+        // The account's own namespace says the hierarchy, though its folders are not the
+        // only ones listed.
+        assert_eq!(hierarchy.prefix, "INBOX.");
+        assert_eq!(hierarchy.separator, '.');
+        assert_eq!(hierarchy.path("INBOX.Clients"), "Clients");
+        let acme = folder_label(folders[6].clone(), &hierarchy, &namespaces, false);
+        assert_eq!(acme.name, "Clients/Acme");
+    }
+
+    #[test]
+    fn a_shared_sent_listed_first_never_becomes_the_accounts_own() {
+        let namespaces = namespaces_said(DOVECOT_NAMESPACE).unwrap();
+        // The team's flagged Sent and Trash come before the account's, whose Sent is only
+        // named so and which has no Trash.
+        let list = "* LIST (\\HasNoChildren \\Sent) \"/\" Public/team/Sent\r\n\
+            * LIST (\\HasNoChildren \\Trash) \"/\" Public/team/Trash\r\n\
+            * LIST (\\HasNoChildren) \"/\" shared/bob/Sent\r\n\
+            * LIST (\\HasNoChildren) \"/\" \"Sent Items\"\r\n\
+            * LIST (\\HasNoChildren) \"/\" INBOX\r\n";
+        let (folders, _) = listing(list, &namespaces);
+        let own = |role| -> Vec<&str> {
+            folders
+                .iter()
+                .filter(|f| f.role == role)
+                .map(|f| f.name.as_str())
+                .collect()
+        };
+        assert_eq!(own(Role::Sent), ["Sent Items"]);
+        assert!(own(Role::Trash).is_empty());
+        assert_eq!(
+            own(Role::Shared),
+            ["Public/team/Sent", "Public/team/Trash", "shared/bob/Sent"]
+        );
+        assert!(folders.iter().all(|f| f.label() != "TRASH"));
+    }
+
+    #[test]
+    fn without_shared_namespaces_folders_are_listed_as_before() {
+        let mut session = scripted_session(&format!("{DOVECOT_LIST}a3 OK done\r\n"));
+        let names = session.list(Some(""), Some("*")).unwrap();
+        let names: Vec<&::imap::types::Name> = names.iter().collect();
+        // As it was before NAMESPACE was read: every folder the account's own.
+        let mut before = one_per_role(
+            names
+                .iter()
+                .filter_map(|name| {
+                    let (role, flagged) =
+                        folder_role(name.name(), name.delimiter(), name.attributes(), false)?;
+                    Some((folder(name.name(), role), flagged))
+                })
+                .collect(),
+        );
+        if !before.iter().any(|f| f.role == Role::Inbox) {
+            before.insert(0, folder("INBOX", Role::Inbox));
+        }
+        let hierarchy = Hierarchy::of(names.iter().map(|n| (n.name(), n.delimiter())));
+        // No NAMESPACE, or one with nobody else's: the same.
+        let own_only = namespaces_said(b"* NAMESPACE ((\"\" \"/\")) NIL NIL\r\n").unwrap();
+        for namespaces in [Namespaces::default(), own_only] {
+            let (folders, now) = listed_folders(&names, &namespaces, false, false);
+            assert_eq!(placed(&folders), placed(&before));
+            assert_eq!(now, hierarchy);
+        }
+        assert!(before.iter().all(|f| f.shared.is_none()));
+    }
+
+    /// The Dovecot lab's folders, with a label of the account's own.
+    fn shared_folders() -> Vec<Folder> {
+        let namespaces = namespaces_said(DOVECOT_NAMESPACE).unwrap();
+        let (mut folders, _) = listing(DOVECOT_LIST, &namespaces);
+        folders.push(folder("Receipts", Role::Label));
+        folders
+    }
+
+    #[test]
+    fn shared_folders_stay_out_of_all_mail_starred_search_and_the_unread_elsewhere() {
+        let folders = shared_folders();
+        let names = |folders: Vec<&Folder>| -> Vec<String> {
+            folders.into_iter().map(|f| f.name.clone()).collect()
+        };
+        let own: Vec<String> = ["Sent", "Archive", "INBOX", "Receipts"]
+            .map(String::from)
+            .into();
+        // All Mail, search and Starred (`view_folders`), and the folders indexed for labels.
+        assert_eq!(
+            names(folders.iter().filter(|f| all_mail_of(f)).collect()),
+            own
+        );
+        let capped = capped(&folders);
+        assert!(capped.iter().all(|f| f.shared.is_none()));
+        // The unread outside the inbox (`unread_elsewhere`), and mail filed (notifications).
+        let client = offline_client();
+        assert_eq!(
+            names(own_folders(&folders, &Hierarchy::default())),
+            ["Receipts"]
+        );
+        assert!(
+            folders
+                .iter()
+                .filter(|f| f.shared.is_some())
+                .all(|f| !client.files_mail(f))
+        );
+        // A thread's replies: the account's own Sent and Drafts, or the shared mailbox's.
+        assert_eq!(
+            names(first_folders(&[], &folders).iter().collect()),
+            ["Sent", "Drafts"]
+        );
+        let bobs = folders.iter().find(|f| f.name == "shared/bob").unwrap();
+        assert_eq!(
+            names(
+                first_folders(std::slice::from_ref(bobs), &folders)
+                    .iter()
+                    .collect()
+            ),
+            ["shared/bob", "shared/bob/Sent"]
+        );
+    }
+
+    /// A folder indexed whole, its one message in `thread`, as part of `group`.
+    fn indexed_in(group: Option<&str>, thread: &str) -> Indexed {
+        Indexed {
+            uid_validity: 7,
+            uid_next: 10,
+            oldest: 1,
+            complete: true,
+            messages: [(1, entry("<a@lab.test>", thread, 1_000, false))]
+                .into_iter()
+                .collect(),
+            group: group.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_accounts_own_folders_keep_their_index_as_it_is() {
+        let thread = thread_id("<a@lab.test>");
+        let mut state = State::default();
+        for name in ["INBOX", "Sent", "Archive"] {
+            state.folders.insert(name.into(), indexed_in(None, &thread));
+        }
+        let before = format!("{:?}", {
+            let mut folders: Vec<_> = state.folders.iter().collect();
+            folders.sort_by_key(|(name, _)| name.as_str());
+            folders
+        });
+        let namespaces = namespaces_said(DOVECOT_NAMESPACE).unwrap();
+        for namespaces in [Namespaces::default(), namespaces] {
+            let (folders, _) = listing(DOVECOT_LIST, &namespaces);
+            state.rescope(&folders);
+        }
+        let after = format!("{:?}", {
+            let mut folders: Vec<_> = state.folders.iter().collect();
+            folders.sort_by_key(|(name, _)| name.as_str());
+            folders
+        });
+        assert_eq!(after, before);
+        assert_eq!(state.seq, 0);
+        assert!(state.log.is_empty());
+    }
+
+    #[test]
+    fn a_folder_indexed_before_it_was_shared_is_indexed_again_apart() {
+        let namespaces = namespaces_said(DOVECOT_NAMESPACE).unwrap();
+        let (shared, _) = listing(DOVECOT_LIST, &namespaces);
+        let (own, _) = listing(DOVECOT_LIST, &Namespaces::default());
+        let unscoped = thread_id("<a@lab.test>");
+        let mut state = State::default();
+        state
+            .folders
+            .insert("INBOX".into(), indexed_in(None, &unscoped));
+        state
+            .folders
+            .insert("shared/bob".into(), indexed_in(None, &unscoped));
+        // Now a shared mailbox's: forgotten, its thread told as changed, to be indexed
+        // again with its threads apart.
+        state.rescope(&shared);
+        assert!(!state.folders.contains_key("shared/bob"));
+        assert!(state.folders.contains_key("INBOX"));
+        let told: Vec<&str> = state.log.iter().map(|(_, t, _)| t.as_str()).collect();
+        assert_eq!(told, [unscoped.as_str()]);
+        // Indexed again as bob's, it is kept.
+        let scoped = thread_in(Some("shared/bob"), "<a@lab.test>");
+        state
+            .folders
+            .insert("shared/bob".into(), indexed_in(Some("shared/bob"), &scoped));
+        state.rescope(&shared);
+        assert!(state.folders.contains_key("shared/bob"));
+        assert_eq!(state.log.len(), 1);
+        // And forgotten again once the server stops saying it is shared.
+        state.rescope(&own);
+        assert!(!state.folders.contains_key("shared/bob"));
+        assert!(state.folders.contains_key("INBOX"));
+    }
+
+    #[test]
+    fn the_same_message_personal_and_shared_is_a_thread_in_each() {
+        let client = offline_client();
+        let folders = shared_folders();
+        let root = "<same-in-both@lab.test>";
+        let own = thread_id(root);
+        let bobs = thread_in(Some("shared/bob"), root);
+        let teams = thread_in(Some("Public/team"), root);
+        assert_eq!(own, thread_id_for(&[], None, root));
+        assert!(is_thread_id(&bobs) && is_thread_id(&teams));
+        assert!(own != bobs && own != teams && bobs != teams);
+        let indexed = |entry: Entry| Indexed {
+            uid_validity: 7,
+            uid_next: 10,
+            oldest: 1,
+            complete: true,
+            messages: [(1, entry)].into_iter().collect(),
+            ..Default::default()
+        };
+        {
+            let mut state = client.state.lock().unwrap();
+            for (name, thread) in [
+                ("INBOX", &own),
+                ("shared/bob", &bobs),
+                ("Public/team/INBOX", &teams),
+            ] {
+                state
+                    .folders
+                    .insert(name.into(), indexed(entry(root, thread, 1_000, false)));
+            }
+        }
+        let rows = every_row(&client, &folders, false);
+        let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(row(&own).labels, ["INBOX", "UNREAD"]);
+        let bobs_inbox = label_id("shared/bob");
+        assert_eq!(
+            row(&bobs).labels,
+            [bobs_inbox.as_str(), crate::mail::SHARED, "UNREAD"]
+        );
+        // The inbox lists the account's own; bob's inbox, his.
+        assert!(View::Inbox.takes(row(&own), None));
+        assert!(!View::Inbox.takes(row(&bobs), None));
+        assert!(View::Label(0).takes(row(&bobs), Some(&bobs_inbox)));
+        assert!(!View::Label(0).takes(row(&teams), Some(&bobs_inbox)));
+    }
+
+    #[test]
+    fn a_change_to_a_shared_thread_stays_in_its_own_mailbox() {
+        let client = offline_client();
+        let folders = shared_folders();
+        let thread = thread_in(Some("Public/team"), "<a@x>");
+        let copies = vec![(
+            folders
+                .iter()
+                .find(|f| f.name == "Public/team/INBOX")
+                .unwrap()
+                .clone(),
+            1,
+            entry("<a@x>", &thread, 1_000, false),
+        )];
+        let place = in_place(&folders, Some("Public/team"));
+        let at = |label: &str| labelled(&place, label).map(|f| f.name.as_str());
+        // Its Inbox, Trash, Spam and Archive are its own.
+        assert_eq!(at("INBOX"), Some("Public/team/INBOX"));
+        assert_eq!(at("TRASH"), Some("Public/team/Trash"));
+        assert_eq!(at("SPAM"), Some("Public/team/Junk"));
+        assert_eq!(at("ARCHIVE"), None);
+        assert_eq!(
+            at(&label_id("Public/team/Trash")),
+            Some("Public/team/Trash")
+        );
+        assert_eq!(at(&label_id("Trash")), None);
+        // Trash: out of its inbox into its Trash, and back.
+        let trash = client.relabel_for(&thread, None, Change::Trash, &copies_in_place(copies));
+        assert_eq!(
+            (trash.add.as_slice(), trash.remove.as_slice()),
+            (&["TRASH".to_string()][..], &["INBOX".to_string()][..])
+        );
+        assert!(same_place(&trash, &place, &folders).is_ok());
+        let back = client.relabel_for(&thread, None, Change::Untrash, &[]);
+        assert_eq!(back.add, ["INBOX"]);
+        assert_eq!(
+            back.back.unwrap().get("<a@x>").map(Vec::as_slice),
+            Some(&["INBOX".to_string()][..])
+        );
+        // Into one of its own folders: yes; into the account's own, or another shared
+        // mailbox's: refused, nothing done.
+        let to = |label: &str| Relabel::of(&thread, &[label], &["INBOX"]);
+        assert!(same_place(&to(&label_id("Public/team/Clients")), &place, &folders).is_ok());
+        for elsewhere in [label_id("Receipts"), label_id("shared/bob/Projects")] {
+            let refused = same_place(&to(&elsewhere), &place, &folders).unwrap_err();
+            assert!(refused.is::<OtherMailbox>(), "{refused}");
+        }
+        // Nor the account's own threads into a shared mailbox.
+        let own = in_place(&folders, None);
+        assert!(own.iter().all(|f| f.shared.is_none()));
+        let refused =
+            same_place(&to(&label_id("Public/team/Clients")), &own, &folders).unwrap_err();
+        assert!(refused.is::<OtherMailbox>());
+        assert!(same_place(&Relabel::of(&thread, &["TRASH"], &[]), &own, &folders).is_ok());
+        // Bob's mailbox has no Trash: trashing there is refused, never the account's.
+        let bobs = in_place(&folders, Some("shared/bob"));
+        let refused = same_place(&Relabel::of(&thread, &["TRASH"], &[]), &bobs, &folders);
+        assert!(refused.is_err() && !refused.unwrap_err().is::<OtherMailbox>());
+    }
+
     #[test]
     fn on_proton_bridge_new_names_go_inside_folders_and_labels_do_not_nest() {
         let name = |path: &str, place| bridge_name(path, place).ok();
@@ -9317,6 +10332,7 @@ mod tests {
         let f = |name: &str, role: Role| Folder {
             name: name.into(),
             role,
+            shared: None,
         };
         let all = [
             f("INBOX", Role::Inbox),
@@ -9640,10 +10656,12 @@ mod tests {
             Folder {
                 name: "INBOX".into(),
                 role: Role::Inbox,
+                shared: None,
             },
             Folder {
                 name: "Sent".into(),
                 role: Role::Sent,
+                shared: None,
             },
         ];
         let indexed = |messages: Vec<(u32, Entry)>| Indexed {
@@ -10201,6 +11219,7 @@ mod tests {
         let folder = Folder {
             name: "Old".into(),
             role: Role::Label,
+            shared: None,
         };
         let rows = || -> Vec<Summary> {
             (1..=10)
@@ -10241,6 +11260,7 @@ mod tests {
         let folder = Folder {
             name: "Old".into(),
             role: Role::Label,
+            shared: None,
         };
         let row = |at: i64, thread: &str| {
             let e = entry(&format!("<{thread}@x>"), thread, at, true);
@@ -10425,6 +11445,7 @@ mod tests {
         let folder = |name: &str, role| Folder {
             name: name.into(),
             role,
+            shared: None,
         };
         assert!(client.files_mail(&folder("Receipts", Role::Label)));
         assert!(!client.files_mail(&folder("Blocked", Role::Label)));
@@ -10499,14 +11520,17 @@ mod tests {
         let inbox = Folder {
             name: "INBOX".into(),
             role: Role::Inbox,
+            shared: None,
         };
         let work = Folder {
             name: "Work".into(),
             role: Role::Label,
+            shared: None,
         };
         let sent = Folder {
             name: "Sent".into(),
             role: Role::Sent,
+            shared: None,
         };
         let a = entry("<a@x>", "t", 1, false);
         let a_copy = entry("<a@x>", "t", 1, true);
@@ -10563,10 +11587,12 @@ mod tests {
         let all = Folder {
             name: "[Gmail]/All Mail".into(),
             role: Role::All,
+            shared: None,
         };
         let inbox = Folder {
             name: "INBOX".into(),
             role: Role::Inbox,
+            shared: None,
         };
         let labelled = |id: &str, labels: &[&str], seen: bool| Entry {
             labels: Some(labels.iter().map(|l| l.to_string()).collect()),
@@ -10605,6 +11631,7 @@ mod tests {
         let folder = |name: &str, role| Folder {
             name: name.into(),
             role,
+            shared: None,
         };
         let (inbox, sent, all) = (
             folder("INBOX", Role::Inbox),
@@ -10668,6 +11695,7 @@ mod tests {
         let inbox = Folder {
             name: "INBOX".into(),
             role: Role::Inbox,
+            shared: None,
         };
         *client.folders.lock().unwrap() = Some(vec![inbox.clone()]);
         let (t, u) = (thread_id("<a@x>"), thread_id("<c@x>"));
@@ -10696,10 +11724,12 @@ mod tests {
         let inbox = Folder {
             name: "INBOX".into(),
             role: Role::Inbox,
+            shared: None,
         };
         let sent = Folder {
             name: "Sent".into(),
             role: Role::Sent,
+            shared: None,
         };
         let received = entry("<a@x>", "t", 1, false);
         let own = entry("<a@x>", "t", 1, true);
@@ -10717,10 +11747,12 @@ mod tests {
         let inbox = Folder {
             name: "INBOX".into(),
             role: Role::Inbox,
+            shared: None,
         };
         let work = Folder {
             name: "Work".into(),
             role: Role::Label,
+            shared: None,
         };
         let mut a = entry("<a@x>", "t", 1, false);
         a.has_attachments = Some(true);
@@ -11438,6 +12470,7 @@ mod live {
         let archive = Folder {
             name: "Archive".into(),
             role: Role::Archive,
+            shared: None,
         };
         let known = |c: &Client| c.state.lock().unwrap().folders["Archive"].clone();
         c.with(false, |conn| c.sync_folder(conn, &archive)).unwrap();
@@ -12444,6 +13477,7 @@ mod live {
                 &[Folder {
                     name: "INBOX".into(),
                     role: Role::Inbox,
+                    shared: None,
                 }],
                 false,
                 false,
@@ -13263,5 +14297,192 @@ mod live {
         eprintln!(
             "search commands: cold {cold} ({cold_took:?}), warm {warm} ({warm_took:?}), one new {new}"
         );
+    }
+
+    /// Shared mailboxes on two servers that have them: Dovecot (localhost:19993, bob's
+    /// folders under "shared/" and a team's under "Public/") and Stalwart (localhost:18993,
+    /// "Shared Folders"), each with a message also in the user's own inbox. Their
+    /// self-signed certificates are trusted by fingerprint, as the app does for a server on
+    /// this computer. Test accounts only.
+    #[test]
+    #[ignore]
+    fn live_shared_mailboxes_are_kept_apart_from_the_accounts_own() {
+        for (port, user) in [(19993, "alice"), (18993, "alice@lab.test")] {
+            let connect = |certificate: Option<String>| {
+                let mut imap = Server::new("127.0.0.1", port, Security::Tls);
+                imap.certificate = certificate;
+                let servers = Servers {
+                    username: user.into(),
+                    imap,
+                    smtp: Server::new("127.0.0.1", 1, Security::Tls),
+                };
+                let credential = Credential::Password("alice-lab-pass".into());
+                Client::new("acct".into(), user.into(), servers, credential)
+            };
+            let c = match connect(None).labels() {
+                Ok(_) => connect(None),
+                Err(error) => match error.downcast_ref::<crate::tls::CertificateProblem>() {
+                    Some(crate::tls::CertificateProblem::Local { fingerprint, .. }) => {
+                        connect(Some(fingerprint.clone()))
+                    }
+                    _ => panic!("{error}"),
+                },
+            };
+            // Indexed first as a server without shared mailboxes would be: then the same
+            // message in bob's or the team's mailbox is a thread of the account's own.
+            let root = "<same-in-both@lab.test>";
+            let threads_of = |c: &Client| -> Vec<(String, String)> {
+                let state = c.state.lock().unwrap();
+                let mut found: Vec<(String, String)> = state
+                    .folders
+                    .iter()
+                    .flat_map(|(name, known)| {
+                        known
+                            .messages
+                            .values()
+                            .filter(|e| e.message_id == root)
+                            .map(|e| (name.clone(), e.thread.clone()))
+                    })
+                    .collect();
+                found.sort();
+                found
+            };
+            *c.namespaces.lock().unwrap() = Some(Namespaces::default());
+            c.threads_page(View::Inbox, None, 50, None).unwrap();
+            for label in c.labels().unwrap() {
+                c.threads_page(View::Label(0), Some(&label.id), 50, None)
+                    .unwrap();
+            }
+            let before = threads_of(&c);
+            assert!(before.len() >= 2, "{port}: {before:?}");
+            assert!(before.iter().all(|(_, t)| *t == thread_id(root)), "{port}");
+            // Then as it is: the shared folders' threads are indexed again, apart.
+            *c.namespaces.lock().unwrap() = None;
+            *c.folders.lock().unwrap() = None;
+            let labels = c.labels().unwrap();
+            let shared: Vec<&Label> = labels.iter().filter(|l| l.shared.is_some()).collect();
+            for label in &shared {
+                c.threads_page(View::Label(0), Some(&label.id), 50, None)
+                    .unwrap();
+            }
+            let after = threads_of(&c);
+            let folders = c.known_folders().unwrap();
+            for (name, thread) in &after {
+                let folder = folders.iter().find(|f| &f.name == name).unwrap();
+                assert_eq!(*thread, thread_in(folder.group(), root), "{port}");
+            }
+            assert!(
+                after.iter().any(|(_, t)| *t != thread_id(root)),
+                "{port}: {after:?}"
+            );
+            assert!(!shared.is_empty(), "{port}: no shared folders");
+            // None of them is the account's own Sent, Trash or the like.
+            let folders = c.known_folders().unwrap();
+            for role in [
+                Role::Inbox,
+                Role::Sent,
+                Role::Drafts,
+                Role::Trash,
+                Role::Junk,
+            ] {
+                assert!(
+                    folders
+                        .iter()
+                        .filter(|f| f.role == role)
+                        .all(|f| f.shared.is_none()),
+                    "{port}: {role:?}"
+                );
+            }
+            // Each shared mailbox's inbox lists only its own rows, all marked SHARED, and
+            // the account's inbox none of them; a message in both is two threads.
+            let (own, _) = c.threads_page(View::Inbox, None, 50, None).unwrap();
+            assert!(
+                own.iter()
+                    .all(|r| !r.labels.iter().any(|l| l == crate::mail::SHARED))
+            );
+            let inboxes = shared
+                .iter()
+                .filter(|l| l.shared.as_ref().unwrap().role == Some(crate::mail::Role::Inbox));
+            let mut kickoffs = own
+                .iter()
+                .filter(|r| r.subject == "Kickoff on Monday")
+                .map(|r| r.id.clone())
+                .collect::<Vec<_>>();
+            for inbox in inboxes {
+                let (rows, _) = c
+                    .threads_page(View::Label(0), Some(&inbox.id), 50, None)
+                    .unwrap();
+                assert!(
+                    rows.iter()
+                        .all(|r| r.labels.contains(&crate::mail::SHARED.to_string())
+                            && r.labels.contains(&inbox.id)),
+                    "{port}"
+                );
+                kickoffs.extend(
+                    rows.iter()
+                        .filter(|r| r.subject == "Kickoff on Monday")
+                        .map(|r| r.id.clone()),
+                );
+            }
+            let apart: HashSet<&String> = kickoffs.iter().collect();
+            assert!(kickoffs.len() >= 2, "{port}: {kickoffs:?}");
+            assert_eq!(apart.len(), kickoffs.len(), "{port}");
+            // Trashed in a shared mailbox: into its own Trash, never the account's, and back.
+            let trash = shared
+                .iter()
+                .find(|l| l.shared.as_ref().unwrap().role == Some(crate::mail::Role::Trash))
+                .unwrap();
+            let group = &trash.shared.as_ref().unwrap().group;
+            let inbox = shared
+                .iter()
+                .find(|l| {
+                    let s = l.shared.as_ref().unwrap();
+                    &s.group == group && s.role == Some(crate::mail::Role::Inbox)
+                })
+                .unwrap();
+            let listed = |label: &Label| {
+                c.threads_page(View::Label(0), Some(&label.id), 50, None)
+                    .unwrap()
+                    .0
+                    .into_iter()
+                    .map(|r| r.id)
+                    .collect::<Vec<_>>()
+            };
+            let id = listed(inbox)[0].clone();
+            c.change(&id, Change::Trash).unwrap();
+            assert!(listed(trash).contains(&id), "{port}");
+            assert!(!listed(inbox).contains(&id), "{port}");
+            let (own_trash, _) = c.threads_page(View::Trash, None, 50, None).unwrap();
+            assert!(own_trash.iter().all(|r| r.id != id), "{port}");
+            c.change(&id, Change::Untrash).unwrap();
+            assert!(listed(inbox).contains(&id), "{port}");
+            assert!(!listed(trash).contains(&id), "{port}");
+            // Moved out of its Inbox to another of its folders, as the app moves mail: into
+            // that folder, neither left in the Inbox nor put in the mailbox's Archive.
+            let clients = shared
+                .iter()
+                .find(|l| {
+                    let s = l.shared.as_ref().unwrap();
+                    &s.group == group && l.name.ends_with("Clients")
+                })
+                .unwrap();
+            let archive = shared.iter().find(|l| {
+                let s = l.shared.as_ref().unwrap();
+                &s.group == group && s.role == Some(crate::mail::Role::Archive)
+            });
+            c.relabel(&id, &[clients.id.as_str()], &["INBOX"]).unwrap();
+            assert!(listed(clients).contains(&id), "{port}");
+            assert!(!listed(inbox).contains(&id), "{port}");
+            if let Some(archive) = archive {
+                assert!(!listed(archive).contains(&id), "{port}");
+            }
+            c.relabel(&id, &["INBOX"], &[clients.id.as_str()]).unwrap();
+            assert!(listed(inbox).contains(&id), "{port}");
+            assert!(!listed(clients).contains(&id), "{port}");
+            // Counted, and never in the unread elsewhere.
+            let ids: Vec<String> = shared.iter().map(|l| l.id.clone()).collect();
+            assert_eq!(c.counts(&ids).len(), ids.len(), "{port}");
+            c.unread_elsewhere().unwrap();
+        }
     }
 }

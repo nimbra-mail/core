@@ -9,6 +9,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Added
 - The model for shared mailboxes (a team's, another user's): a label that is a shared mailbox's folder has `mail::Label::shared`, a `mail::Shared` (the mailbox's stable `group` id, its shown `name`, and the folder's `role` in it, a `mail::Role`: Inbox, Sent, Drafts, Trash, Spam or Archive), and every row from one carries the label `mail::SHARED`. Such rows are listed only in their own folders (`View::Label`), never in the account's Inbox, Starred, Sent, Drafts, Done, All Mail, Snoozed, Trash or Spam (`View::holds`, `View::takes`), and none of their messages is binned (`Bin`). `Label::counts_total` says a shared Drafts counts every thread. `listing::labels_by_name` leaves shared folders out, `listing::same_labels` compares `shared` too, and `Engine::mailboxes` lists none of them among the labels. Swift and Kotlin: `Label.shared`, a `SharedPlace` with a `SharedRole`.
+- IMAP shared mailboxes: another user's mailbox shared with the account, or a public one. Where the server keeps them comes from NAMESPACE (asked once, when the server offers it), and each is a group of folders under its own `mail::Shared` (Dovecot's `shared/<user>/` and `Public/`, Stalwart's `Shared Folders/<owner>/`, Cyrus's `Other Users.<user>.`). A folder's role in its mailbox comes from its special-use, else from its name there. Their threads are their own: the same message in the account's own folders and in a shared mailbox is two threads. Archive, Trash, Spam and Inbox act inside the thread's mailbox (Trash goes to that mailbox's Trash), and a move or label into another mailbox is refused with `mail::OtherMailbox`. A shared folder can't be renamed or deleted from Nimbra. Servers without NAMESPACE, or without shared namespaces, are listed as before. A shared mailbox's folders already indexed are read again once, with their threads apart; the account's own index is kept as it is.
+
+### Fixed
+- IMAP: a shared mailbox's folders (a public `Sent`, say) are no longer taken for the account's own Sent, Drafts, Trash, Spam or Archive, and are no longer mixed into All Mail, Starred, search, or the unread counts of other folders.
+- IMAP: a folder named `Junk Mail` without a special-use attribute is known as Spam.
 
 ## [0.1.88] - 2026-12-17
 
