@@ -219,6 +219,49 @@ fn ids_handed_back_are_checked() {
         assert!(!is_thread_id(bad), "{bad}");
         assert!(client.summary(bad, false).is_err(), "{bad}");
     }
+    // A blob's id may hold a `~` too (as Mailflare's do), and nothing else.
+    assert!(is_blob_id("msg~M12") && is_blob_id("up~P-F_2") && !is_id("msg~M12"));
+    for bad in [
+        "",
+        ".",
+        "..",
+        "a/b",
+        "a b",
+        "a\nb",
+        "a.b",
+        "%2e",
+        "é",
+        &"x".repeat(256),
+    ] {
+        assert!(!is_blob_id(bad), "{bad}");
+        assert!(
+            client
+                .download_blob(bad, "m.eml", "message/rfc822")
+                .is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn blobs_named_as_mailflare_names_them_are_read_and_uploaded() {
+    // Mailflare's blob ids are a kind, a tilde and an id: `msg~…` and `up~…`.
+    let fake = Fake::start();
+    fake.model().mailflare_blobs = true;
+    let (ana, _, _) = three_threads(&fake);
+    let client = fake.client();
+    assert_eq!(client.thread(&ana).unwrap().len(), 2);
+    assert!(
+        fake.model()
+            .asked
+            .iter()
+            .any(|(_, _, path)| path.starts_with("/jmap/download/") && path.contains("/msg~"))
+    );
+    let draft = client
+        .save_draft(None, &outgoing("ana@x.test", "Plan"))
+        .unwrap();
+    assert!(fake.model().emails[&draft.id].blob.starts_with("up~"));
+    assert_eq!(client.draft(&draft.id).unwrap().subject, "Plan");
 }
 
 #[test]

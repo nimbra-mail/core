@@ -11,6 +11,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Changed
 - The mail store says in the log any write that took 3 s or more, with where in the code it was handed over (a file and line, never anything of the mail). When a read waits for the writer longer than it may, its log line now says which write was running, for how long, and how many were waiting behind it.
 
+### Fixed
+- JMAP: messages open on servers whose blob ids hold a `~`, as Mailflare's do (`msg~…`), and drafts and sent mail are saved there; every message failed with "unexpected blob id". Blob ids are otherwise checked as strictly as before.
+
 ## [0.1.87] - 2026-12-16
 
 ### Breaking

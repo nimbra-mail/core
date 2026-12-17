@@ -77,6 +77,8 @@ pub(crate) struct Model {
     pub(crate) concurrent: u64,
     /// The event stream refuses the token.
     pub(crate) refuse_events: bool,
+    /// Blob ids as Mailflare makes them (`msg~1`, `up~2`), not plain words (`B1`).
+    pub(crate) mailflare_blobs: bool,
     /// The session is given to anyone, without accounts, as Stalwart does.
     pub(crate) open_session: bool,
     pub(crate) max_get: u64,
@@ -100,6 +102,15 @@ impl Model {
     fn new_id(&mut self, prefix: &str) -> String {
         self.next += 1;
         format!("{prefix}{}", self.next)
+    }
+
+    /// A new blob's id; `kind` is Mailflare's word for it (`msg`, `up`).
+    fn new_blob(&mut self, kind: &str) -> String {
+        if self.mailflare_blobs {
+            self.new_id(&format!("{kind}~"))
+        } else {
+            self.new_id("B")
+        }
     }
 
     pub(crate) fn role(&self, role: &str) -> String {
@@ -127,7 +138,7 @@ impl Model {
         keywords: &[&str],
         received: i64,
     ) -> String {
-        let blob = self.new_id("B");
+        let blob = self.new_blob("msg");
         self.blobs.insert(blob.clone(), raw.to_vec());
         self.import(&blob, mailboxes, keywords, received)
     }
@@ -481,7 +492,7 @@ fn serve(mut stream: TcpStream, model: &Arc<Mutex<Model>>, changed: &Arc<Condvar
         }
         ("POST", upload) if upload.starts_with("/jmap/upload/") => {
             let mut model = model.lock().unwrap();
-            let id = model.new_id("B");
+            let id = model.new_blob("up");
             let size = request.body.len();
             model.blobs.insert(id.clone(), request.body);
             let body = json!({ "accountId": ACCOUNT, "blobId": id, "type": "message/rfc822", "size": size });

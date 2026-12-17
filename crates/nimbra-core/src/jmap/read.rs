@@ -192,7 +192,7 @@ impl Client {
             |copies| {
                 let email = copies[0];
                 if let Some(plan) = &email.projection
-                    && super::is_id(&email.blob_id)
+                    && super::is_blob_id(&email.blob_id)
                     && !self
                         .raw
                         .lock()

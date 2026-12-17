@@ -240,11 +240,24 @@ pub(crate) struct Session {
 
 /// Whether `id` is a JMAP id (RFC 8620 1.2): 1 to 255 of `A-Za-z0-9_-`.
 pub(crate) fn is_id(id: &str) -> bool {
+    is_word(id, b"-_")
+}
+
+/// Whether `id` can be a blob's id: a JMAP id (`is_id`) that may also hold `~`. Mailflare
+/// makes them a kind, a tilde and an id (`msg~…`, `att~…`, `up~…`). A blob's id goes
+/// into the download URL, where `~` is unreserved (RFC 3986 2.3) and `expand` leaves it as
+/// it is; `.` stays out, so an id can never be a `.` or `..` step in that URL's path.
+pub(crate) fn is_blob_id(id: &str) -> bool {
+    is_word(id, b"-_~")
+}
+
+/// 1 to 255 ASCII letters, digits and these characters.
+fn is_word(id: &str, also: &[u8]) -> bool {
     !id.is_empty()
         && id.len() <= 255
         && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || also.contains(&b))
 }
 
 /// Whether `id` can be a thread's id: 1 to 255 printable ASCII characters, no spaces. A
@@ -1074,7 +1087,7 @@ impl Client {
 
     /// A blob (RFC 8620 6.2), at most `MAX_BLOB_BYTES`. Blocking (network).
     pub(crate) fn download_blob(&self, blob_id: &str, name: &str, kind: &str) -> Result<Vec<u8>> {
-        checked(blob_id, "blob")?;
+        require(is_blob_id(blob_id), "blob")?;
         let session = self.session()?;
         let url = expand(
             &session.download_url,
@@ -1120,7 +1133,7 @@ impl Client {
         value
             .get("blobId")
             .and_then(Value::as_str)
-            .filter(|id| is_id(id))
+            .filter(|id| is_blob_id(id))
             .map(str::to_string)
             .ok_or_else(|| anyhow!("The mail server did not keep the upload."))
     }

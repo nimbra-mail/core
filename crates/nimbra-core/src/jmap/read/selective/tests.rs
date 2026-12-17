@@ -89,6 +89,19 @@ fn the_same_numeric_attachments_open_from_a_cold_or_cached_original() {
 }
 
 #[test]
+fn a_mailflare_blob_still_reads_without_downloading() {
+    let fake = Fake::start();
+    fake.model().mailflare_blobs = true;
+    let client = fake.client();
+    let (raw, fields) = fixture(false);
+    let id = fake.deliver(&raw, "inbox", &[], 1);
+    let thread = fake.model().emails[&id].thread.clone();
+    fake.model().body_parts.insert(id, fields);
+    assert_eq!(client.thread(&thread).unwrap()[0].attachments.len(), 2);
+    assert_eq!(downloads(&fake), 0);
+}
+
+#[test]
 fn related_newsletters_go_straight_to_the_blob() {
     let fake = Fake::start();
     let client = fake.client();
