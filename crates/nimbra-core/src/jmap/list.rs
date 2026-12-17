@@ -34,7 +34,7 @@ impl Client {
             return Ok(Vec::new());
         }
         let session = self.session()?;
-        let account = session.account_id.clone();
+        let account = self.account_id()?;
         let mut emails = Vec::new();
         let chunks: Vec<&[String]> = ids.chunks(session.limits.get.max(1)).collect();
         for calls in chunks.chunks(session.limits.calls.max(1)) {
@@ -70,15 +70,13 @@ impl Client {
             return Ok(found);
         }
         let session = self.session()?;
+        let account = self.account_id()?;
         for part in ids.chunks(session.limits.get.max(1)) {
             let mut batch = Batch::new();
-            let threads = batch.add(
-                "Thread/get",
-                json!({ "accountId": session.account_id, "ids": part }),
-            );
+            let threads = batch.add("Thread/get", json!({ "accountId": account, "ids": part }));
             let emails = batch.add(
                 "Email/get",
-                json!({ "accountId": session.account_id,
+                json!({ "accountId": account,
                     "#ids": back(&threads, "Thread/get", "/list/*/emailIds"),
                     "properties": properties }),
             );

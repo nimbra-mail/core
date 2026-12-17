@@ -52,6 +52,7 @@ mod mapping;
 mod read;
 mod scheduler;
 mod send;
+mod shared;
 mod sync;
 mod websocket;
 mod write;
@@ -236,6 +237,8 @@ pub(crate) struct Session {
     pub(crate) max_mailboxes: Option<u64>,
     /// The token may send (`urn:ietf:params:jmap:submission`).
     pub(crate) can_send: bool,
+    /// The mail accounts the sign-in can open beside its own (`shared::Account`).
+    pub(crate) shared: Vec<shared::Account>,
 }
 
 /// Whether `id` is a JMAP id (RFC 8620 1.2): 1 to 255 of `A-Za-z0-9_-`.
@@ -419,7 +422,6 @@ pub(crate) fn parse_session(value: &Value) -> Result<Session> {
         download_url: url("downloadUrl")?,
         upload_url: url("uploadUrl")?,
         event_source_url,
-        account_id,
         username: value
             .get("username")
             .and_then(Value::as_str)
@@ -440,6 +442,8 @@ pub(crate) fn parse_session(value: &Value) -> Result<Session> {
         },
         max_mailboxes: mail.get("maxMailboxesPerEmail").and_then(Value::as_u64),
         can_send: capabilities.contains_key(SUBMISSION),
+        shared: shared::accounts(value, &account_id),
+        account_id,
     })
 }
 
@@ -829,12 +833,16 @@ pub(crate) fn by_message<'a>(emails: &'a [Email], trash: Option<&str>) -> Vec<Ve
 
 /// Where a message is set aside (`mail::Message::bin`): Trash when every mailbox any copy
 /// of it is in is Trash, Spam when each is Trash or Junk with Junk among them. `None` when
-/// a copy is anywhere else.
+/// a copy is anywhere else, and in a shared account, whose Trash and Spam are folders of
+/// its own (`mail::Bin::of_view`).
 pub(crate) fn bin_of(
     copies: &[&Email],
     mailboxes: &mapping::Mailboxes,
 ) -> Option<crate::mail::Bin> {
     use crate::mail::Bin;
+    if mailboxes.shared.is_some() {
+        return None;
+    }
     let (trash, junk) = (mailboxes.role_id("trash"), mailboxes.role_id("junk"));
     let mut bins = copies
         .iter()
@@ -926,12 +934,20 @@ pub struct Client {
     /// Admits API requests within the server's limit, shared with the account's other
     /// clients (`scheduler::Scheduler::for_owner`).
     scheduler: Arc<scheduler::Scheduler>,
-    /// Held while the session is fetched, so callers that find none fetch it once.
-    loading_session: Mutex<()>,
+    /// Held while the session is fetched, so callers that find none fetch it once. Shared
+    /// with the shared accounts' clients, as `session` is.
+    loading_session: Arc<Mutex<()>>,
     /// Held while the mailboxes are fetched, so at most one `Mailbox/get` is out at a time
     /// and callers that start together share it.
     loading_mailboxes: Mutex<()>,
-    session: Mutex<Option<Arc<Session>>>,
+    session: Arc<Mutex<Option<Arc<Session>>>>,
+    /// The shared account this client reads (`Client::child`); `None` for the account's
+    /// own mail.
+    scope: Option<shared::Account>,
+    /// A client for each shared account the session lists (`Client::shared`).
+    children: Mutex<Vec<Arc<Client>>>,
+    /// Shared accounts no longer shared, whose ids are gone (`Client::history_since`).
+    revoked: Mutex<HashSet<String>>,
     /// The mailboxes, as last fetched (`mapping::Mailboxes`), with the generation of the
     /// fetch that brought them (`mailbox_generation`).
     mailboxes: Mutex<Option<(u64, Arc<mapping::Mailboxes>)>>,
@@ -957,7 +973,10 @@ pub struct Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        self.watch.stop();
+        // A shared account's client shares the stream with the account's own.
+        if self.scope.is_none() {
+            self.watch.stop();
+        }
     }
 }
 
@@ -966,13 +985,16 @@ impl Client {
     pub fn new(account: String, email: String, server: Server, secret: String) -> Self {
         Client {
             scheduler: scheduler::Scheduler::for_owner(&account),
-            loading_session: Mutex::new(()),
+            loading_session: Arc::default(),
             loading_mailboxes: Mutex::new(()),
             account,
             email,
             authorization: server.authorization(&secret),
             server,
-            session: Mutex::new(None),
+            session: Arc::default(),
+            scope: None,
+            children: Mutex::default(),
+            revoked: Mutex::default(),
             mailboxes: Mutex::new(None),
             mailbox_generation: AtomicU64::new(0),
             mailbox_state: Mutex::new(None),
@@ -1092,7 +1114,7 @@ impl Client {
         let url = expand(
             &session.download_url,
             &[
-                ("accountId", session.account_id.as_str()),
+                ("accountId", self.account_id()?.as_str()),
                 ("blobId", blob_id),
                 ("name", name),
                 ("type", kind),
@@ -1118,7 +1140,7 @@ impl Client {
         }
         let url = expand(
             &session.upload_url,
-            &[("accountId", session.account_id.as_str())],
+            &[("accountId", self.account_id()?.as_str())],
         );
         let answer = crate::http::direct()
             .post(&url)
@@ -1138,9 +1160,13 @@ impl Client {
             .ok_or_else(|| anyhow!("The mail server did not keep the upload."))
     }
 
-    /// The account id requests name.
+    /// The account id requests name: the shared account's for its client (`scope`), else
+    /// the session's mail account.
     pub(crate) fn account_id(&self) -> Result<String> {
-        Ok(self.session()?.account_id.clone())
+        match &self.scope {
+            Some(shared) => Ok(shared.id.clone()),
+            None => Ok(self.session()?.account_id.clone()),
+        }
     }
 
     /// Counts a change asked of the server (`Provider::writes`).
@@ -1149,13 +1175,16 @@ impl Client {
     }
 }
 
+/// The account's own mail, and each shared account's through its client (`shared.rs`):
+/// an id, label or mailbox of a shared account's goes to its client, and what that gives
+/// back is made the account's (`shared::Scoped`).
 impl Provider for Client {
     fn profile(&self) -> Result<(String, String)> {
-        Ok((self.email.clone(), self.email_state()?))
+        Ok((self.email.clone(), self.point_now()?))
     }
 
     fn listing_snapshot(&self) -> Result<Option<crate::listing::Snapshot>> {
-        self.snapshot().map(Some)
+        self.snapshot_all().map(Some)
     }
 
     fn send_as(&self) -> Result<Vec<crate::settings::Alias>> {
@@ -1163,21 +1192,31 @@ impl Provider for Client {
     }
 
     fn writes(&self) -> u64 {
-        self.writes.load(Ordering::Relaxed)
+        self.shared_known()
+            .iter()
+            .fold(self.writes.load(Ordering::Relaxed), |all, child| {
+                all + child.writes.load(Ordering::Relaxed)
+            })
     }
 
     fn forget_rows(&self) {
         self.raw.lock().unwrap().clear();
         self.forget_mailboxes();
+        for child in self.shared_known() {
+            child.forget_rows();
+        }
     }
 
     fn keep_rows_in(&self, store: &Arc<Store>) {
         self.take_up_index(store);
         *self.store.lock().unwrap() = Some(store.clone());
+        for child in self.shared_known() {
+            child.keep_rows_in(store);
+        }
     }
 
     fn history(&self, start: &str) -> Result<Changes> {
-        self.changes_since(start)
+        self.history_since(start)
     }
 
     fn wait_for_change(&self, timeout: Duration) -> bool {
@@ -1195,7 +1234,9 @@ impl Provider for Client {
         limit: usize,
         page: Option<&str>,
     ) -> Result<(Vec<Summary>, Option<String>)> {
-        self.page(view, label_id, limit, page)
+        self.in_label(view, label_id, |client, label_id| {
+            client.page(view, label_id, limit, page)
+        })
     }
 
     fn lists_messages(&self) -> bool {
@@ -1208,17 +1249,23 @@ impl Provider for Client {
         limit: usize,
         page: Option<&str>,
     ) -> Result<(Vec<Summary>, Option<String>)> {
-        Client::messages_page(self, view, label_id, limit, page)
+        self.in_label(view, label_id, |client, label_id| {
+            Client::messages_page(client, view, label_id, limit, page)
+        })
     }
     fn message_rows(
         &self,
         threads: &[String],
         recipient: bool,
     ) -> Result<Vec<Option<Vec<Summary>>>> {
-        self.message_rows_of(threads, recipient)
+        self.routed_many(
+            threads,
+            || None,
+            |client, threads| client.message_rows_of(threads, recipient),
+        )
     }
     fn message(&self, id: &str) -> Result<Message> {
-        self.read_message(id)
+        self.routed(id, Client::read_message)
     }
     fn page_after(
         &self,
@@ -1226,18 +1273,20 @@ impl Provider for Client {
         label_id: Option<&str>,
         count: usize,
     ) -> Result<Option<String>> {
-        self.after(view, label_id, count)
+        self.in_label(view, label_id, |client, label_id| {
+            client.after(view, label_id, count)
+        })
     }
 
     fn summary(&self, id: &str, recipient: bool) -> Result<Summary> {
-        self.rows_of(&[id.to_string()], recipient)?
+        self.summaries(&[id.to_string()], recipient)?
             .pop()
             .flatten()
             .ok_or_else(|| gone("conversation"))
     }
 
     fn summaries(&self, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
-        self.rows_of(ids, recipient)
+        self.routed_many(ids, || None, |client, ids| client.rows_of(ids, recipient))
     }
 
     /// Conversations, counted by the server (`calculateTotal`), exactly. An empty query is
@@ -1251,40 +1300,53 @@ impl Provider for Client {
     }
 
     fn thread(&self, id: &str) -> Result<Vec<Message>> {
-        self.read_thread(id)
+        self.routed(id, Client::read_thread)
     }
 
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
-        let raw = self.raw(message_id)?;
+        let raw = self.routed(message_id, |client, id| {
+            Ok(shared::Unscoped(client.raw(id)?))
+        })?;
         if attachment_id == crate::mail::ORIGINAL {
-            return Ok(raw.to_vec());
+            return Ok(raw.0.to_vec());
         }
-        crate::mime::attachment(&raw, attachment_id, &self.keys())
+        crate::mime::attachment(&raw.0, attachment_id, &self.keys())
             .ok_or_else(|| anyhow!("That attachment is not in the message any more."))
     }
 
+    /// As labels added and removed (`write::labels_of`): in a shared account, its own
+    /// Inbox, Archive, Trash and Spam.
     fn change(&self, id: &str, change: Change) -> Result<()> {
-        self.change_thread(id, change)
+        let (add, remove) = write::labels_of(change);
+        self.relabel(id, add, remove)
     }
 
     /// Every thread's messages read in one request, and every patch sent in one
-    /// (`Client::relabel_threads`), as far as the server's limits allow.
+    /// (`Client::relabel_threads`), as far as the server's limits allow: one of each for
+    /// each account the threads are of.
     fn change_many(&self, ids: &[String], change: Change) -> Vec<Result<()>> {
-        self.change_threads(ids, change)
+        let (add, remove) = write::labels_of(change);
+        self.relabel_many(ids, add, remove)
     }
 
     fn draft_for_thread(&self, thread_id: &str) -> Result<Draft> {
-        self.thread_draft(thread_id)
+        self.routed(thread_id, Client::thread_draft)
     }
 
     fn draft(&self, id: &str) -> Result<Draft> {
-        self.read_draft(id)
+        self.routed(id, Client::read_draft)
     }
 
     fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
-        self.keep_draft(id, outgoing)
+        match id {
+            Some(id) => self.routed(id, |client, id| {
+                client.keep_draft(Some(id), &client.own_outgoing(outgoing))
+            }),
+            None => self.keep_draft(None, outgoing),
+        }
     }
 
+    /// From the account's own, a draft kept in a shared account too, then deleted there.
     fn send_draft(&self, id: &str, outgoing: &Outgoing) -> Result<()> {
         self.send_message(outgoing)?;
         if let Err(error) = self.delete_draft(id)
@@ -1296,15 +1358,15 @@ impl Provider for Client {
     }
 
     fn keep_as_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
-        self.keep_draft(id, outgoing)
+        self.save_draft(id, outgoing)
     }
 
     fn send_saved_draft(&self, id: &str) -> Result<()> {
-        self.send_draft_as_saved(id)
+        self.send_saved_routed(id)
     }
 
     fn delete_draft(&self, id: &str) -> Result<()> {
-        self.destroy_draft(id)
+        self.routed(id, Client::destroy_draft)
     }
 
     fn send_message(&self, outgoing: &Outgoing) -> Result<()> {
@@ -1312,7 +1374,7 @@ impl Provider for Client {
     }
 
     fn delete_thread(&self, id: &str) -> Result<()> {
-        self.destroy_thread(id)
+        self.routed(id, Client::destroy_thread)
     }
 
     fn empty_bin(&self, bin: crate::mail::Bin) -> Result<usize> {
@@ -1320,7 +1382,7 @@ impl Provider for Client {
     }
 
     fn labels(&self) -> Result<Vec<Label>> {
-        Ok(self.fresh_mailboxes()?.labels())
+        self.all_labels()
     }
 
     /// Only where the server keeps each message in one mailbox (`maxMailboxesPerEmail` 1):
@@ -1339,31 +1401,31 @@ impl Provider for Client {
     }
 
     fn rename_label(&self, id: &str, name: &str) -> Result<()> {
-        self.rename_mailbox(id, name)
+        self.routed_label(id, |client, id| client.rename_mailbox(id, name))
     }
 
     fn delete_label(&self, id: &str) -> Result<()> {
-        self.destroy_label(id)
+        self.routed_label(id, Client::destroy_label)
     }
 
     fn add_label(&self, id: &str, label_id: &str) -> Result<()> {
-        self.relabel_thread(id, &[label_id], &[])
+        self.relabel(id, &[label_id], &[])
     }
 
     fn remove_label(&self, id: &str, label_id: &str) -> Result<()> {
-        self.relabel_thread(id, &[], &[label_id])
+        self.relabel(id, &[], &[label_id])
     }
 
     fn relabel(&self, id: &str, add: &[&str], remove: &[&str]) -> Result<()> {
-        self.relabel_thread(id, add, remove)
+        self.relabel_routed(id, add, remove)
     }
 
     fn relabel_many(&self, ids: &[String], add: &[&str], remove: &[&str]) -> Vec<Result<()>> {
-        self.relabel_threads(ids, add, remove)
+        self.relabel_many_routed(ids, add, remove)
     }
 
     fn counts(&self, label_ids: &[String]) -> HashMap<String, (u32, u32)> {
-        let Ok(counts) = self.count_labels(label_ids) else {
+        let Ok(counts) = self.count_all(label_ids) else {
             return HashMap::new();
         };
         // A complete Mailbox/get also settles ids with no corresponding mailbox
@@ -1376,6 +1438,7 @@ impl Provider for Client {
         Some(&self.clock)
     }
 
+    /// The account's own mail alone: a shared account's unread is never in the badge.
     fn unread_elsewhere(&self) -> Result<u32> {
         self.count_elsewhere()
     }

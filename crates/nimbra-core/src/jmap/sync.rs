@@ -19,8 +19,9 @@ use super::{Batch, Client, Email, back, emails_in, ids_in, refused_for};
 use crate::mail::{Changes, HistoryExpired};
 use crate::store::Store;
 
-/// The store record of the index.
-const INDEX: &str = "jmap-index";
+/// The store record of the index; a shared account's is it and the account's id
+/// (`Client::index_record`).
+pub(super) const INDEX: &str = "jmap-index";
 /// The most messages whose threads are kept: past it, the longest unseen half goes.
 const THREADS_KEPT: usize = 50_000;
 /// The most messages whose mailboxes before Trash or Spam are kept.
@@ -57,6 +58,14 @@ impl Index {
         if self.threads.len() > THREADS_KEPT {
             keep_newest(&mut self.threads, THREADS_KEPT / 2);
         }
+    }
+
+    /// Every thread it knows a message of.
+    pub(crate) fn threads(&self) -> std::collections::BTreeSet<&str> {
+        self.threads
+            .values()
+            .map(|(thread, _)| thread.as_str())
+            .collect()
     }
 
     pub(crate) fn thread_of(&self, email: &str) -> Option<&str> {
@@ -125,9 +134,26 @@ fn email_state(answer: &Value) -> Result<String> {
 }
 
 impl Client {
+    /// The store record its index is kept in: a shared account's of its own, as its ids
+    /// may be the same as the account's own.
+    pub(super) fn index_record(&self) -> String {
+        match &self.scope {
+            Some(shared) => format!("{INDEX}-{}", shared.key),
+            None => INDEX.to_string(),
+        }
+    }
+
+    /// The mailboxes in a `Mailbox/get` answer, as this client shows them: a shared
+    /// account's each a label of it (`Mailboxes::shared`).
+    fn mailboxes_in(&self, answer: &Value) -> Mailboxes {
+        let mut mailboxes = Mailboxes::from_answer(answer);
+        mailboxes.shared = self.scope.as_ref().map(|shared| shared.place());
+        mailboxes
+    }
+
     /// Takes up the index kept in the store, unless one is already in use.
     pub(super) fn take_up_index(&self, store: &Arc<Store>) {
-        if let Some(saved) = store.load::<Index>(INDEX) {
+        if let Some(saved) = store.load::<Index>(&self.index_record()) {
             let mut index = self.index.lock().unwrap();
             if index.threads.is_empty() && index.origins.is_empty() {
                 *index = saved;
@@ -141,7 +167,7 @@ impl Client {
             return;
         };
         let index = self.index.lock().unwrap();
-        if let Err(error) = store.save(INDEX, &*index) {
+        if let Err(error) = store.save(&self.index_record(), &*index) {
             eprintln!("nimbra: could not keep the JMAP index: {error:#}");
         }
     }
@@ -182,7 +208,7 @@ impl Client {
         }
         let generation = self.mailbox_fetch_started();
         let answer = self.call_one("Mailbox/get", mailbox_query(&self.account_id()?))?;
-        let mailboxes = Arc::new(Mailboxes::from_answer(&answer));
+        let mailboxes = Arc::new(self.mailboxes_in(&answer));
         self.keep_mailboxes(generation, &mailboxes);
         Ok(mailboxes)
     }
@@ -227,16 +253,16 @@ impl Client {
     /// message and `Mailbox/get`), for a first listing (`Provider::listing_snapshot`). The
     /// mailboxes are kept as `mailboxes` would fetch them. Blocking (network: one request).
     pub(super) fn snapshot(&self) -> Result<crate::listing::Snapshot> {
-        let session = self.session()?;
+        let account = self.account_id()?;
         let _loading = locked(&self.loading_mailboxes);
         let generation = self.mailbox_fetch_started();
         let mut batch = Batch::new();
-        let point = batch.add("Email/get", state_query(&session.account_id));
-        let boxes = batch.add("Mailbox/get", mailbox_query(&session.account_id));
+        let point = batch.add("Email/get", state_query(&account));
+        let boxes = batch.add("Mailbox/get", mailbox_query(&account));
         let answers = self.call(&batch)?;
         let history_id = email_state(answers.of(&point, "Email/get")?)?;
         let answer = answers.of(&boxes, "Mailbox/get")?;
-        let mailboxes = Arc::new(Mailboxes::from_answer(answer));
+        let mailboxes = Arc::new(self.mailboxes_in(answer));
         let labels = mailboxes.labels();
         let ids = crate::listing::count_ids(labels.iter().map(|label| label.id.as_str()));
         let counts = mailboxes.counts(&ids);

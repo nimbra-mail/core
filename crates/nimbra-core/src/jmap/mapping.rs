@@ -6,6 +6,9 @@
 //!   label), its name the path of names from the top ("Work/Clients"). A mailbox with any
 //!   other role (Fastmail's Scheduled, a server's virtual All or Flagged) is not shown, and
 //!   what is only there is in no mailbox the app lists.
+//! - A shared account's mailboxes (`Mailboxes::shared`) are every one a label, those with a
+//!   role too: the role is the label's `mail::Shared::role`, never a system label, so its
+//!   mail stays out of the account's own Inbox, Sent, Trash...
 //! - `$seen` is UNREAD (left off the user's own messages, in Sent or Drafts, as on IMAP),
 //!   `$flagged` STARRED.
 
@@ -15,7 +18,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 use super::{Email, is_id};
-use crate::mail::{Label, View};
+use crate::mail::{Label, Role, Shared, View};
 use crate::query::{Flag, Place, Query, What};
 
 /// The roles the app knows (RFC 8621 2, from the IANA registry), and their labels.
@@ -29,7 +32,20 @@ pub(crate) const ROLES: [(&str, &str); 6] = [
 ];
 
 /// What a label's id starts with, before its mailbox id.
-const LABEL_PREFIX: &str = "jmap-";
+pub(crate) const LABEL_PREFIX: &str = "jmap-";
+
+/// What a role is in a shared account (`mail::Shared::role`).
+fn shared_role(role: &str) -> Option<Role> {
+    Some(match role {
+        "inbox" => Role::Inbox,
+        "sent" => Role::Sent,
+        "drafts" => Role::Drafts,
+        "trash" => Role::Trash,
+        "junk" => Role::Spam,
+        "archive" => Role::Archive,
+        _ => return None,
+    })
+}
 
 pub(crate) const SEEN: &str = "$seen";
 pub(crate) const FLAGGED: &str = "$flagged";
@@ -91,6 +107,9 @@ impl Mailbox {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Mailboxes {
     pub(crate) all: Vec<Mailbox>,
+    /// The shared account they are of (its `role` unset), for a shared account's client;
+    /// `None` for the account's own.
+    pub(crate) shared: Option<Shared>,
 }
 
 impl Mailboxes {
@@ -101,7 +120,7 @@ impl Mailboxes {
             .map(|list| list.iter().filter_map(Mailbox::from_json).collect())
             .unwrap_or_default();
         all.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then(a.name.cmp(&b.name)));
-        Mailboxes { all }
+        Mailboxes { all, shared: None }
     }
 
     /// The mailbox with this role (the first, should a server have two).
@@ -118,29 +137,40 @@ impl Mailboxes {
         self.all.iter().find(|m| m.id == id)
     }
 
-    /// The label a mailbox is shown as: its role's system label, or a label of its own.
-    /// `None` for one that is not shown.
+    /// The label a mailbox is shown as: its role's system label (in a shared account a
+    /// label of its own too), or a label of its own. `None` for one that is not shown.
     pub(crate) fn label_of(&self, id: &str) -> Option<String> {
         let mailbox = self.get(id)?;
         match (&mailbox.role, mailbox.system_label()) {
             (_, Some(label)) => {
                 // Only the first mailbox of a role is it; another is not shown.
-                (self.role_id(mailbox.role.as_deref()?) == Some(id)).then(|| label.to_string())
+                (self.role_id(mailbox.role.as_deref()?) == Some(id)).then(|| {
+                    if self.shared.is_some() {
+                        format!("{LABEL_PREFIX}{id}")
+                    } else {
+                        label.to_string()
+                    }
+                })
             }
             (None, None) => Some(format!("{LABEL_PREFIX}{id}")),
             (Some(_), None) => None,
         }
     }
 
-    /// The mailbox a label is: a system label's role, or a label's own. `None` for one that
-    /// is not here (any more), and for UNREAD and STARRED, which are keywords.
+    /// The mailbox a label is: a system label's role, or a label's own (in a shared
+    /// account, any shown mailbox's). `None` for one that is not here (any more), and for
+    /// UNREAD and STARRED, which are keywords.
     pub(crate) fn mailbox_of(&self, label: &str) -> Option<&str> {
         if let Some((role, _)) = ROLES.iter().find(|(_, l)| *l == label) {
             return self.role_id(role);
         }
         let id = label.strip_prefix(LABEL_PREFIX)?;
         let mailbox = self.get(id)?;
-        mailbox.role.is_none().then_some(mailbox.id.as_str())
+        let shown = match &self.shared {
+            Some(_) => self.label_of(id).is_some(),
+            None => mailbox.role.is_none(),
+        };
+        shown.then_some(mailbox.id.as_str())
     }
 
     /// The mailboxes that are not shown: a role the app does not know (Scheduled...), or a
@@ -179,18 +209,25 @@ impl Mailboxes {
             .find(|m| m.role.is_none() && self.path(&m.id).eq_ignore_ascii_case(path))
     }
 
-    /// The labels: every mailbox without a role, by path, in name order.
+    /// The labels: every mailbox without a role, by path, in name order. In a shared
+    /// account, every shown mailbox, each with its role.
     pub(crate) fn labels(&self) -> Vec<Label> {
         let mut labels: Vec<Label> = self
             .all
             .iter()
-            .filter(|m| m.role.is_none())
+            .filter(|m| match &self.shared {
+                Some(_) => self.label_of(&m.id).is_some(),
+                None => m.role.is_none(),
+            })
             .map(|m| Label {
                 id: format!("{LABEL_PREFIX}{}", m.id),
                 name: self.path(&m.id),
                 color: None,
                 proton: None,
-                shared: None,
+                shared: self.shared.clone().map(|shared| Shared {
+                    role: m.role.as_deref().and_then(shared_role),
+                    ..shared
+                }),
             })
             .collect();
         crate::listing::sort_labels(&mut labels);
@@ -238,14 +275,15 @@ impl Mailboxes {
     }
 
     /// The counts of `label_ids` the sidebar shows: unread threads, or every thread for
-    /// Drafts, as the other providers count them.
+    /// Drafts (a shared account's too, `Label::counts_total`), as the other providers
+    /// count them.
     pub(crate) fn counts(&self, label_ids: &[String]) -> HashMap<String, (u32, u32)> {
         let mut counts = HashMap::new();
         for label in label_ids {
             let Some(mailbox) = self.mailbox_of(label).and_then(|id| self.get(id)) else {
                 continue;
             };
-            let counted = if label == "DRAFT" {
+            let counted = if mailbox.role.as_deref() == Some("drafts") {
                 (0, mailbox.total_threads)
             } else {
                 (mailbox.unread_threads, 0)

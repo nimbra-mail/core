@@ -42,7 +42,7 @@ fn listen_fake(watch: &Watch, known: &mut HashMap<String, String>, reconnect: bo
         watch,
         "wss://socket.test/push",
         "Bearer test-secret",
-        "u1",
+        &["u1".into()],
         known,
         reconnect,
     )
@@ -73,7 +73,7 @@ fn first_real_change_dedupes_and_answers_ping() {
     let mut known = HashMap::new();
     assert_eq!(listen_fake(&watch, &mut known, false), Ended::Dropped);
     assert_eq!(watch.announced(), 1);
-    assert_eq!(known.get("Email").map(String::as_str), Some("e1"));
+    assert_eq!(known.get("u1/Email").map(String::as_str), Some("e1"));
     server.join().unwrap();
 }
 

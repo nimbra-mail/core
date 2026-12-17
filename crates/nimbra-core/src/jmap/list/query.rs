@@ -328,7 +328,7 @@ impl Client {
         let Some(session) = reported(self.session())? else {
             return Ok(None);
         };
-        let account = session.account_id.clone();
+        let account = self.account_id()?;
         let most = CHANGES.min(session.limits.get.max(1));
         let mut batch = Batch::new();
         let mut args = json!({ "accountId": account, "filter": filter, "sort": newest_first(),
