@@ -594,6 +594,22 @@ impl Tokens {
         }
     }
 
+    /// A sign-in of no account that holds the access token `access` for an hour, for tests
+    /// elsewhere: nothing is renewed (no network) and nothing is saved (no keychain).
+    #[cfg(test)]
+    pub(crate) fn holding(access: &str) -> Tokens {
+        let config = Config::new("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0").unwrap();
+        let tokens = Tokens::new(config, "M.R-unused".into(), String::new());
+        tokens.remember(access, 3600);
+        tokens
+    }
+
+    /// Whether the access token `access` is still held (not dropped as refused), for tests.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, access: &str) -> bool {
+        self.cached().as_deref() == Some(access)
+    }
+
     /// The same sign-in as `account`'s: its refresh token saved in the keychain for it.
     pub fn saved_as(&self, account: &str) -> Result<Tokens> {
         let refresh = self.refresh.lock().unwrap().clone();

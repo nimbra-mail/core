@@ -8531,6 +8531,9 @@ impl From<SignedOut> for MayHaveArrived {
 }
 
 #[cfg(test)]
+mod exchange_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
