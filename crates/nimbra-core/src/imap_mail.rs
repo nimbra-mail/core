@@ -5895,7 +5895,36 @@ fn sign_in_knowing<S: Read + Write>(
             .map(|c| ability_names(&c))
             .unwrap_or_default(),
     };
-    sign_in_with(servers, secret, account, client, &before).map(|session| (session, before))
+    let mut session = sign_in_with(servers, secret, account, client, &before)?;
+    identify(&servers.imap.host, &mut session);
+    Ok((session, before))
+}
+
+/// NetEase's mail (163.com, 126.com, yeah.net, 188.com, and their VIP and business mail)
+/// refuses every SELECT with "Unsafe Login" until the client says who it is with IMAP ID
+/// (RFC 2971), on each connection. Only these hosts are told: elsewhere the app does not
+/// say what it is.
+const SAYS_WHO_TO: [&str; 5] = ["163.com", "126.com", "yeah.net", "188.com", "netease.com"];
+
+/// Whether the server at `host` wants to be told who the client is (`SAYS_WHO_TO`).
+fn wants_client_id(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    SAYS_WHO_TO
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+}
+
+/// Tells a server that wants it who the client is (`wants_client_id`), right after signing
+/// in: its name and version, nothing of the device or the account. A refusal is let be:
+/// the SELECT after it says what the server wants.
+fn identify<S: Read + Write>(host: &str, session: &mut ::imap::Session<S>) {
+    if wants_client_id(host) {
+        let id = format!(
+            "ID (\"name\" \"Nimbra\" \"version\" \"{}\")",
+            env!("CARGO_PKG_VERSION")
+        );
+        let _ = session.run_command_and_read_response(id);
+    }
 }
 
 /// Signs in on `client`, whose server can do `before` (`Known`).
@@ -8367,6 +8396,72 @@ mod tests {
         );
         assert!(result.is_ok());
         assert!(sent.contains("a2 AUTHENTICATE PLAIN\r\n"), "{sent:?}");
+    }
+
+    #[test]
+    fn netease_servers_are_told_who_the_client_is() {
+        for host in [
+            "imap.163.com",
+            "imap.126.com",
+            "imap.yeah.net",
+            "imap.188.com",
+            "imap.vip.163.com",
+            "imaphz.qiye.163.com",
+            "IMAP.163.COM.",
+        ] {
+            assert!(wants_client_id(host), "{host}");
+        }
+        for host in [
+            "imap.gmail.com",
+            "imap.qq.com",
+            "imap.not163.com",
+            "163.com.example.org",
+        ] {
+            assert!(!wants_client_id(host), "{host}");
+        }
+
+        let servers = Servers {
+            username: "ana@163.com".into(),
+            imap: crate::servers::Server::new("imap.163.com", 993, Security::Tls),
+            smtp: crate::servers::Server::new("smtp.163.com", 465, Security::Tls),
+        };
+        let sign_in_to = |servers: &Servers| {
+            let sent = Arc::<Mutex<Vec<u8>>>::default();
+            let stream = Scripted {
+                answers: std::io::Cursor::new(
+                    b"* OK ready\r\na1 OK done\r\n* ID (\"name\" \"Coremail\")\r\na2 OK ID completed\r\n"
+                        .to_vec(),
+                ),
+                sent: sent.clone(),
+            };
+            let known = vec!["IMAP4REV1".to_string(), "ID".into()];
+            let result = sign_in_knowing(
+                servers,
+                &Secret::Password("pw".into()),
+                "acct",
+                stream,
+                Some(&known),
+            );
+            assert!(result.is_ok(), "{:?}", result.err());
+            String::from_utf8(sent.lock().unwrap().clone()).unwrap()
+        };
+        let sent = sign_in_to(&servers);
+        assert!(sent.starts_with("a1 LOGIN "), "{sent:?}");
+        assert!(
+            sent.ends_with(&format!(
+                "a2 ID (\"name\" \"Nimbra\" \"version\" \"{}\")\r\n",
+                env!("CARGO_PKG_VERSION")
+            )),
+            "{sent:?}"
+        );
+
+        // Any other server is not told.
+        let other = Servers {
+            username: "ana@example.org".into(),
+            imap: crate::servers::Server::new("imap.example.org", 993, Security::Tls),
+            smtp: crate::servers::Server::new("smtp.example.org", 465, Security::Tls),
+        };
+        assert!(!sign_in_to(&other).contains(" ID "));
     }
 
     #[test]

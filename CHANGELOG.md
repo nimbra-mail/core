@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- IMAP: NetEase mail (163.com, 126.com, yeah.net, 188.com, and their VIP and business mail) opens its folders. Its servers refused every SELECT with "Unsafe Login" until the client named itself with IMAP ID (RFC 2971), so the account signed in but showed no mail. Right after signing in to one of these hosts, every connection (IDLE's too) now sends `ID ("name" "Nimbra" "version" "<nimbra-core's version>")`, nothing of the device or the account. Other servers are told nothing.
+
 ## [0.1.88] - 2026-12-17
 
 ### Added
