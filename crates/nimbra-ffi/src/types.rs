@@ -265,6 +265,51 @@ pub struct Label {
     /// `None` on any other server.
     #[uniffi(default = None)]
     pub proton: Option<ProtonPlace>,
+    /// The shared mailbox it is a folder of (a team's, another user's): list it under
+    /// that mailbox, never among the account's own labels. `None` for the account's own.
+    #[uniffi(default = None)]
+    pub shared: Option<SharedPlace>,
+}
+
+/// A shared mailbox a label is a folder of (`mail::Shared`).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SharedPlace {
+    /// Its id, the same for each of its folders: group them by it.
+    pub group: String,
+    /// Its name, as the apps show it.
+    pub name: String,
+    /// What the folder is for in it; `None` for its other folders. Its Drafts count every
+    /// thread, as the account's own Drafts do.
+    #[uniffi(default = None)]
+    pub role: Option<SharedRole>,
+}
+
+/// What a shared mailbox's folder is for (`mail::Role`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SharedRole {
+    Inbox,
+    Sent,
+    Drafts,
+    Trash,
+    Spam,
+    Archive,
+}
+
+impl From<mail::Shared> for SharedPlace {
+    fn from(shared: mail::Shared) -> Self {
+        SharedPlace {
+            group: shared.group,
+            name: shared.name,
+            role: shared.role.map(|role| match role {
+                mail::Role::Inbox => SharedRole::Inbox,
+                mail::Role::Sent => SharedRole::Sent,
+                mail::Role::Drafts => SharedRole::Drafts,
+                mail::Role::Trash => SharedRole::Trash,
+                mail::Role::Spam => SharedRole::Spam,
+                mail::Role::Archive => SharedRole::Archive,
+            }),
+        }
+    }
 }
 
 /// Proton Mail Bridge's two places for the user's own (`mail::Proton`): its folders, a
@@ -1401,6 +1446,7 @@ impl From<mail::Label> for Label {
             name: label.name,
             color: label.color,
             proton: label.proton.map(ProtonPlace::from),
+            shared: label.shared.map(SharedPlace::from),
         }
     }
 }

@@ -190,6 +190,7 @@ impl Mailboxes {
                 name: self.path(&m.id),
                 color: None,
                 proton: None,
+                shared: None,
             })
             .collect();
         crate::listing::sort_labels(&mut labels);

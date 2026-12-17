@@ -5391,6 +5391,7 @@ impl Provider for Client {
                         .map(|(place, _)| place),
                     name,
                     color: None,
+                    shared: None,
                 }
             })
             .collect();
@@ -5429,6 +5430,7 @@ impl Provider for Client {
                 .map(|(place, _)| place),
             name,
             color: None,
+            shared: None,
         })
     }
 

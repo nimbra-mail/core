@@ -716,6 +716,7 @@ impl Client {
                 name: mailboxes.path(&found.id),
                 color: None,
                 proton: None,
+                shared: None,
             });
         }
         let mut create = Map::new();
@@ -740,6 +741,7 @@ impl Client {
             name: parts.join("/"),
             color: None,
             proton: None,
+            shared: None,
         })
     }
 

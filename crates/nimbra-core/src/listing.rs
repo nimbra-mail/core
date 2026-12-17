@@ -1113,13 +1113,14 @@ pub fn find_kept(store: &crate::store::Store, thread_id: &str) -> Option<Row> {
         .find(|row| row.id.as_deref() == Some(thread_id))
 }
 
-/// The same labels under the same names (and on Proton Mail Bridge in the same places), in
-/// any order: a label made or renamed elsewhere is a change.
+/// The same labels under the same names (and on Proton Mail Bridge in the same places, in
+/// the same shared mailboxes), in any order: a label made or renamed elsewhere is a change.
 pub fn same_labels(a: &[Label], b: &[Label]) -> bool {
     a.len() == b.len()
         && a.iter().all(|x| {
-            b.iter()
-                .any(|y| y.id == x.id && y.name == x.name && y.proton == x.proton)
+            b.iter().any(|y| {
+                y.id == x.id && y.name == x.name && y.proton == x.proton && y.shared == x.shared
+            })
         })
 }
 
@@ -1162,13 +1163,14 @@ pub struct NamedLabel {
 }
 
 /// Every account's labels, one per name in any case (a label is each account's own, so
-/// labels by the same name are one), sorted by name.
+/// labels by the same name are one), sorted by name. A shared mailbox's folders are not
+/// the account's own: they are left out.
 pub fn labels_by_name<'a>(
     accounts: impl IntoIterator<Item = (&'a str, &'a [Label])>,
 ) -> Vec<NamedLabel> {
     let mut named: Vec<NamedLabel> = Vec::new();
     for (account, labels) in accounts {
-        for label in labels {
+        for label in labels.iter().filter(|label| label.shared.is_none()) {
             let id = (account.to_string(), label.id.clone());
             match named
                 .iter_mut()
@@ -1512,6 +1514,7 @@ mod tests {
             name: name.into(),
             color: None,
             proton: None,
+            shared: None,
         };
         let labels = [
             label("1", "Finance"),
@@ -2020,6 +2023,7 @@ mod tests {
             name: name.into(),
             color: None,
             proton: None,
+            shared: None,
         };
         let one = [label("L1", "Receipts"), label("L2", "Travel")];
         let two = [label("L9", "receipts"), label("L1", "Work")];
@@ -2031,6 +2035,27 @@ mod tests {
             [("a".into(), "L1".into()), ("b".into(), "L9".into())]
         );
         assert_eq!(named[2].ids, [("b".into(), "L1".into())]);
+        // A shared mailbox's folder is not the account's own: never merged by name.
+        let shared = Label {
+            shared: Some(crate::mail::Shared {
+                group: "shared/team".into(),
+                name: "team".into(),
+                role: None,
+            }),
+            ..label("S1", "Receipts")
+        };
+        let three = [
+            shared.clone(),
+            Label {
+                id: "S2".into(),
+                name: "Team".into(),
+                ..shared
+            },
+        ];
+        let named = labels_by_name([("a", &one[..]), ("c", &three[..])]);
+        let names: Vec<&str> = named.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["Receipts", "Travel"]);
+        assert_eq!(named[0].ids, [("a".into(), "L1".into())]);
     }
 
     #[test]
@@ -2292,6 +2317,7 @@ mod tests {
             name: name.into(),
             color: None,
             proton: None,
+            shared: None,
         }
     }
 
@@ -2348,6 +2374,23 @@ mod tests {
             ..l
         });
         assert!(!same_labels(&here, &placed));
+        // Found to be a shared mailbox's folder, or another shared mailbox's: a change.
+        let team = |group: &str| crate::mail::Shared {
+            group: group.into(),
+            name: "team".into(),
+            role: None,
+        };
+        let shared = here.clone().map(|l| crate::mail::Label {
+            shared: Some(team("shared/team")),
+            ..l
+        });
+        assert!(!same_labels(&here, &shared));
+        let moved = shared.clone().map(|l| crate::mail::Label {
+            shared: Some(team("shared/other")),
+            ..l
+        });
+        assert!(!same_labels(&shared, &moved));
+        assert!(same_labels(&shared, &shared.clone()));
         assert_eq!(
             label_named(&here, " later ").map(|l| l.id.as_str()),
             Some("Label_2")

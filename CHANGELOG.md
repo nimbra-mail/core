@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- `mail::Label` has a new field, `shared` (below): code that builds one as a struct literal adds `shared: None`, or uses `Label::new`. In Swift and Kotlin, `Label` gains `shared` with a default of `nil`/`null`, so existing calls still build.
+
+### Added
+- The model for shared mailboxes (a team's, another user's): a label that is a shared mailbox's folder has `mail::Label::shared`, a `mail::Shared` (the mailbox's stable `group` id, its shown `name`, and the folder's `role` in it, a `mail::Role`: Inbox, Sent, Drafts, Trash, Spam or Archive), and every row from one carries the label `mail::SHARED`. Such rows are listed only in their own folders (`View::Label`), never in the account's Inbox, Starred, Sent, Drafts, Done, All Mail, Snoozed, Trash or Spam (`View::holds`, `View::takes`), and none of their messages is binned (`Bin`). `Label::counts_total` says a shared Drafts counts every thread. `listing::labels_by_name` leaves shared folders out, `listing::same_labels` compares `shared` too, and `Engine::mailboxes` lists none of them among the labels. Swift and Kotlin: `Label.shared`, a `SharedPlace` with a `SharedRole`.
+
 ## [0.1.88] - 2026-12-17
 
 ### Added

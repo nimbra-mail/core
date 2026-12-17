@@ -635,6 +635,7 @@ impl Provider for Fake {
             name: name.to_string(),
             color: None,
             proton: None,
+            shared: None,
         };
         locked(&self.labels).push(label.clone());
         Ok(label)

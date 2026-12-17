@@ -21,7 +21,7 @@ impl Engine {
     /// The mailboxes an account lists, in order: the Split Inbox (Gmail's inbox and its
     /// four categories; none for an account with its own servers), the other mailboxes,
     /// then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
-    /// them). Disk.
+    /// them), without a shared mailbox's (`Label::shared`). Disk.
     pub fn mailboxes(&self, account_id: String) -> Result<Vec<MailboxEntry>> {
         let account = self
             .account(&account_id)?
@@ -49,6 +49,7 @@ impl Engine {
         entries.extend(
             meta.labels
                 .iter()
+                .filter(|label| label.shared.is_none())
                 .take(listing::LABELS_SHOWN)
                 .map(|label| MailboxEntry {
                     mailbox: Mailbox::Label {

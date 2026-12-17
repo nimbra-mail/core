@@ -3682,6 +3682,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_shared_mailboxs_folders_are_not_listed_among_the_labels() {
+        let engine = engine();
+        let (id, fake) = fake_account(&engine, "shared@example.com");
+        let team = mail::Shared {
+            group: "shared/team".into(),
+            name: "team".into(),
+            role: None,
+        };
+        let drafts = mail::Shared {
+            role: Some(mail::Role::Drafts),
+            ..team.clone()
+        };
+        locked(&fake.labels).push(mail::Label {
+            shared: Some(drafts),
+            ..mail::Label::new("S0", "shared/team/Drafts")
+        });
+        // More of them than the labels listed: none takes an own label's place.
+        for i in 1..=listing::LABELS_SHOWN {
+            locked(&fake.labels).push(mail::Label {
+                shared: Some(team.clone()),
+                ..mail::Label::new(format!("S{i}"), format!("shared/team/{i}"))
+            });
+        }
+        locked(&fake.labels).push(mail::Label::new("L1", "Work"));
+        let labels = engine.labels(id.clone()).unwrap();
+        let shared = |id: &str| labels.iter().find(|l| l.id == id).unwrap().shared.clone();
+        assert_eq!(
+            shared("S0"),
+            Some(SharedPlace {
+                group: "shared/team".into(),
+                name: "team".into(),
+                role: Some(SharedRole::Drafts),
+            })
+        );
+        assert_eq!(shared("S1").and_then(|place| place.role), None);
+        assert_eq!(shared("L1"), None);
+        let listed: Vec<Mailbox> = engine
+            .mailboxes(id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.section == MailboxSection::Labels)
+            .map(|e| e.mailbox)
+            .collect();
+        assert_eq!(listed, [Mailbox::Label { id: "L1".into() }]);
+    }
+
+    #[test]
     fn a_renamed_folder_keeps_its_colour_and_so_do_those_inside_it() {
         let engine = engine();
         let id = fake_imap_account(&engine, "renamed@example.com");

@@ -141,10 +141,11 @@ impl View {
 
     /// Whether a thread with these labels belongs in this mailbox. `None` for mailboxes
     /// that are a search rather than a label (Done, Snoozed, search results), which are
-    /// always fetched afresh.
+    /// always fetched afresh. A shared mailbox's row (`SHARED`) is held only by its own
+    /// folders' labels.
     pub fn holds(&self, labels: &[String], label_id: Option<&str>) -> Option<bool> {
         let has = |l: &str| labels.iter().any(|x| x == l);
-        Some(match self {
+        let held = match self {
             // Mixes accounts: always listed afresh.
             View::Every(_) => return None,
             View::Inbox => has("INBOX"),
@@ -167,7 +168,8 @@ impl View {
             | View::AllMail => {
                 return None;
             }
-        })
+        };
+        Some(held && (matches!(self, View::Label(_)) || !has(SHARED)))
     }
 
     /// Whether the change feed can keep this mailbox up to date. Done and All Mail are
@@ -176,8 +178,12 @@ impl View {
         matches!(self, View::Done | View::AllMail) || self.holds(&[], label_id).is_some()
     }
 
-    /// Whether a changed thread is in this mailbox.
+    /// Whether a changed thread is in this mailbox. A shared mailbox's (`SHARED`) is in its
+    /// own folders' alone.
     pub fn takes(&self, thread: &Summary, label_id: Option<&str>) -> bool {
+        if !matches!(self, View::Label(_)) && thread.labels.iter().any(|l| l == SHARED) {
+            return false;
+        }
         // Gmail searches message by message: one that qualifies brings its thread.
         let none_of = |out: &[&str]| {
             thread
@@ -1833,6 +1839,10 @@ pub struct Label {
     /// other server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proton: Option<Proton>,
+    /// The shared mailbox it is a folder of (`Shared`): listed under that mailbox, never
+    /// among the account's own labels. `None` for the account's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<Shared>,
 }
 
 impl Label {
@@ -1843,8 +1853,52 @@ impl Label {
             name: name.into(),
             color: None,
             proton: None,
+            shared: None,
         }
     }
+
+    /// Whether its count is every thread rather than the unread ones: a shared mailbox's
+    /// Drafts, as the account's own Drafts (`listing::count_of`).
+    pub fn counts_total(&self) -> bool {
+        self.shared
+            .as_ref()
+            .is_some_and(|shared| shared.role == Some(Role::Drafts))
+    }
+}
+
+/// The label every row from a shared mailbox carries (`Shared`), beside its folders' own:
+/// such a row is listed only in those folders (`View::Label`), never in the account's
+/// Inbox, Starred, Sent, Drafts, Done, All Mail, Snoozed, Trash or Spam, nor in All
+/// Inboxes, the badge or notifications.
+pub const SHARED: &str = "SHARED";
+
+/// A mailbox the account can open beside its own, such as a team's or another user's (a
+/// JMAP account that is not the user's own, an IMAP folder under the "other users" or
+/// "shared" namespace). Each of its folders is a label with this set.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Shared {
+    /// Its id, the same for each of its folders and stable from one listing to the next.
+    pub group: String,
+    /// Its name as the apps show it.
+    pub name: String,
+    /// What the folder is for in it: its inbox, Sent, Drafts and so on. `None` for its
+    /// other folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+}
+
+/// What a shared mailbox's folder is for (`Shared::role`). Such a folder never has the
+/// account's own system label (`INBOX`, `SENT`, `DRAFT`, `TRASH`, `SPAM`, `ARCHIVE`), so
+/// it stays out of the account's own mailboxes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Inbox,
+    Sent,
+    Drafts,
+    Trash,
+    Spam,
+    Archive,
 }
 
 /// Proton Mail Bridge's two places for the user's own mailboxes. Bridge lists "Folders" and
@@ -2029,7 +2083,9 @@ impl Bin {
     }
 
     /// The messages a mailbox shows of a conversation: Trash its trashed ones, Spam its
-    /// spam, every other mailbox the rest (`None`).
+    /// spam, every other mailbox the rest (`None`). A shared mailbox's messages are in
+    /// neither (its Trash and Spam are folders of its own, `Role`), so its folders show
+    /// all of them.
     pub fn of_view(view: View) -> Option<Bin> {
         match view.base() {
             View::Trash => Some(Bin::Trash),
@@ -3691,6 +3747,73 @@ mod tests {
         // Kept before there was a place: none.
         let label: Label = serde_json::from_str(r#"{"id":"f1","name":"Work"}"#).unwrap();
         assert_eq!(label.proton, None);
+    }
+
+    #[test]
+    fn a_shared_mailboxs_rows_are_only_in_its_own_folders() {
+        use crate::testing::Fake;
+        let builtin: [(View, &[&str]); 10] = [
+            (View::Inbox, &["INBOX"]),
+            (View::Primary, &["INBOX", "CATEGORY_PERSONAL"]),
+            (View::Starred, &["STARRED"]),
+            (View::Drafts, &["DRAFT"]),
+            (View::Sent, &["SENT"]),
+            (View::Done, &[]),
+            (View::AllMail, &[]),
+            (View::Important, &["IMPORTANT"]),
+            (View::Spam, &["SPAM"]),
+            (View::Trash, &["TRASH"]),
+        ];
+        for (view, labels) in builtin {
+            // Every built-in mailbox takes the account's own...
+            assert!(
+                view.takes(&Fake::thread("own", labels, 1), None),
+                "{view:?}"
+            );
+            // ...and none a shared mailbox's, whatever else it has.
+            let shared = [labels, &[SHARED, "S1"]].concat();
+            let shared = Fake::thread("shared", &shared, 1);
+            assert!(!view.takes(&shared, None), "{view:?}");
+            assert_ne!(view.holds(&shared.labels, None), Some(true), "{view:?}");
+        }
+        // Its own folders list it.
+        let shared = Fake::thread("shared", &[SHARED, "S1", "UNREAD"], 1);
+        assert_eq!(View::Label(0).holds(&shared.labels, Some("S1")), Some(true));
+        assert!(View::Label(0).takes(&shared, Some("S1")));
+        assert!(!View::Label(0).takes(&shared, Some("S2")));
+        // Its Trash and Spam are folders of its own: nothing of it is binned.
+        assert_eq!(Bin::of_labels(&shared.labels), None);
+        assert_eq!(Bin::of_view(View::Label(0)), None);
+    }
+
+    #[test]
+    fn a_shared_mailboxs_folder_says_whose_it_is_and_its_drafts_count_every_thread() {
+        let label: Label = serde_json::from_str(
+            r#"{"id":"S1","name":"Other Users/bob/Drafts","shared":{"group":"Other Users/bob","name":"bob","role":"drafts"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            label.shared,
+            Some(Shared {
+                group: "Other Users/bob".into(),
+                name: "bob".into(),
+                role: Some(Role::Drafts),
+            })
+        );
+        assert!(label.counts_total());
+        let inbox = Label {
+            shared: Some(Shared {
+                role: Some(Role::Inbox),
+                ..label.shared.clone().unwrap()
+            }),
+            ..label
+        };
+        assert!(!inbox.counts_total());
+        // The account's own, kept before there were shared mailboxes: none.
+        let own: Label = serde_json::from_str(r#"{"id":"DRAFT","name":"Drafts"}"#).unwrap();
+        assert_eq!(own.shared, None);
+        assert!(!own.counts_total());
+        assert!(!serde_json::to_string(&own).unwrap().contains("shared"));
     }
 
     #[test]
