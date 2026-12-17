@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- `mail::Attachment` has a new field, `rfc_message_id` (below): code that builds one as a struct literal adds `rfc_message_id: None`. Attachments kept without it still load, with none. The Swift and Kotlin API are unchanged.
+
+### Fixed
+- IMAP: forwarding a message with files failed with `ForwardedGone` once the message was no longer at its UID ([desktop#739](https://github.com/nimbra-mail/desktop/issues/739)). A forward's files are read again on every save and send, from the key the message had when the forward was written; a message archived, filed by Sieve or moved by another app since was no longer there. Such a message is now found again by its Message-ID, which attachments read from a message now carry (`mail::Attachment::rfc_message_id`, else the index's for that key): first where the index has it, then by a search of each folder of its own mailbox (the folder it was in first, Trash and Junk last; a shared mailbox's message only in that mailbox). Where it was found is remembered for the session, and so is a message found nowhere, which stays `ForwardedGone`. And a message the folder already open did not show is asked for once more after opening the folder again: Dovecot may not show a session a message that came after its last look at that folder.
+
 ## [0.1.92] - 2026-12-17
 
 ### Breaking

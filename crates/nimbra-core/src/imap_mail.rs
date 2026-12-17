@@ -1266,6 +1266,21 @@ fn all_mail_of(folder: &Folder) -> bool {
     )
 }
 
+/// Where a message that is not in `home` any more may be, in the order to look: `home`
+/// (where it may have another UID), then the other folders of its mailbox (the account's
+/// own, or the one shared mailbox's), Trash and Junk last.
+fn places_to_look(folders: &[Folder], home: &Folder) -> Vec<Folder> {
+    let mut others: Vec<Folder> = folders
+        .iter()
+        .filter(|folder| folder.group() == home.group() && folder.name != home.name)
+        .cloned()
+        .collect();
+    others.sort_by_key(|folder| matches!(folder.role_in_place(), Role::Trash | Role::Junk));
+    let mut places = vec![home.clone()];
+    places.extend(others);
+    places
+}
+
 /// The folders `shown`, then Sent and Drafts (from `all`), where a thread's replies are:
 /// the account's own, or a shared mailbox's own when it is the one shown.
 fn first_folders(shown: &[Folder], all: &[Folder]) -> Vec<Folder> {
@@ -1383,6 +1398,81 @@ impl Connection {
         self.watch_generation = generation;
         answered && restored
     }
+
+    fn fetcher(&mut self) -> Fetcher<'_, TlsStream> {
+        Fetcher {
+            session: &mut self.session,
+            selected: &mut self.selected,
+            validity: &mut self.validity,
+        }
+    }
+}
+
+/// A session and the folder it has open (`Connection::selected` and `validity`): what
+/// reading a message by its key needs, apart from the rest of `Connection` so tests can
+/// script it.
+struct Fetcher<'a, S: Read + Write> {
+    session: &'a mut ::imap::Session<S>,
+    selected: &'a mut Option<String>,
+    validity: &'a mut u32,
+}
+
+impl<S: Read + Write> Fetcher<'_, S> {
+    fn select(&mut self, folder: &str) -> Result<::imap::types::Mailbox> {
+        // Not known until the server says: a SELECT that fails may still have changed it.
+        *self.selected = None;
+        let mailbox = select_folder(self.session, folder)?;
+        *self.selected = Some(folder.to_string());
+        *self.validity = mailbox.uid_validity.unwrap_or(0);
+        Ok(mailbox)
+    }
+
+    /// The raw message at `uid` in `folder`, whose UIDVALIDITY was `validity` when it was
+    /// read; `None` when the folder has no message with that UID. Gone when the folder has
+    /// another UIDVALIDITY now.
+    fn raw(&mut self, folder: &str, validity: u32, uid: u32) -> Result<Option<Vec<u8>>> {
+        // The folder open already (a thread's messages are mostly in one) is not opened
+        // again: on a slow link each SELECT is a wait of its own.
+        let open = self.selected.as_deref() == Some(folder);
+        if !open {
+            self.select(folder)?;
+        }
+        let raw = self.fetch(validity, uid)?;
+        if raw.is_some() || !open {
+            return Ok(raw);
+        }
+        // Dovecot may not show a session that had the folder open a message that came
+        // after its last look there, until the folder is opened again (desktop#739).
+        self.select(folder)?;
+        self.fetch(validity, uid)
+    }
+
+    /// `raw` in the folder open.
+    fn fetch(&mut self, validity: u32, uid: u32) -> Result<Option<Vec<u8>>> {
+        let current = *self.validity;
+        if current != 0 && current != validity {
+            // Which of the two, for a report (#739 in the desktop app): no folder name.
+            eprintln!(
+                "nimbra: imap: a message's folder has another UIDVALIDITY now \
+                 ({validity} when it was read, {current} on the server)"
+            );
+            bail!(crate::mail::Answered::gone(
+                "That message is not here any more."
+            ));
+        }
+        let fetched = self
+            .session
+            .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")?;
+        Ok(body_of(&fetched, uid))
+    }
+
+    /// The newest message in `folder` with this Message-ID: its UID there.
+    fn find(&mut self, folder: &str, message_id: &str) -> Result<Option<u32>> {
+        if self.select(folder)?.exists == 0 {
+            return Ok(None);
+        }
+        find_by_message_id(self.session, message_id)
+    }
 }
 
 /// How an account signs in to its servers.
@@ -1494,6 +1584,9 @@ pub struct Client {
     state: Mutex<State>,
     store: Mutex<Option<Arc<Store>>>,
     raw: Mutex<VecDeque<(String, Arc<Vec<u8>>)>>,
+    /// Forwarded messages that were not at their key any more (`kept_raw`): where each was
+    /// found again, or `None` when it was looked for and not found. Memory only.
+    moved: Mutex<HashMap<String, Option<String>>>,
     writes: AtomicU64,
     /// Shared with the IDLE thread.
     watch: Arc<Watch>,
@@ -1742,6 +1835,7 @@ impl Client {
             state: Mutex::new(State::default()),
             store: Mutex::new(None),
             raw: Mutex::new(VecDeque::new()),
+            moved: Mutex::default(),
             writes: AtomicU64::new(0),
             watch: Arc::default(),
             inbox_heard: Mutex::new(None),
@@ -2222,12 +2316,7 @@ impl Client {
     }
 
     fn select(connection: &mut Connection, folder: &str) -> Result<::imap::types::Mailbox> {
-        // Not known until the server says: a SELECT that fails may still have changed it.
-        connection.selected = None;
-        let mailbox = select_folder(&mut connection.session, folder)?;
-        connection.selected = Some(folder.to_string());
-        connection.validity = mailbox.uid_validity.unwrap_or(0);
-        Ok(mailbox)
+        connection.fetcher().select(folder)
     }
 
     // ---------------------------------------------------------------- index
@@ -4755,36 +4844,146 @@ impl Client {
         }
         let (folder, validity, uid) = parse_key(key)?;
         let raw = self.with_free(|connection| {
-            // The folder open already (a thread's messages are mostly in one) is not opened
-            // again: on a slow link each SELECT is a wait of its own.
-            let current = if connection.selected.as_deref() == Some(folder.as_str()) {
-                connection.validity
-            } else {
-                Self::select(connection, &folder)?.uid_validity.unwrap_or(0)
-            };
-            if current != 0 && current != validity {
-                // Which of the two, for a report (#739 in the desktop app): no folder name.
-                eprintln!(
-                    "nimbra: imap: a message's folder has another UIDVALIDITY now \
-                     ({validity} when it was read, {current} on the server)"
-                );
-                bail!(crate::mail::Answered::gone(
-                    "That message is not here any more."
-                ));
-            }
-            let fetched = connection
-                .session
-                .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")?;
-            body_of(&fetched, uid).ok_or_else(|| {
-                eprintln!("nimbra: imap: the server has no message with UID {uid} in its folder");
-                anyhow!(crate::mail::Answered::gone(
-                    "That message is not here any more."
-                ))
-            })
+            connection
+                .fetcher()
+                .raw(&folder, validity, uid)?
+                .ok_or_else(|| {
+                    eprintln!(
+                        "nimbra: imap: the server has no message with UID {uid} in its folder"
+                    );
+                    anyhow!(crate::mail::Answered::gone(
+                        "That message is not here any more."
+                    ))
+                })
         })?;
         let raw = Arc::new(raw);
         keep_raw(&mut self.raw.lock().unwrap(), key, raw.clone());
         Ok(raw)
+    }
+
+    /// A kept file's message (`kept_files`): at its key, or where it is now when it moved
+    /// since the forward was written (archived, filed by Sieve or another app), found by its
+    /// Message-ID (`found_again`).
+    fn kept_raw(&self, attachment: &crate::mail::Attachment) -> Result<Arc<Vec<u8>>> {
+        let key = attachment.message_id.as_str();
+        let known = self.moved.lock().unwrap().get(key).cloned();
+        if let Some(Some(now)) = &known {
+            match self.raw(now) {
+                Err(error) if crate::mail::is_gone(&error) => {}
+                read => return read,
+            }
+        }
+        let gone = match self.raw(key) {
+            Err(error) if crate::mail::is_gone(&error) => error,
+            read => return read,
+        };
+        // Looked for already, and not found: not looked for on every save again.
+        if known == Some(None) {
+            return Err(gone);
+        }
+        let found = self.found_again(key, attachment.rfc_message_id.as_deref())?;
+        let now = found.as_ref().map(|(now, _)| now.clone());
+        self.moved.lock().unwrap().insert(key.to_string(), now);
+        let Some((now, raw)) = found else {
+            return Err(gone);
+        };
+        eprintln!("nimbra: imap: a forwarded message was found again by its Message-ID");
+        let raw = Arc::new(raw);
+        keep_raw(&mut self.raw.lock().unwrap(), &now, raw.clone());
+        Ok(raw)
+    }
+
+    /// The message that was at `key`, found again by its Message-ID (`message_id`, else
+    /// the one the index has for that key): its key now and its raw content.
+    fn found_again(
+        &self,
+        key: &str,
+        message_id: Option<&str>,
+    ) -> Result<Option<(String, Vec<u8>)>> {
+        let (folder, validity, uid) = parse_key(key)?;
+        let message_id = message_id
+            .filter(|id| crate::mail::is_message_id(id))
+            .map(str::to_string)
+            .or_else(|| self.indexed_message_id(&folder, validity, uid));
+        let Some(message_id) = message_id else {
+            return Ok(None);
+        };
+        self.with_free(|connection| {
+            let folders = self.folders(connection)?;
+            self.find_again(&mut connection.fetcher(), &folders, key, &message_id)
+        })
+    }
+
+    /// The Message-ID the index has for the message at this place.
+    fn indexed_message_id(&self, folder: &str, validity: u32, uid: u32) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let known = state.folders.get(folder)?;
+        let entry = known.messages.get(&uid)?;
+        (known.uid_validity == validity && crate::mail::is_message_id(&entry.message_id))
+            .then(|| entry.message_id.clone())
+    }
+
+    /// `found_again` on a session: the copies the index knows first, then a search of
+    /// each folder of the message's own mailbox (`places_to_look`). Never past it: a shared
+    /// mailbox's message is looked for in that mailbox alone, the account's in its own.
+    fn find_again<S: Read + Write>(
+        &self,
+        fetcher: &mut Fetcher<S>,
+        folders: &[Folder],
+        key: &str,
+        message_id: &str,
+    ) -> Result<Option<(String, Vec<u8>)>> {
+        let (folder, _, _) = parse_key(key)?;
+        let Some(home) = folders.iter().find(|f| f.name == folder) else {
+            return Ok(None);
+        };
+        let places = places_to_look(folders, home);
+        let indexed: Vec<(String, u32, u32)> = {
+            let state = self.state.lock().unwrap();
+            places
+                .iter()
+                .filter_map(|place| Some((place, state.folders.get(&place.name)?)))
+                .flat_map(|(place, known)| {
+                    known
+                        .messages
+                        .iter()
+                        .filter(|(_, entry)| entry.message_id == message_id)
+                        .map(|(uid, _)| (place.name.clone(), known.uid_validity, *uid))
+                })
+                .collect()
+        };
+        for (name, validity, uid) in indexed {
+            let at = message_key(&name, validity, uid);
+            if at == key {
+                continue;
+            }
+            match fetcher.raw(&name, validity, uid) {
+                Ok(Some(raw)) => return Ok(Some((at, raw))),
+                Ok(None) => {}
+                Err(error) if crate::mail::is_gone(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        for place in &places {
+            let Some(uid) = fetcher.find(&place.name, message_id)? else {
+                continue;
+            };
+            let validity = *fetcher.validity;
+            if let Some(raw) = fetcher.raw(&place.name, validity, uid)? {
+                return Ok(Some((message_key(&place.name, validity, uid), raw)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A file of a message (`attachment_id`), or the whole message as it arrived
+    /// (`mail::ORIGINAL`).
+    fn part(&self, raw: &[u8], attachment_id: &str) -> Result<Vec<u8>> {
+        if attachment_id == crate::mail::ORIGINAL {
+            return Ok(raw.to_vec());
+        }
+        crate::mime::attachment(raw, attachment_id, &self.keys())
+            .ok_or_else(|| anyhow!("That attachment is not in the message any more."))
     }
 
     /// The files a draft already had, downloaded to be attached again.
@@ -4796,7 +4995,9 @@ impl Client {
                 Ok(OutgoingFile {
                     name: att.name.clone(),
                     mime: att.mime.clone(),
-                    bytes: Provider::download(self, &att.message_id, &att.attachment_id)
+                    bytes: self
+                        .kept_raw(att)
+                        .and_then(|raw| self.part(&raw, &att.attachment_id))
                         .map_err(forwarded_gone)?,
                 })
             })
@@ -4840,7 +5041,7 @@ impl Client {
             });
             let uid = match uid {
                 Some(uid) => Some(uid),
-                None => find_by_message_id(connection, message_id)?,
+                None => find_by_message_id(&mut connection.session, message_id)?,
             };
             Ok(uid.map(|uid| message_key(&folder.name, validity, uid)))
         })
@@ -4853,7 +5054,7 @@ impl Client {
                 return Ok(true);
             };
             Self::select(connection, &folder.name)?;
-            Ok(find_by_message_id(connection, message_id)?.is_some())
+            Ok(find_by_message_id(&mut connection.session, message_id)?.is_some())
         })
     }
 
@@ -5531,12 +5732,7 @@ impl Provider for Client {
     }
 
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
-        let raw = self.raw(message_id)?;
-        if attachment_id == crate::mail::ORIGINAL {
-            return Ok(raw.to_vec());
-        }
-        crate::mime::attachment(&raw, attachment_id, &self.keys())
-            .ok_or_else(|| anyhow!("That attachment is not in the message any more."))
+        self.part(&self.raw(message_id)?, attachment_id)
     }
 
     fn change(&self, id: &str, change: Change) -> Result<()> {
@@ -7083,13 +7279,14 @@ fn uids_before<S: Read + Write>(
     Ok((uids.split_off(start), whole))
 }
 
-fn find_by_message_id(connection: &mut Connection, message_id: &str) -> Result<Option<u32>> {
+fn find_by_message_id<S: Read + Write>(
+    session: &mut ::imap::Session<S>,
+    message_id: &str,
+) -> Result<Option<u32>> {
     if !crate::mail::is_message_id(message_id) {
         return Ok(None);
     }
-    let found = connection
-        .session
-        .uid_search(format!("HEADER Message-ID {}", quote(message_id)?))?;
+    let found = session.uid_search(format!("HEADER Message-ID {}", quote(message_id)?))?;
     Ok(found.into_iter().max())
 }
 
@@ -10118,6 +10315,216 @@ mod tests {
         // Anything else is left as it was.
         let other = forwarded_gone(anyhow!("timed out"));
         assert_eq!(other.to_string(), "timed out");
+    }
+
+    /// A SELECT's answer: how many messages the folder has, and its UIDVALIDITY.
+    fn selected(tag: &str, exists: u32, validity: u32) -> String {
+        format!(
+            "* {exists} EXISTS\r\n* OK [UIDVALIDITY {validity}] UIDs valid\r\n\
+             {tag} OK [READ-WRITE] done\r\n"
+        )
+    }
+
+    /// A UID FETCH's answer with the body `raw` at `uid`.
+    fn fetched(tag: &str, uid: u32, raw: &str) -> String {
+        format!(
+            "* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n{raw})\r\n{tag} OK done\r\n",
+            raw.len()
+        )
+    }
+
+    #[test]
+    fn a_message_the_open_folder_does_not_show_is_fetched_again_after_a_select() {
+        // Dovecot: a session that had INBOX open does not see a message that came after its
+        // last look there, and answers the FETCH with nothing. Opened again, it does.
+        let (mut session, sent) = scripted(&format!(
+            "a3 OK done\r\n{}{}",
+            selected("a4", 3, 7),
+            fetched("a5", 145041, "Hello")
+        ));
+        let (mut open, mut validity) = (Some("INBOX".to_string()), 7);
+        let mut fetcher = Fetcher {
+            session: &mut session,
+            selected: &mut open,
+            validity: &mut validity,
+        };
+        let raw = fetcher.raw("INBOX", 7, 145041).unwrap();
+        assert_eq!(raw.as_deref(), Some(&b"Hello"[..]));
+        assert_eq!(
+            sent_after_sign_in(&sent),
+            "a3 UID FETCH 145041 (UID BODY.PEEK[])\na4 SELECT \"INBOX\"\n\
+             a5 UID FETCH 145041 (UID BODY.PEEK[])"
+        );
+
+        // Just opened, the answer is the server's: not asked twice.
+        let (mut session, sent) = scripted(&format!("{}a4 OK done\r\n", selected("a3", 3, 7)));
+        let (mut open, mut validity) = (None, 0);
+        let mut fetcher = Fetcher {
+            session: &mut session,
+            selected: &mut open,
+            validity: &mut validity,
+        };
+        assert_eq!(fetcher.raw("INBOX", 7, 145041).unwrap(), None);
+        assert_eq!(
+            sent_after_sign_in(&sent),
+            "a3 SELECT \"INBOX\"\na4 UID FETCH 145041 (UID BODY.PEEK[])"
+        );
+    }
+
+    /// The account's own Inbox, Archive and Trash, and a shared mailbox's Inbox.
+    fn moved_folders() -> Vec<Folder> {
+        let shared = Folder {
+            shared: Some(Shared {
+                group: "team".into(),
+                name: "Team".into(),
+                role: Some(crate::mail::Role::Inbox),
+            }),
+            ..Folder::own("shared/team/INBOX", Role::Shared)
+        };
+        vec![
+            Folder::own("INBOX", Role::Inbox),
+            Folder::own("Trash", Role::Trash),
+            shared,
+            Folder::own("Archive", Role::Archive),
+        ]
+    }
+
+    #[test]
+    fn a_forwarded_message_that_moved_is_found_by_its_message_id() {
+        let client = offline_client();
+        let key = message_key("INBOX", 7, 145041);
+        // Not in the Inbox any more, nor at another UID there; in Archive, which is looked
+        // in before Trash, and the shared mailbox is never looked in.
+        let (mut session, sent) = scripted(&format!(
+            "{}* SEARCH\r\na4 OK done\r\n{}* SEARCH 12\r\na6 OK done\r\n{}",
+            selected("a3", 3, 7),
+            selected("a5", 20, 9),
+            fetched("a7", 12, "Hello")
+        ));
+        let (mut open, mut validity) = (None, 0);
+        let mut fetcher = Fetcher {
+            session: &mut session,
+            selected: &mut open,
+            validity: &mut validity,
+        };
+        let found = client
+            .find_again(&mut fetcher, &moved_folders(), &key, "<plan@example.com>")
+            .unwrap();
+        assert_eq!(
+            found,
+            Some((message_key("Archive", 9, 12), b"Hello".to_vec()))
+        );
+        assert_eq!(
+            sent_after_sign_in(&sent),
+            "a3 SELECT \"INBOX\"\na4 UID SEARCH HEADER Message-ID \"<plan@example.com>\"\n\
+             a5 SELECT \"Archive\"\na6 UID SEARCH HEADER Message-ID \"<plan@example.com>\"\n\
+             a7 UID FETCH 12 (UID BODY.PEEK[])"
+        );
+
+        // Where the index has it already: fetched there, nothing searched.
+        let client = offline_client();
+        client.state.lock().unwrap().folders.insert(
+            "Archive".into(),
+            Indexed {
+                uid_validity: 9,
+                messages: BTreeMap::from([(12, entry("<plan@example.com>", "t", 1, true))]),
+                ..Indexed::default()
+            },
+        );
+        let (mut session, sent) = scripted(&format!(
+            "{}{}",
+            selected("a3", 20, 9),
+            fetched("a4", 12, "Hello")
+        ));
+        let (mut open, mut validity) = (None, 0);
+        let mut fetcher = Fetcher {
+            session: &mut session,
+            selected: &mut open,
+            validity: &mut validity,
+        };
+        let found = client
+            .find_again(&mut fetcher, &moved_folders(), &key, "<plan@example.com>")
+            .unwrap();
+        assert_eq!(found.unwrap().0, message_key("Archive", 9, 12));
+        assert_eq!(
+            sent_after_sign_in(&sent),
+            "a3 SELECT \"Archive\"\na4 UID FETCH 12 (UID BODY.PEEK[])"
+        );
+    }
+
+    #[test]
+    fn a_forwarded_message_found_nowhere_is_still_gone() {
+        let client = offline_client();
+        let key = message_key("INBOX", 7, 145041);
+        let (mut session, sent) = scripted(&format!(
+            "{}* SEARCH\r\na4 OK done\r\n{}* SEARCH\r\na6 OK done\r\n{}",
+            selected("a3", 3, 7),
+            selected("a5", 20, 9),
+            // An empty Trash is not searched.
+            selected("a7", 0, 4),
+        ));
+        let (mut open, mut validity) = (None, 0);
+        let mut fetcher = Fetcher {
+            session: &mut session,
+            selected: &mut open,
+            validity: &mut validity,
+        };
+        let found = client
+            .find_again(&mut fetcher, &moved_folders(), &key, "<plan@example.com>")
+            .unwrap();
+        assert_eq!(found, None);
+        assert_eq!(
+            sent_after_sign_in(&sent),
+            "a3 SELECT \"INBOX\"\na4 UID SEARCH HEADER Message-ID \"<plan@example.com>\"\n\
+             a5 SELECT \"Archive\"\na6 UID SEARCH HEADER Message-ID \"<plan@example.com>\"\n\
+             a7 SELECT \"Trash\""
+        );
+        // A folder no longer listed: not looked for anywhere.
+        let (mut session, sent) = scripted("");
+        let (mut open, mut validity) = (None, 0);
+        let mut fetcher = Fetcher {
+            session: &mut session,
+            selected: &mut open,
+            validity: &mut validity,
+        };
+        let gone = message_key("Old", 7, 145041);
+        let found = client.find_again(&mut fetcher, &moved_folders(), &gone, "<plan@example.com>");
+        assert_eq!(found.unwrap(), None);
+        assert_eq!(sent_after_sign_in(&sent), "");
+        // Kept files whose message is gone stay `ForwardedGone` (`forwarded_gone`).
+    }
+
+    #[test]
+    fn a_shared_mailboxs_message_is_looked_for_in_that_mailbox_alone() {
+        let folders = moved_folders();
+        let names = |home: &Folder| -> Vec<String> {
+            places_to_look(&folders, home)
+                .into_iter()
+                .map(|folder| folder.name)
+                .collect()
+        };
+        assert_eq!(names(&folders[0]), ["INBOX", "Archive", "Trash"]);
+        assert_eq!(names(&folders[2]), ["shared/team/INBOX"]);
+    }
+
+    #[test]
+    fn the_index_says_a_kept_files_message_id_while_it_has_the_message() {
+        let client = offline_client();
+        client.state.lock().unwrap().folders.insert(
+            "INBOX".into(),
+            Indexed {
+                uid_validity: 7,
+                messages: BTreeMap::from([(5, entry("<plan@example.com>", "t", 1, true))]),
+                ..Indexed::default()
+            },
+        );
+        assert_eq!(
+            client.indexed_message_id("INBOX", 7, 5).as_deref(),
+            Some("<plan@example.com>")
+        );
+        // Another UIDVALIDITY, another message.
+        assert_eq!(client.indexed_message_id("INBOX", 8, 5), None);
+        assert_eq!(client.indexed_message_id("INBOX", 7, 6), None);
     }
 
     #[test]
@@ -14481,6 +14888,48 @@ mod live {
             })
             .unwrap();
         assert_eq!(copies, 1, "two copies in Sent");
+    }
+
+    /// A forward written while its message was in the Inbox, saved after another app
+    /// filed it elsewhere (desktop#739): its file is read where the message is now.
+    #[test]
+    #[ignore]
+    fn live_a_forwarded_message_filed_elsewhere_since_is_found_again() {
+        let user = format!("fw{}@example.org", std::process::id());
+        let c = client(&user);
+        let id = format!("<fw{}@example.com>", std::process::id());
+        put(&c, "INBOX", &mail(&id, "Plan", "", "See attached."), true);
+        let key = c
+            .with(false, |x| {
+                let validity = Client::select(x, "INBOX")?.uid_validity.unwrap_or(0);
+                let uid = find_by_message_id(&mut x.session, &id)?.context("not put")?;
+                x.session.create("Filed")?;
+                x.session.uid_mv(uid.to_string(), "Filed")?;
+                Ok(message_key("INBOX", validity, uid))
+            })
+            .unwrap();
+        let mut original = crate::mail::Attachment::original(&key, "Plan");
+        original.rfc_message_id = Some(id.clone());
+        let draft = Outgoing {
+            to: "bo@example.com".into(),
+            subject: "Fwd: Plan".into(),
+            kept: vec![original],
+            ..Default::default()
+        };
+        let files = c.kept_files(&draft).unwrap();
+        assert!(String::from_utf8_lossy(&files[0].bytes).contains("See attached."));
+        // Known now: read where it is, nothing searched again.
+        assert!(c.kept_files(&draft).is_ok());
+
+        // One that is gone for good is still `ForwardedGone`.
+        let mut gone = crate::mail::Attachment::original(&key, "Plan");
+        gone.rfc_message_id = Some("<nowhere@example.com>".into());
+        let draft = Outgoing {
+            kept: vec![gone],
+            ..draft
+        };
+        let gone = c.kept_files(&draft);
+        assert!(gone.is_err_and(|error| error.is::<crate::mail::ForwardedGone>()));
     }
 
     /// Runs a command on `client`'s own connection, with INBOX selected: what another

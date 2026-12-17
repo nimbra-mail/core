@@ -275,6 +275,7 @@ fn sending_and_search_stay_the_accounts_own() {
             name: "a.pdf".into(),
             mime: "application/pdf".into(),
             size: 4,
+            rfc_message_id: None,
         }],
         ..outgoing
     };

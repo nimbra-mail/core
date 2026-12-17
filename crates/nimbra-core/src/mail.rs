@@ -1447,6 +1447,11 @@ pub struct Attachment {
     pub name: String,
     pub mime: String,
     pub size: u64,
+    /// The Message-ID header of the message it belongs to, in angle brackets: an IMAP
+    /// forward's file is found by it when the message moved since (desktop#739). `None`
+    /// where not known (Gmail's, or one kept before this was).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfc_message_id: Option<String>,
 }
 
 /// The attachment id that stands for a whole message as it arrived: `Provider::download`
@@ -1471,6 +1476,7 @@ impl Attachment {
             name: format!("{name}.eml"),
             mime: "message/rfc822".to_string(),
             size: 0,
+            rfc_message_id: None,
         }
     }
 }

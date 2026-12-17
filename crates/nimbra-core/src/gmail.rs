@@ -3673,6 +3673,7 @@ fn attachments(payload: &Part, message_id: &str) -> Vec<Attachment> {
                 name: safe_file_name(&part.filename),
                 mime: part.mime_type.clone(),
                 size: body.size,
+                rfc_message_id: None,
             })
         })
         .collect()

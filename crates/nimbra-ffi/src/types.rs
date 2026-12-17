@@ -1485,6 +1485,9 @@ impl From<&AttachmentInfo> for mail::Attachment {
             name: attachment.name.clone(),
             mime: attachment.mime.clone(),
             size: attachment.size,
+            // Not in the Swift and Kotlin API: a moved message is found again only while the
+            // index still has it where it was.
+            rfc_message_id: None,
         }
     }
 }

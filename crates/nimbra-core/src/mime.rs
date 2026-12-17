@@ -783,6 +783,7 @@ fn mime_of(part: &MessagePart, name: &str) -> String {
 
 /// One entry per attachment; its id is the part's place in the parser's part list.
 fn attachments(parsed: &Parsed, message_key: &str) -> Vec<Attachment> {
+    let message_id = ids(parsed.headers().value("Message-ID")).into_iter().next();
     own_parts(parsed)
         .enumerate()
         .filter(|(_, part)| is_attachment(parsed, part))
@@ -798,6 +799,7 @@ fn attachments(parsed: &Parsed, message_key: &str) -> Vec<Attachment> {
                 mime: mime_of(&part, &name),
                 name,
                 size: part.decoded_len() as u64,
+                rfc_message_id: message_id.clone(),
             }
         })
         .collect()
@@ -1077,6 +1079,22 @@ mod tests {
     }
 
     #[test]
+    fn attachments_carry_their_messages_message_id() {
+        let raw = crlf(&format!("Message-ID: <files@example.com>\n{MIXED}"));
+        let m = message(
+            &raw,
+            "uid-9",
+            &crate::mail::Receiver::Nobody,
+            &crate::smime::Keys::none(),
+        )
+        .unwrap();
+        assert_eq!(
+            m.attachments[0].rfc_message_id.as_deref(),
+            Some("<files@example.com>")
+        );
+    }
+
+    #[test]
     fn mixed_message_lists_real_attachments_and_inlines_images() {
         let raw = crlf(MIXED);
         let m = message(
@@ -1089,6 +1107,8 @@ mod tests {
         assert_eq!(m.attachments.len(), 1);
         let a = &m.attachments[0];
         assert_eq!(a.message_id, "uid-9");
+        // No Message-ID header: none to find it again by.
+        assert_eq!(a.rfc_message_id, None);
         assert_eq!(a.name, "_.._Plan Q4.pdf");
         assert_eq!((a.mime.as_str(), a.size), ("application/pdf", 14));
         assert_eq!(

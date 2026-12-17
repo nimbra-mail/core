@@ -253,7 +253,11 @@ pub fn answer(
         // Its own files are in it.
         return Answered {
             subject,
-            kept: vec![Attachment::original(&header.key, source.subject)],
+            kept: vec![Attachment {
+                rfc_message_id: Some(header.message_id.clone())
+                    .filter(|id| crate::mail::is_message_id(id)),
+                ..Attachment::original(&header.key, source.subject)
+            }],
             ..Answered::default()
         };
     }
@@ -874,6 +878,7 @@ mod tests {
             name: "plan.pdf".into(),
             mime: "application/pdf".into(),
             size: 3,
+            rfc_message_id: None,
         });
         let body = crate::rich::from_text(vec!["See attached.".into()]);
         let source = Source {
@@ -965,12 +970,14 @@ mod tests {
     fn a_forward_as_an_attachment_carries_the_message_as_it_arrived() {
         let mut header = header();
         header.key = "18c2f".into();
+        header.message_id = "<plan@example.com>".into();
         header.attachments.push(Attachment {
             message_id: "18c2f".into(),
             attachment_id: "a".into(),
             name: "plan.pdf".into(),
             mime: "application/pdf".into(),
             size: 3,
+            rfc_message_id: None,
         });
         let body = crate::rich::from_text(vec!["See attached.".into()]);
         let source = Source {
@@ -1003,6 +1010,8 @@ mod tests {
                 name: "Plan_ Q3_Q4.eml".into(),
                 mime: "message/rfc822".into(),
                 size: 0,
+                // To find it again by, if it moves on the server.
+                rfc_message_id: Some("<plan@example.com>".into()),
             }]
         );
     }
