@@ -38,8 +38,8 @@ use sha2::{Digest, Sha256};
 use super::mapping::LABEL_PREFIX;
 use super::{Client, MAIL, gone, is_id, refused_for};
 use crate::mail::{
-    Changes, Draft, HistoryExpired, Label, Message, OtherMailbox, Outgoing, Provider as _,
-    SavedDraft, Summary, View,
+    Changes, Draft, HistoryExpired, Label, Message, OtherMailbox, Outgoing, OutgoingFile,
+    Provider as _, SavedDraft, Summary, View,
 };
 
 /// What goes between a shared account's id and an id of its.
@@ -182,9 +182,15 @@ impl Scoped for () {
 }
 
 /// A page token: the shared account's own, asked again of it.
-impl Scoped for Option<String> {
+impl Scoped for String {
     fn scoped(self, _: &str) -> Self {
         self
+    }
+}
+
+impl<T: Scoped> Scoped for Option<T> {
+    fn scoped(self, account: &str) -> Self {
+        self.map(|t| t.scoped(account))
     }
 }
 
@@ -203,22 +209,10 @@ impl<T: Scoped> Scoped for Vec<T> {
     }
 }
 
-impl<T: Scoped> Scoped for Option<Vec<T>> {
-    fn scoped(self, account: &str) -> Self {
-        self.map(|t| t.scoped(account))
-    }
-}
-
 /// A label's count.
-impl Scoped for Option<(u32, u32)> {
+impl Scoped for (u32, u32) {
     fn scoped(self, _: &str) -> Self {
         self
-    }
-}
-
-impl Scoped for Option<Summary> {
-    fn scoped(self, account: &str) -> Self {
-        self.map(|t| t.scoped(account))
     }
 }
 
@@ -301,6 +295,9 @@ impl Scoped for Label {
     }
 }
 
+/// Sidebar counts (unread, total) by label id.
+type Counts = HashMap<String, (u32, u32)>;
+
 /// Which client an id is for.
 enum Route {
     /// The account's own.
@@ -372,6 +369,12 @@ impl Client {
             return Ok(Vec::new());
         }
         let session = self.session()?;
+        // One the session (asked again since it was found gone) still lists is shared:
+        // its ids are its own again.
+        self.revoked
+            .lock()
+            .unwrap()
+            .retain(|key| session.shared.iter().all(|account| &account.key != key));
         let mut children = self.children.lock().unwrap();
         if !children
             .iter()
@@ -379,10 +382,6 @@ impl Client {
             .eq(session.shared.iter().map(Some))
         {
             let store = self.store.lock().unwrap().clone();
-            // Shared again: its ids are its own again.
-            let mut revoked = self.revoked.lock().unwrap();
-            revoked.retain(|key| session.shared.iter().all(|account| &account.key != key));
-            drop(revoked);
             *children = session
                 .shared
                 .iter()
@@ -408,11 +407,11 @@ impl Client {
 
     /// Which client the account part of a scoped id (`split`) is for.
     fn route_to(&self, account: &str, id: String) -> Result<Route> {
+        let children = self.shared()?;
         if self.revoked.lock().unwrap().contains(account) {
             return Ok(Route::Gone);
         }
-        if let Some(child) = self
-            .shared()?
+        if let Some(child) = children
             .into_iter()
             .find(|child| child.scope_key() == Some(account))
         {
@@ -473,7 +472,10 @@ impl Client {
     }
 
     /// `f` of each client for the ids it is for, together in the order given; `gone` for
-    /// each of a shared account no longer shared. Blocking (`f`'s, once per client).
+    /// each of a shared account no longer shared. A shared account that fails fails it, as
+    /// the account's own does: never said gone, as its rows would be taken out (a sync's
+    /// are read ahead, `history_since`, so a failure there holds up nothing). Blocking
+    /// (`f`'s, once per client).
     pub(super) fn routed_many<T: Scoped>(
         &self,
         ids: &[String],
@@ -506,7 +508,8 @@ impl Client {
         }
         for (child, places, asked) in shared {
             let account = child.scoped_as();
-            for (at, t) in places.into_iter().zip(f(&child, &asked)?) {
+            let theirs = f(&child, &asked).inspect_err(|error| self.child_failed(error))?;
+            for (at, t) in places.into_iter().zip(theirs) {
                 found[at] = Some(t.scoped(&account));
             }
         }
@@ -514,6 +517,36 @@ impl Client {
             .into_iter()
             .map(|t| t.ok_or_else(|| anyhow!("The mail server did not answer.")))
             .collect()
+    }
+
+    /// The rows of these threads (`Provider::summaries`): a shared account's read ahead
+    /// by the change feed this round (`history_since`) as read then, every other from its
+    /// account. The read-ahead rows are a thread's as any list but Sent and Drafts shows
+    /// it (`recipient` false), and a shared account's are in neither. Blocking (network).
+    pub(super) fn summaries_routed(
+        &self,
+        ids: &[String],
+        recipient: bool,
+    ) -> Result<Vec<Option<Summary>>> {
+        let mut ahead = self.read_ahead.lock().unwrap();
+        let mut found: Vec<Option<Option<Summary>>> =
+            ids.iter().map(|id| ahead.remove(id)).collect();
+        drop(ahead);
+        let rest: Vec<String> = ids
+            .iter()
+            .zip(&found)
+            .filter(|(_, row)| row.is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut read = self
+            .routed_many(&rest, || None, |client, ids| client.rows_of(ids, recipient))?
+            .into_iter();
+        for row in &mut found {
+            if row.is_none() {
+                *row = Some(read.next().flatten());
+            }
+        }
+        Ok(found.into_iter().map(Option::flatten).collect())
     }
 
     /// `f` of the client a mailbox is for (a shared account's for one of its labels, the
@@ -524,10 +557,14 @@ impl Client {
         label_id: Option<&str>,
         f: impl FnOnce(&Client, Option<&str>) -> Result<T>,
     ) -> Result<T> {
-        if let (View::Label(_), Some(label)) = (view, label_id)
-            && let Route::Shared(child, label) = self.route_label(label)?
-        {
-            return f(&child, Some(&label)).map(|t| t.scoped(&child.scoped_as()));
+        if let (View::Label(_), Some(label)) = (view, label_id) {
+            match self.route_label(label)? {
+                Route::Shared(child, label) => {
+                    return f(&child, Some(&label)).map(|t| t.scoped(&child.scoped_as()));
+                }
+                Route::Gone => return Err(gone("label")),
+                Route::Own => {}
+            }
         }
         f(self, label_id)
     }
@@ -604,21 +641,34 @@ impl Client {
         ))
     }
 
-    /// A message as a shared account's client saves it: the files kept from its own
-    /// messages named as it knows them.
-    pub(super) fn own_outgoing<'a>(&self, outgoing: &'a Outgoing) -> Cow<'a, Outgoing> {
-        let Some(account) = self.scope_key() else {
-            return Cow::Borrowed(outgoing);
+    /// A message as `client` saves it: as it is for the account's own; for a shared
+    /// account's, the files kept from its own messages named as it knows them, and those
+    /// of any other account's (whose ids may be its own too) downloaded here, from theirs,
+    /// and attached anew. Blocking (network: those downloads).
+    pub(super) fn outgoing_for<'a>(
+        &self,
+        client: &Client,
+        outgoing: &'a Outgoing,
+    ) -> Result<Cow<'a, Outgoing>> {
+        let Some(account) = client.scope_key() else {
+            return Ok(Cow::Borrowed(outgoing));
         };
         let mut own = outgoing.clone();
-        for kept in &mut own.kept {
-            if let Some((of, id)) = split(&kept.message_id)
-                && of == account
-            {
-                kept.message_id = id.to_string();
+        let kept = std::mem::take(&mut own.kept);
+        for mut file in kept {
+            match split(&file.message_id) {
+                Some((of, id)) if of == account => {
+                    file.message_id = id.to_string();
+                    own.kept.push(file);
+                }
+                _ => own.files.push(OutgoingFile {
+                    bytes: self.download(&file.message_id, &file.attachment_id)?,
+                    name: file.name,
+                    mime: file.mime,
+                }),
             }
         }
-        Cow::Owned(own)
+        Ok(Cow::Owned(own))
     }
 
     /// Sends a draft as it is saved (`Provider::send_saved_draft`). One kept in a shared
@@ -651,29 +701,34 @@ impl Client {
         Ok(labels)
     }
 
-    /// The sidebar counts of these labels, each from its account (`Provider::counts`).
-    /// A shared account that fails has none counted. Blocking (network: a `Mailbox/get`
-    /// for each account with a label asked for).
-    pub(super) fn count_all(&self, label_ids: &[String]) -> Result<HashMap<String, (u32, u32)>> {
-        let found = self.routed_many(
+    /// The sidebar counts of these labels, each from its account (`Provider::counts`),
+    /// and the labels settled: counted, or with no mailbox (a label no longer shared too).
+    /// Those of a shared account that fails are neither, to be counted next time.
+    /// Blocking (network: a `Mailbox/get` for each account with a label asked for).
+    pub(super) fn count_all(&self, label_ids: &[String]) -> Result<(Counts, Vec<String>)> {
+        // `None`: not settled; `Some(None)`: settled, no mailbox.
+        let found: Vec<Option<Option<(u32, u32)>>> = self.routed_many(
             label_ids,
-            || None,
-            |client, ids| {
-                let counts = match client.count_labels(ids) {
-                    Err(error) if client.scope.is_some() => {
-                        skipped(&error);
-                        HashMap::new()
-                    }
-                    counts => counts?,
-                };
-                Ok(ids.iter().map(|id| counts.get(id).copied()).collect())
+            || Some(None),
+            |client, ids| match client.count_labels(ids) {
+                Ok(counts) => Ok(ids.iter().map(|id| Some(counts.get(id).copied())).collect()),
+                Err(error) if client.scope.is_some() => {
+                    self.child_failed(&error);
+                    Ok(ids.iter().map(|_| None).collect())
+                }
+                Err(error) => Err(error),
             },
         )?;
-        Ok(label_ids
-            .iter()
-            .zip(found)
-            .filter_map(|(label, count)| Some((label.clone(), count?)))
-            .collect())
+        let mut counts = HashMap::new();
+        let mut settled = Vec::new();
+        for (label, found) in label_ids.iter().zip(found) {
+            let Some(count) = found else { continue };
+            settled.push(label.clone());
+            if let Some(count) = count {
+                counts.insert(label.clone(), count);
+            }
+        }
+        Ok((counts, settled))
     }
 
     /// The point in every account's change feed now (`Provider::profile`); a shared
@@ -728,7 +783,9 @@ impl Client {
 
     /// What changed since `start` in every account (`Provider::history`): the account's
     /// own changes (`changes_since`), and each shared account's threads, never among the
-    /// new mail to tell of. A shared account new since `start` starts from its state now;
+    /// new mail to tell of: their rows read here (`read_ahead`, for `summaries_routed`), so
+    /// a shared account whose changes cannot be read has none told, its point kept, and
+    /// is asked for them again next time, its rows kept as they are meanwhile. A shared account new since `start` starts from its state now;
     /// the threads of one no longer shared are said to change, and are gone from then on
     /// (`Route::Gone`), its index forgotten. One that fails otherwise keeps its point, to
     /// go on from it next time. Blocking (network: as `changes_since` for each account,
@@ -739,6 +796,7 @@ impl Client {
         }
         let points = Points::read(start);
         let children = self.shared()?;
+        self.read_ahead.lock().unwrap().clear();
         let mut changes = self.changes_since(&points.own)?;
         let mut latest = Points {
             own: std::mem::take(&mut changes.latest),
@@ -748,10 +806,18 @@ impl Client {
         for child in &children {
             let account = child.scoped_as();
             let point = match points.shared.get(&account) {
-                Some(since) => child.changes_since(since).map(|theirs| {
-                    let threads = theirs.threads.iter().map(|t| scoped(&account, t));
-                    changes.threads.extend(threads);
-                    theirs.latest
+                Some(since) => child.changes_since(since).and_then(|theirs| {
+                    let rows = match theirs.threads.is_empty() {
+                        true => Vec::new(),
+                        false => child.rows_of(&theirs.threads, false)?,
+                    };
+                    let mut ahead = self.read_ahead.lock().unwrap();
+                    for (thread, row) in theirs.threads.iter().zip(rows) {
+                        let thread = scoped(&account, thread);
+                        ahead.insert(thread.clone(), row.scoped(&account));
+                        changes.threads.push(thread);
+                    }
+                    Ok(theirs.latest)
                 }),
                 None => child.email_state(),
             };
@@ -762,7 +828,7 @@ impl Client {
                 }
                 // No longer shared, though the session kept said so: asked for again.
                 Err(error) if refused_for(&error, "accountNotFound") => {
-                    *self.session.lock().unwrap() = None;
+                    self.child_failed(&error);
                 }
                 // Too far back to go on from: every account is listed afresh, as for the
                 // account's own.
@@ -778,7 +844,11 @@ impl Client {
         }
         for account in points.shared.keys() {
             if !listed.contains(account) {
-                changes.threads.extend(self.forget_shared(account));
+                // Gone, as read ahead: not asked of an account that may answer again.
+                let gone = self.forget_shared(account);
+                let mut ahead = self.read_ahead.lock().unwrap();
+                ahead.extend(gone.iter().map(|thread| (thread.clone(), None)));
+                changes.threads.extend(gone);
             }
         }
         changes.latest = latest.text();
@@ -805,6 +875,18 @@ impl Client {
             .unwrap_or_default();
         store.remove(&record);
         threads
+    }
+}
+
+impl Client {
+    /// A shared account's request failed: told (`skipped`), and the session asked for
+    /// again if it was not found (no longer shared, or not for now: `shared`).
+    fn child_failed(&self, error: &anyhow::Error) {
+        if refused_for(error, "accountNotFound") {
+            *self.session.lock().unwrap() = None;
+        } else {
+            skipped(error);
+        }
     }
 }
 
