@@ -42,7 +42,7 @@ const CAPABILITY: &str = "* CAPABILITY IMAP4 IMAP4rev1 AUTH=PLAIN AUTH=XOAUTH2 S
 /// Exchange Online's folders for a mailbox, in its order and with its attributes: the
 /// special-use ones on Archive, Deleted Items, Drafts, Junk Email and Sent Items alone, and
 /// its folders that hold no mail (Calendar, Contacts, Journal, Notes, Tasks, Outbox, Sync
-/// Issues, Conversation History) listed as any other.
+/// Issues, Conversation History) listed as any other, as is the user's own Projects.
 const FOLDERS: &[(&str, &str)] = &[
     ("\\HasNoChildren \\Archive", "Archive"),
     ("\\HasChildren", "Calendar"),
@@ -57,6 +57,8 @@ const FOLDERS: &[(&str, &str)] = &[
     ("\\HasNoChildren \\Junk", "Junk Email"),
     ("\\HasNoChildren", "Notes"),
     ("\\HasNoChildren", "Outbox"),
+    ("\\HasChildren", "Projects"),
+    ("\\HasNoChildren", "Projects/2026"),
     ("\\HasNoChildren \\Sent", "Sent Items"),
     ("\\HasChildren", "Sync Issues"),
     ("\\HasNoChildren", "Sync Issues/Conflicts"),
@@ -65,7 +67,42 @@ const FOLDERS: &[(&str, &str)] = &[
     ("\\HasNoChildren", "Tasks"),
 ];
 
-/// Exchange's folders that hold no mail.
+/// A mailbox first used in German: Exchange's folders in their German names (Entwürfe,
+/// Gelöschte Elemente in modified UTF-7), with the user's own Projekte and Calendar.
+const GERMAN_FOLDERS: &[(&str, &str)] = &[
+    ("\\HasNoChildren \\Archive", "Archiv"),
+    ("\\HasNoChildren", "Aufgaben"),
+    ("\\HasNoChildren", "Calendar"),
+    ("\\HasNoChildren \\Drafts", "Entw&APw-rfe"),
+    ("\\HasNoChildren \\Trash", "Gel&APY-schte Elemente"),
+    ("\\HasNoChildren \\Sent", "Gesendete Elemente"),
+    ("\\Marked \\HasNoChildren", "INBOX"),
+    ("\\HasNoChildren", "Journal"),
+    ("\\HasNoChildren \\Junk", "Junk-E-Mail"),
+    ("\\HasChildren", "Kalender"),
+    ("\\HasNoChildren", "Kalender/Feiertage in Deutschland"),
+    ("\\HasNoChildren", "Kontakte"),
+    ("\\HasNoChildren", "Notizen"),
+    ("\\HasNoChildren", "Postausgang"),
+    ("\\HasNoChildren", "Projekte"),
+    ("\\HasChildren", "Synchronisierungsprobleme"),
+    ("\\HasNoChildren", "Synchronisierungsprobleme/Konflikte"),
+    ("\\HasNoChildren", "Unterhaltungsverlauf"),
+];
+
+/// A shared mailbox in German (`GERMAN_FOLDERS`).
+const KUNDENDIENST: &str = "kundendienst@contoso.com";
+
+/// The folders `user`'s mailbox lists: German for `KUNDENDIENST`, else English.
+fn folders_of(user: Option<&str>) -> &'static [(&'static str, &'static str)] {
+    if user == Some(KUNDENDIENST) {
+        GERMAN_FOLDERS
+    } else {
+        FOLDERS
+    }
+}
+
+/// Exchange's folders that hold no mail, which a Microsoft account never lists.
 const NOT_MAIL: &[&str] = &[
     "Calendar",
     "Calendar/Birthdays",
@@ -297,7 +334,7 @@ impl Exchange {
                     );
                 }
                 let mut out = String::new();
-                for (attributes, name) in FOLDERS {
+                for (attributes, name) in folders_of(session.user.as_deref()) {
                     out.push_str(&format!(
                         "* LIST ({attributes}) \"/\" {}\r\n",
                         astring(name)
@@ -467,7 +504,7 @@ impl Exchange {
         if folder.eq_ignore_ascii_case("INBOX") {
             return self.mailboxes.get(user).cloned();
         }
-        FOLDERS
+        folders_of(Some(user))
             .iter()
             .any(|(_, name)| *name == folder)
             .then(Vec::new)
@@ -849,8 +886,9 @@ fn exchange_refusing_a_shared_mailbox_leaves_the_account_signed_in() {
 }
 
 /// Client::folders, own and shared, on Exchange's listing: the shared mailbox's folders
-/// are all its own place's, each role once, and Exchange's folders that hold no mail are
-/// treated as the account's own listing treats them: kept, as plain folders.
+/// are all its own place's, each role once, and Exchange's folders that hold no mail
+/// (Calendar, Contacts, Sync Issues and what is in them…) are left out of both, the user's
+/// own folders kept.
 #[test]
 fn exchange_lists_a_shared_mailbox_as_the_accounts_own_with_each_role_inside_it() {
     let exchange = Exchange::start(vec![(ME, own_mail()), (SUPPORT, support_mail())]);
@@ -878,24 +916,13 @@ fn exchange_lists_a_shared_mailbox_as_the_accounts_own_with_each_role_inside_it(
         own_roles,
         [
             ("Archive", Role::Archive),
-            ("Calendar", Role::Label),
-            ("Calendar/Birthdays", Role::Label),
-            ("Calendar/United States holidays", Role::Label),
-            ("Contacts", Role::Label),
-            ("Conversation History", Role::Label),
             ("Deleted Items", Role::Trash),
             ("Drafts", Role::Drafts),
             ("INBOX", Role::Inbox),
-            ("Journal", Role::Label),
             ("Junk Email", Role::Junk),
-            ("Notes", Role::Label),
-            ("Outbox", Role::Label),
+            ("Projects", Role::Label),
+            ("Projects/2026", Role::Label),
             ("Sent Items", Role::Sent),
-            ("Sync Issues", Role::Label),
-            ("Sync Issues/Conflicts", Role::Label),
-            ("Sync Issues/Local Failures", Role::Label),
-            ("Sync Issues/Server Failures", Role::Label),
-            ("Tasks", Role::Label),
         ]
     );
     let shared_roles: Vec<(&str, Option<R>)> = shared_folders
@@ -926,7 +953,7 @@ fn exchange_lists_a_shared_mailbox_as_the_accounts_own_with_each_role_inside_it(
         ]
     );
     // Each folder the account's own listing has as a plain folder is one in the shared
-    // mailbox too, Exchange's folders that hold no mail with them.
+    // mailbox too: the user's own, and none of Exchange's folders that hold no mail.
     let own_plain: Vec<&str> = own_folders
         .iter()
         .filter(|f| f.role == Role::Label)
@@ -938,7 +965,111 @@ fn exchange_lists_a_shared_mailbox_as_the_accounts_own_with_each_role_inside_it(
         .map(|(name, _)| *name)
         .collect();
     assert_eq!(own_plain, shared_plain);
-    assert_eq!(own_plain, NOT_MAIL);
+    assert_eq!(own_plain, ["Projects", "Projects/2026"]);
+    let shared_names: Vec<&str> = shared_roles.iter().map(|(name, _)| *name).collect();
+    for name in NOT_MAIL {
+        assert!(own_folders.iter().all(|f| f.name != *name), "{name}");
+        assert!(!shared_names.contains(name), "{name}");
+    }
+}
+
+/// Each mailbox leaves out Exchange's folders that hold no mail in its own language: a
+/// shared mailbox in German under an English account loses its Kalender, Kontakte… and
+/// keeps a folder of its user's named Calendar; the account's own loses its Calendar.
+#[test]
+fn exchange_a_shared_mailbox_in_another_language_leaves_out_its_own_languages_folders() {
+    let exchange = Exchange::start(vec![(ME, own_mail()), (KUNDENDIENST, Vec::new())]);
+    let (_, credential) = signed_in();
+    let own = Client::new(
+        "a1".into(),
+        ME.into(),
+        exchange.servers(ME),
+        credential.clone(),
+    );
+    let shared = Client::shared_mailbox(
+        "d4e5".into(),
+        KUNDENDIENST.into(),
+        &exchange.servers(ME),
+        credential,
+    );
+    let own_names: Vec<String> = own
+        .with(true, |c| own.folders(c))
+        .unwrap()
+        .into_iter()
+        .map(|f| f.name)
+        .collect();
+    let shared_folders = shared.with(true, |c| shared.folders(c)).unwrap();
+    let shared_names: Vec<&str> = shared_folders.iter().map(|f| f.name.as_str()).collect();
+
+    assert_eq!(
+        own_names,
+        [
+            "Archive",
+            "Deleted Items",
+            "Drafts",
+            "INBOX",
+            "Junk Email",
+            "Projects",
+            "Projects/2026",
+            "Sent Items",
+        ]
+    );
+    assert_eq!(
+        shared_names,
+        [
+            "Archiv",
+            "Calendar",
+            "Entw&APw-rfe",
+            "Gel&APY-schte Elemente",
+            "Gesendete Elemente",
+            "INBOX",
+            "Junk-E-Mail",
+            "Projekte",
+        ]
+    );
+    let roles: Vec<(&str, Option<R>)> = shared_folders
+        .iter()
+        .map(|f| (f.name.as_str(), f.shared.as_ref().unwrap().role))
+        .collect();
+    assert!(roles.contains(&("Calendar", None)));
+    assert!(roles.contains(&("Gel&APY-schte Elemente", Some(R::Trash))));
+}
+
+/// A folder of Exchange's that holds no mail, indexed before such folders were left out,
+/// is as a folder deleted on the server: All Mail, search and counts go by the folders
+/// listed, so what its index kept shows nowhere.
+#[test]
+fn exchange_folders_that_hold_no_mail_kept_in_the_index_show_nowhere() {
+    let exchange = Exchange::start(vec![(ME, own_mail())]);
+    let (_, credential) = signed_in();
+    let own = Client::new("a1".into(), ME.into(), exchange.servers(ME), credential);
+    let mut calendar = Indexed::default();
+    calendar.messages.insert(
+        7,
+        super::tests::entry("<trip@fabrikam.com>", "t-trip", 1_765_000_000_000, false),
+    );
+    own.state
+        .lock()
+        .unwrap()
+        .folders
+        .insert("Calendar".into(), calendar);
+
+    for view in [View::AllMail, View::Search, View::Starred] {
+        let folders = own.with(true, |c| own.view_folders(c, view, None)).unwrap();
+        for name in NOT_MAIL {
+            assert!(folders.iter().all(|f| f.name != *name), "{view:?}: {name}");
+        }
+        assert!(
+            folders.iter().any(|f| f.name == "Projects/2026"),
+            "{view:?}"
+        );
+    }
+    let (rows, _) = own.threads_page(View::AllMail, None, 50, None).unwrap();
+    let subjects: Vec<&str> = rows.iter().map(|r| r.subject.as_str()).collect();
+    assert_eq!(subjects, ["Lunch on Friday?"]);
+    assert!(own.counts(&[label_id("Calendar")]).is_empty());
+    let folders = own.with(true, |c| own.folders(c)).unwrap();
+    assert!(own.copies_in(&folders, "t-trip").is_empty());
 }
 
 /// accounts::imap_connection -> delegated::Delegated -> both imap_mail::Clients, on one
@@ -969,8 +1100,14 @@ fn exchange_shared_mailbox_rows_are_its_own_and_out_of_the_accounts_inbox() {
     );
     let at = labels.iter().position(|l| l.id == inbox_label).unwrap();
     assert_eq!(labels[at].shared.as_ref().unwrap().role, Some(R::Inbox));
-    // Exchange's folders that hold no mail are labels of each, as the account's own are.
+    // Exchange's folders that hold no mail are labels of neither; the user's own folders
+    // are labels of each.
     for name in NOT_MAIL {
+        let own = labels.iter().any(|l| l.shared.is_none() && l.name == *name);
+        let theirs = shared.iter().any(|l| l.name == *name);
+        assert_eq!((own, theirs), (false, false), "{name}");
+    }
+    for name in ["Projects", "Projects/2026"] {
         let own = labels.iter().any(|l| l.shared.is_none() && l.name == *name);
         let theirs = shared.iter().any(|l| l.name == *name);
         assert_eq!((own, theirs), (true, true), "{name}");

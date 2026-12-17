@@ -2174,6 +2174,7 @@ impl Client {
             &namespaces,
             self.servers.is_gmail(),
             self.servers.imap.is_zoho(),
+            matches!(self.credential, Credential::Microsoft(_)),
         );
         let folders = match &self.delegate {
             Some(place) => whole_mailbox(folders, place),
@@ -8039,12 +8040,16 @@ fn namespaces_said(answer: &[u8]) -> Option<Namespaces> {
 /// when it was not listed; then each shared mailbox's (`Namespaces::place`), with its role
 /// there by special-use, else by its name inside the mailbox, one per role in each, and
 /// never a role of the account's own (`Role::Shared`). With shared namespaces, the account's
-/// own namespace says the hierarchy, else what the listing shows.
+/// own namespace says the hierarchy, else what the listing shows. On a Microsoft account's
+/// Exchange (`exchange`), its folders that hold no mail are left out (`exchange_not_mail`),
+/// by their names in the mailbox's language (`exchange_language`), in a shared mailbox read
+/// whole (`Client::shared_mailbox`) too, from its own listing.
 fn listed_folders(
     names: &[&::imap::types::Name],
     namespaces: &Namespaces,
     gmail: bool,
     zoho: bool,
+    exchange: bool,
 ) -> (Vec<Folder>, Hierarchy) {
     let (shared, own): (Vec<&::imap::types::Name>, Vec<&::imap::types::Name>) = names
         .iter()
@@ -8060,9 +8065,16 @@ fn listed_folders(
             prefix: prefix.clone(),
         };
     }
+    // Each mailbox in its own language: a shared one read whole lists its own.
+    let not_mail = exchange.then(|| exchange_language(&own)).flatten();
     let found: Vec<(Folder, bool)> = own
         .iter()
         .filter(|name| !(zoho && zoho_own_folder(name.name())))
+        .filter(|name| {
+            !not_mail.is_some_and(|language| {
+                exchange_not_mail(name.name(), name.delimiter(), name.attributes(), language)
+            })
+        })
         .filter_map(|name| {
             let (role, flagged) =
                 folder_role(name.name(), name.delimiter(), name.attributes(), gmail)?;
@@ -8233,6 +8245,383 @@ fn bridge_layout<'a>(listed: impl IntoIterator<Item = (&'a str, bool)>) -> bool 
 /// snoozed mail Zoho brings back by itself (Nimbra snoozes its own way).
 fn zoho_own_folder(name: &str) -> bool {
     name.eq_ignore_ascii_case("Templates") || name.eq_ignore_ascii_case("Snoozed")
+}
+
+/// Exchange's default folders that hold no mail, which its IMAP lists at the top with no
+/// special-use attribute, in each language a mailbox can have (the language it was first
+/// used in names them): Calendar, Contacts, Notes, Tasks, Journal, Outbox, Sync Issues
+/// and Conversation History, in English and in the default names Outlook and Exchange
+/// give them in the desktop app's languages (English's also with Exchange Online's RSS
+/// Feeds, RSS Subscriptions, Social Activity Notifications and Quick Step Settings). Only
+/// names known to be Microsoft's own are here: one left out is listed as a plain folder.
+/// A mailbox's language is told from its listing (`exchange_language`), so a user's own
+/// folder named as another language's ("Agenda" in an English mailbox) is kept.
+const EXCHANGE_NOT_MAIL: &[(&str, &[&str])] = &[
+    (
+        "en",
+        &[
+            "Calendar",
+            "Contacts",
+            "Notes",
+            "Tasks",
+            "Journal",
+            "Outbox",
+            "Sync Issues",
+            "Conversation History",
+            "RSS Feeds",
+            "RSS Subscriptions",
+            "Social Activity Notifications",
+            "Quick Step Settings",
+        ],
+    ),
+    (
+        "de",
+        &[
+            "Kalender",
+            "Kontakte",
+            "Notizen",
+            "Aufgaben",
+            "Journal",
+            "Postausgang",
+            "Synchronisierungsprobleme",
+            "Unterhaltungsverlauf",
+        ],
+    ),
+    (
+        "fr",
+        &[
+            "Calendrier",
+            "Contacts",
+            "Notes",
+            "Tâches",
+            "Journal",
+            "Boîte d'envoi",
+            "Problèmes de synchronisation",
+            "Historique des conversations",
+        ],
+    ),
+    (
+        "es",
+        &[
+            "Calendario",
+            "Contactos",
+            "Notas",
+            "Tareas",
+            "Diario",
+            "Bandeja de salida",
+            "Problemas de sincronización",
+            "Historial de conversaciones",
+        ],
+    ),
+    (
+        "it",
+        &[
+            "Calendario",
+            "Contatti",
+            "Note",
+            "Attività",
+            "Diario",
+            "Posta in uscita",
+            "Problemi di sincronizzazione",
+            "Cronologia conversazioni",
+        ],
+    ),
+    (
+        "nl",
+        &[
+            "Agenda",
+            "Contactpersonen",
+            "Notities",
+            "Taken",
+            "Journaal",
+            "Postvak UIT",
+            "Synchronisatieproblemen",
+            "Gespreksgeschiedenis",
+        ],
+    ),
+    (
+        "pt-BR",
+        &[
+            "Calendário",
+            "Contatos",
+            "Anotações",
+            "Tarefas",
+            "Diário",
+            "Caixa de Saída",
+            "Problemas de Sincronização",
+        ],
+    ),
+    (
+        "pt-PT",
+        &[
+            "Calendário",
+            "Contactos",
+            "Notas",
+            "Tarefas",
+            "Diário",
+            "A Enviar",
+        ],
+    ),
+    (
+        "sv",
+        &[
+            "Kalender",
+            "Kontakter",
+            "Anteckningar",
+            "Uppgifter",
+            "Journal",
+            "Utkorgen",
+            "Synkroniseringsproblem",
+            "Konversationshistorik",
+        ],
+    ),
+    (
+        "da",
+        &[
+            "Kalender",
+            "Kontaktpersoner",
+            "Noter",
+            "Opgaver",
+            "Journal",
+            "Udbakke",
+            "Synkroniseringsproblemer",
+        ],
+    ),
+    (
+        "nb",
+        &["Kalender", "Kontakter", "Notater", "Oppgaver", "Utboks"],
+    ),
+    (
+        "fi",
+        &[
+            "Kalenteri",
+            "Yhteystiedot",
+            "Muistilaput",
+            "Tehtävät",
+            "Päiväkirja",
+            "Lähtevät",
+            "Synkronointiongelmat",
+        ],
+    ),
+    (
+        "pl",
+        &[
+            "Kalendarz",
+            "Kontakty",
+            "Notatki",
+            "Zadania",
+            "Dziennik",
+            "Skrzynka nadawcza",
+            "Problemy z synchronizacją",
+            "Historia konwersacji",
+        ],
+    ),
+    (
+        "cs",
+        &[
+            "Kalendář",
+            "Kontakty",
+            "Poznámky",
+            "Úkoly",
+            "Deník",
+            "Pošta k odeslání",
+            "Problémy se synchronizací",
+        ],
+    ),
+    (
+        "hu",
+        &[
+            "Naptár",
+            "Névjegyalbum",
+            "Jegyzetek",
+            "Feladatok",
+            "Napló",
+            "Postázandó üzenetek",
+        ],
+    ),
+    (
+        "ro",
+        &["Calendar", "Persoane de contact", "Note", "Activități"],
+    ),
+    (
+        "tr",
+        &[
+            "Takvim",
+            "Kişiler",
+            "Notlar",
+            "Görevler",
+            "Günlük",
+            "Giden Kutusu",
+        ],
+    ),
+    (
+        "el",
+        &[
+            "Ημερολόγιο",
+            "Επαφές",
+            "Σημειώσεις",
+            "Εργασίες",
+            "Εξερχόμενα",
+        ],
+    ),
+    (
+        "ru",
+        &[
+            "Календарь",
+            "Контакты",
+            "Заметки",
+            "Задачи",
+            "Дневник",
+            "Исходящие",
+            "Проблемы синхронизации",
+            "Журнал бесед",
+        ],
+    ),
+    (
+        "uk",
+        &["Календар", "Контакти", "Нотатки", "Завдання", "Вихідні"],
+    ),
+    (
+        "ja",
+        &[
+            "予定表",
+            "連絡先",
+            "メモ",
+            "タスク",
+            "履歴",
+            "送信トレイ",
+            "同期の失敗",
+            "会話の履歴",
+        ],
+    ),
+    (
+        "ko",
+        &[
+            "일정",
+            "연락처",
+            "메모",
+            "작업",
+            "업무 일지",
+            "보낼 편지함",
+            "동기화 문제",
+            "대화 기록",
+        ],
+    ),
+    (
+        "zh-Hans",
+        &[
+            "日历",
+            "联系人",
+            "便笺",
+            "任务",
+            "日记",
+            "发件箱",
+            "同步问题",
+            "对话历史记录",
+        ],
+    ),
+    (
+        "zh-Hant",
+        &[
+            "行事曆",
+            "連絡人",
+            "記事",
+            "工作",
+            "日誌",
+            "寄件匣",
+            "同步處理問題",
+        ],
+    ),
+];
+
+/// Exchange Online's hidden system folders, named so in every mailbox's language: left
+/// out with the language's own (`exchange_language`).
+const EXCHANGE_SYSTEM_FOLDERS: [&str; 3] = ["Yammer Root", "ExternalContacts", "PersonMetadata"];
+
+/// How many of a language's names (`EXCHANGE_NOT_MAIL`) a listing must have to be in that
+/// language: a real Exchange mailbox has all its Calendar, Contacts, Notes, Tasks and Outbox.
+const EXCHANGE_LANGUAGE_AT_LEAST: usize = 3;
+
+/// A folder's top folder (as LIST gives it, by `delimiter`), decoded and in lower case,
+/// when it could be one of Exchange's that hold no mail: not the inbox, and with no
+/// special-use attribute.
+fn exchange_top(
+    name: &str,
+    delimiter: Option<&str>,
+    attributes: &[imap_proto::NameAttribute<'_>],
+) -> Option<String> {
+    use imap_proto::NameAttribute as A;
+    let special = attributes.iter().any(|a| {
+        matches!(
+            a,
+            A::Sent | A::Drafts | A::Trash | A::Junk | A::Archive | A::All | A::Flagged
+        )
+    });
+    let top = match delimiter.filter(|d| !d.is_empty()) {
+        Some(delimiter) => name.split(delimiter).next().unwrap_or(name),
+        None => name,
+    };
+    if special || top.eq_ignore_ascii_case("INBOX") {
+        return None;
+    }
+    Some(decode_utf7(top).to_lowercase())
+}
+
+/// The names of Exchange's folders that hold no mail in the language of the mailbox
+/// listed (`names`): the language (`EXCHANGE_NOT_MAIL`) with the most of its names among
+/// the top folders that could be such (`exchange_top`), at least
+/// `EXCHANGE_LANGUAGE_AT_LEAST`. A tie is English when English is in it, else none. `None`
+/// when no language is the mailbox's: nothing is left out.
+fn exchange_language(names: &[&::imap::types::Name]) -> Option<&'static [&'static str]> {
+    let tops: HashSet<String> = names
+        .iter()
+        .filter(|name| {
+            let delimiter = name.delimiter().filter(|d| !d.is_empty());
+            !delimiter.is_some_and(|d| name.name().contains(d))
+        })
+        .filter_map(|name| exchange_top(name.name(), name.delimiter(), name.attributes()))
+        .collect();
+    let matched = |set: &[&str]| {
+        set.iter()
+            .filter(|known| tops.contains(&known.to_lowercase()))
+            .count()
+    };
+    let counts: Vec<(&str, &'static [&'static str], usize)> = EXCHANGE_NOT_MAIL
+        .iter()
+        .map(|(language, set)| (*language, *set, matched(set)))
+        .collect();
+    let most = counts.iter().map(|(_, _, n)| *n).max().unwrap_or(0);
+    if most < EXCHANGE_LANGUAGE_AT_LEAST {
+        return None;
+    }
+    let best: Vec<_> = counts.iter().filter(|(_, _, n)| *n == most).collect();
+    match best.as_slice() {
+        [(_, set, _)] => Some(*set),
+        tied => tied
+            .iter()
+            .find(|(language, _, _)| *language == "en")
+            .map(|(_, set, _)| *set),
+    }
+}
+
+/// Whether a folder (`name` and `delimiter` as LIST gives them) on a Microsoft account's
+/// Exchange is one of its folders that hold no mail or inside one: its top folder named,
+/// in any case, as one of `language`'s (`exchange_language`) or Exchange Online's system
+/// folders (`EXCHANGE_SYSTEM_FOLDERS`). Never the inbox, nor a folder with a special-use
+/// attribute, whatever its name.
+fn exchange_not_mail(
+    name: &str,
+    delimiter: Option<&str>,
+    attributes: &[imap_proto::NameAttribute<'_>],
+    language: &[&str],
+) -> bool {
+    let Some(top) = exchange_top(name, delimiter, attributes) else {
+        return false;
+    };
+    language
+        .iter()
+        .chain(EXCHANGE_SYSTEM_FOLDERS.iter())
+        .any(|known| known.to_lowercase() == top)
 }
 
 /// On a server that keeps each message in one folder (`Client::folders_only`), what a
@@ -10139,7 +10528,7 @@ mod tests {
         let mut session = scripted_session(&format!("{list}a3 OK done\r\n"));
         let names = session.list(Some(""), Some("*")).unwrap();
         let names: Vec<&::imap::types::Name> = names.iter().collect();
-        listed_folders(&names, namespaces, false, false)
+        listed_folders(&names, namespaces, false, false, false)
     }
 
     /// Each folder: its name, its role, and its shared mailbox's group, name and role there.
@@ -10551,7 +10940,7 @@ mod tests {
         // No NAMESPACE, or one with nobody else's: the same.
         let own_only = namespaces_said(b"* NAMESPACE ((\"\" \"/\")) NIL NIL\r\n").unwrap();
         for namespaces in [Namespaces::default(), own_only] {
-            let (folders, now) = listed_folders(&names, &namespaces, false, false);
+            let (folders, now) = listed_folders(&names, &namespaces, false, false, false);
             assert_eq!(placed(&folders), placed(&before));
             assert_eq!(now, hierarchy);
         }
@@ -10856,6 +11245,173 @@ mod tests {
         assert!(zoho_own_folder("snoozed"));
         assert!(!zoho_own_folder("Newsletter"));
         assert!(!zoho_own_folder("Clients/Templates"));
+    }
+
+    /// The folders `listed_folders` keeps of a LIST answer (`* LIST (…) "/" name` lines,
+    /// "a3 OK" added), on a Microsoft account's Exchange (`exchange`) or not.
+    fn exchange_listing(list: &str, exchange: bool) -> Vec<String> {
+        let mut session = scripted_session(&format!("{list}a3 OK done\r\n"));
+        let names = session.list(Some(""), Some("*")).unwrap();
+        let names: Vec<&::imap::types::Name> = names.iter().collect();
+        let (folders, _) = listed_folders(&names, &Namespaces::default(), false, false, exchange);
+        folders.into_iter().map(|f| f.name).collect()
+    }
+
+    /// A LIST answer of these folders (`"/"` between levels), each with its attributes.
+    fn list_of(folders: &[(&str, &str)]) -> String {
+        folders
+            .iter()
+            .map(|(attributes, name)| format!("* LIST ({attributes}) \"/\" \"{name}\"\r\n"))
+            .collect()
+    }
+
+    #[test]
+    fn exchanges_folders_that_hold_no_mail_are_known_by_their_names_in_its_language() {
+        use imap_proto::NameAttribute as A;
+        let german = EXCHANGE_NOT_MAIL
+            .iter()
+            .find(|(language, _)| *language == "de")
+            .unwrap()
+            .1;
+        let french = EXCHANGE_NOT_MAIL
+            .iter()
+            .find(|(language, _)| *language == "fr")
+            .unwrap()
+            .1;
+        let plain =
+            |name: &str, language: &[&str]| exchange_not_mail(name, Some("/"), &[], language);
+        // In the language's names, any case, encoded as IMAP has them; inside one too.
+        for name in ["Kalender", "UNTERHALTUNGSVERLAUF", "Kalender/Feiertage"] {
+            assert!(plain(name, german), "{name}");
+        }
+        for name in [
+            "T&AOI-ches",
+            "Bo&AO4-te d'envoi",
+            "Calendrier/Anniversaires",
+        ] {
+            assert!(plain(name, french), "{name}");
+        }
+        assert!(exchange_not_mail(
+            "Kalender.Feiertage",
+            Some("."),
+            &[],
+            german
+        ));
+        assert!(!exchange_not_mail(
+            "Kalender.Feiertage",
+            Some("/"),
+            &[],
+            german
+        ));
+        // Exchange Online's system folders in any language; another language's names not.
+        assert!(plain("Yammer Root", german));
+        assert!(!plain("Calendar", german));
+        assert!(!plain("Calendrier", german));
+        // The user's own, the inbox and what is in it, and special-use folders are kept.
+        for name in [
+            "Projekte",
+            "Projekte/Kalender",
+            "&ZeVnLIqe-",
+            "INBOX",
+            "INBOX/Kalender",
+        ] {
+            assert!(!plain(name, german), "{name}");
+        }
+        assert!(!exchange_not_mail(
+            "Kalender",
+            Some("/"),
+            &[A::Archive],
+            german
+        ));
+        assert!(!exchange_not_mail(
+            "Postausgang",
+            Some("/"),
+            &[A::Sent],
+            german
+        ));
+    }
+
+    #[test]
+    fn an_exchange_mailbox_leaves_out_only_its_own_languages_folders_that_hold_no_mail() {
+        let mail = [
+            ("\\HasNoChildren", "INBOX"),
+            ("\\HasNoChildren \\Sent", "Sent"),
+            ("\\HasNoChildren \\Trash", "Trash"),
+        ];
+        let with = |more: &[(&str, &str)]| list_of(&[&mail[..], more].concat());
+        let leaves = |list: &str| exchange_listing(list, true);
+
+        // English, with folders of the user's named as Dutch's and Italian's are: kept.
+        let english = with(&[
+            ("\\HasChildren", "Calendar"),
+            ("\\HasNoChildren", "Calendar/Birthdays"),
+            ("\\HasNoChildren", "Contacts"),
+            ("\\HasNoChildren", "Notes"),
+            ("\\HasNoChildren", "Tasks"),
+            ("\\HasNoChildren", "Outbox"),
+            ("\\HasNoChildren", "Yammer Root"),
+            ("\\HasNoChildren", "Agenda"),
+            ("\\HasNoChildren", "Note"),
+            ("\\HasNoChildren \\Archive", "Notizen"),
+        ]);
+        assert_eq!(
+            leaves(&english),
+            ["INBOX", "Sent", "Trash", "Agenda", "Note", "Notizen"]
+        );
+        // Dutch: its Agenda is its Calendar.
+        let dutch = with(&[
+            ("\\HasNoChildren", "Agenda"),
+            ("\\HasNoChildren", "Contactpersonen"),
+            ("\\HasNoChildren", "Notities"),
+            ("\\HasNoChildren", "Taken"),
+            ("\\HasNoChildren", "Postvak UIT"),
+            ("\\HasNoChildren", "Notes"),
+        ]);
+        assert_eq!(leaves(&dutch), ["INBOX", "Sent", "Trash", "Notes"]);
+        // Simplified Chinese, with the user's 工作 ("work"), Traditional Chinese's Tasks.
+        let chinese = with(&[
+            ("\\HasNoChildren", "&ZeVThg-"),
+            ("\\HasNoChildren", "&gFR8+066-"),
+            ("\\HasNoChildren", "&TvtSoQ-"),
+            ("\\HasNoChildren", "&U9FO9nux-"),
+            ("\\HasNoChildren", "&XeVPXA-"),
+        ]);
+        assert_eq!(leaves(&chinese), ["INBOX", "Sent", "Trash", "&XeVPXA-"]);
+        // Two of a language's names are no language: nothing is left out.
+        let few = with(&[
+            ("\\HasNoChildren", "Calendar"),
+            ("\\HasNoChildren", "Notes"),
+            ("\\HasNoChildren", "Agenda"),
+        ]);
+        assert_eq!(
+            leaves(&few),
+            ["INBOX", "Sent", "Trash", "Calendar", "Notes", "Agenda"]
+        );
+        // A tie between other languages leaves nothing out; one with English is English.
+        let tied = with(&[
+            ("\\HasNoChildren", "Kalender"),
+            ("\\HasNoChildren", "Kontakte"),
+            ("\\HasNoChildren", "Notizen"),
+            ("\\HasNoChildren", "Calendrier"),
+            ("\\HasNoChildren", "T&AOI-ches"),
+            ("\\HasNoChildren", "Bo&AO4-te d'envoi"),
+        ]);
+        assert_eq!(leaves(&tied).len(), 9);
+        let tied_with_english = with(&[
+            ("\\HasNoChildren", "Kalender"),
+            ("\\HasNoChildren", "Kontakte"),
+            ("\\HasNoChildren", "Notizen"),
+            ("\\HasNoChildren", "Calendar"),
+            ("\\HasNoChildren", "Tasks"),
+            ("\\HasNoChildren", "Outbox"),
+        ]);
+        assert_eq!(
+            leaves(&tied_with_english),
+            ["INBOX", "Sent", "Trash", "Kalender", "Kontakte", "Notizen"]
+        );
+        // On any other IMAP server the same names are folders as any other.
+        assert_eq!(exchange_listing(&english, false).len(), 13);
+        assert_eq!(exchange_listing(&dutch, false).len(), 9);
     }
 
     #[test]
