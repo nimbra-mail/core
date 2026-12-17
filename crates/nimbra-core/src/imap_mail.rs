@@ -1450,11 +1450,22 @@ fn send_microsoft(
 }
 
 /// A new access token was refused as well. Microsoft's sign-in itself works (it just gave
-/// that token), so signing out and in again would not help.
-fn token_refused(which: &str) -> anyhow::Error {
-    anyhow!(
-        "Microsoft signed Nimbra in, but its {which} server did not let it in. The account may have {which} turned off."
-    )
+/// that token), so signing out and in again would not help. What the server said, when it
+/// said something (`ServerSaid`), goes along: it tells IMAP turned off from an address
+/// the mailbox does not answer to.
+fn token_refused(which: &str, refusal: Option<&anyhow::Error>) -> anyhow::Error {
+    let said = refusal
+        .and_then(|error| error.downcast_ref::<ServerSaid>())
+        .map(|said| said.0.trim())
+        .filter(|said| !said.is_empty());
+    match said {
+        Some(said) => anyhow!(
+            "Microsoft signed Nimbra in, but its {which} server did not let it in. It said: \"{said}\". The account may have {which} turned off."
+        ),
+        None => anyhow!(
+            "Microsoft signed Nimbra in, but its {which} server did not let it in. The account may have {which} turned off."
+        ),
+    }
 }
 
 pub struct Client {
@@ -1890,7 +1901,7 @@ impl Client {
                 attempt(&secret).map_err(|error| {
                     if error.is::<SignedOut>() {
                         self.credential.refused(&secret);
-                        token_refused("IMAP")
+                        token_refused("IMAP", Some(&error))
                     } else {
                         error
                     }
@@ -4839,7 +4850,7 @@ impl Client {
                     send(&secret).map_err(|error| {
                         if error.is::<crate::smtp::AuthFailed>() {
                             self.credential.refused(&secret);
-                            token_refused("SMTP")
+                            token_refused("SMTP", None)
                         } else {
                             error
                         }
@@ -6468,7 +6479,7 @@ fn idle_session(
     .map_err(|error| {
         // A refused token: a new one at the next try, after a wait.
         if error.is::<SignedOut>() && credential.refused(&secret) {
-            token_refused("IMAP")
+            token_refused("IMAP", Some(&error))
         } else {
             error
         }
@@ -8358,6 +8369,32 @@ impl From<SignedOut> for MayHaveArrived {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_microsoft_token_says_what_the_server_said() {
+        let refusal = anyhow!(SignedOut {
+            account: "a1".into(),
+        })
+        .context(ServerSaid("AUTHENTICATE failed.".into()));
+        let shown = token_refused("IMAP", Some(&refusal)).to_string();
+        assert!(
+            shown.contains("It said: \"AUTHENTICATE failed.\"."),
+            "{shown}"
+        );
+        assert!(shown.contains("IMAP turned off"), "{shown}");
+        // Nothing said (SMTP, or a server that gave no words): as before.
+        let quiet = token_refused("SMTP", None).to_string();
+        assert!(!quiet.contains("It said"), "{quiet}");
+        let blank = anyhow!(SignedOut {
+            account: "a1".into(),
+        })
+        .context(ServerSaid("  ".into()));
+        assert!(
+            !token_refused("IMAP", Some(&blank))
+                .to_string()
+                .contains("It said")
+        );
+    }
 
     #[test]
     fn a_page_token_is_a_cursor_or_an_earlier_versions_offset() {
