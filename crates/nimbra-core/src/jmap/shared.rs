@@ -10,11 +10,11 @@
 //! - Its ids leave with its account's key before them and `;` between (`b;T12`; a message
 //!   row's both parts, `m:b;T12:b;M4`), as shared accounts' ids may be the same as the
 //!   account's own. The key is the account's id when short, else a digest of it
-//!   (`Account::key`), so store records named after a label stay apart and whole. `;` is in no JMAP id (RFC 8620 1.2), no Message-ID (RFC 5322 3.6.4, a
-//!   thread id on Mailflare) and no blob id (whose `~` Mailflare uses); it is not the
-//!   colon a message row splits at, and a store record's name drops it. An id is taken
-//!   for a shared account's only when the part before `;` is the key of one the session
-//!   lists.
+//!   (`Account::key`), so store records named after a label stay apart and whole. `;` is in
+//!   no JMAP id (RFC 8620 1.2), no Message-ID (RFC 5322 3.6.4, a thread id on Mailflare)
+//!   and no blob id (whose `~` Mailflare uses); it is not the colon a message row splits
+//!   at, and a store record's name drops it. An id is taken for a shared account's only
+//!   when the part before `;` is the key of one the session lists.
 //! - A shared account that fails (but for not being found: no longer shared) is left out
 //!   of that round, its last point kept: the account's own and the others go on.
 //! - Built-in mailboxes, search, counting the unread elsewhere, sending and new labels
@@ -731,9 +731,9 @@ impl Client {
         Ok((counts, settled))
     }
 
-    /// The point in every account's change feed now (`Provider::profile`); a shared
-    /// account that fails is left out, to start from its state the next time
-    /// (`history_since`). Blocking (network: an `Email/get` of no message for each account).
+    /// The point in every account's change feed now (`Provider::profile`); a shared account
+    /// that fails is left out, to start from its state the next time (`history_since`).
+    /// Blocking (network: an `Email/get` of no message for each account).
     pub(super) fn point_now(&self) -> Result<String> {
         let mut points = Points {
             own: self.email_state()?,
@@ -781,15 +781,16 @@ impl Client {
         Ok(snapshot)
     }
 
-    /// What changed since `start` in every account (`Provider::history`): the account's
-    /// own changes (`changes_since`), and each shared account's threads, never among the
-    /// new mail to tell of: their rows read here (`read_ahead`, for `summaries_routed`), so
-    /// a shared account whose changes cannot be read has none told, its point kept, and
-    /// is asked for them again next time, its rows kept as they are meanwhile. A shared account new since `start` starts from its state now;
-    /// the threads of one no longer shared are said to change, and are gone from then on
-    /// (`Route::Gone`), its index forgotten. One that fails otherwise keeps its point, to
-    /// go on from it next time. Blocking (network: as `changes_since` for each account,
-    /// and an `Email/get` of no message for each new one).
+    /// What changed since `start` in every account (`Provider::history`): the account's own
+    /// changes (`changes_since`), and each shared account's threads, never among the new
+    /// mail to tell of: their rows read here (`read_ahead`, for `summaries_routed`), so a
+    /// shared account whose changes cannot be read has none told, its point kept, and is
+    /// asked for them again next time, its rows kept as they are meanwhile. A shared
+    /// account new since `start` starts from its state now; the threads of one no longer
+    /// shared are said to change, and are gone from then on (`Route::Gone`), its index
+    /// forgotten. One that fails otherwise keeps its point, to go on from it next time.
+    /// Blocking (network: as `changes_since` for each account, and an `Email/get` of no
+    /// message for each new one).
     pub(super) fn history_since(&self, start: &str) -> Result<Changes> {
         if start.len() > MOST_POINT {
             return Err(HistoryExpired.into());
