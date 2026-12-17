@@ -1223,6 +1223,24 @@ impl Outgoing {
         extra: &[OutgoingFile],
         keys: &crate::smime::Keys,
     ) -> Result<Vec<u8>> {
+        let message = self.to_rfc822_with_bcc_from(from, message_id, draft, extra, keys)?;
+        Ok(if draft {
+            message
+        } else {
+            without_bcc(&message)
+        })
+    }
+
+    /// The same, its Bcc header kept also when it is sent: for Microsoft Graph, which takes
+    /// the recipients from the message and leaves Bcc out of what it delivers.
+    pub(crate) fn to_rfc822_with_bcc_from(
+        &self,
+        from: &Person,
+        message_id: &str,
+        draft: bool,
+        extra: &[OutgoingFile],
+        keys: &crate::smime::Keys,
+    ) -> Result<Vec<u8>> {
         if !is_message_id(message_id) {
             bail!("unexpected sender or message id");
         }
@@ -1234,11 +1252,7 @@ impl Outgoing {
             chrono::Local::now().to_rfc2822()
         )
         .into_bytes();
-        if draft {
-            message.extend_from_slice(&body);
-        } else {
-            message.extend_from_slice(&without_bcc(&body));
-        }
+        message.extend_from_slice(&body);
         Ok(message)
     }
 }
@@ -3592,6 +3606,14 @@ mod tests {
         )
         .unwrap();
         assert!(draft.contains("Bcc: hidden@example.com\r\n"));
+        // For Microsoft Graph, which takes the recipients from the message: sent, Bcc kept.
+        let graph = String::from_utf8(
+            mail.to_rfc822_with_bcc_from(&me, &id, false, &[], &crate::smime::Keys::none())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(graph.contains("Bcc: hidden@example.com\r\n"));
+        assert_eq!(without_bcc(graph.as_bytes()), sent.as_bytes());
     }
 
     fn person(name: &str, address: &str) -> Person {

@@ -1,26 +1,34 @@
-//! Microsoft Graph, for two things: the signed-in user's own photo, shown on the account
-//! (`my_photo`), and push for new mail (the iOS app only). The mail itself is read over
-//! IMAP (`imap_mail.rs`).
+//! Microsoft Graph, for three things: the signed-in user's own photo, shown on the account
+//! (`my_photo`), sending mail (`send_mail`), and push for new mail (the iOS app only). The
+//! mail itself is read over IMAP (`imap_mail.rs`).
 //!
 //! The photo is asked with a token for `User.Read` from the account's own sign-in
 //! (`microsoft::Tokens::graph_token`), through the hardened GET (`fetching::get_signed_in`):
 //! https, Graph's host only, a size cap, and the token sent to Graph alone.
 //!
+//! Sending uses a token for `Mail.Send` (`microsoft::Tokens::send_token`, `SendAccess`),
+//! which a sign-in has once it was asked for (`microsoft::Config::with_send`, when SMTP is
+//! turned off for the account, `smtp::TurnedOff`): the message as built, its MIME
+//! in base64 (`me/sendMail`), which Graph files in Sent Items itself. Without it, or for a
+//! message Graph did not take, the account sends over SMTP (`imap_mail.rs`).
+//!
 //! Push uses a token for `Mail.Read` (`microsoft::Tokens::mail_token`, `MailAccess`), which
 //! only a sign-in made by a client that asks for push has: a subscription to new mail in the
 //! inbox (`subscribe`, `renew`, `unsubscribe`), whose notifications go to the push server,
 //! and one new message's preview for the notification (`message_preview`, `inbox_id`).
-//! These go to Graph's host alone over https, follow no redirect (`http::direct`), and
-//! never log or put in an error the token, an address or an id.
+//! These (and sending) go to Graph's host alone over https, follow no redirect
+//! (`http::direct`), and never log or put in an error the token, an address or an id.
 
 use std::io::Read as _;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 
 use crate::fetching::{SignedIn, get_signed_in};
-use crate::mail::{Offline, Photo, RateLimited, sanitize};
+use crate::mail::{MayHaveArrived, Offline, Photo, RateLimited, sanitize};
 
 const API: &str = "https://graph.microsoft.com/v1.0";
 /// The largest photo downloaded.
@@ -29,6 +37,11 @@ const MAX_PHOTO: usize = 512 * 1024;
 const MAX_ANSWER: u64 = 256 * 1024;
 /// How long one push call may take, at most.
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// How long sending one message may take, at most: up to `MAX_REQUEST` going up.
+const SEND_TIMEOUT: Duration = Duration::from_secs(120);
+/// The most one request to Graph may carry: a message sent is its MIME in base64, so a
+/// message is sent through Graph up to about 3 MB.
+const MAX_REQUEST: usize = 4_000_000;
 /// What a mail subscription watches: new messages in the inbox.
 const INBOX_MESSAGES: &str = "me/mailFolders('inbox')/messages";
 /// What an all-folders subscription watches: new unread messages anywhere in the mailbox
@@ -50,13 +63,18 @@ pub trait Bearer {
     fn refused(&self, token: &str);
 }
 
+/// A token from the sign-in, `None` when it does not allow what it is for.
+fn consented(token: Result<String>) -> Result<Option<String>> {
+    match token {
+        Ok(token) => Ok(Some(token)),
+        Err(error) if error.is::<crate::microsoft::NeedsConsent>() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 impl Bearer for crate::microsoft::Tokens {
     fn token(&self) -> Result<Option<String>> {
-        match self.graph_token() {
-            Ok(token) => Ok(Some(token)),
-            Err(error) if error.is::<crate::microsoft::NeedsConsent>() => Ok(None),
-            Err(error) => Err(error),
-        }
+        consented(self.graph_token())
     }
 
     fn refused(&self, token: &str) {
@@ -93,11 +111,21 @@ pub struct MailAccess<'a>(pub &'a crate::microsoft::Tokens);
 
 impl Bearer for MailAccess<'_> {
     fn token(&self) -> Result<Option<String>> {
-        match self.0.mail_token() {
-            Ok(token) => Ok(Some(token)),
-            Err(error) if error.is::<crate::microsoft::NeedsConsent>() => Ok(None),
-            Err(error) => Err(error),
-        }
+        consented(self.0.mail_token())
+    }
+
+    fn refused(&self, token: &str) {
+        self.0.forget_access(token);
+    }
+}
+
+/// The account's sign-in, as a `Bearer` for sending mail (`Tokens::send_token`): `None`
+/// when the sign-in does not allow it (it was never asked for).
+pub struct SendAccess<'a>(pub &'a crate::microsoft::Tokens);
+
+impl Bearer for SendAccess<'_> {
+    fn token(&self) -> Result<Option<String>> {
+        consented(self.0.send_token())
     }
 
     fn refused(&self, token: &str) {
@@ -113,7 +141,17 @@ pub struct Subscription {
     pub expires_at_ms: i64,
 }
 
-/// What Graph answered a push call.
+/// What a call sends Graph.
+#[derive(Clone, Copy)]
+enum Body<'a> {
+    Empty,
+    Json(&'a serde_json::Value),
+    /// A message to send: its MIME, in base64. Once it may have reached Graph, a failure is
+    /// `MayHaveArrived`, so it is never sent again by itself.
+    Message(&'a str),
+}
+
+/// What Graph answered a call.
 enum Answer {
     Body(String),
     /// 404: not there (the subscription or the message is gone).
@@ -128,22 +166,35 @@ fn call(
     access: &dyn Bearer,
     method: &str,
     path: &str,
-    body: Option<&serde_json::Value>,
+    body: Body,
     deadline: Option<Instant>,
 ) -> Result<Answer> {
     let url = format!("{API}/{path}");
+    let sending = matches!(body, Body::Message(_));
+    // Graph failing once a message may have reached it does not say it was not sent.
+    let unsure = |error: anyhow::Error| {
+        if sending {
+            error.context(MayHaveArrived)
+        } else {
+            error
+        }
+    };
     for _ in 0..2 {
         let Some(token) = access.token()? else {
             return Err(crate::push::NeedsSignIn.into());
         };
+        let longest = if sending { SEND_TIMEOUT } else { TIMEOUT };
         let request = crate::http::direct()
             .request(method, &url)
-            .timeout(crate::http::within(deadline, TIMEOUT)?)
+            .timeout(crate::http::within(deadline, longest)?)
             .set("Accept", "application/json")
             .set("Authorization", &format!("Bearer {token}"));
         let result = match body {
-            Some(body) => request.send_json(body),
-            None => request.call(),
+            Body::Empty => request.call(),
+            Body::Json(body) => request.send_json(body),
+            Body::Message(mime) => request
+                .set("Content-Type", "text/plain")
+                .send_bytes(mime.as_bytes()),
         };
         match result {
             // A redirect, not followed: the token went nowhere else.
@@ -153,6 +204,8 @@ fn call(
                     response.status()
                 );
             }
+            // Taken: what it says (nothing, for a message sent) is not worth failing over.
+            Ok(_) if sending => return Ok(Answer::Body(String::new())),
             Ok(response) => {
                 let mut text = String::new();
                 response
@@ -167,10 +220,15 @@ fn call(
             // not the sign-in: it is a refusal with Graph's code below. Only the token
             // endpoint says the sign-in lacks a permission (`NeedsSignIn` above).
             Err(crate::http::Error::Status(404, _)) => return Ok(Answer::Gone),
-            Err(crate::http::Error::Status(429 | 503, _)) => return Err(RateLimited.into()),
-            Err(crate::http::Error::Status(status, response)) if status >= 500 => {
+            // Throttled: Graph did nothing with it.
+            Err(crate::http::Error::Status(429, _)) => return Err(RateLimited.into()),
+            Err(crate::http::Error::Status(503, _)) if !sending => return Err(RateLimited.into()),
+            Err(crate::http::Error::Status(status, response))
+                if status >= 500 || (sending && status == 408) =>
+            {
                 drop(response);
-                return Err(anyhow!(Offline).context(format!("Microsoft Graph failed ({status})")));
+                let failed = anyhow!(Offline).context(format!("Microsoft Graph failed ({status})"));
+                return Err(unsure(failed));
             }
             Err(crate::http::Error::Status(status, response)) => {
                 #[derive(Deserialize, Default)]
@@ -194,11 +252,11 @@ fn call(
                     .code;
                 return Ok(Answer::Refused(status, sanitize(&code)));
             }
-            Err(_) => return Err(Offline.into()),
+            Err(_) => return Err(unsure(Offline.into())),
         }
     }
     // A fresh token refused too: Graph's answer, not a missing permission.
-    Err(refused(401, ""))
+    Ok(Answer::Refused(401, String::new()))
 }
 
 fn refused(status: u16, code: &str) -> anyhow::Error {
@@ -311,7 +369,7 @@ fn subscribe_to(
             "expirationDateTime": graph_time(until),
             "clientState": client_state,
         });
-        match call(access, "POST", "subscriptions", Some(&body), deadline)? {
+        match call(access, "POST", "subscriptions", Body::Json(&body), deadline)? {
             Answer::Body(text) => return Subscribed::read(&text).map(Ok),
             Answer::Refused(400, _) if longest == LONGEST => continue,
             Answer::Refused(status, code) => return Ok(Err((status, code))),
@@ -336,7 +394,7 @@ pub fn renew(
     for longest in [LONGEST, SHORTER] {
         let until = chrono::Utc::now() + longest;
         let body = serde_json::json!({ "expirationDateTime": graph_time(until) });
-        match call(access, "PATCH", &path, Some(&body), deadline)? {
+        match call(access, "PATCH", &path, Body::Json(&body), deadline)? {
             Answer::Body(text) => return Subscribed::read(&text).map(Some),
             Answer::Gone => return Ok(None),
             Answer::Refused(400, _) if longest == LONGEST => continue,
@@ -352,9 +410,48 @@ pub fn unsubscribe(access: &dyn Bearer, id: &str, deadline: Option<Instant>) -> 
         bail!("unexpected subscription id");
     }
     let path = format!("subscriptions/{}", segment(id));
-    match call(access, "DELETE", &path, None, deadline)? {
+    match call(access, "DELETE", &path, Body::Empty, deadline)? {
         Answer::Body(_) | Answer::Gone => Ok(()),
         Answer::Refused(status, code) => Err(refused(status, &code)),
+    }
+}
+
+/// Why Graph did not send a message: it was not sent, so it may go another way (SMTP).
+#[derive(Debug)]
+pub enum Unsent {
+    /// The sign-in does not allow sending through Graph (it was never asked for).
+    NotAllowed,
+    /// Larger than one request to Graph may carry.
+    TooLarge,
+    /// Graph refused it: its status and code, as an error.
+    Refused(anyhow::Error),
+}
+
+/// Sends a message as built (RFC 5322, its Bcc header in: Graph takes the recipients from
+/// To, Cc and Bcc, and leaves Bcc out of what it delivers), and Graph files it in Sent
+/// Items. `Unsent` when it was not sent at all. A failure once it may have reached Graph is
+/// `MayHaveArrived`. Blocking (network).
+pub fn send_mail(
+    access: &dyn Bearer,
+    message: &[u8],
+    deadline: Option<Instant>,
+) -> Result<std::result::Result<(), Unsent>> {
+    if message.len().div_ceil(3) * 4 > MAX_REQUEST {
+        return Ok(Err(Unsent::TooLarge));
+    }
+    let mime = STANDARD.encode(message);
+    match call(
+        access,
+        "POST",
+        "me/sendMail",
+        Body::Message(&mime),
+        deadline,
+    ) {
+        Ok(Answer::Body(_)) => Ok(Ok(())),
+        Ok(Answer::Gone) => Ok(Err(Unsent::Refused(refused(404, "")))),
+        Ok(Answer::Refused(status, code)) => Ok(Err(Unsent::Refused(refused(status, &code)))),
+        Err(error) if error.is::<crate::push::NeedsSignIn>() => Ok(Err(Unsent::NotAllowed)),
+        Err(error) => Err(error),
     }
 }
 
@@ -437,7 +534,7 @@ pub fn message_preview(
          internetMessageId,receivedDateTime,internetMessageHeaders",
         segment(id)
     );
-    let text = match call(access, "GET", &path, None, deadline)? {
+    let text = match call(access, "GET", &path, Body::Empty, deadline)? {
         Answer::Body(text) => text,
         Answer::Gone => return Ok(None),
         Answer::Refused(status, code) => return Err(refused(status, &code)),
@@ -509,7 +606,7 @@ pub fn inbox_id(access: &dyn Bearer, deadline: Option<Instant>) -> Result<String
         access,
         "GET",
         "me/mailFolders/inbox?$select=id",
-        None,
+        Body::Empty,
         deadline,
     )? {
         Answer::Body(text) => {
@@ -718,6 +815,99 @@ mod tests {
         assert!(error.to_string().contains("307"), "{error}");
         assert_eq!(elsewhere.requests(), 0, "the token went nowhere else");
         assert_eq!(server.requests(), 1);
+    }
+
+    const SEND: &str = "/v1.0/me/sendMail";
+    const MESSAGE: &[u8] = b"From: me@example.com\r\nTo: ana@example.com\r\nBcc: hidden@example.com\r\nMessage-ID: <a@example.com>\r\nSubject: Hi\r\n\r\nHello\r\n";
+
+    #[test]
+    fn a_message_is_sent_as_its_mime_in_base64() {
+        let server = Server::start(&["graph.microsoft.com"]);
+        server.reply(SEND, Reply::status(202));
+        assert!(matches!(
+            send_mail(&Tokens::new(&["a"]), MESSAGE, None),
+            Ok(Ok(()))
+        ));
+        let asked = &server.log()[0];
+        assert_eq!(asked.method, "POST");
+        assert_eq!(asked.path, SEND);
+        assert_eq!(asked.header("Authorization"), Some("Bearer a"));
+        assert_eq!(asked.header("Content-Type"), Some("text/plain"));
+        // The whole message, its Bcc header in: Graph takes the recipients from it.
+        assert_eq!(STANDARD.decode(&asked.body).unwrap(), MESSAGE);
+    }
+
+    #[test]
+    fn a_message_graph_cannot_take_is_unsent_and_never_asked() {
+        let server = Server::start(&["graph.microsoft.com"]);
+        let unsent = |tokens: &Tokens, message: &[u8]| send_mail(tokens, message, None).unwrap();
+        // A sign-in that was never asked to send through Graph.
+        assert!(matches!(
+            unsent(&Tokens::new(&[]), MESSAGE),
+            Err(Unsent::NotAllowed)
+        ));
+        // Over what one request may carry, once in base64; just under it is sent.
+        let largest = MAX_REQUEST / 4 * 3;
+        assert!(matches!(
+            unsent(&Tokens::new(&["a"]), &vec![b'a'; largest + 1]),
+            Err(Unsent::TooLarge)
+        ));
+        assert_eq!(server.requests(), 0);
+        server.reply(SEND, Reply::status(202));
+        assert!(matches!(
+            unsent(&Tokens::new(&["a"]), &vec![b'a'; largest]),
+            Ok(())
+        ));
+    }
+
+    #[test]
+    fn a_message_graph_refuses_is_unsent_with_its_code_alone() {
+        let server = Server::start(&["graph.microsoft.com"]);
+        server.reply(
+            SEND,
+            Reply::json(
+                400,
+                &serde_json::json!({"error": {"code": "ErrorMimeContentInvalidBase64String", "message": "secret"}}),
+            ),
+        );
+        let Ok(Err(Unsent::Refused(error))) = send_mail(&Tokens::new(&["token"]), MESSAGE, None)
+        else {
+            panic!("not a refusal");
+        };
+        assert_eq!(
+            error.to_string(),
+            "Microsoft Graph refused the request (400 ErrorMimeContentInvalidBase64String)"
+        );
+        assert!(
+            !format!("{error:#}").contains("secret") && !format!("{error:#}").contains("token")
+        );
+        // A token refused twice: unsent too, never sent with a third.
+        server.reply(SEND, Reply::status(401));
+        let tokens = Tokens::new(&["a", "b", "c"]);
+        assert!(matches!(
+            send_mail(&tokens, MESSAGE, None),
+            Ok(Err(Unsent::Refused(_)))
+        ));
+        assert_eq!(*tokens.refused.lock().unwrap(), ["a", "b"]);
+    }
+
+    #[test]
+    fn graph_failing_while_sending_may_have_sent_it() {
+        let server = Server::start(&["graph.microsoft.com"]);
+        for status in [408, 500, 502, 503, 504] {
+            server.reply(SEND, Reply::status(status));
+            let error = send_mail(&Tokens::new(&["a"]), MESSAGE, None).unwrap_err();
+            assert!(error.is::<MayHaveArrived>(), "{status}");
+        }
+        // Throttled: Graph did nothing with it, and it may be sent again later.
+        server.reply(SEND, Reply::status(429));
+        let error = send_mail(&Tokens::new(&["a"]), MESSAGE, None).unwrap_err();
+        assert!(error.is::<RateLimited>() && !error.is::<MayHaveArrived>());
+        // Graph's host alone: a redirect is not followed, and the message went nowhere else.
+        let elsewhere = Server::start(&["evil.example.com"]);
+        server.reply(SEND, Reply::redirect("https://evil.example.com/steal"));
+        assert!(send_mail(&Tokens::new(&["a"]), MESSAGE, None).is_err());
+        assert_eq!(elsewhere.requests(), 0);
     }
 
     #[test]

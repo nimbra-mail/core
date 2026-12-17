@@ -1,7 +1,8 @@
 //! Microsoft accounts (Outlook.com, Hotmail, Live, Microsoft 365): OAuth sign-in in the
 //! browser, the refresh token in the keychain, and fresh access tokens for IMAP and SMTP
-//! (XOAUTH2). The mail itself goes through `imap_mail.rs` and `smtp.rs` like any other
-//! account with its own servers.
+//! (XOAUTH2), and for Microsoft Graph. The mail itself goes through `imap_mail.rs` like any
+//! other account with its own servers, and is sent through Graph (`graph::send_mail`) when
+//! the sign-in allows it, else over SMTP (`smtp.rs`).
 //!
 //! Everything here is blocking and UI-agnostic; the app calls it from a background thread.
 //!
@@ -48,6 +49,12 @@ const GRAPH_SCOPE: &str = "https://graph.microsoft.com/User.Read";
 const PAGE_SCOPE: &str = "https://outlook.office.com/IMAP.AccessAsUser.All \
                           https://outlook.office.com/SMTP.Send offline_access openid email \
                           profile https://graph.microsoft.com/User.Read";
+/// Sending mail through Microsoft Graph (`graph::send_mail`), for an account whose
+/// organization turned SMTP sign-ins off (`smtp::TurnedOff`): asked for only then
+/// (`Config::with_send`), as an organization that allows only what its admin approved
+/// would refuse every sign-in that asks for more. Microsoft keeps the consent, so later
+/// sign-ins have it too.
+const SEND_SCOPE: &str = "https://graph.microsoft.com/Mail.Send";
 /// Reading mail in Microsoft Graph, for push only (`Config::with_push`): Graph tells the push
 /// server about new mail in the inbox, and the notification shows its sender, subject and
 /// first words (`graph::message_preview`). The mail itself is still read over IMAP.
@@ -81,6 +88,8 @@ pub struct Config {
     /// The sign-in page also asks for `MAIL_SCOPE`, which push needs. Off unless the app
     /// asks (`with_push`): the Mac app asks for what it always has.
     push: bool,
+    /// The sign-in page also asks for `SEND_SCOPE` (`with_send`).
+    send: bool,
 }
 
 impl Config {
@@ -106,6 +115,7 @@ impl Config {
         Some(Self {
             client_id: client_id.to_ascii_lowercase(),
             push: false,
+            send: false,
         })
     }
 
@@ -116,13 +126,23 @@ impl Config {
         self
     }
 
+    /// The same client, whose sign-ins also ask to send mail through Microsoft Graph: for
+    /// signing in again to an account that cannot send over SMTP (`smtp::TurnedOff`).
+    pub fn with_send(mut self) -> Self {
+        self.send = true;
+        self
+    }
+
     /// What the sign-in page asks the user to allow.
     fn page_scope(&self) -> String {
-        if self.push {
-            format!("{PAGE_SCOPE} {MAIL_SCOPE}")
-        } else {
-            PAGE_SCOPE.to_string()
+        let mut scope = PAGE_SCOPE.to_string();
+        for (asked, more) in [(self.push, MAIL_SCOPE), (self.send, SEND_SCOPE)] {
+            if asked {
+                scope.push(' ');
+                scope.push_str(more);
+            }
         }
+        scope
     }
 }
 
@@ -243,7 +263,7 @@ fn graph_token_error(status: u16, body: &str) -> anyhow::Error {
         | "interaction_required"
         | "invalid_scope"
         | "unauthorized_client" => NeedsConsent.into(),
-        _ => anyhow!("Microsoft refused the sign-in for the photo ({status})"),
+        _ => anyhow!("Microsoft refused the sign-in for Microsoft Graph ({status})"),
     }
 }
 
@@ -344,6 +364,8 @@ pub struct Tokens {
     graph: Mutex<Option<(String, SystemTime)>>,
     /// The same for reading mail in Graph (`MAIL_SCOPE`): push.
     mail: Mutex<Option<(String, SystemTime)>>,
+    /// The same for sending mail through Graph (`SEND_SCOPE`).
+    send: Mutex<Option<(String, SystemTime)>>,
     /// No renewal goes on past this (`with_deadline`): the notification extension's time.
     deadline: Option<Instant>,
 }
@@ -357,6 +379,7 @@ impl Tokens {
             access: Mutex::new(None),
             graph: Mutex::new(None),
             mail: Mutex::new(None),
+            send: Mutex::new(None),
             deadline: None,
         }
     }
@@ -488,6 +511,14 @@ impl Tokens {
         self.graph_token_for(&self.mail, MAIL_SCOPE)
     }
 
+    /// An access token for sending mail through Microsoft Graph (`SEND_SCOPE`).
+    /// `NeedsConsent` when the sign-in does not allow it (only one asked with `with_send`
+    /// does, or a later one of the same account): the mail goes over SMTP then. Blocking
+    /// (network when it is renewed).
+    pub fn send_token(&self) -> Result<String> {
+        self.graph_token_for(&self.send, SEND_SCOPE)
+    }
+
     /// A Graph token for `scope`, kept in `slot`. A refusal is never a sign-out (the mail's
     /// own tokens say that): `NeedsConsent`.
     fn graph_token_for(
@@ -519,7 +550,7 @@ impl Tokens {
     /// Drops an access token a server refused, unless another thread has put a newer one in
     /// its place, so the next one asked for is new.
     pub fn forget_access(&self, refused: &str) {
-        for slot in [&self.access, &self.graph, &self.mail] {
+        for slot in [&self.access, &self.graph, &self.mail, &self.send] {
             let mut access = slot.lock().unwrap();
             if access.as_ref().is_some_and(|(token, _)| token == refused) {
                 *access = None;
@@ -538,6 +569,7 @@ impl Tokens {
             access: Mutex::new(self.access.lock().unwrap().clone()),
             graph: Mutex::new(self.graph.lock().unwrap().clone()),
             mail: Mutex::new(self.mail.lock().unwrap().clone()),
+            send: Mutex::new(self.send.lock().unwrap().clone()),
             deadline: self.deadline,
         })
     }
@@ -1068,6 +1100,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_sign_in_that_asks_to_send_through_graph_asks_for_mail_send() {
+        let scope = |config: &Config| {
+            let url = authorize_url(config, "http://localhost:1", "v", "s", None).unwrap();
+            url::Url::parse(&url)
+                .unwrap()
+                .query_pairs()
+                .find(|(k, _)| k == "scope")
+                .unwrap()
+                .1
+                .into_owned()
+        };
+        // An organization that allows only what its admin approved refuses more.
+        assert!(!scope(&config()).contains("Mail.Send"));
+        assert_eq!(
+            scope(&config().with_send()),
+            format!("{PAGE_SCOPE} {SEND_SCOPE}")
+        );
+        assert_eq!(
+            scope(&config().with_push().with_send()),
+            format!("{PAGE_SCOPE} {MAIL_SCOPE} {SEND_SCOPE}")
+        );
+    }
+
+    #[test]
     fn only_a_client_that_asks_for_push_asks_to_read_mail_in_graph() {
         let scope = |config: &Config| {
             let url = authorize_url(config, "http://localhost:1", "v", "s", None).unwrap();
@@ -1130,6 +1186,7 @@ mod tests {
         let tokens = Tokens::new(config(), "old".into(), "f2".into());
         // For Graph it is only a missing consent: nothing is forgotten.
         assert!(tokens.mail_token().unwrap_err().is::<NeedsConsent>());
+        assert!(tokens.send_token().unwrap_err().is::<NeedsConsent>());
         assert_eq!(stored_refresh_token("f2").unwrap().as_deref(), Some("old"));
         let error = tokens.access_token().unwrap_err();
         assert!(matches!(error.downcast_ref::<SignedOut>(), Some(out) if out.account == "f2"));

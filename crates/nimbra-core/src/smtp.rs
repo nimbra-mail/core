@@ -48,6 +48,24 @@ impl std::fmt::Display for AuthFailed {
 
 impl std::error::Error for AuthFailed {}
 
+/// Microsoft took the account's token but does not let it sign in to SMTP: its organization
+/// (or the mailbox) has SMTP sign-ins turned off ("535 5.7.139 Authentication unsuccessful,
+/// SmtpClientAuthentication is disabled for the Tenant"). Signing in again, asked to send
+/// through Microsoft Graph (`microsoft::Config::with_send`), lets Nimbra send that way
+/// instead (`graph::send_mail`).
+#[derive(Debug)]
+pub struct TurnedOff;
+
+impl std::fmt::Display for TurnedOff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Microsoft does not let Nimbra send this account’s mail over SMTP. Sign in to the account again to allow sending through Microsoft.",
+        )
+    }
+}
+
+impl std::error::Error for TurnedOff {}
+
 /// Sends one message, already built (RFC 5322), to `recipients`.
 pub fn send(
     server: &Server,
@@ -139,6 +157,14 @@ fn sign_in<S: Read + Write>(
     secret: &Secret,
 ) -> Result<()> {
     let refused = |reply: &Reply| -> anyhow::Error {
+        // A token is good, but SMTP is off for the account: neither a new token nor signing
+        // out would help.
+        if reply.code == 535
+            && matches!(secret, Secret::Bearer(_))
+            && reply.text().contains("5.7.139")
+        {
+            return TurnedOff.into();
+        }
         if matches!(reply.code, 535 | 534) {
             let refused = anyhow::Error::from(AuthFailed);
             let app_password = matches!(secret, Secret::Password(_))
@@ -764,6 +790,23 @@ mod tests {
         let error = signed_in(&mut session, &gmail(), "jo@gmail.com", &pw("wrong")).unwrap_err();
         assert!(error.is::<AuthFailed>());
         assert!(!error.is::<crate::mail::NeedsAppPassword>());
+    }
+
+    #[test]
+    fn smtp_turned_off_for_a_microsoft_account_is_turned_off_not_signed_out() {
+        let turned_off = "535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled for the Tenant. Visit https://aka.ms/smtp_auth_disabled for more information.";
+        let token = Secret::Bearer("EwBtoken".into());
+        let mut session = Fake::new(&format!("250-x\r\n250 AUTH XOAUTH2\r\n{turned_off}\r\n"));
+        let error = signed_in(&mut session, &other(), "ana@contoso.com", &token).unwrap_err();
+        assert!(
+            error.is::<TurnedOff>() && !error.is::<AuthFailed>(),
+            "{error}"
+        );
+        assert!(!format!("{error:#}").contains("EwBtoken"));
+        // A password refused with the same words is still the password.
+        let mut session = Fake::new(&format!("{EHLO}{turned_off}\r\n"));
+        let error = signed_in(&mut session, &other(), "me", &pw("pw")).unwrap_err();
+        assert!(error.is::<AuthFailed>() && !error.is::<TurnedOff>());
     }
 
     #[test]

@@ -1261,6 +1261,38 @@ impl Credential {
     }
 }
 
+/// Sends a Microsoft account's message through Microsoft Graph, which files it in Sent Items
+/// itself (true), or, when Graph did not take it (a sign-in never asked to send there, a
+/// message too large for it, a refusal), over SMTP (`smtp`, given it without its
+/// Bcc header). Graph failing once the message may have reached it is `MayHaveArrived`, and
+/// it is never sent again over SMTP.
+fn send_microsoft(
+    access: &dyn crate::graph::Bearer,
+    deadline: Option<Instant>,
+    message: &[u8],
+    smtp: impl FnOnce(&[u8]) -> Result<()>,
+) -> Result<bool> {
+    use crate::graph::Unsent;
+    let unsent = match crate::graph::send_mail(access, message, deadline)? {
+        Ok(()) => return Ok(true),
+        Err(unsent) => unsent,
+    };
+    smtp(&crate::mail::without_bcc(message)).map_err(|error| {
+        if !error.is::<crate::smtp::TurnedOff>() {
+            return error;
+        }
+        // Signing in again would not help when Graph was asked and did not take it.
+        match unsent {
+            Unsent::NotAllowed => error,
+            Unsent::TooLarge => anyhow!(
+                "This message is too large to send through Microsoft (over 3 MB), and Microsoft does not allow sending over SMTP for this account."
+            ),
+            Unsent::Refused(graph) => graph,
+        }
+    })?;
+    Ok(false)
+}
+
 /// A new access token was refused as well. Microsoft's sign-in itself works (it just gave
 /// that token), so signing out and in again would not help.
 fn token_refused(which: &str) -> anyhow::Error {
@@ -4444,10 +4476,53 @@ impl Client {
         })
     }
 
-    /// Hands a built message to the SMTP server, then files it in Sent unless the server
-    /// did. `raw` has no Bcc header; `recipients` has everyone. A saved draft sent as it is
-    /// (`send_saved_draft`) keeps the From it was saved with.
-    fn deliver(&self, raw: &[u8], recipients: &[String], message_id: &str) -> Result<()> {
+    /// Hands a built message to the server, then files it in Sent unless the server did.
+    /// `message` has its Bcc header: a Microsoft sign-in that allows it sends through
+    /// Microsoft Graph, which takes the recipients from it and files it in Sent Items
+    /// (`send_microsoft`); SMTP gets it without, and `recipients` has everyone. A saved
+    /// draft sent as it is (`send_saved_draft`) keeps the From it was saved with.
+    fn deliver(&self, message: &[u8], recipients: &[String], message_id: &str) -> Result<()> {
+        let smtp = |raw: &[u8]| self.send_over_smtp(raw, recipients);
+        let filed_by_graph = match &self.credential {
+            Credential::Microsoft(tokens) if !self.servers.smtp_has_own_login() => {
+                let access = crate::graph::SendAccess(tokens);
+                send_microsoft(&access, tokens.deadline(), message, smtp)?
+            }
+            _ => {
+                smtp(&crate::mail::without_bcc(message))?;
+                false
+            }
+        };
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        crate::mail::delivered();
+        // Gmail files what goes through its SMTP server in Sent Mail itself.
+        if self.servers.is_gmail() {
+            return Ok(());
+        }
+        // Sent: some servers file it themselves, a few seconds later. Graph always does
+        // (looked for all the same, so that it is indexed below).
+        let filed = (0..SENT_LOOKS).any(|_| {
+            std::thread::sleep(SENT_LOOK_EVERY);
+            self.in_sent(message_id).unwrap_or(true)
+        });
+        if !filed && !filed_by_graph {
+            let raw = crate::mail::without_bcc(message);
+            let _ = self.append(Role::Sent, &raw, message_id, &[::imap::types::Flag::Seen]);
+        }
+        // Indexed now: while IDLE listens, the feed looks at Sent only every `SLOW_SYNC`.
+        let _ = self.with(true, |connection| {
+            if let Some(sent) = self.folder(connection, Role::Sent)? {
+                self.sync_folder(connection, &sent)?;
+            }
+            Ok(())
+        });
+        self.save();
+        Ok(())
+    }
+
+    /// Hands a built message (`raw`, without its Bcc header) to the SMTP server, for
+    /// `recipients` (everyone).
+    fn send_over_smtp(&self, raw: &[u8], recipients: &[String]) -> Result<()> {
         let send = |secret: &Secret| {
             crate::smtp::send(
                 &self.servers.smtp,
@@ -4495,30 +4570,7 @@ impl Client {
             } else {
                 error
             }
-        })?;
-        self.writes.fetch_add(1, Ordering::Relaxed);
-        crate::mail::delivered();
-        // Gmail files what goes through its SMTP server in Sent Mail itself.
-        if self.servers.is_gmail() {
-            return Ok(());
-        }
-        // Sent: some servers file it themselves, a few seconds later.
-        let filed = (0..SENT_LOOKS).any(|_| {
-            std::thread::sleep(SENT_LOOK_EVERY);
-            self.in_sent(message_id).unwrap_or(true)
-        });
-        if !filed {
-            let _ = self.append(Role::Sent, raw, message_id, &[::imap::types::Flag::Seen]);
-        }
-        // Indexed now: while IDLE listens, the feed looks at Sent only every `SLOW_SYNC`.
-        let _ = self.with(true, |connection| {
-            if let Some(sent) = self.folder(connection, Role::Sent)? {
-                self.sync_folder(connection, &sent)?;
-            }
-            Ok(())
-        });
-        self.save();
-        Ok(())
+        })
     }
 
     /// Whether a look for new mail goes on past `folder` after `error`: the server refused
@@ -5233,8 +5285,7 @@ impl Provider for Client {
         let message_id = header_message_id(&raw)
             .map_or_else(|| crate::mail::new_message_id(&self.email), Ok)
             .map_err(crate::mail::before_sending)?;
-        let sent = crate::mail::without_bcc(&raw);
-        self.deliver(&sent, &recipients, &message_id)?;
+        self.deliver(&raw, &recipients, &message_id)?;
         if let Err(error) = self.delete_draft(id)
             && !crate::mail::is_gone(&error)
         {
@@ -5256,11 +5307,11 @@ impl Provider for Client {
             .map_err(crate::mail::before_sending)?;
         let from = self.sender(outgoing);
         let message_id = crate::mail::new_message_id(&from.address)?;
-        let raw = outgoing
-            .to_rfc822_from(&from, &message_id, false, &extra, &self.keys())
+        let message = outgoing
+            .to_rfc822_with_bcc_from(&from, &message_id, false, &extra, &self.keys())
             .map_err(crate::mail::before_sending)?;
         let recipients: Vec<String> = to.into_iter().chain(cc).chain(bcc).collect();
-        self.deliver(&raw, &recipients, &message_id)
+        self.deliver(&message, &recipients, &message_id)
     }
 
     fn empty_bin(&self, bin: crate::mail::Bin) -> Result<usize> {
@@ -10897,6 +10948,117 @@ mod tests {
         let long = "Your flight to Lisbon is confirmed, see the details below";
         assert!(preview_due(true, long, Some(&full), None).is_none());
         assert!(preview_due(false, "", Some(&full), None).is_none());
+    }
+
+    /// A sign-in that hands out `token` for Graph, or none (no `Mail.Send`).
+    struct Sender(Option<&'static str>);
+
+    impl crate::graph::Bearer for Sender {
+        fn token(&self) -> Result<Option<String>> {
+            Ok(self.0.map(str::to_string))
+        }
+
+        fn refused(&self, _: &str) {}
+    }
+
+    const MICROSOFT_MAIL: &[u8] = b"From: me@contoso.com\r\nTo: ana@example.com\r\nBcc: hidden@example.com\r\nMessage-ID: <s@contoso.com>\r\n\r\nHi\r\n";
+
+    /// `send_microsoft` with an SMTP that answers `smtp`: what it returned, and what SMTP
+    /// was given.
+    fn sent_microsoft(
+        access: Sender,
+        message: &[u8],
+        smtp: fn() -> Result<()>,
+    ) -> (Result<bool>, Option<Vec<u8>>) {
+        let given = std::cell::RefCell::new(None);
+        let result = send_microsoft(&access, None, message, |raw| {
+            *given.borrow_mut() = Some(raw.to_vec());
+            smtp()
+        });
+        (result, given.into_inner())
+    }
+
+    #[test]
+    fn a_microsoft_account_sends_through_graph_which_files_it_in_sent() {
+        use crate::fetching::serve::{Reply, Server};
+        let server = Server::start(&["graph.microsoft.com"]);
+        server.reply("/v1.0/me/sendMail", Reply::status(202));
+        let (sent, smtp) = sent_microsoft(Sender(Some("a")), MICROSOFT_MAIL, || Ok(()));
+        assert!(sent.unwrap(), "filed by Graph");
+        assert_eq!(smtp, None, "never over SMTP too");
+        assert_eq!(server.requests(), 1);
+    }
+
+    #[test]
+    fn a_microsoft_account_graph_did_not_take_sends_over_smtp_without_bcc() {
+        use crate::fetching::serve::{Reply, Server};
+        let server = Server::start(&["graph.microsoft.com"]);
+        let without_bcc = crate::mail::without_bcc(MICROSOFT_MAIL);
+        // A sign-in never asked for Mail.Send: Graph is never asked.
+        let (sent, smtp) = sent_microsoft(Sender(None), MICROSOFT_MAIL, || Ok(()));
+        assert!(!sent.unwrap(), "filed by Nimbra");
+        assert_eq!(smtp.as_deref(), Some(without_bcc.as_slice()));
+        assert_eq!(server.requests(), 0);
+        // Graph refusing it (nothing was sent).
+        server.reply(
+            "/v1.0/me/sendMail",
+            Reply::json(
+                403,
+                &serde_json::json!({"error": {"code": "ErrorAccessDenied"}}),
+            ),
+        );
+        let (sent, smtp) = sent_microsoft(Sender(Some("a")), MICROSOFT_MAIL, || Ok(()));
+        assert!(!sent.unwrap());
+        assert_eq!(smtp.as_deref(), Some(without_bcc.as_slice()));
+        // Too large for Graph.
+        let large = [MICROSOFT_MAIL, &vec![b'a'; 4_000_000]].concat();
+        let (sent, smtp) = sent_microsoft(Sender(Some("a")), &large, || Ok(()));
+        assert!(!sent.unwrap() && smtp.is_some());
+        assert_eq!(server.requests(), 1);
+    }
+
+    #[test]
+    fn graph_failing_once_it_may_have_sent_it_is_never_sent_again_over_smtp() {
+        use crate::fetching::serve::{Reply, Server};
+        let server = Server::start(&["graph.microsoft.com"]);
+        server.reply("/v1.0/me/sendMail", Reply::status(504));
+        let (sent, smtp) = sent_microsoft(Sender(Some("a")), MICROSOFT_MAIL, || Ok(()));
+        assert!(sent.unwrap_err().is::<crate::mail::MayHaveArrived>());
+        assert_eq!(smtp, None);
+    }
+
+    #[test]
+    fn smtp_turned_off_says_what_would_send_it() {
+        use crate::fetching::serve::{Reply, Server};
+        let server = Server::start(&["graph.microsoft.com"]);
+        let off = || Err(crate::smtp::TurnedOff.into());
+        // Without Mail.Send: signing in again would let Graph send it.
+        let (sent, _) = sent_microsoft(Sender(None), MICROSOFT_MAIL, off);
+        assert!(sent.unwrap_err().is::<crate::smtp::TurnedOff>());
+        // With it, signing in again would not help: why Graph did not take it.
+        let large = [MICROSOFT_MAIL, &vec![b'a'; 4_000_000]].concat();
+        let error = sent_microsoft(Sender(Some("a")), &large, off)
+            .0
+            .unwrap_err();
+        assert!(!error.is::<crate::smtp::TurnedOff>());
+        assert!(error.to_string().contains("too large"), "{error}");
+        server.reply(
+            "/v1.0/me/sendMail",
+            Reply::json(
+                403,
+                &serde_json::json!({"error": {"code": "ErrorAccessDenied"}}),
+            ),
+        );
+        let error = sent_microsoft(Sender(Some("a")), MICROSOFT_MAIL, off)
+            .0
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Microsoft Graph refused the request (403 ErrorAccessDenied)"
+        );
+        // Any other SMTP failure is SMTP's.
+        let (sent, _) = sent_microsoft(Sender(None), MICROSOFT_MAIL, || Err(anyhow!("busy")));
+        assert_eq!(sent.unwrap_err().to_string(), "busy");
     }
 }
 
