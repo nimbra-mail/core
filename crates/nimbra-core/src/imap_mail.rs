@@ -14479,6 +14479,17 @@ mod live {
             c.relabel(&id, &["INBOX"], &[clients.id.as_str()]).unwrap();
             assert!(listed(inbox).contains(&id), "{port}");
             assert!(!listed(clients).contains(&id), "{port}");
+            // And as Move to does: the folder added, then archived out of the Inbox.
+            c.relabel(&id, &[clients.id.as_str()], &[]).unwrap();
+            c.change(&id, Change::Archive).unwrap();
+            assert!(listed(clients).contains(&id), "{port}");
+            assert!(!listed(inbox).contains(&id), "{port}");
+            if let Some(archive) = archive {
+                assert!(!listed(archive).contains(&id), "{port}");
+            }
+            c.relabel(&id, &["INBOX"], &[clients.id.as_str()]).unwrap();
+            assert!(listed(inbox).contains(&id), "{port}");
+            assert!(!listed(clients).contains(&id), "{port}");
             // Counted, and never in the unread elsewhere.
             let ids: Vec<String> = shared.iter().map(|l| l.id.clone()).collect();
             assert_eq!(c.counts(&ids).len(), ids.len(), "{port}");
