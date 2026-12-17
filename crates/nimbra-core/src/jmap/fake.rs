@@ -102,6 +102,10 @@ pub(crate) struct Model {
     pub(crate) sharings: u64,
     /// Every call for this account fails (`serverFail`).
     pub(crate) failing: bool,
+    /// Every call for this account says it is not found, though the session lists it.
+    pub(crate) missing: bool,
+    /// Its `Thread/get` fails (`serverFail`): changes are told, rows cannot be read.
+    pub(crate) failing_reads: bool,
 }
 
 /// A shared account: its name and its mail, a model of its own (whose ids may be the
@@ -1017,8 +1021,16 @@ fn method(
         let (n, v) = error("accountNotFound");
         return vec![(n, v)];
     };
-    if model.failing {
+    if model.failing_reads && name == "Thread/get" {
         let (n, v) = error("serverFail");
+        return vec![(n, v)];
+    }
+    if model.failing || model.missing {
+        let (n, v) = error(if model.missing {
+            "accountNotFound"
+        } else {
+            "serverFail"
+        });
         return vec![(n, v)];
     }
     let email_state = |m: &Model| format!("e{}", m.email_state);

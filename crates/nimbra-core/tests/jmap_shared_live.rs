@@ -4,8 +4,9 @@
 //! over HTTPS (the client takes nothing else; a test server's CA in `NIMBRA_TEST_CA`, in a
 //! development build). The lab's Stalwart gives plain `http://127.0.0.1:18081` URLs, so it
 //! is reached through an HTTPS proxy in front of it that rewrites them (by default
-//! `https://localhost:18444`). Alice's password in `NIMBRA_LAB_PASSWORD` (never in a file). It moves one of team's
-//! messages to its Trash and back, and to its Clients folder and back.
+//! `https://localhost:18444`). Alice's password in `NIMBRA_LAB_PASSWORD` (never in a file).
+//! It moves one of team's messages to its Trash and back, and to its Clients folder and
+//! back.
 
 use nimbra_core::jmap::{Client, check_password_or_token};
 use nimbra_core::mail::{Change, Label, Provider, Role, Summary, View};

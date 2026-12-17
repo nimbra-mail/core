@@ -241,6 +241,180 @@ fn a_shared_account_that_fails_leaves_the_accounts_own_working() {
 }
 
 #[test]
+fn rows_of_a_shared_account_that_fails_are_not_said_gone() {
+    let (fake, client) = shared_inbox();
+    fake.model().of("b").unwrap().failing = true;
+    // Asked for on their own (not by a sync): its failure is said, never "gone".
+    assert!(
+        client
+            .summaries(&["T9".into(), "b;T9".into()], false)
+            .is_err()
+    );
+    assert!(client.summaries(&["T9".into()], false).unwrap()[0].is_some());
+}
+
+#[test]
+fn a_shared_account_whose_rows_cannot_be_read_keeps_them_and_catches_up() {
+    use crate::mailstore::{self, MailStore};
+    let (fake, client) = shared_inbox();
+    let db = MailStore::temp();
+    let now = chrono::Utc::now().timestamp();
+    let kept = |view: View, label: Option<&str>| -> Vec<(String, String)> {
+        db.page(view, label, None, 10)
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|r| (r.id.unwrap_or_default(), r.subject))
+            .collect()
+    };
+    let team = Some("b;jmap-P1");
+    mailstore::page(&client, &db, View::Inbox, None, None, 50).unwrap();
+    mailstore::page(&client, &db, View::Label(0), team, None, 50).unwrap();
+    let before = kept(View::Label(0), team);
+    assert_eq!(before, [("b;T9".into(), "Quote request".into())]);
+    // New mail in both; the team's changes are told, its rows cannot be read.
+    fake.deliver(
+        &message("n@x.test", "Cy <cy@x.test>", ME, "New", "", "Hi"),
+        "inbox",
+        &[],
+        now,
+    );
+    fake.deliver_to(
+        "b",
+        &message(
+            "t@x.test",
+            "Di <di@x.test>",
+            "team@lab.test",
+            "Order",
+            "",
+            "Hi",
+        ),
+        "inbox",
+        &[],
+        now,
+    );
+    fake.model().of("b").unwrap().failing_reads = true;
+    let synced = mailstore::sync(&client, &db, &[]).unwrap();
+    // The account's own goes on; the team's rows are kept as they were, none said gone.
+    assert!(synced.gone.is_empty(), "{:?}", synced.gone);
+    assert_eq!(kept(View::Inbox, None)[0].1, "New");
+    assert_eq!(kept(View::Label(0), team), before);
+    // Again while it fails: the same.
+    mailstore::sync(&client, &db, &[]).unwrap();
+    assert_eq!(kept(View::Label(0), team), before);
+    // Readable again: the next round brings its changes, from where it was.
+    fake.model().of("b").unwrap().failing_reads = false;
+    mailstore::sync(&client, &db, &[]).unwrap();
+    let subjects: Vec<String> = kept(View::Label(0), team)
+        .into_iter()
+        .map(|r| r.1)
+        .collect();
+    assert_eq!(subjects, ["Order", "Quote request"]);
+    assert_eq!(kept(View::Inbox, None).len(), 2);
+    db.close();
+}
+
+#[test]
+fn a_shared_account_not_found_for_a_moment_comes_back() {
+    let (fake, client) = shared_inbox();
+    let store = Arc::new(Store::temp());
+    client.keep_rows_in(&store);
+    let start = client.profile().unwrap().1;
+    // Its thread known (listed, so in its index).
+    Provider::threads_page(&client, View::Label(0), Some("b;jmap-P1"), 10, None).unwrap();
+    let start = client.history(&start).unwrap().latest;
+    fake.model().of("b").unwrap().missing = true;
+    // Not found: its threads are said gone, and the sync reads them so (without asking
+    // the account again), while the account's own goes on.
+    let changes = client.history(&start).unwrap();
+    assert_eq!(changes.threads, ["b;T9"]);
+    let rows = client.summaries(&changes.threads, false).unwrap();
+    assert!(rows[0].is_none());
+    // Found again, the session still listing it: its ids are its own again, and the
+    // change feed takes it up from its state then.
+    fake.model().of("b").unwrap().missing = false;
+    assert_eq!(
+        client.summary("b;T9", false).unwrap().subject,
+        "Quote request"
+    );
+    let changes = client.history(&changes.latest).unwrap();
+    assert!(Points::read(&changes.latest).shared.contains_key("b"));
+}
+
+#[test]
+fn a_shared_draft_keeps_a_file_of_the_accounts_own_from_the_accounts_own() {
+    let (fake, client) = shared_inbox();
+    let draft = fake.deliver_to(
+        "b",
+        &message("d@x.test", "team@lab.test", "ana@x.test", "Draft", "", "Hi"),
+        "drafts",
+        &["$draft", "$seen"],
+        3_000,
+    );
+    // The account's own message `M10`, forwarded as a file: `M10` is a message of the
+    // shared account's too.
+    let mine = client.download("M10", crate::mail::ORIGINAL).unwrap();
+    let theirs = client.download("b;M10", crate::mail::ORIGINAL).unwrap();
+    assert_ne!(mine, theirs);
+    let outgoing = Outgoing {
+        to: "ana@x.test".into(),
+        subject: "Fwd".into(),
+        kept: vec![
+            crate::mail::Attachment::original("M10", "Mine"),
+            crate::mail::Attachment::original("b;M10", "Theirs"),
+        ],
+        ..Outgoing::default()
+    };
+    let saved = client
+        .save_draft(Some(&format!("b;{draft}")), &outgoing)
+        .unwrap();
+    assert!(saved.id.starts_with("b;"), "{}", saved.id);
+    let files = client.draft(&saved.id).unwrap().attachments;
+    // Each file as it was (but for the line break a message part ends with).
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim_end().to_string();
+    let mut attached: Vec<String> = files
+        .iter()
+        .map(|file| {
+            text(
+                &client
+                    .download(&file.message_id, &file.attachment_id)
+                    .unwrap(),
+            )
+        })
+        .collect();
+    attached.sort();
+    let mut wanted = [text(&mine), text(&theirs)];
+    wanted.sort();
+    assert_eq!(attached, wanted);
+}
+
+#[test]
+fn a_label_no_longer_shared_lists_as_gone() {
+    let (fake, client) = shared_inbox();
+    let start = client.profile().unwrap().1;
+    fake.unshare("b");
+    client.history(&start).unwrap();
+    let Err(error) = Provider::threads_page(&client, View::Label(0), Some("b;jmap-P1"), 10, None)
+    else {
+        panic!("listed a label no longer shared");
+    };
+    assert!(format!("{error:#}").contains("label"), "{error:#}");
+}
+
+#[test]
+fn counts_of_a_shared_account_that_fails_are_not_settled() {
+    let (fake, client) = shared_inbox();
+    let asked: Vec<String> = vec!["INBOX".into(), "b;jmap-P1".into(), "nothing".into()];
+    fake.model().of("b").unwrap().failing = true;
+    let counts = client.counts(&asked);
+    assert!(counts.contains_key("INBOX") && !counts.contains_key("b;jmap-P1"));
+    let clock = Provider::count_clock(&client).unwrap();
+    let due = |id: &str| clock.due(&[id.to_string()], Duration::from_secs(60));
+    assert!(!due("INBOX") && !due("nothing"));
+    assert!(due("b;jmap-P1"));
+}
+
+#[test]
 fn ids_that_collide_across_accounts_stay_apart() {
     let (fake, client) = shared_inbox();
     // The shared account's folders, with their roles, beside the account's own labels.

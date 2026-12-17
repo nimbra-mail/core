@@ -223,8 +223,8 @@ fn watch_stream(
     accounts: &[String],
 ) {
     let mut retry = RETRY_FIRST;
-    // The states the last stream said, by account and type: what the next one's first event is
-    // compared with.
+    // The states the last stream said, by account and type: what the next one's first event
+    // is compared with.
     let mut known: HashMap<String, String> = HashMap::new();
     let mut reconnect = false;
     loop {

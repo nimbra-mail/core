@@ -948,6 +948,9 @@ pub struct Client {
     children: Mutex<Vec<Arc<Client>>>,
     /// Shared accounts no longer shared, whose ids are gone (`Client::history_since`).
     revoked: Mutex<HashSet<String>>,
+    /// Shared accounts' rows read with this round's changes, by scoped thread id
+    /// (`shared::history_since`, `None` when gone).
+    read_ahead: Mutex<HashMap<String, Option<Summary>>>,
     /// The mailboxes, as last fetched (`mapping::Mailboxes`), with the generation of the
     /// fetch that brought them (`mailbox_generation`).
     mailboxes: Mutex<Option<(u64, Arc<mapping::Mailboxes>)>>,
@@ -995,6 +998,7 @@ impl Client {
             scope: None,
             children: Mutex::default(),
             revoked: Mutex::default(),
+            read_ahead: Mutex::default(),
             mailboxes: Mutex::new(None),
             mailbox_generation: AtomicU64::new(0),
             mailbox_state: Mutex::new(None),
@@ -1286,7 +1290,7 @@ impl Provider for Client {
     }
 
     fn summaries(&self, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
-        self.routed_many(ids, || None, |client, ids| client.rows_of(ids, recipient))
+        self.summaries_routed(ids, recipient)
     }
 
     /// Conversations, counted by the server (`calculateTotal`), exactly. An empty query is
@@ -1340,7 +1344,7 @@ impl Provider for Client {
     fn save_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
         match id {
             Some(id) => self.routed(id, |client, id| {
-                client.keep_draft(Some(id), &client.own_outgoing(outgoing))
+                client.keep_draft(Some(id), &*self.outgoing_for(client, outgoing)?)
             }),
             None => self.keep_draft(None, outgoing),
         }
@@ -1425,12 +1429,13 @@ impl Provider for Client {
     }
 
     fn counts(&self, label_ids: &[String]) -> HashMap<String, (u32, u32)> {
-        let Ok(counts) = self.count_all(label_ids) else {
+        let Ok((counts, settled)) = self.count_all(label_ids) else {
             return HashMap::new();
         };
         // A complete Mailbox/get also settles ids with no corresponding mailbox
-        // (including the sidebar's Gmail categories). Leave their counts absent.
-        self.clock.counted(label_ids);
+        // (including the sidebar's Gmail categories). Leave their counts absent. Those of
+        // a shared account that failed are not settled.
+        self.clock.counted(&settled);
         counts
     }
 
