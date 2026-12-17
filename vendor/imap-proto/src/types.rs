@@ -51,6 +51,12 @@ pub enum Response<'a> {
     Acl(Acl<'a>),
     ListRights(ListRights<'a>),
     MyRights(MyRights<'a>),
+    /// The personal, other users' and shared namespaces (RFC 2342). (Nimbra's addition.)
+    Namespace {
+        personal: Vec<Namespace<'a>>,
+        other: Vec<Namespace<'a>>,
+        shared: Vec<Namespace<'a>>,
+    },
 }
 
 impl<'a> Response<'a> {
@@ -107,6 +113,20 @@ impl<'a> Response<'a> {
             Response::Acl(acl_list) => Response::Acl(acl_list.into_owned()),
             Response::ListRights(rights) => Response::ListRights(rights.into_owned()),
             Response::MyRights(rights) => Response::MyRights(rights.into_owned()),
+            Response::Namespace {
+                personal,
+                other,
+                shared,
+            } => {
+                let owned = |list: Vec<Namespace<'_>>| {
+                    list.into_iter().map(Namespace::into_owned).collect()
+                };
+                Response::Namespace {
+                    personal: owned(personal),
+                    other: owned(other),
+                    shared: owned(shared),
+                }
+            }
         }
     }
 }
@@ -904,6 +924,24 @@ impl<'a> QuotaResource<'a> {
             name: self.name.into_owned(),
             usage: self.usage,
             limit: self.limit,
+        }
+    }
+}
+
+/// One namespace of a NAMESPACE response (https://tools.ietf.org/html/rfc2342#section-5):
+/// the prefix its mailboxes' names start with, and its hierarchy delimiter (`None` for a
+/// flat one). Extensions are read and left out. (Nimbra's addition.)
+#[derive(Debug, Eq, PartialEq, Hash, Clone)]
+pub struct Namespace<'a> {
+    pub prefix: Cow<'a, str>,
+    pub delimiter: Option<Cow<'a, str>>,
+}
+
+impl<'a> Namespace<'a> {
+    pub fn into_owned(self) -> Namespace<'static> {
+        Namespace {
+            prefix: to_owned_cow(self.prefix),
+            delimiter: self.delimiter.map(to_owned_cow),
         }
     }
 }

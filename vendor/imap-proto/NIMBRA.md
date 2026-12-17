@@ -25,6 +25,11 @@ with tests): an attached message's body right after its envelope with no space
 parameters comes (`body_param`); and `NIL NIL` for a type it could not read, taken as
 text/plain (`media_name`).
 
+And the `NAMESPACE` response (RFC 2342), which no imap-proto release reads
+(`src/parser/rfc2342.rs`, `Response::Namespace`, with tests). The `imap` crate takes a line
+it cannot read for a BYE and stops in the middle of the reply, so asking where a server
+keeps shared mailboxes broke the connection.
+
 Used through `[patch.crates-io]` in this workspace and in the desktop app. Remove this
 folder and both patches once `imap` depends on an imap-proto that does all of this.
 
