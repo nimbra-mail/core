@@ -346,6 +346,49 @@ impl Store {
         }
     }
 
+    /// A store inside this one, for a shared mailbox the account opens
+    /// (`settings::SharedMailbox`, by its `id`): its own records in a folder of this store's,
+    /// under the same key and writer. It goes with the account's store (`wipe`), and its
+    /// records with this one's (`clear_soon`). Blocking (disk).
+    pub(crate) fn within(&self, id: &str) -> Result<Store> {
+        let dir = self.dir.join(within_folder(id)?);
+        std::fs::create_dir_all(&dir).context("creating the mail store folder")?;
+        restrict(&dir, 0o700);
+        remove_stale_writes(&dir);
+        Ok(Store {
+            dir,
+            cipher: self.cipher.clone(),
+            writer: self.writer.clone(),
+            db_key: self.db_key.clone(),
+        })
+    }
+
+    /// The ids of the stores inside this one (`within`).
+    pub(crate) fn within_ids(&self) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| {
+                let id = entry
+                    .file_name()
+                    .to_str()?
+                    .strip_prefix(WITHIN)?
+                    .to_string();
+                within_folder(&id).is_ok().then_some(id)
+            })
+            .collect()
+    }
+
+    /// Deletes a store inside this one (`within`), and every record of it. Blocking (disk).
+    pub(crate) fn remove_within(&self, id: &str) {
+        if let Ok(folder) = within_folder(id) {
+            let _ = std::fs::remove_dir_all(self.dir.join(folder));
+        }
+    }
+
     /// The store's folder (the mail database lives in a folder inside it).
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
@@ -744,6 +787,17 @@ impl Store {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
+        // The stores inside it (`within`) keep their folders, which their connections
+        // write to still.
+        for id in self.within_ids() {
+            if let Ok(folder) = within_folder(&id)
+                && let Ok(entries) = std::fs::read_dir(self.dir.join(folder))
+            {
+                for entry in entries.flatten() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
     }
 
     fn path(&self, name: &str) -> Result<PathBuf> {
@@ -816,6 +870,18 @@ pub fn wipe(account: &str) {
     {
         let _ = entry.delete_credential();
     }
+}
+
+/// How the folder of a store inside an account's starts (`Store::within`).
+const WITHIN: &str = "shared-";
+
+/// The folder of the store inside an account's with this id: an account id's kind, never
+/// empty, so it never leaves the account's folder.
+fn within_folder(id: &str) -> Result<String> {
+    if id.is_empty() || !crate::mail::is_account_id(id) {
+        bail!("unexpected shared mailbox id");
+    }
+    Ok(format!("{WITHIN}{id}"))
 }
 
 /// The keychain entry of an account's store key.

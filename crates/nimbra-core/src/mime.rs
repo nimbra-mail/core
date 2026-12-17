@@ -713,16 +713,14 @@ fn preview(text: &str) -> String {
 /// A real attachment has a file name. Images embedded in the body are left out, as
 /// `gmail.rs` decides: inline with a Content-ID, or shown by the HTML through `cid:`
 /// whatever their disposition says (Outlook names its signature images `image001.png`
-/// and often gives them none).
+/// and often gives them none). An invitation's calendar without a name counts too, as
+/// [`INVITE_NAME`] (`nameless_invite`).
 fn is_attachment(parsed: &Parsed, part: &MessagePart) -> bool {
     if part.is_multipart() {
         return false;
     }
-    if part
-        .attachment_name()
-        .is_none_or(|name| name.trim().is_empty())
-    {
-        return false;
+    if !has_name(part) {
+        return nameless_invite(parsed, part);
     }
     let Some(cid) = part.content_id() else {
         return true;
@@ -732,6 +730,27 @@ fn is_attachment(parsed: &Parsed, part: &MessagePart) -> bool {
         .is_some_and(|d| d.ctype().eq_ignore_ascii_case("inline"));
     let html = html_parts(parsed);
     !(inline || crate::mail::shown_by_cid(html.iter().map(String::as_str), cid))
+}
+
+/// What a nameless invitation is listed as (`nameless_invite`).
+const INVITE_NAME: &str = "invite.ics";
+
+fn has_name(part: &MessagePart) -> bool {
+    part.attachment_name()
+        .is_some_and(|name| !name.trim().is_empty())
+}
+
+fn is_calendar(part: &MessagePart) -> bool {
+    part.is_content_type("text", "calendar") || part.is_content_type("application", "ics")
+}
+
+/// Outlook and Exchange send an invitation's event as a `text/calendar; method=REQUEST`
+/// part with no file name (beside the text and HTML in `multipart/alternative`), where
+/// other apps show it as `invite.ics`: it is one here too, so it shows as a file and as
+/// the invitation it is. Not when the message has a named calendar file as well, which
+/// is the same event.
+fn nameless_invite(parsed: &Parsed, part: &MessagePart) -> bool {
+    is_calendar(part) && !own_parts(parsed).any(|p| is_calendar(&p) && has_name(&p))
 }
 
 /// Every HTML part of a message, for the `cid:` links in them.
@@ -768,7 +787,11 @@ fn attachments(parsed: &Parsed, message_key: &str) -> Vec<Attachment> {
         .enumerate()
         .filter(|(_, part)| is_attachment(parsed, part))
         .map(|(index, part)| {
-            let name = safe_file_name(part.attachment_name().unwrap_or_default());
+            let name = if has_name(&part) {
+                safe_file_name(part.attachment_name().unwrap_or_default())
+            } else {
+                INVITE_NAME.to_string()
+            };
             Attachment {
                 message_id: message_key.to_string(),
                 attachment_id: index.to_string(),
@@ -992,6 +1015,66 @@ mod tests {
          \n\
          JVBERi0xLjQKaGVsbG8=\n\
          --mix--\n";
+
+    /// As Outlook and Exchange send an invitation: its event a nameless `text/calendar`
+    /// part beside the text and HTML.
+    const OUTLOOK_INVITE: &str = "From: Kim <kim@example.com>\n\
+         To: me@example.com\n\
+         Subject: Planning\n\
+         MIME-Version: 1.0\n\
+         Content-Type: multipart/alternative; boundary=\"alt\"\n\
+         \n\
+         --alt\n\
+         Content-Type: text/plain; charset=\"utf-8\"\n\
+         \n\
+         Let's plan.\n\
+         --alt\n\
+         Content-Type: text/html; charset=\"utf-8\"\n\
+         \n\
+         <p>Let's plan.</p>\n\
+         --alt\n\
+         Content-Type: text/calendar; charset=\"utf-8\"; method=REQUEST\n\
+         Content-Transfer-Encoding: base64\n\
+         \n\
+         QkVHSU46VkNBTEVOREFSDQpFTkQ6VkNBTEVOREFSDQo=\n\
+         --alt--\n";
+
+    #[test]
+    fn an_outlook_invitation_lists_its_calendar_as_invite_ics() {
+        let raw = crlf(OUTLOOK_INVITE);
+        let keys = crate::smime::Keys::none();
+        let m = message(&raw, "k", &crate::mail::Receiver::Nobody, &keys).unwrap();
+        assert_eq!(m.attachments.len(), 1);
+        let a = &m.attachments[0];
+        assert_eq!(
+            (a.name.as_str(), a.mime.as_str()),
+            (INVITE_NAME, "text/calendar")
+        );
+        assert_eq!(
+            attachment(&raw, &a.attachment_id, &keys).as_deref(),
+            Some(&b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"[..])
+        );
+        // The body is still the message's own text, not the calendar.
+        assert!(m.html.unwrap().contains("Let's plan."));
+    }
+
+    #[test]
+    fn a_named_calendar_file_is_not_listed_twice() {
+        let raw = crlf(&OUTLOOK_INVITE.replace(
+            "--alt--\n",
+            "--alt\n\
+             Content-Type: application/ics; name=\"invite.ics\"\n\
+             Content-Disposition: attachment; filename=\"invite.ics\"\n\
+             \n\
+             BEGIN:VCALENDAR\n\
+             END:VCALENDAR\n\
+             --alt--\n",
+        ));
+        let keys = crate::smime::Keys::none();
+        let m = message(&raw, "k", &crate::mail::Receiver::Nobody, &keys).unwrap();
+        assert_eq!(m.attachments.len(), 1);
+        assert_eq!(m.attachments[0].mime, "application/ics");
+    }
 
     #[test]
     fn mixed_message_lists_real_attachments_and_inlines_images() {

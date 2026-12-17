@@ -29,6 +29,23 @@ impl std::error::Error for HistoryExpired {}
 #[derive(Debug)]
 pub struct DraftGone;
 
+/// A forwarded message's files could not be read for its draft or its send: the message is
+/// no longer where it was on the server (moved or deleted since it was opened). Not the
+/// draft being gone, so never [`is_gone`].
+#[derive(Debug)]
+pub struct ForwardedGone;
+
+impl std::fmt::Display for ForwardedGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "The forwarded message is no longer on the server, so its attachments can't be \
+             added. Open it again and forward it, or remove its attachments.",
+        )
+    }
+}
+
+impl std::error::Error for ForwardedGone {}
+
 impl std::fmt::Display for DraftGone {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("That draft is no longer in Gmail.")

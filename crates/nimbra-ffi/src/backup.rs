@@ -136,6 +136,7 @@ mod tests {
         let mut mac = Settings {
             accounts: vec![
                 AccountRef {
+                    shared_mailboxes: Vec::new(),
                     id: "m1".into(),
                     email: email.into(),
                     name: "Mac Name".into(),
@@ -152,6 +153,7 @@ mod tests {
                     color: Some("#4a86e8".into()),
                 },
                 AccountRef {
+                    shared_mailboxes: Vec::new(),
                     id: "m2".into(),
                     email: without.into(),
                     name: String::new(),

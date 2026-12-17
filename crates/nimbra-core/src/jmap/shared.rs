@@ -31,19 +31,23 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::mapping::LABEL_PREFIX;
 use super::{Client, MAIL, gone, is_id, refused_for};
 use crate::mail::{
-    Changes, Draft, HistoryExpired, Label, Message, OtherMailbox, Outgoing, OutgoingFile,
-    Provider as _, SavedDraft, Summary, View,
+    Changes, HistoryExpired, Label, OtherMailbox, Outgoing, OutgoingFile, Provider as _, Summary,
+    View,
 };
+#[cfg(test)]
+use crate::scoping::scoped_row;
+use crate::scoping::{Points, each, refs, scoped, split, split_row};
+pub(super) use crate::scoping::{Scoped, Unscoped};
 
-/// What goes between a shared account's id and an id of its.
-const SEPARATOR: char = ';';
+/// Which client an id is for (`scoping::Route`).
+type Route = crate::scoping::Route<Arc<Client>>;
+
 /// The most shared accounts read.
 const MOST_SHARED: usize = 16;
 /// The longest shared account id used as its key (`Account::key`); a longer one's key is
@@ -137,204 +141,8 @@ fn key(id: &str) -> String {
     format!("_{}", &hex[..DIGEST])
 }
 
-/// An id of a shared account's, as it leaves: the account's id before it.
-fn scoped(account: &str, id: &str) -> String {
-    format!("{account}{SEPARATOR}{id}")
-}
-
-/// A row's id as it leaves: a thread's scoped, or a message row's thread and message each.
-fn scoped_row(account: &str, id: &str) -> String {
-    match crate::mail::message_row(id) {
-        Some((thread, message)) => {
-            crate::mail::message_row_id(&scoped(account, thread), &scoped(account, message))
-        }
-        None => scoped(account, id),
-    }
-}
-
-/// The account part and the rest of a scoped id; `None` for one that is not.
-fn split(id: &str) -> Option<(&str, &str)> {
-    id.split_once(SEPARATOR)
-        .filter(|(account, rest)| is_id(account) && !rest.is_empty())
-}
-
-/// The account part of a scoped row id and the row's own id: a message row's when both
-/// its parts are the same account's.
-fn split_row(id: &str) -> Option<(&str, String)> {
-    match crate::mail::message_row(id) {
-        Some((thread, message)) => {
-            let (account, thread) = split(thread)?;
-            let (same, message) = split(message)?;
-            (same == account).then(|| (account, crate::mail::message_row_id(thread, message)))
-        }
-        None => split(id).map(|(account, rest)| (account, rest.to_string())),
-    }
-}
-
-/// What a shared account's client gives, its ids made the account's (`scoped`) as it
-/// leaves.
-pub(super) trait Scoped {
-    fn scoped(self, account: &str) -> Self;
-}
-
-impl Scoped for () {
-    fn scoped(self, _: &str) -> Self {}
-}
-
-/// A page token: the shared account's own, asked again of it.
-impl Scoped for String {
-    fn scoped(self, _: &str) -> Self {
-        self
-    }
-}
-
-impl<T: Scoped> Scoped for Option<T> {
-    fn scoped(self, account: &str) -> Self {
-        self.map(|t| t.scoped(account))
-    }
-}
-
-/// What has no ids in it (a message's raw content).
-pub(super) struct Unscoped<T>(pub(super) T);
-
-impl<T> Scoped for Unscoped<T> {
-    fn scoped(self, _: &str) -> Self {
-        self
-    }
-}
-
-impl<T: Scoped> Scoped for Vec<T> {
-    fn scoped(self, account: &str) -> Self {
-        self.into_iter().map(|t| t.scoped(account)).collect()
-    }
-}
-
-/// A label's count.
-impl Scoped for (u32, u32) {
-    fn scoped(self, _: &str) -> Self {
-        self
-    }
-}
-
-impl<T: Scoped> Scoped for Result<T> {
-    fn scoped(self, account: &str) -> Self {
-        self.map(|t| t.scoped(account))
-    }
-}
-
-impl<A: Scoped, B: Scoped> Scoped for (A, B) {
-    fn scoped(self, account: &str) -> Self {
-        (self.0.scoped(account), self.1.scoped(account))
-    }
-}
-
-/// Its folders' labels made the account's, and `SHARED` beside them.
-fn scoped_labels(account: &str, labels: &mut Vec<String>) {
-    for label in labels.iter_mut() {
-        if label.starts_with(LABEL_PREFIX) {
-            *label = scoped(account, label);
-        }
-    }
-    labels.push(crate::mail::SHARED.to_string());
-}
-
-impl Scoped for Summary {
-    fn scoped(mut self, account: &str) -> Self {
-        self.id = scoped_row(account, &self.id);
-        scoped_labels(account, &mut self.labels);
-        for labels in &mut self.message_labels {
-            scoped_labels(account, labels);
-        }
-        self
-    }
-}
-
-impl Scoped for Message {
-    fn scoped(mut self, account: &str) -> Self {
-        self.key = scoped(account, &self.key);
-        for attachment in &mut self.attachments {
-            attachment.message_id = scoped(account, &attachment.message_id);
-        }
-        self
-    }
-}
-
-/// A thread id that may be empty (not known): scoped when it is not.
-fn scoped_thread(account: &str, thread: &mut String) {
-    if !thread.is_empty() {
-        *thread = scoped(account, thread);
-    }
-}
-
-impl Scoped for Draft {
-    fn scoped(mut self, account: &str) -> Self {
-        self.id = scoped(account, &self.id);
-        scoped_thread(account, &mut self.thread_id);
-        for attachment in &mut self.attachments {
-            attachment.message_id = scoped(account, &attachment.message_id);
-        }
-        if let Some(reply) = &mut self.reply {
-            scoped_thread(account, &mut reply.thread_id);
-        }
-        self
-    }
-}
-
-impl Scoped for SavedDraft {
-    fn scoped(mut self, account: &str) -> Self {
-        self.id = scoped(account, &self.id);
-        scoped_thread(account, &mut self.thread_id);
-        self
-    }
-}
-
-impl Scoped for Label {
-    fn scoped(mut self, account: &str) -> Self {
-        self.id = scoped(account, &self.id);
-        self
-    }
-}
-
 /// Sidebar counts (unread, total) by label id.
 type Counts = HashMap<String, (u32, u32)>;
-
-/// Which client an id is for.
-enum Route {
-    /// The account's own.
-    Own,
-    /// A shared account's client, and the id as it knows it.
-    Shared(Arc<Client>, String),
-    /// A shared account's that is no longer shared (`Client::history_since`).
-    Gone,
-}
-
-/// Where the change feed is for the account and its shared accounts (`Provider::history`):
-/// the account's own state alone while it has none (as before there were any), else this
-/// as JSON.
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Points {
-    own: String,
-    shared: BTreeMap<String, String>,
-}
-
-impl Points {
-    /// The points in `text`: a plain state is the account's own alone.
-    fn read(text: &str) -> Points {
-        serde_json::from_str(text).unwrap_or_else(|_| Points {
-            own: text.to_string(),
-            shared: BTreeMap::new(),
-        })
-    }
-
-    fn text(&self) -> String {
-        if self.shared.is_empty() {
-            self.own.clone()
-        } else {
-            serde_json::to_string(self).unwrap_or_default()
-        }
-    }
-}
 
 impl Client {
     /// A client of a shared account, with this one's session, sign-in, request slots and
@@ -901,22 +709,6 @@ fn skipped(error: &anyhow::Error) {
         "failed"
     };
     eprintln!("nimbra: a shared mailbox {why}; it is read again on the next check");
-}
-
-/// Borrowed, as the clients' own methods take them.
-fn refs(labels: &[String]) -> Vec<&str> {
-    labels.iter().map(String::as_str).collect()
-}
-
-/// One result for each id: `found`'s, or its error for each (`mail::Errors`).
-fn each(ids: &[String], found: Result<Vec<Result<()>>>) -> Vec<Result<()>> {
-    match found {
-        Ok(found) => found,
-        Err(error) => {
-            let mut errors = crate::mail::Errors::new(error);
-            ids.iter().map(|_| Err(errors.next())).collect()
-        }
-    }
 }
 
 #[cfg(test)]
