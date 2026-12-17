@@ -1878,7 +1878,7 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * The mailboxes an account lists, in order: the Split Inbox (Gmail's inbox and its
      * four categories; none for an account with its own servers), the other mailboxes,
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
-     * them). Disk.
+     * them), without a shared mailbox's (`Label::shared`). Disk.
      */
     func mailboxes(accountId: String) throws  -> [MailboxEntry]
     
@@ -3748,7 +3748,7 @@ open func loadMore(accountId: String, mailbox: Mailbox, page: String)throws  -> 
      * The mailboxes an account lists, in order: the Split Inbox (Gmail's inbox and its
      * four categories; none for an account with its own servers), the other mailboxes,
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
-     * them). Disk.
+     * them), without a shared mailbox's (`Label::shared`). Disk.
      */
 open func mailboxes(accountId: String)throws  -> [MailboxEntry]  {
     return try  FfiConverterSequenceTypeMailboxEntry.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -6594,6 +6594,11 @@ public struct Label: Equatable, Hashable {
      * `None` on any other server.
      */
     public var proton: ProtonPlace?
+    /**
+     * The shared mailbox it is a folder of (a team's, another user's): list it under
+     * that mailbox, never among the account's own labels. `None` for the account's own.
+     */
+    public var shared: SharedPlace?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6606,11 +6611,16 @@ public struct Label: Equatable, Hashable {
          * On Proton Mail Bridge, which of its places it is in: its folders or its labels.
          * `name` is the whole one ("Folders/Work"); show it without Bridge's part ("Work").
          * `None` on any other server.
-         */proton: ProtonPlace? = nil) {
+         */proton: ProtonPlace? = nil, 
+        /**
+         * The shared mailbox it is a folder of (a team's, another user's): list it under
+         * that mailbox, never among the account's own labels. `None` for the account's own.
+         */shared: SharedPlace? = nil) {
         self.id = id
         self.name = name
         self.color = color
         self.proton = proton
+        self.shared = shared
     }
 
     
@@ -6632,7 +6642,8 @@ public struct FfiConverterTypeLabel: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 color: FfiConverterOptionString.read(from: &buf), 
-                proton: FfiConverterOptionTypeProtonPlace.read(from: &buf)
+                proton: FfiConverterOptionTypeProtonPlace.read(from: &buf), 
+                shared: FfiConverterOptionTypeSharedPlace.read(from: &buf)
         )
     }
 
@@ -6641,6 +6652,7 @@ public struct FfiConverterTypeLabel: FfiConverterRustBuffer {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.color, into: &buf)
         FfiConverterOptionTypeProtonPlace.write(value.proton, into: &buf)
+        FfiConverterOptionTypeSharedPlace.write(value.shared, into: &buf)
     }
 }
 
@@ -8921,6 +8933,87 @@ public func FfiConverterTypeSenderPictureRequest_lift(_ buf: RustBuffer) throws 
 #endif
 @Sendable public func FfiConverterTypeSenderPictureRequest_lower(_ value: SenderPictureRequest) -> RustBuffer {
     return FfiConverterTypeSenderPictureRequest.lower(value)
+}
+
+
+/**
+ * A shared mailbox a label is a folder of (`mail::Shared`).
+ */
+public struct SharedPlace: Equatable, Hashable {
+    /**
+     * Its id, the same for each of its folders: group them by it.
+     */
+    public var group: String
+    /**
+     * Its name, as the apps show it.
+     */
+    public var name: String
+    /**
+     * What the folder is for in it; `None` for its other folders. Its Drafts count every
+     * thread, as the account's own Drafts do.
+     */
+    public var role: SharedRole?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Its id, the same for each of its folders: group them by it.
+         */group: String, 
+        /**
+         * Its name, as the apps show it.
+         */name: String, 
+        /**
+         * What the folder is for in it; `None` for its other folders. Its Drafts count every
+         * thread, as the account's own Drafts do.
+         */role: SharedRole? = nil) {
+        self.group = group
+        self.name = name
+        self.role = role
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SharedPlace: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSharedPlace: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SharedPlace {
+        return
+            try SharedPlace(
+                group: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                role: FfiConverterOptionTypeSharedRole.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SharedPlace, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.group, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionTypeSharedRole.write(value.role, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSharedPlace_lift(_ buf: RustBuffer) throws -> SharedPlace {
+    return try FfiConverterTypeSharedPlace.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSharedPlace_lower(_ value: SharedPlace) -> RustBuffer {
+    return FfiConverterTypeSharedPlace.lower(value)
 }
 
 
@@ -12623,6 +12716,103 @@ public func FfiConverterTypeServerSecurity_lift(_ buf: RustBuffer) throws -> Ser
 
 
 /**
+ * What a shared mailbox's folder is for (`mail::Role`).
+ */
+
+public enum SharedRole: Equatable, Hashable {
+    
+    case inbox
+    case sent
+    case drafts
+    case trash
+    case spam
+    case archive
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SharedRole: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSharedRole: FfiConverterRustBuffer {
+    typealias SwiftType = SharedRole
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SharedRole {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .inbox
+        
+        case 2: return .sent
+        
+        case 3: return .drafts
+        
+        case 4: return .trash
+        
+        case 5: return .spam
+        
+        case 6: return .archive
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SharedRole, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .inbox:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .sent:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .drafts:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .trash:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .spam:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .archive:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSharedRole_lift(_ buf: RustBuffer) throws -> SharedRole {
+    return try FfiConverterTypeSharedRole.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSharedRole_lower(_ value: SharedRole) -> RustBuffer {
+    return FfiConverterTypeSharedRole.lower(value)
+}
+
+
+
+/**
  * A time the Snooze menu offers.
  */
 
@@ -13665,6 +13855,30 @@ fileprivate struct FfiConverterOptionTypeSenderPicture: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeSharedPlace: FfiConverterRustBuffer {
+    typealias SwiftType = SharedPlace?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSharedPlace.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSharedPlace.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSignatureInfo: FfiConverterRustBuffer {
     typealias SwiftType = SignatureInfo?
 
@@ -13801,6 +14015,30 @@ fileprivate struct FfiConverterOptionTypeProtonPlace: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeProtonPlace.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSharedRole: FfiConverterRustBuffer {
+    typealias SwiftType = SharedRole?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSharedRole.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSharedRole.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -15427,7 +15665,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_load_more() != 48061) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_mailboxes() != 9049) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_mailboxes() != 63586) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_read_thread() != 31198) {

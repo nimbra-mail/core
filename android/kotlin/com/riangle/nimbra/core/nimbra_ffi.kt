@@ -2027,7 +2027,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_load_more() and 0xFFFF) != 48061) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_mailboxes() and 0xFFFF) != 9049) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_mailboxes() and 0xFFFF) != 63586) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_read_thread() and 0xFFFF) != 31198) {
@@ -4153,7 +4153,7 @@ public interface EngineInterface {
      * The mailboxes an account lists, in order: the Split Inbox (Gmail's inbox and its
      * four categories; none for an account with its own servers), the other mailboxes,
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
-     * them). Disk.
+     * them), without a shared mailbox's (`Label::shared`). Disk.
      */
     fun `mailboxes`(`accountId`: kotlin.String): List<MailboxEntry>
     
@@ -6556,7 +6556,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * The mailboxes an account lists, in order: the Split Inbox (Gmail's inbox and its
      * four categories; none for an account with its own servers), the other mailboxes,
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
-     * them). Disk.
+     * them), without a shared mailbox's (`Label::shared`). Disk.
      */
     @Throws(NimbraException::class)override fun `mailboxes`(`accountId`: kotlin.String): List<MailboxEntry> {
             return FfiConverterSequenceTypeMailboxEntry.lift(
@@ -9697,6 +9697,12 @@ data class Label (
      * `None` on any other server.
      */
     var `proton`: ProtonPlace? = null 
+    , 
+    /**
+     * The shared mailbox it is a folder of (a team's, another user's): list it under
+     * that mailbox, never among the account's own labels. `None` for the account's own.
+     */
+    var `shared`: SharedPlace? = null 
     
 ){
     
@@ -9717,6 +9723,7 @@ public object FfiConverterTypeLabel: FfiConverterRustBuffer<Label> {
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalTypeProtonPlace.read(buf),
+            FfiConverterOptionalTypeSharedPlace.read(buf),
         )
     }
 
@@ -9724,7 +9731,8 @@ public object FfiConverterTypeLabel: FfiConverterRustBuffer<Label> {
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`color`) +
-            FfiConverterOptionalTypeProtonPlace.allocationSize(value.`proton`)
+            FfiConverterOptionalTypeProtonPlace.allocationSize(value.`proton`) +
+            FfiConverterOptionalTypeSharedPlace.allocationSize(value.`shared`)
     )
 
     override fun write(value: Label, buf: ByteBuffer) {
@@ -9732,6 +9740,7 @@ public object FfiConverterTypeLabel: FfiConverterRustBuffer<Label> {
             FfiConverterString.write(value.`name`, buf)
             FfiConverterOptionalString.write(value.`color`, buf)
             FfiConverterOptionalTypeProtonPlace.write(value.`proton`, buf)
+            FfiConverterOptionalTypeSharedPlace.write(value.`shared`, buf)
     }
 }
 
@@ -11416,6 +11425,62 @@ public object FfiConverterTypeSenderPictureRequest: FfiConverterRustBuffer<Sende
             FfiConverterString.write(value.`address`, buf)
             FfiConverterTypeAuthenticity.write(value.`authenticity`, buf)
             FfiConverterUInt.write(value.`pixels`, buf)
+    }
+}
+
+
+
+/**
+ * A shared mailbox a label is a folder of (`mail::Shared`).
+ */
+data class SharedPlace (
+    /**
+     * Its id, the same for each of its folders: group them by it.
+     */
+    var `group`: kotlin.String
+    , 
+    /**
+     * Its name, as the apps show it.
+     */
+    var `name`: kotlin.String
+    , 
+    /**
+     * What the folder is for in it; `None` for its other folders. Its Drafts count every
+     * thread, as the account's own Drafts do.
+     */
+    var `role`: SharedRole? = null 
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSharedPlace: FfiConverterRustBuffer<SharedPlace> {
+    override fun read(buf: ByteBuffer): SharedPlace {
+        return SharedPlace(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalTypeSharedRole.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SharedPlace) = (
+            FfiConverterString.allocationSize(value.`group`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterOptionalTypeSharedRole.allocationSize(value.`role`)
+    )
+
+    override fun write(value: SharedPlace, buf: ByteBuffer) {
+            FfiConverterString.write(value.`group`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterOptionalTypeSharedRole.write(value.`role`, buf)
     }
 }
 
@@ -14494,6 +14559,47 @@ public object FfiConverterTypeServerSecurity: FfiConverterRustBuffer<ServerSecur
 
 
 /**
+ * What a shared mailbox's folder is for (`mail::Role`).
+ */
+
+enum class SharedRole {
+    
+    INBOX,
+    SENT,
+    DRAFTS,
+    TRASH,
+    SPAM,
+    ARCHIVE;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSharedRole: FfiConverterRustBuffer<SharedRole> {
+    override fun read(buf: ByteBuffer) = try {
+        SharedRole.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: SharedRole) = 4UL
+
+    override fun write(value: SharedRole, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * A time the Snooze menu offers.
  */
 
@@ -15420,6 +15526,38 @@ public object FfiConverterOptionalTypeSenderPicture: FfiConverterRustBuffer<Send
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeSharedPlace: FfiConverterRustBuffer<SharedPlace?> {
+    override fun read(buf: ByteBuffer): SharedPlace? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeSharedPlace.read(buf)
+    }
+
+    override fun allocationSize(value: SharedPlace?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeSharedPlace.allocationSize(value)
+        }
+    }
+
+    override fun write(value: SharedPlace?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeSharedPlace.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeSignatureInfo: FfiConverterRustBuffer<SignatureInfo?> {
     override fun read(buf: ByteBuffer): SignatureInfo? {
         if (buf.get().toInt() == 0) {
@@ -15602,6 +15740,38 @@ public object FfiConverterOptionalTypeProtonPlace: FfiConverterRustBuffer<Proton
         } else {
             buf.put(1)
             FfiConverterTypeProtonPlace.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeSharedRole: FfiConverterRustBuffer<SharedRole?> {
+    override fun read(buf: ByteBuffer): SharedRole? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeSharedRole.read(buf)
+    }
+
+    override fun allocationSize(value: SharedRole?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeSharedRole.allocationSize(value)
+        }
+    }
+
+    override fun write(value: SharedRole?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeSharedRole.write(value, buf)
         }
     }
 }
