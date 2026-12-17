@@ -574,6 +574,10 @@ struct State {
     /// next launch's connections not to ask again.
     #[serde(default)]
     known: Option<Known>,
+    /// What the server's NAMESPACE last said (`Client::namespaces`): taken when it can't
+    /// say, so shared mailboxes' folders are never taken for the account's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    namespaces: Option<Namespaces>,
 }
 
 /// What an IMAP server said it can do (its CAPABILITY), upper case: `before` signing in
@@ -630,6 +634,7 @@ impl Default for State {
             kept_from: HashMap::new(),
             one_folder: false,
             known: None,
+            namespaces: None,
         }
     }
 }
@@ -649,6 +654,7 @@ impl State {
             origins: saved.origins,
             kept_from: saved.kept_from,
             one_folder: saved.one_folder,
+            namespaces: saved.namespaces,
             ..State::default()
         }
     }
@@ -1141,7 +1147,7 @@ impl<'a> Shown<'a> {
 impl Takes for Shown<'_> {
     fn may_take_all(&self, folder: &Folder) -> bool {
         match self.view.base() {
-            View::AllMail => true,
+            View::AllMail => folder.shared.is_none(),
             View::Starred => false,
             // A Done row has a message in no inbox that is not the account's own, so with
             // every copy outside the inbox, Sent and Drafts.
@@ -1169,6 +1175,13 @@ impl Takes for Shown<'_> {
     }
 
     fn takes(&self, row: &Summary) -> bool {
+        // A shared mailbox's row is in its own folders alone (`View::takes`): the copies
+        // looked at are every folder's, for a row's labels (`row_folders`).
+        if !matches!(self.view, View::Label(_))
+            && row.labels.iter().any(|l| l == crate::mail::SHARED)
+        {
+            return false;
+        }
         let in_shown = row.labels.iter().any(|l| self.labels.contains(l));
         match self.view.base() {
             View::Starred => row.starred,
@@ -1468,6 +1481,9 @@ pub struct Client {
     said_proton: Mutex<Option<bool>>,
     /// What the server's NAMESPACE said, once asked (`namespaces`).
     namespaces: Mutex<Option<Namespaces>>,
+    /// Shared namespaces the server listed nothing in, or refused to list, this session
+    /// (`unlisted_names`).
+    unlisted: Mutex<HashSet<String>>,
     /// The mailbox the user has open, its folder looked at on every look
     /// (`Provider::watch_open`).
     open: Mutex<Option<(View, Option<String>)>>,
@@ -1694,6 +1710,7 @@ impl Client {
             proton: std::sync::atomic::AtomicBool::new(false),
             said_proton: Mutex::new(None),
             namespaces: Mutex::new(None),
+            unlisted: Mutex::default(),
             open: Mutex::new(None),
             clock: crate::listing::CountClock::default(),
             no_all_mail_said: std::sync::atomic::AtomicBool::new(false),
@@ -1930,33 +1947,77 @@ impl Client {
     }
 
     /// Where the server keeps the account's own folders and other people's and shared
-    /// ones (`Namespaces`), where it says (NAMESPACE): asked once it answers. A server that
-    /// cannot say, or refuses, has no shared mailboxes this time (asked again at the next
-    /// listing); one whose answer cannot be read, none from then on. That answer leaves the
-    /// connection in the middle of it, so it fails (`broken`), to be opened again.
-    fn namespaces(&self, connection: &mut Connection) -> Result<Namespaces> {
+    /// ones (`Namespaces`), where it says (NAMESPACE): asked once a session. It is only for
+    /// shared mailboxes, so a server that can't say, refuses or answers what can't be read
+    /// is taken as saying what it said last (`State::namespaces`), or none, until the next
+    /// session: a listing never fails for it. `Err` only when the connection went with it
+    /// (`broken`), to be opened again as usual; the listing then doesn't ask again.
+    fn namespaces<S: Read + Write>(
+        &self,
+        session: &mut ::imap::Session<S>,
+        able: bool,
+    ) -> Result<Namespaces> {
         if let Some(namespaces) = self.namespaces.lock().unwrap().clone() {
             return Ok(namespaces);
         }
-        if !connection.abilities.namespace {
-            return Ok(Namespaces::default());
-        }
-        let answer = match connection
-            .session
-            .run_command_and_read_response("NAMESPACE")
-        {
-            Ok(answer) => answer,
-            Err(::imap::Error::No(_) | ::imap::Error::Bad(_)) => return Ok(Namespaces::default()),
-            Err(error) => {
-                if unreadable(&error) {
-                    *self.namespaces.lock().unwrap() = Some(Namespaces::default());
+        let asked = if able {
+            session
+                .run_command_and_read_response("NAMESPACE")
+                .map(|answer| namespaces_said(&answer))
+                .map_err(anyhow::Error::from)
+        } else {
+            Ok(Some(Namespaces::default()))
+        };
+        let namespaces = {
+            let mut state = self.state.lock().unwrap();
+            match &asked {
+                Ok(Some(said)) => {
+                    state.namespaces = Some(said.clone());
+                    said.clone()
                 }
-                return Err(error.into());
+                _ => state.namespaces.clone().unwrap_or_default(),
             }
         };
-        let namespaces = namespaces_said(&answer).unwrap_or_default();
         *self.namespaces.lock().unwrap() = Some(namespaces.clone());
-        Ok(namespaces)
+        match asked {
+            Err(error) if broken(&error) => Err(error),
+            _ => Ok(namespaces),
+        }
+    }
+
+    /// The folders of the shared namespaces the listing (`listed`) left out, each listed on
+    /// its own. Only for shared mailboxes, as NAMESPACE is (`namespaces`): a namespace the
+    /// server lists nothing in, or refuses to list, is not asked again this session
+    /// (`unlisted`). `Err` only when the connection went with it (`broken`).
+    fn unlisted_names<S: Read + Write>(
+        &self,
+        session: &mut ::imap::Session<S>,
+        listed: &::imap::types::Names,
+        namespaces: &Namespaces,
+    ) -> Result<Vec<::imap::types::Names>> {
+        let mut more = Vec::new();
+        for (prefix, _) in &namespaces.shared {
+            if listed
+                .iter()
+                .any(|name| name.name().starts_with(prefix.as_str()))
+                || self.unlisted.lock().unwrap().contains(prefix)
+            {
+                continue;
+            }
+            let pattern = quote(&format!("{prefix}*"))?;
+            match session.list(Some(""), Some(&pattern)) {
+                Ok(names) if !names.is_empty() => more.push(names),
+                result => {
+                    self.unlisted.lock().unwrap().insert(prefix.clone());
+                    if let Err(error) = result.map_err(anyhow::Error::from)
+                        && broken(&error)
+                    {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(more)
     }
 
     /// The folders and what each is for. Special-use attributes first; names when the
@@ -1968,20 +2029,9 @@ impl Client {
             return Ok(folders);
         }
         let names = connection.session.list(Some(""), Some("*"))?;
-        let namespaces = self.namespaces(connection)?;
-        let mut more = Vec::new();
-        for (prefix, _) in &namespaces.shared {
-            if !names
-                .iter()
-                .any(|name| name.name().starts_with(prefix.as_str()))
-            {
-                more.push(
-                    connection
-                        .session
-                        .list(Some(""), Some(&quote(&format!("{prefix}*"))?))?,
-                );
-            }
-        }
+        let namespaces =
+            self.namespaces(&mut connection.session, connection.abilities.namespace)?;
+        let more = self.unlisted_names(&mut connection.session, &names, &namespaces)?;
         let names: Vec<&::imap::types::Name> = names
             .iter()
             .chain(more.iter().flat_map(|more| more.iter()))
@@ -7659,7 +7709,7 @@ fn id_says_proton(answer: &[u8]) -> bool {
 /// each folder at the top is a shared mailbox (Dovecot's "shared/bob", Cyrus's
 /// "Other Users.bob", Stalwart's "Shared Folders/team@example.com"). An empty prefix is
 /// not one of them: every folder of the account's own would be in it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Namespaces {
     personal: Option<(String, Option<char>)>,
     shared: Vec<(String, Option<char>)>,
@@ -9639,6 +9689,113 @@ mod tests {
             .collect()
     }
 
+    /// What `Client::namespaces` makes of NAMESPACE answered so (`answer`, with its tag
+    /// `a3`), on a client whose server last said `saved`; then asked again; and what was
+    /// sent.
+    fn namespaces_asked(
+        answer: &str,
+        saved: Option<Namespaces>,
+    ) -> (Result<Namespaces>, Result<Namespaces>, String) {
+        let client = offline_client();
+        client.state.lock().unwrap().namespaces = saved;
+        let (mut session, sent) = scripted(answer);
+        let first = client.namespaces(&mut session, true);
+        let again = client.namespaces(&mut session, true);
+        (first, again, sent_after_sign_in(&sent))
+    }
+
+    #[test]
+    fn a_namespace_the_server_cannot_say_is_what_it_said_last_or_none() {
+        let dovecot = namespaces_said(DOVECOT_NAMESPACE).unwrap();
+        // Refused (NO or BAD): none, for the session, the connection fine.
+        for refused in ["a3 NO not now\r\n", "a3 BAD unknown command\r\n"] {
+            let (first, again, sent) = namespaces_asked(refused, None);
+            assert_eq!(first.unwrap(), Namespaces::default());
+            assert_eq!(again.unwrap(), Namespaces::default());
+            assert_eq!(sent, "a3 NAMESPACE");
+            // What it said last is kept: its shared folders stay shared.
+            let (first, again, _) = namespaces_asked(refused, Some(dovecot.clone()));
+            assert_eq!(first.unwrap(), dovecot);
+            assert_eq!(again.unwrap(), dovecot);
+        }
+        // The connection lost with it: opened again as usual, and not asked again.
+        let (first, again, sent) = namespaces_asked("", Some(dovecot.clone()));
+        assert!(broken(&first.unwrap_err()));
+        assert_eq!(again.unwrap(), dovecot);
+        assert_eq!(sent, "a3 NAMESPACE");
+        // An answer that can't be read leaves the connection out of step: the same.
+        let (first, again, _) = namespaces_asked("* NAMESPACE ((\"\"\r\na3 OK\r\n", None);
+        assert!(broken(&first.unwrap_err()));
+        assert_eq!(again.unwrap(), Namespaces::default());
+        // Answered: kept, for the next session to fall back on.
+        let client = offline_client();
+        let (mut session, _) = scripted(&format!(
+            "{}a3 OK done\r\n",
+            String::from_utf8_lossy(DOVECOT_NAMESPACE)
+        ));
+        assert_eq!(client.namespaces(&mut session, true).unwrap(), dovecot);
+        assert_eq!(client.state.lock().unwrap().namespaces, Some(dovecot));
+        // Not offered: never asked.
+        let client = offline_client();
+        let (mut session, sent) = scripted("");
+        assert_eq!(
+            client.namespaces(&mut session, false).unwrap(),
+            Namespaces::default()
+        );
+        assert_eq!(sent_after_sign_in(&sent), "");
+    }
+
+    #[test]
+    fn a_shared_namespace_the_server_wont_list_is_left_out_and_not_asked_again() {
+        let cyrus = namespaces_said(
+            b"* NAMESPACE ((\"INBOX.\" \".\")) ((\"Other Users.\" \".\")) ((\"Shared Folders.\" \".\"))\r\n",
+        )
+        .unwrap();
+        let client = offline_client();
+        // The listing has neither; one is refused, the other has a folder.
+        let (mut session, sent) = scripted(
+            "* LIST () \".\" INBOX\r\na3 OK done\r\n\
+             a4 NO [NOPERM] no\r\n\
+             * LIST () \".\" \"Shared Folders.team.Sent\"\r\na5 OK done\r\n\
+             * LIST () \".\" INBOX\r\na6 OK done\r\n\
+             * LIST () \".\" \"Shared Folders.team.Sent\"\r\na7 OK done\r\n",
+        );
+        let listed = session.list(Some(""), Some("*")).unwrap();
+        let more = client
+            .unlisted_names(&mut session, &listed, &cyrus)
+            .unwrap();
+        let names: Vec<&str> = more
+            .iter()
+            .flat_map(|m| m.iter())
+            .map(|n| n.name())
+            .collect();
+        assert_eq!(names, ["Shared Folders.team.Sent"]);
+        // The next listing asks only of the one that answered.
+        let listed = session.list(Some(""), Some("*")).unwrap();
+        let more = client
+            .unlisted_names(&mut session, &listed, &cyrus)
+            .unwrap();
+        assert_eq!(more.len(), 1);
+        assert_eq!(
+            sent_after_sign_in(&sent),
+            "a3 LIST \"\" *\n\
+             a4 LIST \"\" \"Other Users.*\"\n\
+             a5 LIST \"\" \"Shared Folders.*\"\n\
+             a6 LIST \"\" *\n\
+             a7 LIST \"\" \"Shared Folders.*\""
+        );
+        // Lost with it: opened again, and not asked again either.
+        let client = offline_client();
+        let (mut session, _) = scripted("* LIST () \".\" INBOX\r\na3 OK done\r\n");
+        let listed = session.list(Some(""), Some("*")).unwrap();
+        let error = client
+            .unlisted_names(&mut session, &listed, &cyrus)
+            .err()
+            .unwrap();
+        assert!(broken(&error));
+        assert_eq!(client.unlisted.lock().unwrap().len(), 1);
+    }
+
     #[test]
     fn namespace_says_where_the_shared_mailboxes_are() {
         let ns = |prefix: &str, separator: Option<char>| (prefix.to_string(), separator);
@@ -10075,15 +10232,56 @@ mod tests {
                     .folders
                     .insert(name.into(), indexed(entry(root, thread, 1_000, false)));
             }
+            // Every copy starred.
+            for known in state.folders.values_mut() {
+                for entry in known.messages.values_mut() {
+                    entry.flagged = true;
+                }
+            }
         }
-        let rows = every_row(&client, &folders, false);
+        // All Mail and Starred are the account's own: the row of its copy alone, though
+        // every folder's copies are looked at for its labels.
+        let listed = |view: View, label: Option<&str>| {
+            let shown: Vec<Folder> = match label {
+                Some(label) => folders
+                    .iter()
+                    .filter(|f| f.label() == label)
+                    .cloned()
+                    .collect(),
+                None => folders.iter().filter(|f| all_mail_of(f)).cloned().collect(),
+            };
+            client
+                .rows(
+                    &folders,
+                    false,
+                    false,
+                    &Shown::new(view, label, &shown),
+                    None,
+                    50,
+                )
+                .unwrap()
+        };
+        for view in [View::AllMail, View::Starred] {
+            let ids: Vec<String> = listed(view, None).into_iter().map(|r| r.id).collect();
+            assert_eq!(ids, std::slice::from_ref(&own), "{view:?}");
+        }
+        // Each shared mailbox lists its own.
+        let mut rows = every_row(&client, &folders, false);
+        for label in [label_id("shared/bob"), label_id("Public/team/INBOX")] {
+            rows.extend(listed(View::Label(0), Some(&label)));
+        }
         let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
         assert_eq!(rows.len(), 3);
-        assert_eq!(row(&own).labels, ["INBOX", "UNREAD"]);
+        assert_eq!(row(&own).labels, ["INBOX", "UNREAD", "STARRED"]);
         let bobs_inbox = label_id("shared/bob");
         assert_eq!(
             row(&bobs).labels,
-            [bobs_inbox.as_str(), crate::mail::SHARED, "UNREAD"]
+            [
+                bobs_inbox.as_str(),
+                crate::mail::SHARED,
+                "UNREAD",
+                "STARRED"
+            ]
         );
         // The inbox lists the account's own; bob's inbox, his.
         assert!(View::Inbox.takes(row(&own), None));
@@ -14375,6 +14573,16 @@ mod live {
                 after.iter().any(|(_, t)| *t != thread_id(root)),
                 "{port}: {after:?}"
             );
+            // With the shared folders indexed, All Mail and Starred are still the account's
+            // own alone.
+            for view in [View::AllMail, View::Starred] {
+                let (rows, _) = c.threads_page(view, None, 100, None).unwrap();
+                assert!(
+                    rows.iter()
+                        .all(|r| !r.labels.iter().any(|l| l == crate::mail::SHARED)),
+                    "{port}: {view:?}"
+                );
+            }
             assert!(!shared.is_empty(), "{port}: no shared folders");
             // None of them is the account's own Sent, Trash or the like.
             let folders = c.known_folders().unwrap();
