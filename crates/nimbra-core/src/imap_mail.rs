@@ -108,6 +108,9 @@ const RAW_KEPT: usize = 40;
 const RAW_KEPT_BYTES: usize = 64 * 1024 * 1024;
 /// Why a shared mailbox's folder is not renamed or deleted here.
 const SHARED_FOLDER: &str = "A shared mailbox's folders are changed by whoever shares it.";
+/// Why one of the server's own folders (an Inbox, a Trash, `NETEASE_FOLDERS`) is not
+/// renamed or deleted.
+const SERVER_FOLDER: &str = "That folder is one the account needs.";
 /// The store record of the index.
 const INDEX: &str = "imap-index";
 /// The index's format (`State::format`): 1 `Entry::authenticity`, and `Entry::dmarc_domain`
@@ -5634,7 +5637,7 @@ impl Provider for Client {
         let mut labels: Vec<Label> = folders
             .into_iter()
             .filter(|f| matches!(f.role, Role::Label | Role::Shared))
-            .map(|f| folder_label(f, &hierarchy, &namespaces, proton))
+            .map(|f| folder_label(f, &hierarchy, &namespaces, proton, &self.servers.imap.host))
             .collect();
         crate::listing::sort_labels(&mut labels);
         Ok(labels)
@@ -5672,6 +5675,7 @@ impl Provider for Client {
             name,
             color: None,
             shared: None,
+            fixed: false,
         })
     }
 
@@ -5689,6 +5693,9 @@ impl Provider for Client {
                 bail!(SHARED_FOLDER);
             }
             let hierarchy = self.hierarchy.lock().unwrap().clone();
+            if server_folder(&self.servers.imap.host, &hierarchy.path(&from)) {
+                bail!(SERVER_FOLDER);
+            }
             // On Proton Mail Bridge, a new path outside its Folders and Labels stays in the
             // one it was in: a folder stays a folder and a label a label.
             let place = Proton::part(&hierarchy.path(&from))
@@ -5741,10 +5748,14 @@ impl Provider for Client {
                 .into_iter()
                 .find(|f| f.name == folder)
                 .map(|f| f.role);
+            let path = self.hierarchy.lock().unwrap().path(&folder);
             match role {
+                Some(Role::Label) if server_folder(&self.servers.imap.host, &path) => {
+                    bail!(SERVER_FOLDER)
+                }
                 Some(Role::Label) => {}
                 Some(Role::Shared) => bail!(SHARED_FOLDER),
-                Some(_) => bail!("That folder is one the account needs."),
+                Some(_) => bail!(SERVER_FOLDER),
                 None => bail!(crate::mail::Answered::gone(
                     "That folder is not here any more."
                 )),
@@ -7712,6 +7723,7 @@ fn folder_label(
     hierarchy: &Hierarchy,
     namespaces: &Namespaces,
     proton: bool,
+    host: &str,
 ) -> Label {
     let name = match namespaces
         .place(&folder.name)
@@ -7725,10 +7737,30 @@ fn folder_label(
         proton: Proton::part(&name)
             .filter(|_| proton && folder.shared.is_none())
             .map(|(place, _)| place),
+        fixed: folder.shared.is_none() && server_folder(host, &name),
         name,
         color: None,
         shared: folder.shared,
     }
+}
+
+/// The folders NetEase's mail (`wants_client_id`) makes for every account: its Drafts,
+/// Sent, Trash and Junk, and its Virus, Ads and Subscriptions folders, which IMAP has no
+/// flag for. Its server refuses to rename or delete them ("can't delete system mailbox").
+const NETEASE_FOLDERS: [&str; 7] = [
+    "草稿箱",
+    "已发送",
+    "已删除",
+    "垃圾邮件",
+    "病毒文件夹",
+    "广告邮件",
+    "订阅邮件",
+];
+
+/// Whether the folder at `path` on the server at `host` is one of the server's own
+/// (`NETEASE_FOLDERS`), listed as a label but never renamed or deleted (`Label::fixed`).
+fn server_folder(host: &str, path: &str) -> bool {
+    wants_client_id(host) && NETEASE_FOLDERS.contains(&path)
 }
 
 /// A path for a new or renamed mailbox on Proton Mail Bridge: inside `place` unless it
@@ -8921,6 +8953,26 @@ mod tests {
     }
 
     #[test]
+    fn netease_built_in_folders_are_labels_that_stay() {
+        let hierarchy = Hierarchy::default();
+        let namespaces = Namespaces::default();
+        let label = |name: &str, host: &str| {
+            let folder = Folder::own(hierarchy.folder(name).unwrap(), Role::Label);
+            folder_label(folder, &hierarchy, &namespaces, false, host)
+        };
+        // Listed, under its own name, but never renamed or deleted.
+        let subscriptions = label("订阅邮件", "imap.163.com");
+        assert_eq!(subscriptions.name, "订阅邮件");
+        assert!(subscriptions.fixed);
+        assert!(label("广告邮件", "imap.126.com").fixed);
+        assert!(label("病毒文件夹", "imaphz.qiye.163.com").fixed);
+        // The user's own folders there, and the same names elsewhere, are the user's.
+        assert!(!label("Work", "imap.163.com").fixed);
+        assert!(!label("订阅邮件/Newsletters", "imap.163.com").fixed);
+        assert!(!label("订阅邮件", "imap.example.com").fixed);
+    }
+
+    #[test]
     fn netease_servers_are_told_who_the_client_is() {
         for host in [
             "imap.163.com",
@@ -10005,7 +10057,15 @@ mod tests {
         let labels: Vec<Label> = folders
             .iter()
             .filter(|f| f.role == Role::Shared)
-            .map(|f| folder_label(f.clone(), &hierarchy, &namespaces, false))
+            .map(|f| {
+                folder_label(
+                    f.clone(),
+                    &hierarchy,
+                    &namespaces,
+                    false,
+                    "imap.example.com",
+                )
+            })
             .collect();
         let names: Vec<&str> = labels.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(
@@ -10126,7 +10186,13 @@ mod tests {
         assert_eq!(hierarchy.prefix, "INBOX.");
         assert_eq!(hierarchy.separator, '.');
         assert_eq!(hierarchy.path("INBOX.Clients"), "Clients");
-        let acme = folder_label(folders[6].clone(), &hierarchy, &namespaces, false);
+        let acme = folder_label(
+            folders[6].clone(),
+            &hierarchy,
+            &namespaces,
+            false,
+            "imap.example.com",
+        );
         assert_eq!(acme.name, "Clients/Acme");
     }
 

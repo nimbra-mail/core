@@ -269,6 +269,10 @@ pub struct Label {
     /// that mailbox, never among the account's own labels. `None` for the account's own.
     #[uniffi(default = None)]
     pub shared: Option<SharedPlace>,
+    /// One of the server's own folders, listed like the user's but never renamed or
+    /// deleted there (NetEase's Ads, Subscriptions and Virus folders): offer neither.
+    #[uniffi(default = false)]
+    pub fixed: bool,
 }
 
 /// A shared mailbox a label is a folder of (`mail::Shared`).
@@ -1447,6 +1451,7 @@ impl From<mail::Label> for Label {
             color: label.color,
             proton: label.proton.map(ProtonPlace::from),
             shared: label.shared.map(SharedPlace::from),
+            fixed: label.fixed,
         }
     }
 }

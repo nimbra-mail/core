@@ -228,6 +228,7 @@ impl Mailboxes {
                     role: m.role.as_deref().and_then(shared_role),
                     ..shared
                 }),
+                fixed: false,
             })
             .collect();
         crate::listing::sort_labels(&mut labels);

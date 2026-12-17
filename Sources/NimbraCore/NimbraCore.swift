@@ -6599,6 +6599,11 @@ public struct Label: Equatable, Hashable {
      * that mailbox, never among the account's own labels. `None` for the account's own.
      */
     public var shared: SharedPlace?
+    /**
+     * One of the server's own folders, listed like the user's but never renamed or
+     * deleted there (NetEase's Ads, Subscriptions and Virus folders): offer neither.
+     */
+    public var fixed: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6615,12 +6620,17 @@ public struct Label: Equatable, Hashable {
         /**
          * The shared mailbox it is a folder of (a team's, another user's): list it under
          * that mailbox, never among the account's own labels. `None` for the account's own.
-         */shared: SharedPlace? = nil) {
+         */shared: SharedPlace? = nil, 
+        /**
+         * One of the server's own folders, listed like the user's but never renamed or
+         * deleted there (NetEase's Ads, Subscriptions and Virus folders): offer neither.
+         */fixed: Bool = false) {
         self.id = id
         self.name = name
         self.color = color
         self.proton = proton
         self.shared = shared
+        self.fixed = fixed
     }
 
     
@@ -6643,7 +6653,8 @@ public struct FfiConverterTypeLabel: FfiConverterRustBuffer {
                 name: FfiConverterString.read(from: &buf), 
                 color: FfiConverterOptionString.read(from: &buf), 
                 proton: FfiConverterOptionTypeProtonPlace.read(from: &buf), 
-                shared: FfiConverterOptionTypeSharedPlace.read(from: &buf)
+                shared: FfiConverterOptionTypeSharedPlace.read(from: &buf), 
+                fixed: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -6653,6 +6664,7 @@ public struct FfiConverterTypeLabel: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.color, into: &buf)
         FfiConverterOptionTypeProtonPlace.write(value.proton, into: &buf)
         FfiConverterOptionTypeSharedPlace.write(value.shared, into: &buf)
+        FfiConverterBool.write(value.fixed, into: &buf)
     }
 }
 

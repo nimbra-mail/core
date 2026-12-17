@@ -1857,6 +1857,11 @@ pub struct Label {
     /// among the account's own labels. `None` for the account's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<Shared>,
+    /// One of the server's own folders that it lists like the user's, and refuses to rename
+    /// or delete: NetEase's Ads, Subscriptions and Virus folders. The apps offer neither.
+    /// `false` for the user's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
 }
 
 impl Label {
@@ -1868,6 +1873,7 @@ impl Label {
             color: None,
             proton: None,
             shared: None,
+            fixed: false,
         }
     }
 

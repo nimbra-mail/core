@@ -1545,6 +1545,7 @@ mod tests {
             color: None,
             proton: None,
             shared: None,
+            fixed: false,
         };
         let labels = [
             label("1", "Finance"),
@@ -2085,6 +2086,7 @@ mod tests {
             color: None,
             proton: None,
             shared: None,
+            fixed: false,
         };
         let one = [label("L1", "Receipts"), label("L2", "Travel")];
         let two = [label("L9", "receipts"), label("L1", "Work")];
@@ -2379,6 +2381,7 @@ mod tests {
             color: None,
             proton: None,
             shared: None,
+            fixed: false,
         }
     }
 

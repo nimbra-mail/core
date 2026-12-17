@@ -4492,6 +4492,7 @@ fn user_labels(listing: LabelListing) -> Vec<Label> {
                 .and_then(|c| crate::label_colors::normalize(&c.background_color)),
             proton: None,
             shared: None,
+            fixed: false,
         })
         .collect();
     crate::listing::sort_labels(&mut labels);

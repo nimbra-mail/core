@@ -722,6 +722,7 @@ impl Client {
                 color: None,
                 proton: None,
                 shared: None,
+                fixed: false,
             });
         }
         let mut create = Map::new();
@@ -747,6 +748,7 @@ impl Client {
             color: None,
             proton: None,
             shared: None,
+            fixed: false,
         })
     }
 

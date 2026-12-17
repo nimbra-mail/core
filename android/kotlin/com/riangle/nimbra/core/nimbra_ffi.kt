@@ -9703,6 +9703,12 @@ data class Label (
      * that mailbox, never among the account's own labels. `None` for the account's own.
      */
     var `shared`: SharedPlace? = null 
+    , 
+    /**
+     * One of the server's own folders, listed like the user's but never renamed or
+     * deleted there (NetEase's Ads, Subscriptions and Virus folders): offer neither.
+     */
+    var `fixed`: kotlin.Boolean = false 
     
 ){
     
@@ -9724,6 +9730,7 @@ public object FfiConverterTypeLabel: FfiConverterRustBuffer<Label> {
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalTypeProtonPlace.read(buf),
             FfiConverterOptionalTypeSharedPlace.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -9732,7 +9739,8 @@ public object FfiConverterTypeLabel: FfiConverterRustBuffer<Label> {
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`color`) +
             FfiConverterOptionalTypeProtonPlace.allocationSize(value.`proton`) +
-            FfiConverterOptionalTypeSharedPlace.allocationSize(value.`shared`)
+            FfiConverterOptionalTypeSharedPlace.allocationSize(value.`shared`) +
+            FfiConverterBoolean.allocationSize(value.`fixed`)
     )
 
     override fun write(value: Label, buf: ByteBuffer) {
@@ -9741,6 +9749,7 @@ public object FfiConverterTypeLabel: FfiConverterRustBuffer<Label> {
             FfiConverterOptionalString.write(value.`color`, buf)
             FfiConverterOptionalTypeProtonPlace.write(value.`proton`, buf)
             FfiConverterOptionalTypeSharedPlace.write(value.`shared`, buf)
+            FfiConverterBoolean.write(value.`fixed`, buf)
     }
 }
 
