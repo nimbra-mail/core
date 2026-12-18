@@ -5,7 +5,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ## [Unreleased]
 
 ### Added
-- `MailStore::search_messages`: `search` of the messages a list of messages keeps one by one (`mail::message_row_id`), never their conversations, newest first. With conversations off, an app can show the matches already on the device at once instead of waiting on the servers. `search` is unchanged.
+- `MailStore::search_messages`: `search` of the messages a list of messages keeps one by one (`mail::message_row_id`), never their conversations, newest first. With conversations off, an app can show the matches already on the device at once instead of waiting on the servers. `search` is unchanged. Thanks, [wbonis](https://github.com/wbonis).
 
 ## [0.1.93] - 2026-12-17
 
