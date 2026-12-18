@@ -2060,7 +2060,8 @@ impl Client {
                         cause
                             .downcast_ref::<::imap::Error>()
                             .is_some_and(unreadable)
-                    }) {
+                    }) || out_of_step(&error)
+                    {
                         error.context(format!("Nimbra could not read a reply from {host}"))
                     } else {
                         error.context(format!("{host} ended the connection"))
@@ -7103,8 +7104,26 @@ fn broken(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<::imap::Error>(),
-            Some(::imap::Error::Io(_) | ::imap::Error::ConnectionLost | ::imap::Error::Bye(_))
+            Some(
+                ::imap::Error::Io(_)
+                    | ::imap::Error::ConnectionLost
+                    | ::imap::Error::Bye(_)
+                    // A reply to an earlier command where this one's was due: the
+                    // connection is a reply behind, and every command after would read the
+                    // one before it. It goes, and a new one is opened.
+                    | ::imap::Error::TagMismatch(_)
+            )
         ) || cause.downcast_ref::<std::io::Error>().is_some()
+    })
+}
+
+/// The connection's replies came out of step with its commands (`broken`).
+fn out_of_step(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<::imap::Error>(),
+            Some(::imap::Error::TagMismatch(_))
+        )
     })
 }
 
@@ -9789,6 +9808,22 @@ mod tests {
         };
         assert!(matches!(error, ::imap::Error::Bye(_)));
         assert!(!unreadable(&error));
+    }
+
+    #[test]
+    fn a_connection_a_reply_behind_is_broken_not_used_again() {
+        // A reply left unread (a3's) comes where the next command's (a4) was due.
+        let mut session = scripted_session("a3 OK done\r\na3 OK late\r\na4 OK done\r\n");
+        session.noop().expect("in step");
+        let error = anyhow::Error::new(session.noop().unwrap_err());
+        assert!(matches!(
+            error.downcast_ref::<::imap::Error>(),
+            Some(::imap::Error::TagMismatch(_))
+        ));
+        assert!(broken(&error), "dropped and opened again");
+        assert!(out_of_step(&error));
+        assert!(!unreachable(&error), "not offline");
+        assert!(!refused(&error));
     }
 
     #[test]

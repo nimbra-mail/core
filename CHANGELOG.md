@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- IMAP: a connection whose replies fell out of step with its commands (a reply left unread, so each command read the one before it, `TagMismatch`) was kept and used again, and every action on it failed until the connection was dropped for another reason. A `TagMismatch` now counts as a broken connection (`broken`): it is dropped, a new one is opened, and the command is tried again where it would be after a lost connection.
+
 ## [0.1.95] - 2026-12-18
 
 ### Breaking
