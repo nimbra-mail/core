@@ -1762,6 +1762,28 @@ fn messages_are_kept_one_row_each_beside_their_conversations() {
 }
 
 #[test]
+fn a_search_of_messages_finds_the_kept_message_rows_alone() {
+    let db = MailStore::temp();
+    let fake = messages();
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    messages_page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let query = Query::parse("Subject").unwrap();
+    let found = db.search_messages(&query, 10, |_| None).unwrap();
+    // The messages listed one by one, newest first; never their conversations.
+    assert_eq!(ids(&found), [row("b", "b1"), row("a", "a1")]);
+    assert_eq!(found[1].message.as_deref(), Some("a1"));
+    // The rest of the search is settled on each message as on a conversation.
+    let unread = Query::parse("Subject is:unread").unwrap();
+    assert_eq!(
+        ids(&db.search_messages(&unread, 10, |_| None).unwrap()),
+        [row("a", "a1")]
+    );
+    // A search of conversations still finds the conversations alone.
+    assert_eq!(ids(&db.typed("Subject", 10).unwrap()), ["a", "b"]);
+    remove_db(&db);
+}
+
+#[test]
 fn a_provider_of_threads_alone_lists_its_conversations() {
     let db = MailStore::temp();
     let fake = inbox(2);

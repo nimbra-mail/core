@@ -602,12 +602,35 @@ impl MailStore {
         count: usize,
         label: impl Fn(&str) -> Option<String>,
     ) -> Result<Vec<Row>> {
+        self.search_rows(query, count, label, false)
+    }
+
+    /// `search` of the messages kept one by one (`mail::message_row_id`), for a list of
+    /// messages (conversations off): each message the search surely finds, newest first,
+    /// never a conversation. Only messages listed before are kept so. Blocking (disk).
+    pub fn search_messages(
+        &self,
+        query: &Query,
+        count: usize,
+        label: impl Fn(&str) -> Option<String>,
+    ) -> Result<Vec<Row>> {
+        self.search_rows(query, count, label, true)
+    }
+
+    /// `search` of the conversations, or of the `messages` kept one by one.
+    fn search_rows(
+        &self,
+        query: &Query,
+        count: usize,
+        label: impl Fn(&str) -> Option<String>,
+        messages: bool,
+    ) -> Result<Vec<Row>> {
         let Some((matching, rest)) = fts_query(query) else {
             return Ok(Vec::new());
         };
         // More than asked for: some may not be found in the end.
         let asked = count.saturating_mul(4);
-        let kind = rows_of(false);
+        let kind = rows_of(messages);
         let rows = self.read(move |db| {
             let mut statement = db.prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM search s JOIN threads t ON t.rowid = s.rowid
