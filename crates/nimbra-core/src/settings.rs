@@ -207,6 +207,83 @@ pub struct Signature {
     /// in all of them.
     #[serde(default)]
     pub shared: bool,
+    /// A picture beside or above the text (a logo), sent inside each message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<SignaturePicture>,
+}
+
+impl Settings {
+    /// Deletes the kept signature pictures no signature uses any more (taken out or
+    /// changed in an earlier run). For the app to call once as it starts, so a picture a
+    /// message being written still shows is never gone.
+    pub fn forget_unused_pictures(&self) {
+        let used: Vec<&str> = self
+            .signatures
+            .iter()
+            .filter_map(|s| s.picture.as_ref().map(|p| p.id.as_str()))
+            .collect();
+        crate::signature_pictures::forget_unused(&used);
+    }
+}
+
+impl Signature {
+    /// The signature as a message carries it: its HTML, with its picture laid out beside
+    /// or above it (`signature::with_picture`).
+    pub fn full_html(&self) -> String {
+        match &self.picture {
+            Some(picture) => crate::signature::with_picture(&self.html, picture),
+            None => self.html.clone(),
+        }
+    }
+}
+
+/// A signature's picture: one kept by `signature_pictures`, and how it is laid out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignaturePicture {
+    /// The kept picture (`signature_pictures::Kept::id`).
+    pub id: String,
+    /// Its size in pixels, as kept.
+    pub width: u32,
+    pub height: u32,
+    /// What it shows, for those who cannot see it and for the text part of a message.
+    #[serde(default)]
+    pub alt: String,
+    #[serde(default)]
+    pub placement: PicturePlacement,
+    #[serde(default)]
+    pub size: PictureSize,
+}
+
+/// Where a signature's picture goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PicturePlacement {
+    /// To the left of the text, as tall as it is shown (`PictureSize`) and centred on it.
+    #[default]
+    Beside,
+    /// On a line of its own above the text.
+    Above,
+}
+
+/// How tall a signature's picture is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PictureSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl PictureSize {
+    /// Its height, in CSS pixels (the kept picture has twice as many, for sharp screens).
+    pub fn height(self) -> u32 {
+        match self {
+            Self::Small => 40,
+            Self::Medium => 64,
+            Self::Large => 96,
+        }
+    }
 }
 
 /// Which new mail notifies.
@@ -1309,6 +1386,7 @@ impl Settings {
             name,
             html: String::new(),
             shared: false,
+            picture: None,
         });
         Some(id)
     }
@@ -1461,6 +1539,7 @@ impl Settings {
                 name: "Signature".into(),
                 html: html.clone(),
                 shared: false,
+                picture: None,
             });
             self.set_default_signature(&account, Some(&id));
         }

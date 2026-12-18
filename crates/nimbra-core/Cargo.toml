@@ -23,6 +23,10 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 icu_properties = "2.4"
 # Width and height from an image's header, to refuse pictures too small to show.
 imagesize = { version = "0.15.0", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Pictures chosen for a signature (`signature_pictures`): decoded, made smaller and written
+# again as PNG or JPEG, which also leaves out what the file carried besides the picture
+# (where a photo was taken).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # The keychain API every secret goes through (`secret_store`). Each system's own store is
 # its own crate (below), made the default on first use unless the app gave one.
 keyring-core = "1.1"

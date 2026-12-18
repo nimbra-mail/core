@@ -836,6 +836,7 @@ fn decode_data_image(url: &str) -> Option<(&'static str, Vec<u8>)> {
 /// matching `embedded_pictures`.
 fn inline_pictures_summary(html: &str) -> (usize, u64) {
     const PREFIX: &str = "src=\"data:image/";
+    let html = &*crate::signature_pictures::embed(html);
     if !html.contains(PREFIX) {
         return (0, 0);
     }
@@ -860,11 +861,14 @@ fn inline_pictures_summary(html: &str) -> (usize, u64) {
 }
 
 /// `html` with each `src="data:image/…;base64,…"` (PNG, JPEG, GIF or WebP; how a read
-/// message's embedded pictures are kept, and so a forward's) pointing at an inline part
+/// message's embedded pictures are kept, and so a forward's), and each signature picture
+/// (`nimbra-sig:`, `signature_pictures::embed`), pointing at an inline part
 /// (`cid:`) instead, and those parts: Gmail and Outlook show no `data:` images in mail.
 /// The same picture twice is one part. One that does not decode is left as it was.
 fn embedded_pictures(html: &str) -> Result<(String, Vec<Picture>)> {
     const PREFIX: &str = "src=\"data:image/";
+    // A signature's own picture (`signature_pictures`) goes the same way.
+    let html = &*crate::signature_pictures::embed(html);
     if !html.contains(PREFIX) {
         return Ok((html.to_string(), Vec::new()));
     }

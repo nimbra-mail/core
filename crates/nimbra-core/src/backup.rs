@@ -30,7 +30,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::servers::Servers;
 use crate::settings::{
     AccountRef, AliasSource, AvatarSourceSetting, BadgeCount, CustomColors, MarkRead, NotifyAbout,
-    SIGNATURES_PER_ACCOUNT, Settings, Signature, TextSize, ThemeChoice, ThemeColors, ZOOM_STEPS,
+    PicturePlacement, PictureSize, SIGNATURES_PER_ACCOUNT, Settings, Signature, SignaturePicture,
+    TextSize, ThemeChoice, ThemeColors, ZOOM_STEPS,
 };
 
 /// What the file says it is, so another JSON file is never taken for one.
@@ -287,6 +288,53 @@ pub struct SignatureBackup {
     pub html: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PictureBackup>,
+}
+
+/// A signature's picture, carried in the file itself: another device keeps it again
+/// (`signature_pictures::add`, which checks and prepares it as a chosen file is).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PictureBackup {
+    /// The picture as it was kept, in base64.
+    pub data: String,
+    pub alt: String,
+    pub placement: PicturePlacement,
+    pub size: PictureSize,
+}
+
+impl PictureBackup {
+    fn of(picture: &SignaturePicture) -> Option<Self> {
+        use base64::Engine as _;
+        let (_, bytes) = crate::signature_pictures::load(&picture.id)?;
+        Some(Self {
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            alt: picture.alt.clone(),
+            placement: picture.placement,
+            size: picture.size,
+        })
+    }
+
+    /// The picture kept on this device, or `None` when the file's is not one.
+    fn restore(&self) -> Option<SignaturePicture> {
+        use base64::Engine as _;
+        if self.data.len() > crate::signature_pictures::MAX_BYTES.div_ceil(3) * 4 + 4 {
+            return None;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(self.data.trim())
+            .ok()?;
+        let kept = crate::signature_pictures::add(&bytes).ok()?;
+        Some(SignaturePicture {
+            id: kept.id,
+            width: kept.width,
+            height: kept.height,
+            alt: self.alt.trim().chars().take(200).collect(),
+            placement: self.placement,
+            size: self.size,
+        })
+    }
 }
 
 /// Reads a value, or `None` when it is missing or not understood (a choice from a newer
@@ -499,6 +547,7 @@ pub fn export(settings: &Settings, app: BTreeMap<String, serde_json::Value>) -> 
                         name: signature.name.clone(),
                         html: signature.html.clone(),
                         shared: signature.shared,
+                        picture: signature.picture.as_ref().and_then(PictureBackup::of),
                     })
                     .collect(),
                 default_signature: settings.default_signature.get(id).cloned(),
@@ -671,6 +720,7 @@ impl Backup {
                     name: crate::signature::clean_name(&signature.name),
                     html: crate::signature::clean(&signature.html),
                     shared: signature.shared,
+                    picture: signature.picture.as_ref().and_then(PictureBackup::restore),
                 });
                 ids.insert(signature.id.as_str(), id);
                 added += 1;

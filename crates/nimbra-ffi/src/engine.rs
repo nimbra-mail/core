@@ -1612,7 +1612,7 @@ impl Engine {
             id: signature.id.clone(),
             account_id: signature.account.clone(),
             name: signature.name.clone(),
-            html: signature.html.clone(),
+            html: signature.full_html(),
             is_default: settings
                 .default_signature(&account_id)
                 .is_some_and(|d| d.id == signature.id),

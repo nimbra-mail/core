@@ -386,6 +386,7 @@ pub fn for_display_with(html: &str, image: impl Fn(&str) -> Option<String>) -> S
 }
 
 /// The web addresses of the signature's images (those it keeps), in order, at most 10.
+/// Its own pictures (`signature_pictures`) are not among them: they are never downloaded.
 pub fn image_sources(html: &str) -> Vec<String> {
     let html = clean(html);
     let fragment = Html::parse_fragment(&html);
@@ -397,6 +398,7 @@ pub fn image_sources(html: &str) -> Vec<String> {
     {
         if element.value().name() == "img"
             && let Some(src) = element.value().attr("src")
+            && crate::signature_pictures::id_of(src).is_none()
             && !sources.iter().any(|s| s == src)
         {
             sources.push(src.to_string());
@@ -404,6 +406,90 @@ pub fn image_sources(html: &str) -> Vec<String> {
     }
     sources.truncate(10);
     sources
+}
+
+/// The signature's HTML with its picture laid out as `picture` says: beside the text (a
+/// table, as mail apps lay out a signature: no border, the picture centred on the text)
+/// or above it. Written as `clean` writes it, so a draft's signature can be told from it.
+pub fn with_picture(html: &str, picture: &crate::settings::SignaturePicture) -> String {
+    use crate::settings::PicturePlacement;
+    let src = crate::signature_pictures::src(&picture.id);
+    if crate::signature_pictures::id_of(&src).is_none() {
+        return html.to_string();
+    }
+    let (width, height) = picture_size(picture);
+    let alt = escape_attr(&picture.alt.chars().take(200).collect::<String>());
+    let img = format!(
+        "<img src=\"{src}\" alt=\"{alt}\" width=\"{width}\" height=\"{height}\" style=\"display:block;border:0;min-width:{width}px\">"
+    );
+    let text = html.trim();
+    let laid_out = match picture.placement {
+        _ if text.is_empty() => img,
+        PicturePlacement::Beside => format!(
+            "<table cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"border-collapse:collapse\"><tbody><tr><td valign=\"middle\" width=\"{width}\" style=\"padding:0 16px 0 0;min-width:{width}px\">{img}</td><td valign=\"middle\">{text}</td></tr></tbody></table>"
+        ),
+        PicturePlacement::Above => {
+            format!("<div style=\"margin:0 0 12px 0\">{img}</div>{text}")
+        }
+    };
+    clean(&laid_out)
+}
+
+/// The size a signature's picture is shown at, in CSS pixels: as tall as its size says
+/// (never taller than half its pixels, so it stays sharp), at most 300 wide.
+pub fn picture_size(picture: &crate::settings::SignaturePicture) -> (u32, u32) {
+    let (w, h) = (picture.width.max(1), picture.height.max(1));
+    let mut height = picture.size.height().min(h.div_ceil(2).max(16));
+    let mut width = (u64::from(w) * u64::from(height)).div_ceil(u64::from(h)) as u32;
+    if width > 300 {
+        width = 300;
+        height = ((u64::from(h) * 300).div_ceil(u64::from(w)) as u32).max(1);
+    }
+    (width.max(1), height)
+}
+
+/// A signature as it comes back from a message: a draft's from the server, or the one the
+/// composer's page shows, where each of its pictures is a `data:` image. Each is made the
+/// kept picture it was again (`signature_pictures::adopt`), so it is the signature it was
+/// saved with. Cleaned.
+pub fn from_message(html: &str) -> String {
+    from_message_with(html, crate::signature_pictures::adopt)
+}
+
+fn from_message_with(html: &str, adopt: impl Fn(&[u8]) -> Option<String>) -> String {
+    use base64::Engine as _;
+    const OPEN: &str = "src=\"data:image/";
+    if !html.contains(OPEN) {
+        return clean(html);
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(OPEN) {
+        let value_start = at + "src=\"".len();
+        out.push_str(&rest[..value_start]);
+        let Some(len) = rest[value_start..].find('"') else {
+            rest = &rest[value_start..];
+            break;
+        };
+        let value = &rest[value_start..value_start + len];
+        let adopted = value
+            .split_once(";base64,")
+            .filter(|(kind, _)| {
+                matches!(
+                    kind.to_ascii_lowercase().as_str(),
+                    "data:image/png" | "data:image/jpeg" | "data:image/jpg"
+                )
+            })
+            .and_then(|(_, data)| base64::engine::general_purpose::STANDARD.decode(data).ok())
+            .and_then(|bytes| adopt(&bytes));
+        match adopted {
+            Some(id) => out.push_str(&crate::signature_pictures::src(&id)),
+            None => out.push_str(value),
+        }
+        rest = &rest[value_start + len..];
+    }
+    out.push_str(rest);
+    clean(&out)
 }
 
 fn unescape(text: &str) -> String {
@@ -764,7 +850,10 @@ fn open_tag(name: &str, element: &scraper::node::Element, profile: Profile) -> O
             if profile == Profile::Message {
                 safe_image_data(s).or_else(|| safe_url(s, false))
             } else {
-                safe_url(s, false)
+                // A picture of the signature's own, kept on this device.
+                crate::signature_pictures::id_of(s)
+                    .map(crate::signature_pictures::src)
+                    .or_else(|| safe_url(s, false))
             }
         })?;
         let alt = element.attr("alt").unwrap_or("").trim();
@@ -1729,5 +1818,110 @@ mod tests {
             kept.contains("color:red") && kept.contains("font-size:14px"),
             "{kept}"
         );
+    }
+
+    fn picture(placement: crate::settings::PicturePlacement) -> crate::settings::SignaturePicture {
+        crate::settings::SignaturePicture {
+            id: "a".repeat(64),
+            width: 256,
+            height: 128,
+            alt: "Nimbra \"logo\"".into(),
+            placement,
+            size: crate::settings::PictureSize::Medium,
+        }
+    }
+
+    #[test]
+    fn a_picture_beside_the_text_is_a_table_written_as_clean_writes_it() {
+        use crate::settings::PicturePlacement;
+        let text = "<div><b>Luan</b></div><div><a href=\"https://nimbra.me\">nimbra.me</a></div>";
+        for placement in [PicturePlacement::Beside, PicturePlacement::Above] {
+            let html = with_picture(text, &picture(placement));
+            assert_eq!(clean(&html), html, "{placement:?}");
+            assert!(html.contains(&format!("src=\"nimbra-sig:{}\"", "a".repeat(64))));
+            assert!(html.contains("width=\"128\" height=\"64\""), "{html}");
+            assert!(html.contains("alt=\"Nimbra &quot;logo&quot;\""), "{html}");
+            assert!(html.contains("<b>Luan</b>"));
+            assert_eq!(
+                html.contains("<table"),
+                placement == PicturePlacement::Beside
+            );
+        }
+        // No text: the picture alone.
+        let alone = with_picture("", &picture(PicturePlacement::Beside));
+        assert!(alone.starts_with("<img") && !alone.contains("<table"));
+        // A long line of text never squeezes the picture away.
+        let beside = with_picture(text, &picture(PicturePlacement::Beside));
+        assert!(
+            beside.contains("<td valign=\"middle\" width=\"128\""),
+            "{beside}"
+        );
+        assert!(beside.contains("min-width:128px"), "{beside}");
+        // Not a kept picture's id: the text as it was.
+        let mut odd = picture(PicturePlacement::Beside);
+        odd.id = "../x".into();
+        assert_eq!(with_picture(text, &odd), text);
+    }
+
+    #[test]
+    fn a_picture_is_never_shown_larger_than_sharp_or_wider_than_300() {
+        use crate::settings::PictureSize;
+        let mut p = picture(crate::settings::PicturePlacement::Beside);
+        p.size = PictureSize::Large;
+        assert_eq!(picture_size(&p), (128, 64));
+        p.height = 192;
+        p.width = 192;
+        assert_eq!(picture_size(&p), (96, 96));
+        p.width = 600;
+        p.height = 100;
+        assert_eq!(picture_size(&p), (300, 50));
+    }
+
+    #[test]
+    fn kept_pictures_are_kept_and_never_downloaded() {
+        let id = "b".repeat(64);
+        let html = format!("<img src=\"nimbra-sig:{id}\"><img src=\"https://e.com/l.png\">");
+        let cleaned = clean(&html);
+        assert!(cleaned.contains(&format!("nimbra-sig:{id}")));
+        assert_eq!(
+            image_sources(&cleaned),
+            vec!["https://e.com/l.png".to_string()]
+        );
+        // Only a well-formed one.
+        for bad in ["nimbra-sig:../a", "nimbra-sig:XYZ", "nimbra-sig:"] {
+            assert!(
+                !clean(&format!("<img src=\"{bad}\">")).contains("img"),
+                "{bad}"
+            );
+        }
+        // Shown from what is kept.
+        let shown = for_display_with(&cleaned, |src| {
+            (src == format!("nimbra-sig:{id}")).then(|| "data:image/png;base64,AAAA".to_string())
+        });
+        assert!(
+            shown.contains("src=\"data:image/png;base64,AAAA\""),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_drafts_picture_is_the_kept_one_again() {
+        use base64::Engine as _;
+        let id = "c".repeat(64);
+        let saved = with_picture("<div>Ana</div>", &{
+            let mut p = picture(crate::settings::PicturePlacement::Beside);
+            p.id = id.clone();
+            p
+        });
+        let data = base64::engine::general_purpose::STANDARD.encode(b"picture");
+        let from_server = saved.replace(
+            &format!("nimbra-sig:{id}"),
+            &format!("data:image/png;base64,{data}"),
+        );
+        let adopt = |bytes: &[u8]| (bytes == b"picture").then(|| id.clone());
+        assert_eq!(from_message_with(&from_server, adopt), saved);
+        // One that is not ours goes, as any `data:` image in a signature does.
+        let other = from_server.replace(&data, "b3RoZXI=");
+        assert!(!from_message_with(&other, adopt).contains("<img"));
     }
 }

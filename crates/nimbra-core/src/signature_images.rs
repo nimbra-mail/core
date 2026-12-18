@@ -59,16 +59,21 @@ fn mime(kind: &ImageKind) -> &'static str {
     }
 }
 
-/// The kept copy of `url`, if there is one (checked again as it is read).
+/// The kept copy of `url`, if there is one (checked again as it is read): for a
+/// signature's own picture (`nimbra-sig:`), the picture itself.
 pub fn cached(url: &str) -> Option<Kept> {
     LOADED.with(|loaded| {
         if let Some(found) = loaded.borrow().get(url) {
             return found.clone();
         }
-        let found = path(url)
-            .and_then(|path| std::fs::read(path).ok())
-            .filter(|bytes| bytes.len() <= MAX_BYTES)
-            .and_then(|bytes| Some((sniff(&bytes)?, Arc::new(bytes))));
+        // A picture of the signature's own is kept with the app's data, not downloaded.
+        let found = match crate::signature_pictures::id_of(url) {
+            Some(id) => crate::signature_pictures::load(id).map(|(kind, b)| (kind, Arc::new(b))),
+            None => path(url)
+                .and_then(|path| std::fs::read(path).ok())
+                .filter(|bytes| bytes.len() <= MAX_BYTES)
+                .and_then(|bytes| Some((sniff(&bytes)?, Arc::new(bytes)))),
+        };
         // A miss is not remembered: the download may still arrive.
         if found.is_some() {
             loaded.borrow_mut().insert(url.to_string(), found.clone());

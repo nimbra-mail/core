@@ -4,8 +4,20 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- `settings::Signature` has a new field, `picture` (below): code that builds one as a struct literal adds `picture: None`. `backup::SignatureBackup` has one too. Settings files and backups without it still load, with none.
+
 ### Added
 - `MailStore::search_messages`: `search` of the messages a list of messages keeps one by one (`mail::message_row_id`), never their conversations, newest first. With conversations off, an app can show the matches already on the device at once instead of waiting on the servers. `search` is unchanged. Thanks, [wbonis](https://github.com/wbonis).
+- Signature pictures chosen from the computer ([desktop#752](https://github.com/nimbra-mail/desktop/discussions/752)), sent inside each message instead of linked from a server. `signature_pictures::add(bytes)` reads a PNG, JPEG, GIF or WebP of up to 10 MB, turns it upright, makes it fit 600×192 pixels (twice the largest size it is shown at) and writes it again as PNG or JPEG (whichever is lighter; PNG when it has transparency) of at most 100 KB, which also leaves out the file's metadata (where a photo was taken). It is kept in the data folder's `signature-pictures`, named by its SHA-256, and refused with a `PictureError` (`TooLarge`, `NotAPicture`, `TooDetailed`, `NotSaved`).
+- `Signature::picture`, a `SignaturePicture` (`id`, `width`, `height`, `alt`, `placement`: `Beside` or `Above`, `size`: `Small`, `Medium` or `Large`, 40, 64 or 96 px tall), and `Signature::full_html()`: the text with its picture laid out (`signature::with_picture`; beside it is a borderless table, the picture centred on the text). Use `full_html` for what a message carries; `html` stays the text alone.
+- The picture is written `<img src="nimbra-sig:<sha256>">`, which `signature::clean` keeps (only a well-formed one) and `image_sources` leaves out. `Outgoing` sends it as an inline part (`multipart/related`, `Content-ID`, `Content-Disposition: inline`), as pasted pictures go, with every provider; one no longer kept is left out of the message. `signature_images::cached` and `data_uri` (so `for_display`) show it from the data folder.
+- `signature::from_message(html)`: a signature as it comes back in a message (a draft from the server, or the composer's page), its `data:` pictures made the kept picture again (`signature_pictures::adopt`, which also keeps one made on another device), so it matches the signature it was saved with.
+- Backups carry each signature's picture (`backup::PictureBackup`, base64), prepared again on import as a chosen file is.
+- `Settings::forget_unused_pictures()`: deletes kept pictures no signature uses, for the app to call as it starts.
+
+### Changed
+- FFI: `Engine::signature_for` returns the signature's `full_html` (with its picture).
 
 ## [0.1.93] - 2026-12-17
 

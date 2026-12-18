@@ -31,7 +31,8 @@
 //! - `sending`, `outbox`, `scheduled`, `snooze`, `leaving`: a message from Send until the
 //!   server has it, the offline queue and the decisions about a send, send later, snooze and
 //!   reminders, and what quitting has to finish.
-//! - `contacts`, `blocking`, `signature`, `signature_images`, `settings`, `mailto`,
+//! - `contacts`, `blocking`, `signature`, `signature_images`, `signature_pictures`,
+//!   `settings`, `mailto`,
 //!   `signin_page`: address suggestions, blocked senders, signatures, preferences, email
 //!   links and the page a desktop sign-in ends on.
 //! - `system_contacts`: Apple Contacts as the app hands them over, for suggestions, people
@@ -85,6 +86,7 @@ pub mod servers;
 pub mod settings;
 pub mod signature;
 pub mod signature_images;
+pub mod signature_pictures;
 pub mod signin_page;
 pub mod smime;
 pub mod smtp;
