@@ -41,8 +41,8 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
-    CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore,
-    SignatureScheme, StreamOwned,
+    AlertDescription, CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct,
+    RootCertStore, SignatureScheme, StreamOwned,
 };
 
 use crate::mail::Offline;
@@ -677,6 +677,22 @@ fn handshake_error(error: io::Error, host: &str) -> anyhow::Error {
         Some(rustls::Error::InvalidCertificate(why)) => anyhow!(
             "{host}’s certificate could not be verified ({why:?}), so Nimbra did not connect."
         ),
+        // The server turned down every TLS version, cipher and key exchange offered (TLS
+        // 1.2 and 1.3, ECDHE with AES-GCM or ChaCha20): it offers only older ones, such as
+        // TLS 1.0, CBC ciphers or finite-field Diffie-Hellman (DHE), which rustls doesn't
+        // have. Only the server's settings can change that.
+        Some(
+            rustls::Error::AlertReceived(
+                AlertDescription::HandshakeFailure
+                | AlertDescription::InsufficientSecurity
+                | AlertDescription::ProtocolVersion,
+            )
+            | rustls::Error::PeerIncompatible(_),
+        ) => anyhow!(
+            "{host} offers only older encryption that Nimbra doesn’t use, so no secure \
+             connection could be made. Ask your mail provider to update the server’s security \
+             (TLS) settings."
+        ),
         Some(other) => anyhow!("A secure connection to {host} could not be made ({other})."),
         None => anyhow!(Offline).context(format!("connecting securely to {host}: {error}")),
     }
@@ -1036,6 +1052,43 @@ mod tests {
         let text = handshake_error(error, "imap.gmail.com").to_string();
         assert!(text.starts_with("imap.gmail.com’s certificate is signed by an authority"));
         assert!(text.contains("Antivirus or a work network"));
+    }
+
+    #[test]
+    fn a_server_with_only_older_encryption_is_told_apart() {
+        let alert = |alert| {
+            let error = io::Error::new(
+                io::ErrorKind::InvalidData,
+                rustls::Error::AlertReceived(alert),
+            );
+            handshake_error(error, "mail.uni.example").to_string()
+        };
+        for refused in [
+            AlertDescription::HandshakeFailure,
+            AlertDescription::InsufficientSecurity,
+            AlertDescription::ProtocolVersion,
+        ] {
+            let text = alert(refused);
+            assert!(text.starts_with("mail.uni.example offers only older encryption"));
+            assert!(text.contains("Ask your mail provider"));
+        }
+        let incompatible = io::Error::new(
+            io::ErrorKind::InvalidData,
+            rustls::Error::PeerIncompatible(
+                rustls::PeerIncompatible::ServerDoesNotSupportTls12Or13,
+            ),
+        );
+        assert!(
+            handshake_error(incompatible, "mail.uni.example")
+                .to_string()
+                .contains("older encryption")
+        );
+        // Any other alert keeps the general message, with what the server said.
+        assert_eq!(
+            alert(AlertDescription::InternalError),
+            "A secure connection to mail.uni.example could not be made (received fatal alert: \
+             InternalError)."
+        );
     }
 
     /// A server on 127.0.0.1 with a certificate of its own, as Proton Mail Bridge has (a
