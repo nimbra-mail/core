@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- `mailto::Mailto` has a new field `from` (`Option<String>`, below): code that builds one as a struct literal adds `from: None` or `..Default::default()`.
+
+### Added
+- `mailto::parse` reads `from=`, which RFC 6068 doesn't have, as the address a link asks to write from (`Mailto::from`, the first valid one), for scripts that start mail from one of several accounts (Thunderbird's `-compose from=`). The app decides whether to honour it: only from other apps, never from a link in mail, and only for one of the user's own addresses. The FFI's `MailtoDraft` doesn't carry it yet.
+
 ## [0.1.96] - 2026-12-18
 
 ### Fixed

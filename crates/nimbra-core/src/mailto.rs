@@ -1,5 +1,10 @@
 //! `mailto:` links (RFC 6068), from other apps and from links in mail. A link only ever
 //! fills in a new message: whoever wrote it chooses nothing the user does not see.
+//!
+//! Beyond RFC 6068, `from=` names the address to write from (as Thunderbird's `-compose
+//! from=`), for scripts that start mail from one of several accounts. It is only a wish:
+//! the app takes it from links of its own user's (other apps), never from a link in mail,
+//! and only when the address is one of the user's own.
 
 /// A new message, as a `mailto:` link asks for it.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -9,6 +14,9 @@ pub struct Mailto {
     pub bcc: Vec<String>,
     pub subject: String,
     pub body: String,
+    /// The address `from=` asks to write from (not in RFC 6068): the first valid one, as
+    /// it is given. The app decides whether it is one of the user's (see the top).
+    pub from: Option<String>,
 }
 
 const MAX_LINK: usize = 256 * 1024;
@@ -40,6 +48,15 @@ pub fn parse(link: &str) -> Option<Mailto> {
             "bcc" => add_addresses(&mut mail.bcc, &mut seen, &decode(value)),
             "subject" if subject.is_none() => subject = Some(decode(value)),
             "body" if body.is_none() => body = Some(decode(value)),
+            "from" if mail.from.is_none() => {
+                let mut one = Vec::new();
+                add_addresses(
+                    &mut one,
+                    &mut std::collections::HashSet::new(),
+                    &decode(value),
+                );
+                mail.from = one.into_iter().next();
+            }
             _ => {}
         }
     }
@@ -248,9 +265,7 @@ mod tests {
 
     #[test]
     fn other_fields_and_attachments_are_ignored() {
-        let mail =
-            parse("mailto:a@example.com?attach=/etc/passwd&attachment=x&from=me@x.com&x-y=z")
-                .unwrap();
+        let mail = parse("mailto:a@example.com?attach=/etc/passwd&attachment=x&x-y=z").unwrap();
         assert_eq!(
             mail,
             Mailto {
@@ -258,6 +273,27 @@ mod tests {
                 ..Mailto::default()
             }
         );
+    }
+
+    #[test]
+    fn from_names_the_address_to_write_from() {
+        let mail =
+            parse("mailto:a@example.com?from=Me%20%3Cme@work.example%3E&subject=Hi").unwrap();
+        assert_eq!(mail.from.as_deref(), Some("me@work.example"));
+        assert_eq!(mail.to, ["a@example.com"], "not a recipient");
+        // The first one counts; one that isn't an address, or holds a line break, is none.
+        let first = parse("mailto:?FROM=one@example.com&from=two@example.com").unwrap();
+        assert_eq!(first.from.as_deref(), Some("one@example.com"));
+        for bad in ["from=nobody", "from=", "from=me@x.com%0D%0ABcc:evil@x.com"] {
+            assert_eq!(
+                parse(&format!("mailto:a@example.com?{bad}")).unwrap().from,
+                None
+            );
+        }
+        // Several given: the first valid one.
+        let list = parse("mailto:?from=me@a.example,you@b.example").unwrap();
+        assert_eq!(list.from.as_deref(), Some("me@a.example"));
+        assert_eq!(parse("mailto:a@example.com").unwrap().from, None);
     }
 
     #[test]
