@@ -1014,3 +1014,20 @@ fn test_body_section_range_echoed() {
         rsp => panic!("unexpected response {rsp:?}"),
     }
 }
+
+// Nimbra: a Gmail label sent as a literal, as Gmail sends one it cannot quote.
+#[test]
+fn test_gmail_label_literal() {
+    match parse_response(b"* 1 FETCH (UID 9 X-GM-LABELS (\\Inbox {6}\r\nab\"c d Work) FLAGS (\\Seen))\r\n")
+    {
+        Ok((_, Response::Fetch(_, attrs))) => assert_eq!(
+            attrs[1],
+            AttributeValue::GmailLabels(vec![
+                Cow::Borrowed("\\Inbox"),
+                Cow::Borrowed("ab\"c d"),
+                Cow::Borrowed("Work"),
+            ])
+        ),
+        rsp => panic!("unexpected response {rsp:?}"),
+    }
+}

@@ -8,13 +8,16 @@ use nom::IResult;
 
 use crate::{AttributeValue, MailboxDatum};
 
-use super::core::{number_64, parenthesized_list, quoted_utf8};
+use super::core::{number_64, parenthesized_list, string_utf8};
 use super::rfc3501::flag;
 
+// Nimbra: a label is an astring, so it may also come as a literal (`{6}\r\nab"c d`), as
+// Gmail sends one it cannot quote. Upstream read only atoms and quoted strings, and such
+// a message failed its whole FETCH.
 pub(crate) fn gmail_label_list(i: &[u8]) -> IResult<&[u8], Vec<Cow<'_, str>>> {
     preceded(
         tag_no_case("X-GM-LABELS "),
-        parenthesized_list(map(alt((flag, quoted_utf8)), Cow::Borrowed)),
+        parenthesized_list(map(alt((flag, string_utf8)), Cow::Borrowed)),
     )(i)
 }
 

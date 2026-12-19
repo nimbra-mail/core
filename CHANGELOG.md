@@ -7,6 +7,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Breaking
 - **`Settings::space_next_unread`, whether Space at the bottom of a message opens the next unread conversation.** A new public field, so a `Settings` written out field by field needs it (`..Default::default()` covers it). Off by default and kept in backups; a backup made on iOS or Android leaves it out, so importing one keeps the desktop's own. Thanks, [kzssc](https://github.com/kzssc).
 
+### Fixed
+- Gmail over IMAP: a message with a label Gmail sends as a literal (`X-GM-LABELS (\Inbox {6}…)`) no longer fails its whole FETCH. The vendored `imap-proto` reads a label as an astring (atom, quoted or literal), and a row that still cannot be read alone is asked once more without `X-GM-LABELS` (`GMAIL_ROW_FETCH_ALONE`), listed in its folder without its other labels instead of passed over. Each such message cost a new connection, so a few in the inbox made it time out, and the account showed offline with its changes waiting.
+
 ## [0.1.100] - 2026-12-19
 
 ### Breaking

@@ -37,6 +37,11 @@ one); `INTERNALDATE NIL`, read as an empty date instead of a panic (`msg_att_int
 and a body section's partial range echoed whole, `<0.2048>`, read as its start
 (`msg_att_body_section` in `src/parser/rfc3501/body.rs`).
 
+And one allowance for Gmail: a label in `X-GM-LABELS` may come as a literal
+(`{6}\r\nab"c d`), as an astring can, not only as an atom or a quoted string
+(`gmail_label_list` in `src/parser/gmail.rs`, with a test in `src/parser/tests.rs`). A
+message with such a label failed its whole FETCH, even asked alone, so it was passed over.
+
 Used through `[patch.crates-io]` in this workspace and in the desktop app. Remove this
 folder and both patches once `imap` depends on an imap-proto that does all of this.
 

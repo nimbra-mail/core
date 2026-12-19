@@ -154,6 +154,12 @@ const GMAIL_ROW_FETCH_ALONE: &[(&str, &str)] = &[
         "(UID FLAGS BODY.PEEK[HEADER] X-GM-LABELS)",
         "its date and preview",
     ),
+    // Last, without its labels: a label the parser cannot read would otherwise pass the
+    // message over. It still shows in the folder it was read from.
+    (
+        "(UID FLAGS BODY.PEEK[HEADER])",
+        "its date, preview and labels",
+    ),
 ];
 /// Most messages indexed before their attachments were looked at (by an older version) that
 /// one look checks, newest first: an index kept then catches up over a few looks.
@@ -9903,6 +9909,26 @@ mod tests {
         for (query, _) in ROW_FETCH_ALONE.iter().chain(GMAIL_ROW_FETCH_ALONE) {
             assert!(query.contains("FLAGS") && query.contains("BODY.PEEK[HEADER]"));
         }
+    }
+
+    #[test]
+    fn a_gmail_row_with_a_label_sent_as_a_literal_reads() {
+        let reply = "* 1 FETCH (UID 229761 FLAGS (\\Seen) X-GM-LABELS (\\Inbox {6}\r\nab\"c d) \
+                     BODY[HEADER] {15}\r\nSubject: hi\r\n\r\n)\r\n\
+                     a3 OK done\r\n";
+        let mut session = scripted_session(reply);
+        let fetched = session
+            .uid_fetch("229761", GMAIL_ROW_FETCH_ALONE[1].0)
+            .unwrap();
+        let fetch = fetched.iter().next().unwrap();
+        assert_eq!(fetch.uid, Some(229761));
+        assert_eq!(
+            fetch.gmail_labels().unwrap().collect::<Vec<_>>(),
+            ["\\Inbox", "ab\"c d"]
+        );
+        // And when a label still cannot be read, the last try does without them.
+        let (last, _) = GMAIL_ROW_FETCH_ALONE.last().unwrap();
+        assert!(!last.contains("X-GM-LABELS"));
     }
 
     #[test]
