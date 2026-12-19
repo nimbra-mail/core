@@ -61,6 +61,7 @@ pub mod gmail;
 mod gmail_batch;
 pub mod graph;
 mod http;
+mod imap_compress;
 pub mod imap_mail;
 pub mod jmap;
 pub mod label_colors;

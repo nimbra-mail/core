@@ -34,6 +34,8 @@ keyring-core = "1.1"
 imap = { version = "=3.0.0-alpha.15", default-features = false }
 # Its protocol types (folder attributes, appended UIDs), which it does not re-export.
 imap-proto = "0.16"
+# COMPRESS=DEFLATE on IMAP connections (`imap_compress`), already built for `image` and `ureq`.
+flate2 = "1"
 mail-parser = { version = "1.0", features = ["full_encoding"] }
 # The Public Suffix List, compiled in: a sender's organisational domain (`mail::organisation`).
 psl = "2.1.266"
