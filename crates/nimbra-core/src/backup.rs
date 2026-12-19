@@ -116,7 +116,7 @@ pub enum Connection {
 }
 
 /// The sign-ins `Connection::Servers` may name.
-const OAUTH: &[&str] = &["microsoft"];
+const OAUTH: &[&str] = &[crate::microsoft::PROVIDER, crate::microsoft::GRAPH_PROVIDER];
 /// The longest user name or login kept from a file.
 const MAX_LOGIN: usize = 320;
 

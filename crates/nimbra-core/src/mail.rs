@@ -2254,7 +2254,7 @@ pub(crate) fn decode_entities(text: &str) -> String {
 /// with each run of spaces (and line breaks) as one space. Newsletters pad their preview
 /// with those characters, after the words they mean to show, to keep the rest of the email
 /// out of it; kept, they would end the line in a long run of nothing.
-pub(crate) fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     text.chars()
         .filter(|&c| !takes_no_room(c))
         // A line break or tab is a space between words; other control characters too.

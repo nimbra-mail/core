@@ -306,7 +306,9 @@ pub fn catch_up(
                 let unsure = match job.stage() {
                     // The server had no room for it: it waits for the next pass, not
                     // counted as stuck.
-                    Stage::Held if error.is::<mail::Busy>() => return Ok(done),
+                    Stage::Held if error.is::<mail::Busy>() || error.is::<mail::RateLimited>() => {
+                        return Ok(done);
+                    }
                     // Still offline, unless the server answered and this never goes.
                     Stage::Held => {
                         if !stuck.stopped(&done, &error) {
@@ -407,7 +409,7 @@ pub enum Failed {
 pub fn failed(error: &anyhow::Error) -> Failed {
     if error.is::<mail::MayHaveArrived>() {
         Failed::Unsure
-    } else if error.is::<mail::Offline>() || error.is::<mail::Busy>() {
+    } else if mail::retry_later(error) {
         Failed::Offline
     } else {
         Failed::Refused

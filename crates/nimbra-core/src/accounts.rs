@@ -26,7 +26,7 @@ use crate::{contacts, gmail, jmap, mail, microsoft, servers, store};
 pub enum Kind {
     /// Gmail's API, with a Google sign-in.
     Gmail,
-    /// Microsoft's IMAP and SMTP servers, with a Microsoft sign-in.
+    /// Microsoft's mail servers or Graph, with a Microsoft sign-in.
     Microsoft,
     /// Its own IMAP and SMTP servers, with a password.
     Imap,
@@ -43,7 +43,10 @@ impl AccountRef {
             Kind::Jmap
         } else if self.servers.is_none() {
             Kind::Gmail
-        } else if self.oauth.as_deref() == Some(microsoft::PROVIDER) {
+        } else if matches!(
+            self.oauth.as_deref(),
+            Some(microsoft::PROVIDER | microsoft::GRAPH_PROVIDER)
+        ) {
             Kind::Microsoft
         } else {
             Kind::Imap
@@ -74,9 +77,9 @@ pub fn stored_credential(
     })
 }
 
-/// The connection to an account with its own servers, from its saved password or
+/// The connection to an IMAP or Microsoft account, from its saved password or
 /// sign-in: `None` when there is none (yet, or any more), or it is not an IMAP or
-/// Microsoft account. A Microsoft account reads its shared mailboxes
+/// Microsoft account. Graph accounts use Graph. Other Microsoft accounts read shared mailboxes
 /// (`AccountRef::shared_mailboxes`) beside its own, with the same sign-in
 /// (`delegated::Delegated`); with none, it is its own mailbox's connection as it was, and
 /// what was kept of one removed is deleted. Nothing is asked of the server until it is used.
@@ -89,6 +92,15 @@ pub fn imap_connection(
     }
     let servers = account.servers.clone()?;
     let credential = credential?;
+    if account.oauth.as_deref() == Some(microsoft::GRAPH_PROVIDER) {
+        let Credential::Microsoft(tokens) = credential else {
+            return None;
+        };
+        return Some(contacts::wrap(
+            crate::graph::MailClient::new(account.id.clone(), account.email.clone(), tokens),
+            &account.email,
+        ));
+    }
     let own = crate::imap_mail::Client::new(
         account.id.clone(),
         account.email.clone(),
@@ -132,6 +144,9 @@ pub fn check_shared_mailbox(
 ) -> Result<()> {
     let mut trial = account.clone();
     trial.add_shared_mailbox(address)?;
+    if account.oauth.as_deref() == Some(microsoft::GRAPH_PROVIDER) {
+        anyhow::bail!("Shared mailboxes are not supported for Graph accounts yet.");
+    }
     let servers = account
         .servers
         .as_ref()

@@ -1,16 +1,13 @@
-//! Microsoft Graph, for three things: the signed-in user's own photo, shown on the account
-//! (`my_photo`), sending mail (`send_mail`), and push for new mail (the iOS app only). The
-//! mail itself is read over IMAP (`imap_mail.rs`).
+//! Microsoft Graph mail access (`MailClient`), the signed-in user's photo, sending mail,
+//! and push for new mail on iOS. Legacy Microsoft accounts can still read over IMAP.
 //!
 //! The photo is asked with a token for `User.Read` from the account's own sign-in
 //! (`microsoft::Tokens::graph_token`), through the hardened GET (`fetching::get_signed_in`):
 //! https, Graph's host only, a size cap, and the token sent to Graph alone.
 //!
 //! Sending uses a token for `Mail.Send` (`microsoft::Tokens::send_token`, `SendAccess`),
-//! which a sign-in has once it was asked for (`microsoft::Config::with_send`, when SMTP is
-//! turned off for the account, `smtp::TurnedOff`): the message as built, its MIME
-//! in base64 (`me/sendMail`), which Graph files in Sent Items itself. Without it, or for a
-//! message Graph did not take, the account sends over SMTP (`imap_mail.rs`).
+//! requested with `microsoft::Config::with_graph_mail` or `with_send`. Graph files MIME
+//! sent via `me/sendMail` in Sent Items. Legacy IMAP accounts can fall back to SMTP.
 //!
 //! Push uses a token for `Mail.Read` (`microsoft::Tokens::mail_token`, `MailAccess`), which
 //! only a sign-in made by a client that asks for push has: a subscription to new mail in the
@@ -61,6 +58,9 @@ pub trait Bearer {
     fn token(&self) -> Result<Option<String>>;
     /// Graph refused `token`: the next one asked for is new.
     fn refused(&self, token: &str);
+    fn account_id(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// A token from the sign-in, `None` when it does not allow what it is for.
@@ -79,6 +79,10 @@ impl Bearer for crate::microsoft::Tokens {
 
     fn refused(&self, token: &str) {
         self.forget_access(token);
+    }
+
+    fn account_id(&self) -> Option<&str> {
+        Some(self.account_id())
     }
 }
 
@@ -117,6 +121,10 @@ impl Bearer for MailAccess<'_> {
     fn refused(&self, token: &str) {
         self.0.forget_access(token);
     }
+
+    fn account_id(&self) -> Option<&str> {
+        Some(self.0.account_id())
+    }
 }
 
 /// The account's sign-in, as a `Bearer` for sending mail (`Tokens::send_token`): `None`
@@ -130,6 +138,10 @@ impl Bearer for SendAccess<'_> {
 
     fn refused(&self, token: &str) {
         self.0.forget_access(token);
+    }
+
+    fn account_id(&self) -> Option<&str> {
+        Some(self.0.account_id())
     }
 }
 
@@ -149,6 +161,7 @@ enum Body<'a> {
     /// A message to send: its MIME, in base64. Once it may have reached Graph, a failure is
     /// `MayHaveArrived`, so it is never sent again by itself.
     Message(&'a str),
+    SubmitDraft,
 }
 
 /// What Graph answered a call.
@@ -170,7 +183,8 @@ fn call(
     deadline: Option<Instant>,
 ) -> Result<Answer> {
     let url = format!("{API}/{path}");
-    let sending = matches!(body, Body::Message(_));
+    let limit = access.account_id().map(limit::Limit::of);
+    let sending = matches!(body, Body::Message(_) | Body::SubmitDraft);
     // Graph failing once a message may have reached it does not say it was not sent.
     let unsure = |error: anyhow::Error| {
         if sending {
@@ -183,6 +197,10 @@ fn call(
         let Some(token) = access.token()? else {
             return Err(crate::push::NeedsSignIn.into());
         };
+        let _permit = limit
+            .as_ref()
+            .map(|limit| limit.acquire(deadline))
+            .transpose()?;
         let longest = if sending { SEND_TIMEOUT } else { TIMEOUT };
         let request = crate::http::direct()
             .request(method, &url)
@@ -191,6 +209,10 @@ fn call(
             .set("Authorization", &format!("Bearer {token}"));
         let result = match body {
             Body::Empty => request.call(),
+            Body::SubmitDraft => request
+                .set("Prefer", "IdType=\"ImmutableId\"")
+                .set("Content-Length", "0")
+                .call(),
             Body::Json(body) => request.send_json(body),
             Body::Message(mime) => request
                 .set("Content-Type", "text/plain")
@@ -221,8 +243,16 @@ fn call(
             // endpoint says the sign-in lacks a permission (`NeedsSignIn` above).
             Err(crate::http::Error::Status(404, _)) => return Ok(Answer::Gone),
             // Throttled: Graph did nothing with it.
-            Err(crate::http::Error::Status(429, _)) => return Err(RateLimited.into()),
-            Err(crate::http::Error::Status(503, _)) if !sending => return Err(RateLimited.into()),
+            Err(crate::http::Error::Status(status, response))
+                if status == 429
+                    || (status == 503
+                        && (!sending || response.header("Retry-After").is_some())) =>
+            {
+                if let Some(limit) = &limit {
+                    limit.slow_down(status, response.header("Retry-After"));
+                }
+                return Err(RateLimited.into());
+            }
             Err(crate::http::Error::Status(status, response))
                 if status >= 500 || (sending && status == 408) =>
             {
@@ -926,3 +956,7 @@ mod tests {
         }
     }
 }
+
+mod limit;
+mod mailbox;
+pub use mailbox::{MailClient, check_mail_login};

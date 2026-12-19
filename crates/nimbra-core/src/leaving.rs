@@ -147,7 +147,7 @@ impl Step {
             let step = step.borrow();
             *locked(&step.end) = Some(match result {
                 Ok(()) => End::Through,
-                Err(error) if error.is::<mail::Offline>() => End::Offline,
+                Err(error) if mail::retry_later(error) => End::Offline,
                 Err(_) => End::Failed,
             });
             step.ended.notify_all();

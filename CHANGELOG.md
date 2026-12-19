@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- Microsoft accounts can use Graph to read, send and organize mail when the front end opts into Graph OAuth. Mail sync uses bounded per-folder delta requests with shared throttling and immutable message IDs. Legacy IMAP accounts remain supported.
+
 ## [0.1.100] - 2026-12-19
 
 ### Breaking
