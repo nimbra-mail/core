@@ -9909,16 +9909,17 @@ mod tests {
         }
     }
 
-    /// A session signed in over a `Wire` to a server offering COMPRESS=DEFLATE, answering
-    /// with `after` from then on, one answer a command; with what arms its stream, and what
-    /// it is sent.
-    fn compressing(
-        after: &[&[u8]],
-    ) -> (
+    /// A fake session over a compressing stream, what arms it, and what it was sent.
+    type Compressing = (
         ::imap::Session<Wire<Turns>>,
         CompressAsk,
         Arc<Mutex<Vec<u8>>>,
-    ) {
+    );
+
+    /// A session signed in over a `Wire` to a server offering COMPRESS=DEFLATE, answering
+    /// with `after` from then on, one answer a command; with what arms its stream, and what
+    /// it is sent.
+    fn compressing(after: &[&[u8]]) -> Compressing {
         let servers = Servers {
             username: "ana@example.com".into(),
             imap: crate::servers::Server::new("imap.example.com", 143, Security::StartTls),
