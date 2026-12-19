@@ -1,6 +1,6 @@
 name: Vouch gate
 
-# Called by the workflows that run on pull requests (ci.yml, and linux.yml in desktop). It
+# Called by the workflows that run on pull requests (ci.yml here, linux.yml in desktop). It
 # passes when the pull request's author is the owner, a collaborator, a bot or in
 # .github/VOUCHED.td, or once a maintainer adds the run-ci label. The callers' jobs need it,
 # so for anyone else nothing starts on Blacksmith. Who is who comes from
