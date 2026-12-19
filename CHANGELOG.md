@@ -8,7 +8,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 - **`Settings::space_next_unread`, whether Space at the bottom of a message opens the next unread conversation.** A new public field, so a `Settings` written out field by field needs it (`..Default::default()` covers it). Off by default and kept in backups; a backup made on iOS or Android leaves it out, so importing one keeps the desktop's own. Thanks, [kzssc](https://github.com/kzssc).
 
 ### Added
-- IMAP connections are compressed where the server offers COMPRESS=DEFLATE (RFC 4978): after signing in, the connection asks `COMPRESS DEFLATE`, and on the server's OK both ways are raw DEFLATE (`imap_compress::Wire`, under the session's stream). Mail is text that packs well, so a sync of a large mailbox moves a fraction of the bytes. A refusal keeps the connection plain. The IDLE connection stays plain: it carries little. Thanks, [pincetgore](https://github.com/pincetgore).
+- IMAP connections use COMPRESS=DEFLATE (RFC 4978) where the server offers it, so syncs move far fewer bytes. A refusal keeps the connection plain, and `NIMBRA_IMAP_COMPRESS=off` turns it off. Thanks, [pincetgore](https://github.com/pincetgore).
 
 ### Fixed
 - Gmail over IMAP: a message with a label Gmail sends as a literal (`X-GM-LABELS (\Inbox {6}…)`) no longer fails its whole FETCH. The vendored `imap-proto` reads a label as an astring (atom, quoted or literal), and a row that still cannot be read alone is asked once more without `X-GM-LABELS` (`GMAIL_ROW_FETCH_ALONE`), listed in its folder without its other labels instead of passed over. Each such message cost a new connection, so a few in the inbox made it time out, and the account showed offline with its changes waiting.

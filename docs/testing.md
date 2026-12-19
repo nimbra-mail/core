@@ -38,6 +38,10 @@ ssl_key = </certs/server.key
 disable_plaintext_auth = yes
 auth_mechanisms = plain login
 first_valid_uid = 1000
+mail_plugins = $mail_plugins zlib
+protocol imap {
+  mail_plugins = $mail_plugins imap_zlib
+}
 passdb {
   driver = static
   args = password=pass
@@ -83,6 +87,8 @@ service imap-login {
 ```
 
 Any user name works, with the password `pass`, and every mailbox has Drafts, Sent, Trash, Junk and Archive.
+`imap_zlib` offers COMPRESS=DEFLATE, so the live tests run compressed. To run them plain, set
+`NIMBRA_IMAP_COMPRESS=off`: the app then never asks for compression.
 
 **3. The servers**, from that folder:
 

@@ -39,7 +39,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::imap_compress::Wire;
+use crate::imap_compress::{Ask, Wire};
 use crate::mail::{
     Change, Changes, Draft, DraftGone, Errors, HistoryExpired, Label, MayHaveArrived, Message, Met,
     Offline, OtherMailbox, Outgoing, OutgoingFile, Person, Proton, Provider, RateLimited,
@@ -2187,14 +2187,11 @@ impl Client {
             hedged(HEDGE_AFTER, move || {
                 let stream = secure_stream(&servers)?;
                 let socket = stream.sock.try_clone().ok();
-                let (session, before) = sign_in_knowing(
-                    &servers,
-                    &secret,
-                    &account,
-                    Wire::new(stream),
-                    before.as_deref(),
-                )?;
-                Ok((session, before, socket))
+                let wire = Wire::new(stream);
+                let ask = wire.ask();
+                let (session, before) =
+                    sign_in_knowing(&servers, &secret, &account, wire, before.as_deref())?;
+                Ok((session, before, socket, ask))
             })
         };
         if let Some(address) = self.delegated_address() {
@@ -2241,10 +2238,10 @@ impl Client {
     /// `known`, and CONDSTORE or QRESYNC turned on where it has them.
     fn signed_in(
         &self,
-        signed_in: Result<(Session, Vec<String>, Option<TcpStream>)>,
+        signed_in: Result<(Session, Vec<String>, Option<TcpStream>, Ask)>,
         known: Option<Known>,
     ) -> Result<Connection> {
-        let (mut session, before, socket) = match signed_in {
+        let (mut session, before, socket, ask) = match signed_in {
             Ok(signed_in) => {
                 self.refusals.accepted();
                 signed_in
@@ -2287,10 +2284,9 @@ impl Client {
             c("QRESYNC"),
         );
         let mut abilities = abilities;
-        // Mail packs well: a sync moves a fraction of the bytes. The stream turns it on
-        // once the server says OK (`Wire`); a refusal keeps the connection plain.
-        if c("COMPRESS=DEFLATE") {
-            let _ = session.run_command_and_check_ok("COMPRESS DEFLATE");
+        let host = &self.servers.imap.host;
+        if c("COMPRESS=DEFLATE") && crate::imap_compress::wanted(host) {
+            compress(&mut session, &ask, host)?;
         }
         if qresync && enable && session.run_command_and_check_ok("ENABLE QRESYNC").is_ok() {
             // QRESYNC includes CONDSTORE: HIGHESTMODSEQ on every SELECT, and VANISHED.
@@ -7335,6 +7331,26 @@ fn refused(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Asks for COMPRESS=DEFLATE (RFC 4978): mail packs well, so a sync moves a fraction of
+/// the bytes. The stream, armed by `ask`, turns it on once the server says OK (`Wire`). A
+/// NO or BAD keeps the connection plain; any other error (cut off, timed out, an answer
+/// that does not parse) leaves it in a state not known, so this sign-in fails and the next
+/// one opens a new connection, which `host` is not asked on again (`imap_compress::failed`).
+fn compress<S: Read + Write>(
+    session: &mut ::imap::Session<S>,
+    ask: &Ask,
+    host: &str,
+) -> Result<()> {
+    ask.arm();
+    match session.run_command_and_check_ok("COMPRESS DEFLATE") {
+        Ok(()) | Err(::imap::Error::No(_) | ::imap::Error::Bad(_)) => Ok(()),
+        Err(error) => {
+            crate::imap_compress::failed(host);
+            Err(anyhow::Error::from(error).context("asking for COMPRESS DEFLATE"))
+        }
+    }
+}
+
 /// Selects `folder`. A server may first tell of a message's flags that changed (on
 /// another connection, say: `* 5 FETCH (UID 1508 FLAGS (\\Seen))`), which the imap crate
 /// does not take in a SELECT's reply. The folder was selected all the same and the news is
@@ -9861,66 +9877,68 @@ mod tests {
         (session, sent)
     }
 
-    #[test]
-    fn after_compress_the_session_reads_and_writes_deflate() {
+    /// A server that answers one command at a time: each answer arrives whole, once the
+    /// one before was read.
+    struct Turns {
+        answers: VecDeque<Vec<u8>>,
+        sent: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Read for Turns {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(answer) = self.answers.front_mut() else {
+                return Ok(0);
+            };
+            let n = answer.len().min(buf.len());
+            buf[..n].copy_from_slice(&answer[..n]);
+            answer.drain(..n);
+            if answer.is_empty() {
+                self.answers.pop_front();
+            }
+            Ok(n)
+        }
+    }
+
+    impl Write for Turns {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.sent.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A session signed in over a `Wire` to a server offering COMPRESS=DEFLATE, answering
+    /// with `after` from then on, one answer a command; with what arms its stream, and what
+    /// it is sent.
+    fn compressing(after: &[&[u8]]) -> (::imap::Session<Wire<Turns>>, Ask, Arc<Mutex<Vec<u8>>>) {
         let servers = Servers {
             username: "ana@example.com".into(),
             imap: crate::servers::Server::new("imap.example.com", 143, Security::StartTls),
             smtp: crate::servers::Server::new("smtp.example.com", 587, Security::StartTls),
         };
-        /// A server that answers one command at a time: each answer arrives whole, once
-        /// the one before was read.
-        struct Turns {
-            answers: std::collections::VecDeque<Vec<u8>>,
-            sent: Arc<Mutex<Vec<u8>>>,
-        }
-        impl Read for Turns {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                let Some(answer) = self.answers.front_mut() else {
-                    return Ok(0);
-                };
-                let n = answer.len().min(buf.len());
-                buf[..n].copy_from_slice(&answer[..n]);
-                answer.drain(..n);
-                if answer.is_empty() {
-                    self.answers.pop_front();
-                }
-                Ok(n)
-            }
-        }
-        impl Write for Turns {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.sent.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        // The compressed answer comes in the same piece as the OK, as a server may send
-        // it: it must not be read as plain text.
-        let mut compressed = b"a3 OK DEFLATE active\r\n".to_vec();
-        compressed.extend(crate::imap_compress::deflated(
-            b"* 4 EXISTS\r\na4 OK done\r\n",
-        ));
-        let answers = [
+        let mut answers: VecDeque<Vec<u8>> = [
             &b"* CAPABILITY IMAP4rev1 AUTH=PLAIN COMPRESS=DEFLATE\r\na1 OK done\r\n"[..],
             b"+ \r\n",
             b"a2 OK done\r\n",
-            &compressed,
-        ];
+        ]
+        .iter()
+        .map(|a| a.to_vec())
+        .collect();
+        answers.extend(after.iter().map(|a| a.to_vec()));
         let sent = Arc::<Mutex<Vec<u8>>>::default();
         let stream = Wire::new(Turns {
-            answers: answers.iter().map(|a| a.to_vec()).collect(),
+            answers,
             sent: sent.clone(),
         });
-        let mut session =
-            sign_in(&servers, &Secret::Password("pw".into()), "acct", stream).unwrap();
-        session
-            .run_command_and_check_ok("COMPRESS DEFLATE")
-            .unwrap();
-        session.noop().unwrap();
+        let ask = stream.ask();
+        let session = sign_in(&servers, &Secret::Password("pw".into()), "acct", stream).unwrap();
+        (session, ask, sent)
+    }
 
+    /// What was sent after `COMPRESS DEFLATE`.
+    fn sent_after_compress(sent: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
         let sent = sent.lock().unwrap();
         let command = b"a3 COMPRESS DEFLATE\r\n";
         let at = sent
@@ -9928,13 +9946,49 @@ mod tests {
             .position(|w| w == command)
             .unwrap()
             + command.len();
+        sent[at..].to_vec()
+    }
+
+    #[test]
+    fn after_compress_the_session_reads_and_writes_deflate() {
+        // The compressed answer comes in the same piece as the OK, as a server may send
+        // it: it must not be read as plain text.
+        let mut compressed = b"a3 OK DEFLATE active\r\n".to_vec();
+        compressed.extend(crate::imap_compress::deflated(
+            b"* 4 EXISTS\r\na4 OK done\r\n",
+        ));
+        let (mut session, ask, sent) = compressing(&[&compressed[..]]);
+        compress(&mut session, &ask, "imap.example.com").unwrap();
+        session.noop().unwrap();
+
+        let sent = sent_after_compress(&sent);
         let mut noop = vec![0; 64];
         let mut inflate = flate2::Decompress::new(false);
         inflate
-            .decompress(&sent[at..], &mut noop, flate2::FlushDecompress::Sync)
+            .decompress(&sent, &mut noop, flate2::FlushDecompress::Sync)
             .unwrap();
         noop.truncate(inflate.total_out() as usize);
         assert_eq!(noop, b"a4 NOOP\r\n");
+    }
+
+    #[test]
+    fn a_refused_compress_keeps_the_session_plain() {
+        for refusal in [&b"a3 NO not now\r\n"[..], b"a3 BAD unknown command\r\n"] {
+            let (mut session, ask, sent) = compressing(&[refusal, b"a4 OK done\r\n"]);
+            compress(&mut session, &ask, "imap.example.com").unwrap();
+            session.noop().unwrap();
+            assert_eq!(sent_after_compress(&sent), b"a4 NOOP\r\n");
+        }
+    }
+
+    #[test]
+    fn a_compress_cut_off_fails_the_sign_in() {
+        // No answer: the connection's state is not known, so it is not used, and the next
+        // one to that host is not asked.
+        let (mut session, ask, _) = compressing(&[]);
+        let host = "compress-cut-off.example.com";
+        assert!(compress(&mut session, &ask, host).is_err());
+        assert!(!crate::imap_compress::wanted(host));
     }
 
     #[test]
