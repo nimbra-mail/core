@@ -39,7 +39,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::imap_compress::{Ask, Wire};
+use crate::imap_compress::{Ask as CompressAsk, Wire};
 use crate::mail::{
     Change, Changes, Draft, DraftGone, Errors, HistoryExpired, Label, MayHaveArrived, Message, Met,
     Offline, OtherMailbox, Outgoing, OutgoingFile, Person, Proton, Provider, RateLimited,
@@ -2238,7 +2238,7 @@ impl Client {
     /// `known`, and CONDSTORE or QRESYNC turned on where it has them.
     fn signed_in(
         &self,
-        signed_in: Result<(Session, Vec<String>, Option<TcpStream>, Ask)>,
+        signed_in: Result<(Session, Vec<String>, Option<TcpStream>, CompressAsk)>,
         known: Option<Known>,
     ) -> Result<Connection> {
         let (mut session, before, socket, ask) = match signed_in {
@@ -7338,7 +7338,7 @@ fn refused(error: &anyhow::Error) -> bool {
 /// one opens a new connection, which `host` is not asked on again (`imap_compress::failed`).
 fn compress<S: Read + Write>(
     session: &mut ::imap::Session<S>,
-    ask: &Ask,
+    ask: &CompressAsk,
     host: &str,
 ) -> Result<()> {
     ask.arm();
@@ -9912,7 +9912,13 @@ mod tests {
     /// A session signed in over a `Wire` to a server offering COMPRESS=DEFLATE, answering
     /// with `after` from then on, one answer a command; with what arms its stream, and what
     /// it is sent.
-    fn compressing(after: &[&[u8]]) -> (::imap::Session<Wire<Turns>>, Ask, Arc<Mutex<Vec<u8>>>) {
+    fn compressing(
+        after: &[&[u8]],
+    ) -> (
+        ::imap::Session<Wire<Turns>>,
+        CompressAsk,
+        Arc<Mutex<Vec<u8>>>,
+    ) {
         let servers = Servers {
             username: "ana@example.com".into(),
             imap: crate::servers::Server::new("imap.example.com", 143, Security::StartTls),
