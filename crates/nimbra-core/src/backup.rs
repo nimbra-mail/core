@@ -228,7 +228,8 @@ impl Connection {
     }
 }
 
-/// A Space (`settings::Space`), and whether its accounts' new mail is silent.
+/// A Space (`settings::Space`), whether its accounts' new mail is silent, and whether their
+/// unread is kept off the app's badge.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SpaceBackup {
@@ -241,6 +242,8 @@ pub struct SpaceBackup {
     pub color: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off_badge: bool,
 }
 
 /// What is set up for one account.
@@ -650,6 +653,7 @@ pub fn export(settings: &Settings, app: BTreeMap<String, serde_json::Value>) -> 
                 icon: space.icon.clone(),
                 color: space.color.clone(),
                 muted: settings.muted_spaces.contains(&space.id),
+                off_badge: settings.unbadged_spaces.contains(&space.id),
             })
             .collect()
     } else {
@@ -888,13 +892,14 @@ impl Backup {
     }
 
     /// Replaces this device's Spaces with the file's, when it has two or more: their names,
-    /// icons, colours, order and mutes. The Space shown stays when it is still one. Returns
+    /// icons, colours, order, mutes and which are off the badge. The Space shown stays when it is still one. Returns
     /// the file's Space ids turned into this device's, or None when the file has no Spaces
     /// (this device's are left as they are).
     fn put_spaces(&self, settings: &mut Settings) -> Option<HashMap<String, String>> {
         let mut ids: HashMap<String, String> = HashMap::new();
         let mut spaces: Vec<Space> = Vec::new();
         let mut muted = std::collections::BTreeSet::new();
+        let mut unbadged = std::collections::BTreeSet::new();
         for space in self.spaces.iter().take(MAX_SPACES) {
             if ids.contains_key(&space.id) {
                 continue;
@@ -918,6 +923,9 @@ impl Backup {
             if space.muted {
                 muted.insert(id.clone());
             }
+            if space.off_badge {
+                unbadged.insert(id.clone());
+            }
             let name = crate::settings::space_name(&space.name);
             spaces.push(Space {
                 id: id.clone(),
@@ -936,6 +944,7 @@ impl Backup {
         }
         settings.spaces = spaces;
         settings.muted_spaces = muted;
+        settings.unbadged_spaces = unbadged;
         Some(ids)
     }
 }
@@ -1104,6 +1113,7 @@ mod tests {
         );
         from.set_account_space("b1", &work);
         from.mute_space(&work, true);
+        from.hide_space_from_badge(&work, true);
         let mut into = Settings {
             accounts: vec![
                 account("x2", "bo@example.com"),
@@ -1115,6 +1125,7 @@ mod tests {
         round_trip(&from, &mut into);
         assert_eq!(into.spaces, from.spaces);
         assert_eq!(into.muted_spaces, from.muted_spaces);
+        assert_eq!(into.unbadged_spaces, from.unbadged_spaces);
         assert_eq!(into.space_of("x2"), work);
         assert_eq!(into.space_of("x1"), from.spaces[0].id);
         // An account the file does not have goes to the first Space.

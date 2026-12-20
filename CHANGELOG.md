@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- A Space can be kept off the app's badge while its new mail still notifies: `Settings::unbadged_spaces`, set with `hide_space_from_badge`, and `badges_account`, which says whether an account's Space counts on the badge (not when it is muted or kept off). Removing a Space, going down to one and `migrate` clear it as they clear the muted ones, and a settings backup keeps it per Space (`SpaceBackup::off_badge`); older versions ignore it.
+
 ## [0.1.106] - 2026-12-20
 
 ### Added

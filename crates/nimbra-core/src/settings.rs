@@ -75,6 +75,10 @@ pub struct Settings {
     /// Space ids whose accounts' new mail stays silent (`notifies_account`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub muted_spaces: std::collections::BTreeSet<String>,
+    /// Space ids whose accounts' unread stays off the app's badge, though their new mail
+    /// still notifies (`badges_account`). A muted Space is off it anyway.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub unbadged_spaces: std::collections::BTreeSet<String>,
     /// Sidebar sections folded away ("split", "mailbox", "labels").
     pub collapsed: Vec<String>,
     /// The sidebar's order, by section ("split", "mailbox", "labels:<account>"): mailbox
@@ -1151,6 +1155,7 @@ impl Default for Settings {
             spaces: Vec::new(),
             active_space: String::new(),
             muted_spaces: Default::default(),
+            unbadged_spaces: Default::default(),
             collapsed: Vec::new(),
             sidebar_order: Default::default(),
             sidebar_hidden: Vec::new(),
@@ -1227,6 +1232,17 @@ impl Settings {
         self.notifications
             && !self.muted_accounts.contains(id)
             && !(self.spaces_on() && self.muted_spaces.contains(self.space_of(id)))
+    }
+
+    /// Whether the account's Space lets its unread count on the app's badge: not when the
+    /// Space is muted or kept off the badge (`hide_space_from_badge`). The account's own
+    /// mute is the app's to weigh.
+    pub fn badges_account(&self, id: &str) -> bool {
+        if !self.spaces_on() {
+            return true;
+        }
+        let space = self.space_of(id);
+        !self.muted_spaces.contains(space) && !self.unbadged_spaces.contains(space)
     }
 
     /// Shows `action` on new-mail notifications, or not, keeping `NotificationAction::ALL`'s
@@ -1451,6 +1467,7 @@ impl Settings {
                 color: None,
             });
             self.muted_spaces.clear();
+            self.unbadged_spaces.clear();
         }
         self.pin_spaces();
         let id = self.new_space_id();
@@ -1496,6 +1513,7 @@ impl Settings {
         self.pin_spaces();
         self.spaces.retain(|s| s.id != id);
         self.muted_spaces.remove(id);
+        self.unbadged_spaces.remove(id);
         if self.spaces.len() < 2 {
             self.clear_spaces();
             return true;
@@ -1517,6 +1535,7 @@ impl Settings {
         self.spaces.clear();
         self.active_space.clear();
         self.muted_spaces.clear();
+        self.unbadged_spaces.clear();
         for account in &mut self.accounts {
             account.space = None;
         }
@@ -1567,6 +1586,19 @@ impl Settings {
         }
     }
 
+    /// Keeps a Space's accounts' unread off the app's badge, or counts it again; nothing
+    /// when it is not one. Its new mail still notifies.
+    pub fn hide_space_from_badge(&mut self, id: &str, hidden: bool) {
+        if self.space(id).is_none() {
+            return;
+        }
+        if hidden {
+            self.unbadged_spaces.insert(id.to_string());
+        } else {
+            self.unbadged_spaces.remove(id);
+        }
+    }
+
     /// The account new mail is from in the Space shown: the default account when it is in
     /// it, else the Space's first account that is on.
     pub fn space_default_account(&self) -> Option<&AccountRef> {
@@ -1578,7 +1610,7 @@ impl Settings {
     }
 
     /// Keeps the Spaces to what is consistent: each id once, accounts' Spaces, the one shown
-    /// and the muted ones among them, and no Spaces at all with fewer than two.
+    /// and the muted and unbadged ones among them, and no Spaces at all with fewer than two.
     pub(crate) fn migrate_spaces(&mut self) {
         let mut seen = std::collections::BTreeSet::new();
         self.spaces.retain(|s| seen.insert(s.id.clone()));
@@ -1597,6 +1629,7 @@ impl Settings {
             self.active_space.clear();
         }
         self.muted_spaces.retain(|s| ids.contains(s));
+        self.unbadged_spaces.retain(|s| ids.contains(s));
     }
 }
 
@@ -2326,6 +2359,7 @@ mod tests {
         settings.set_account_space("c", &side);
         settings.switch_space(&work);
         settings.mute_space(&work, true);
+        settings.hide_space_from_badge(&work, true);
         // Removing the first: what had no Space of its own stays with the accounts' new first.
         assert!(settings.remove_space(&personal));
         assert_eq!(settings.space_of("a"), work);
@@ -2336,6 +2370,7 @@ mod tests {
         assert!(settings.spaces.is_empty());
         assert!(settings.active_space.is_empty());
         assert!(settings.muted_spaces.is_empty());
+        assert!(settings.unbadged_spaces.is_empty());
         assert!(settings.accounts.iter().all(|a| a.space.is_none()));
         assert_eq!(ids(settings.space_accounts()), ["a", "b", "c"]);
         assert!(!settings.remove_space(&side));
@@ -2350,10 +2385,12 @@ mod tests {
         settings.set_account_space("c", &side);
         settings.switch_space(&side);
         settings.mute_space(&side, true);
+        settings.hide_space_from_badge(&side, true);
         assert!(settings.remove_space(&side));
         assert_eq!(settings.active_space, personal);
         assert_eq!(settings.accounts[2].space.as_deref(), Some(&*personal));
         assert!(settings.muted_spaces.is_empty());
+        assert!(settings.unbadged_spaces.is_empty());
         assert_eq!(ids(settings.accounts_in_space(&work)), Vec::<&str>::new());
     }
 
@@ -2421,11 +2458,47 @@ mod tests {
     }
 
     #[test]
+    fn a_space_off_the_badge_still_notifies_and_a_muted_one_is_off_it_too() {
+        let mut settings = three();
+        assert!(
+            settings.badges_account("a"),
+            "no Spaces: every account counts"
+        );
+        let work = settings.add_space("Personal", "Work", None, None);
+        settings.set_account_space("b", &work);
+        assert!(settings.badges_account("a") && settings.badges_account("b"));
+        settings.hide_space_from_badge(&work, true);
+        assert!(settings.badges_account("a"));
+        assert!(!settings.badges_account("b"));
+        assert!(
+            settings.notifies_account("b"),
+            "its new mail still notifies"
+        );
+        let back = from_file(&to_file(&settings).unwrap()).unwrap();
+        assert!(!back.badges_account("b"));
+        settings.hide_space_from_badge(&work, false);
+        assert!(settings.badges_account("b"));
+        settings.mute_space(&work, true);
+        assert!(
+            !settings.badges_account("b"),
+            "a muted Space is off the badge"
+        );
+        settings.hide_space_from_badge("gone", true);
+        assert!(settings.unbadged_spaces.is_empty());
+    }
+
+    #[test]
     fn spaces_survive_saving_and_a_file_without_them_is_as_before() {
         let settings = three();
         let file = to_file(&settings).unwrap();
         let text = String::from_utf8_lossy(&file);
-        for key in ["spaces", "active_space", "muted_spaces", "\"space\""] {
+        for key in [
+            "spaces",
+            "active_space",
+            "muted_spaces",
+            "unbadged_spaces",
+            "\"space\"",
+        ] {
             assert!(!text.contains(key), "{key}");
         }
         // A file from before Spaces loads with none.
@@ -2438,11 +2511,13 @@ mod tests {
         settings.set_account_space("c", &work);
         settings.switch_space(&work);
         settings.mute_space(&work, true);
+        settings.hide_space_from_badge(&work, true);
         let mut back = from_file(&to_file(&settings).unwrap()).unwrap();
         back.migrate();
         assert_eq!(back.spaces, settings.spaces);
         assert_eq!(back.active_space, work);
         assert_eq!(back.muted_spaces, settings.muted_spaces);
+        assert_eq!(back.unbadged_spaces, settings.unbadged_spaces);
         assert_eq!(back.accounts, settings.accounts);
     }
 
@@ -2453,19 +2528,22 @@ mod tests {
         settings.accounts[1].space = Some("gone".into());
         settings.active_space = "gone".into();
         settings.muted_spaces = [work.clone(), "gone".into()].into();
+        settings.unbadged_spaces = [work.clone(), "gone".into()].into();
         let twin = settings.spaces[1].clone();
         settings.spaces.push(twin);
         settings.migrate();
         assert_eq!(settings.spaces.len(), 2);
         assert_eq!(settings.accounts[1].space, None);
         assert!(settings.active_space.is_empty());
-        assert_eq!(settings.muted_spaces, [work].into());
+        assert_eq!(settings.muted_spaces, [work.clone()].into());
+        assert_eq!(settings.unbadged_spaces, [work].into());
 
         // One Space alone is none (a file edited by hand, or an older version's removal).
         settings.spaces.truncate(1);
         settings.migrate();
         assert!(settings.spaces.is_empty());
         assert!(settings.muted_spaces.is_empty());
+        assert!(settings.unbadged_spaces.is_empty());
         assert!(settings.accounts.iter().all(|a| a.space.is_none()));
     }
 
