@@ -3,7 +3,7 @@ name = "nimbra-core"
 version = "0.1.102"
 edition = "2024"
 description = "Nimbra's mail engine, without any UI: providers (Gmail, Microsoft, IMAP and SMTP), MIME, discovery, the encrypted store, sending, contacts, signatures and preferences."
-license = "MIT"
+license = "GPL-3.0-or-later"
 publish = false
 
 [features]

@@ -45,3 +45,7 @@ have had a pull request merged. For anyone else it waits until a maintainer adds
 need to push again. After your first merged pull request, the maintainer adds you to the list. Until then, your pull requests carry the `unverified` label, which a maintainer takes off once they're reviewed.
 
 Found a security problem? Don't open an issue: see [SECURITY.md](SECURITY.md).
+
+## Licensing of contributions
+
+By submitting a contribution, you agree that it is licensed under the same terms as the project: the GNU General Public License v3.0 or later, with the app store permission in [APP_STORE_EXCEPTION.md](APP_STORE_EXCEPTION.md). You keep your copyright. There is no contributor license agreement to sign.
