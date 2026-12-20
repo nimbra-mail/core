@@ -80,6 +80,27 @@ pub struct Account {
     /// selected while it is shown; `None` for the app's own. Set with `set_account_color`.
     #[uniffi(default = None)]
     pub color: Option<String>,
+    /// The id of the Space the account is in (`Engine::spaces`); empty when there are no
+    /// Spaces. Set with `Engine::set_account_space`.
+    #[uniffi(default = "")]
+    pub space: String,
+}
+
+/// A named group of accounts the app shows one at a time (`Engine::spaces`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Space {
+    /// Random, and never reused.
+    pub id: String,
+    /// One line, at most `space_name_chars()`.
+    pub name: String,
+    /// The app's name for its icon ("briefcase"), as the Mac names them; `None` (or one the
+    /// app doesn't know) shows the name's first letter.
+    pub icon: Option<String>,
+    /// Its colour (`#rrggbb`, one of `color_palette()`); `None` for the app's own.
+    pub color: Option<String>,
+    /// Its accounts' new mail sends no notification and is left off the badge
+    /// (`Engine::mute_space`).
+    pub muted: bool,
 }
 
 /// Another address an account sends from. Mail from it carries it (and its name) in From;
@@ -459,7 +480,7 @@ pub struct SyncResult {
     pub named: Vec<ThreadRow>,
     /// How many more arrived, summed up in one notification ("N more new messages").
     pub more_new: u32,
-    /// Notifications are on in Preferences.
+    /// Notifications are on in Preferences, and the account's Space is not muted.
     pub notify: bool,
     /// The cursor given was too old: list the mailboxes afresh.
     pub expired: bool,

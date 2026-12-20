@@ -4,7 +4,13 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- Spaces in the Swift and Kotlin API, for the iOS and Android apps. `Engine::spaces` (none with fewer than two), `active_space`, `space_accounts` (the ids listed in the Space shown) and `space_default_account` read them; `add_space`, `update_space`, `remove_space`, `move_space`, `set_account_space`, `switch_space` and `mute_space` change them, as on the Mac. `Space` is a new record (id, name, icon, colour, muted), `Account::space` the id of the Space each account is in, `BackupReview::spaces` how many Spaces a backup brings (0 when it leaves the device's alone), and `space_name_chars()` the longest name kept.
+
 ### Changed
+- All inboxes and the other every-account mailboxes (`every_mailbox`, `cached_every_mailbox`) list the accounts of the Space shown, and leave out accounts that are turned off. With no Spaces they list every account, as before.
+- A muted Space's accounts send no notification (`SyncResult::notify` is false) and are left off `badge_count`. They still sync.
+- An account added while there are Spaces joins the Space shown, as on the Mac.
 - The license is now GPL-3.0-or-later (`LICENSE`), with an additional permission to ship the engine, or an app built on it, through the App Store, Google Play or the Microsoft Store as long as its source stays available under the same license (`APP_STORE_EXCEPTION.md`). The crates' `license` field is `GPL-3.0-or-later`. Earlier releases (0.1.102 and before) stay MIT (`docs/license-history/MIT-LICENSE.txt`).
 
 ## [0.1.102] - 2026-12-20

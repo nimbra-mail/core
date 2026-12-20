@@ -136,30 +136,7 @@ impl Engine {
 
     /// The accounts on this device, in their order. Memory only.
     pub fn accounts(&self) -> Vec<Account> {
-        let settings = locked(&self.settings);
-        let default = settings.default_account().map(String::from);
-        settings
-            .accounts
-            .iter()
-            .map(|account| Account {
-                id: account.id.clone(),
-                email: account.email.clone(),
-                kind: kind_of(account),
-                is_default: default.as_deref() == Some(account.id.as_str()),
-                aliases: account
-                    .aliases
-                    .iter()
-                    .map(|a| Alias::of(&settings, account, a))
-                    .collect(),
-                fastmail: account.jmap.as_ref().is_some_and(|s| s.is_fastmail()),
-                jmap_password: account.jmap.as_ref().is_some_and(|s| s.uses_password()),
-                reply_to: account.own.reply_to.clone(),
-                gmail_signature: !account.own.gmail_signature.is_empty()
-                    && !settings.has_signature_html(&account.id, &account.own.gmail_signature),
-                nickname: account.nickname.clone(),
-                color: account.color.clone(),
-            })
-            .collect()
+        accounts_of(&locked(&self.settings))
     }
 
     /// The account new messages are from unless another is picked. Disk.
@@ -953,7 +930,8 @@ impl Engine {
     ) -> Result<SyncResult> {
         let open = self.connect(&account_id)?;
         let preferences = self.preferences();
-        let notify = preferences.notifications;
+        let notify = preferences.notifications
+            && !crate::spaces::space_muted(&locked(&self.settings), &account_id);
         let notify_filed = notify && preferences.notify_all_folders;
         let screen_filed = notify_filed || (preferences.badge && preferences.badge_all_folders);
         let fresh = |expired: bool| -> Result<SyncResult> {
@@ -1021,7 +999,8 @@ impl Engine {
     /// The app icon's number: unread threads in every account's inbox, as last counted
     /// (each account once), and while Preferences count all folders
     /// (`badge_all_folders`) each account's unread in its own folders and labels as
-    /// `count_unread_elsewhere` last counted it; 0 when the badge is off. Disk.
+    /// `count_unread_elsewhere` last counted it; 0 when the badge is off. Every Space's
+    /// accounts count but a muted Space's. Disk.
     pub fn badge_count(&self) -> Result<u32> {
         let preferences = self.preferences();
         if !preferences.badge {
@@ -1029,7 +1008,13 @@ impl Engine {
         }
         let mut unread = HashMap::new();
         let mut elsewhere = HashMap::new();
-        for account in self.accounts() {
+        let accounts = {
+            let settings = locked(&self.settings);
+            let mut accounts = accounts_of(&settings);
+            accounts.retain(|a| !crate::spaces::space_muted(&settings, &a.id));
+            accounts
+        };
+        for account in accounts {
             // One that cannot be opened (signed out, or removed meanwhile) does not count.
             let Ok(open) = self.connect(&account.id) else {
                 continue;
@@ -1977,11 +1962,49 @@ fn already_here(email: &str) -> NimbraError {
     NimbraError::invalid(format!("{email} is already here."))
 }
 
+/// The accounts in `settings`, in their order, as `Engine::accounts` lists them.
+pub(crate) fn accounts_of(settings: &Settings) -> Vec<Account> {
+    let default = settings.default_account().map(String::from);
+    settings
+        .accounts
+        .iter()
+        .map(|account| Account {
+            id: account.id.clone(),
+            email: account.email.clone(),
+            kind: kind_of(account),
+            is_default: default.as_deref() == Some(account.id.as_str()),
+            aliases: account
+                .aliases
+                .iter()
+                .map(|a| Alias::of(settings, account, a))
+                .collect(),
+            fastmail: account.jmap.as_ref().is_some_and(|s| s.is_fastmail()),
+            jmap_password: account.jmap.as_ref().is_some_and(|s| s.uses_password()),
+            reply_to: account.own.reply_to.clone(),
+            gmail_signature: !account.own.gmail_signature.is_empty()
+                && !settings.has_signature_html(&account.id, &account.own.gmail_signature),
+            nickname: account.nickname.clone(),
+            color: account.color.clone(),
+            space: settings.space_of(&account.id).to_string(),
+        })
+        .collect()
+}
+
 pub(crate) fn kind_of(account: &AccountRef) -> AccountKind {
     account.kind().into()
 }
 
 impl Engine {
+    /// The accounts the app lists in the Space shown (`space_accounts`), in their order:
+    /// every account that is on when there are no Spaces.
+    pub(crate) fn listed_accounts(&self) -> Vec<Account> {
+        let settings = locked(&self.settings);
+        let listed = crate::spaces::listed_ids(&settings);
+        let mut accounts = accounts_of(&settings);
+        accounts.retain(|a| listed.contains(&a.id));
+        accounts
+    }
+
     /// `message` as it is sent from `account_id`: with the Reply-To of the alias it is from
     /// (`AccountRef::reply_to`) when it names none. Memory only.
     pub(crate) fn outgoing(&self, account_id: &str, message: &OutgoingMessage) -> mail::Outgoing {
@@ -2162,7 +2185,7 @@ impl Engine {
     /// Keeps a new account, unless its address is here already (two adds of the same
     /// address can both pass `has_email` while their servers are asked): then the sign-in
     /// just saved for it is forgotten.
-    fn keep_account(&self, account: AccountRef) -> Result<Account> {
+    fn keep_account(&self, mut account: AccountRef) -> Result<Account> {
         let id = account.id.clone();
         let mut duplicate = false;
         self.change_settings(|settings| {
@@ -2172,6 +2195,10 @@ impl Engine {
                 .any(|a| a.email.eq_ignore_ascii_case(&account.email));
             if duplicate {
                 return Err(already_here(&account.email));
+            }
+            // A new account joins the Space shown, as on the Mac.
+            if settings.spaces_on() {
+                account.space = Some(settings.active_space_id().to_string());
             }
             settings.accounts.push(account);
             Ok(())

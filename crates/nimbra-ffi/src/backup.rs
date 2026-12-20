@@ -48,14 +48,19 @@ pub struct BackupReview {
     /// The file's accounts that are not here and that it cannot add (it has no connection
     /// for them, as a file from before connections were kept): add them, then import again.
     pub missing: Vec<String>,
+    /// How many Spaces the file brings, replacing the device's ("Its 3 Spaces replace
+    /// yours."); 0 when it has fewer than two, and the device's are left as they are.
+    #[uniffi(default = 0)]
+    pub spaces: u32,
 }
 
-impl From<Plan> for BackupReview {
-    fn from(plan: Plan) -> Self {
+impl BackupReview {
+    fn of(plan: Plan, backup: &Backup) -> Self {
         BackupReview {
             accounts: plan.accounts,
             added: plan.added,
             missing: plan.missing,
+            spaces: crate::spaces::spaces_in(&backup.spaces),
         }
     }
 }
@@ -104,7 +109,10 @@ impl Engine {
     /// words to show. Memory only.
     pub fn review_settings_backup(&self, bytes: Vec<u8>) -> Result<BackupReview> {
         let backup = read(&bytes)?;
-        Ok(backup.plan(&locked(&self.settings)).into())
+        Ok(BackupReview::of(
+            backup.plan(&locked(&self.settings)),
+            &backup,
+        ))
     }
 
     /// Imports a backup file, as the Mac does: replaces the preferences it has and what is
@@ -121,7 +129,7 @@ impl Engine {
             plan = backup.apply(settings);
             Ok(())
         })?;
-        Ok(plan.into())
+        Ok(BackupReview::of(plan, &backup))
     }
 }
 

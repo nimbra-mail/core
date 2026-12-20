@@ -1242,7 +1242,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * The app icon's number: unread threads in every account's inbox, as last counted
      * (each account once), and while Preferences count all folders
      * (`badge_all_folders`) each account's unread in its own folders and labels as
-     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Disk.
+     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Every Space's
+     * accounts count but a muted Space's. Disk.
      */
     func badgeCount() throws  -> UInt32
     
@@ -1848,7 +1849,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func cachedCounts(accountId: String) throws  -> [LabelCount]
     
     /**
-     * Every account's `mailbox` as kept, newest first, each row with its account. Gmail's
+     * Every account's `mailbox` as kept, newest first, each row with its account: the
+     * accounts of the Space shown (`space_accounts`). Gmail's
      * own mailboxes (the Split Inbox categories, Important) leave out the accounts with
      * their own servers. Not for a label: labels are each account's own. Disk.
      */
@@ -1867,7 +1869,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func cachedThreads(accountId: String, mailbox: Mailbox) throws  -> [ThreadRow]
     
     /**
-     * Every account's `mailbox`, as `all_inboxes` lists the inbox: each account's newest
+     * Every account's `mailbox` (the Space shown's, `space_accounts`), as `all_inboxes`
+     * lists the inbox: each account's newest
      * `per_account` threads of it, merged newest first, with each account's count of it
      * (`unread`: unread threads, or every draft for Drafts). Gmail's own mailboxes leave
      * out the accounts with their own servers. Not for a label: labels are each account's
@@ -2029,6 +2032,77 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Memory only.
      */
     func waitForConnection(send: OutgoingSend) 
+    
+    /**
+     * The id of the Space shown; empty when there are no Spaces. Memory only.
+     */
+    func activeSpace()  -> String
+    
+    /**
+     * Makes a Space at the end and returns its id. With no Spaces yet, a first one named
+     * `first_name` ("Personal", in the app's language) is made before it, holding every
+     * account, so there are two. The name is kept as one line of at most
+     * `space_name_chars()`, trimmed; an empty one is refused (`invalid`). `icon` is the
+     * app's name for it (`None`: the name's first letter); a `color` that is not one of
+     * `color_palette()`'s is taken as `None`. It is not shown: `switch_space` to it. Disk.
+     */
+    func addSpace(firstName: String, name: String, icon: String?, color: String?) throws  -> String
+    
+    /**
+     * Moves a Space to another place in the switcher: `to` is its place after the move (0
+     * is first; past the end is last). Accounts stay in their Spaces. Disk.
+     */
+    func moveSpace(spaceId: String, to: UInt32) throws 
+    
+    /**
+     * Mutes a Space, or not: a muted Space's accounts still sync, and their unread still
+     * shows in the app, but new mail sends no notification (`SyncResult::notify` is
+     * false) and is left off the badge. Disk.
+     */
+    func muteSpace(spaceId: String, muted: Bool) throws 
+    
+    /**
+     * Deletes a Space (no mail is touched): its accounts go to the first Space left, which
+     * is shown if it was. Down to one, there are no Spaces any more and every account is
+     * listed again. Disk.
+     */
+    func removeSpace(spaceId: String) throws 
+    
+    /**
+     * Puts an account in a Space (an account is in one Space). Disk.
+     */
+    func setAccountSpace(accountId: String, spaceId: String) throws 
+    
+    /**
+     * The ids of the accounts the app lists in the Space shown, in their order: All
+     * inboxes, the From menu and Mailboxes' accounts show only these. Every account when
+     * there are no Spaces. Memory only.
+     */
+    func spaceAccounts()  -> [String]
+    
+    /**
+     * The account new mail is from in the Space shown: the default account when it is in
+     * it, else the Space's first account; `None` with no account in it. Memory only.
+     */
+    func spaceDefaultAccount()  -> String?
+    
+    /**
+     * The Spaces, in the order the switcher shows them; empty while there are fewer than
+     * two (every account is then in the one implicit Space). Memory only.
+     */
+    func spaces()  -> [Space]
+    
+    /**
+     * Shows a Space: from now on `space_accounts`, the every-account mailboxes and
+     * `space_default_account` are its. Nothing reconnects. Disk.
+     */
+    func switchSpace(spaceId: String) throws 
+    
+    /**
+     * Sets a Space's name, icon and colour, as `add_space` keeps them; an empty name keeps
+     * the one it has. Disk.
+     */
+    func updateSpace(spaceId: String, name: String, icon: String?, color: String?) throws 
     
     /**
      * Forgets every card handed over, and their photos: call it when the user turns Apple
@@ -2413,7 +2487,8 @@ open func avatarSources() -> [AvatarSource]  {
      * The app icon's number: unread threads in every account's inbox, as last counted
      * (each account once), and while Preferences count all folders
      * (`badge_all_folders`) each account's unread in its own folders and labels as
-     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Disk.
+     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Every Space's
+     * accounts count but a muted Space's. Disk.
      */
 open func badgeCount()throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3693,7 +3768,8 @@ open func cachedCounts(accountId: String)throws  -> [LabelCount]  {
 }
     
     /**
-     * Every account's `mailbox` as kept, newest first, each row with its account. Gmail's
+     * Every account's `mailbox` as kept, newest first, each row with its account: the
+     * accounts of the Space shown (`space_accounts`). Gmail's
      * own mailboxes (the Split Inbox categories, Important) leave out the accounts with
      * their own servers. Not for a label: labels are each account's own. Disk.
      */
@@ -3738,7 +3814,8 @@ open func cachedThreads(accountId: String, mailbox: Mailbox)throws  -> [ThreadRo
 }
     
     /**
-     * Every account's `mailbox`, as `all_inboxes` lists the inbox: each account's newest
+     * Every account's `mailbox` (the Space shown's, `space_accounts`), as `all_inboxes`
+     * lists the inbox: each account's newest
      * `per_account` threads of it, merged newest first, with each account's count of it
      * (`unread`: unread threads, or every draft for Drafts). Gmail's own mailboxes leave
      * out the accounts with their own servers. Not for a label: labels are each account's
@@ -4064,6 +4141,164 @@ open func waitForConnection(send: OutgoingSend)  {try! rustCall() {
     uniffi_nimbra_ffi_fn_method_engine_wait_for_connection(
             self.uniffiCloneHandle(),
         FfiConverterTypeOutgoingSend_lower(send),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The id of the Space shown; empty when there are no Spaces. Memory only.
+     */
+open func activeSpace() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_active_space(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Makes a Space at the end and returns its id. With no Spaces yet, a first one named
+     * `first_name` ("Personal", in the app's language) is made before it, holding every
+     * account, so there are two. The name is kept as one line of at most
+     * `space_name_chars()`, trimmed; an empty one is refused (`invalid`). `icon` is the
+     * app's name for it (`None`: the name's first letter); a `color` that is not one of
+     * `color_palette()`'s is taken as `None`. It is not shown: `switch_space` to it. Disk.
+     */
+open func addSpace(firstName: String, name: String, icon: String?, color: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_add_space(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(firstName),
+        FfiConverterString.lower(name),
+        FfiConverterOptionString.lower(icon),
+        FfiConverterOptionString.lower(color),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Moves a Space to another place in the switcher: `to` is its place after the move (0
+     * is first; past the end is last). Accounts stay in their Spaces. Disk.
+     */
+open func moveSpace(spaceId: String, to: UInt32)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_move_space(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(spaceId),
+        FfiConverterUInt32.lower(to),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Mutes a Space, or not: a muted Space's accounts still sync, and their unread still
+     * shows in the app, but new mail sends no notification (`SyncResult::notify` is
+     * false) and is left off the badge. Disk.
+     */
+open func muteSpace(spaceId: String, muted: Bool)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_mute_space(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(spaceId),
+        FfiConverterBool.lower(muted),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Deletes a Space (no mail is touched): its accounts go to the first Space left, which
+     * is shown if it was. Down to one, there are no Spaces any more and every account is
+     * listed again. Disk.
+     */
+open func removeSpace(spaceId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_remove_space(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(spaceId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Puts an account in a Space (an account is in one Space). Disk.
+     */
+open func setAccountSpace(accountId: String, spaceId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_account_space(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(spaceId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The ids of the accounts the app lists in the Space shown, in their order: All
+     * inboxes, the From menu and Mailboxes' accounts show only these. Every account when
+     * there are no Spaces. Memory only.
+     */
+open func spaceAccounts() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_space_accounts(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The account new mail is from in the Space shown: the default account when it is in
+     * it, else the Space's first account; `None` with no account in it. Memory only.
+     */
+open func spaceDefaultAccount() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_space_default_account(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The Spaces, in the order the switcher shows them; empty while there are fewer than
+     * two (every account is then in the one implicit Space). Memory only.
+     */
+open func spaces() -> [Space]  {
+    return try!  FfiConverterSequenceTypeSpace.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_spaces(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Shows a Space: from now on `space_accounts`, the every-account mailboxes and
+     * `space_default_account` are its. Nothing reconnects. Disk.
+     */
+open func switchSpace(spaceId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_switch_space(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(spaceId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Sets a Space's name, icon and colour, as `add_space` keeps them; an empty name keeps
+     * the one it has. Disk.
+     */
+open func updateSpace(spaceId: String, name: String, icon: String?, color: String?)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_update_space(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(spaceId),
+        FfiConverterString.lower(name),
+        FfiConverterOptionString.lower(icon),
+        FfiConverterOptionString.lower(color),uniffiCallStatus
     )
 }
 }
@@ -5193,6 +5428,11 @@ public struct Account: Equatable, Hashable {
      * selected while it is shown; `None` for the app's own. Set with `set_account_color`.
      */
     public var color: String?
+    /**
+     * The id of the Space the account is in (`Engine::spaces`); empty when there are no
+     * Spaces. Set with `Engine::set_account_space`.
+     */
+    public var space: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -5229,7 +5469,11 @@ public struct Account: Equatable, Hashable {
         /**
          * The account's colour (`#rrggbb`, one of `color_palette()`), which tints what is
          * selected while it is shown; `None` for the app's own. Set with `set_account_color`.
-         */color: String? = nil) {
+         */color: String? = nil, 
+        /**
+         * The id of the Space the account is in (`Engine::spaces`); empty when there are no
+         * Spaces. Set with `Engine::set_account_space`.
+         */space: String = "") {
         self.id = id
         self.email = email
         self.kind = kind
@@ -5241,6 +5485,7 @@ public struct Account: Equatable, Hashable {
         self.gmailSignature = gmailSignature
         self.nickname = nickname
         self.color = color
+        self.space = space
     }
 
     
@@ -5269,7 +5514,8 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
                 replyTo: FfiConverterString.read(from: &buf), 
                 gmailSignature: FfiConverterBool.read(from: &buf), 
                 nickname: FfiConverterString.read(from: &buf), 
-                color: FfiConverterOptionString.read(from: &buf)
+                color: FfiConverterOptionString.read(from: &buf), 
+                space: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -5285,6 +5531,7 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
         FfiConverterBool.write(value.gmailSignature, into: &buf)
         FfiConverterString.write(value.nickname, into: &buf)
         FfiConverterOptionString.write(value.color, into: &buf)
+        FfiConverterString.write(value.space, into: &buf)
     }
 }
 
@@ -5867,6 +6114,11 @@ public struct BackupReview: Equatable, Hashable {
      * for them, as a file from before connections were kept): add them, then import again.
      */
     public var missing: [String]
+    /**
+     * How many Spaces the file brings, replacing the device's ("Its 3 Spaces replace
+     * yours."); 0 when it has fewer than two, and the device's are left as they are.
+     */
+    public var spaces: UInt32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -5883,10 +6135,15 @@ public struct BackupReview: Equatable, Hashable {
         /**
          * The file's accounts that are not here and that it cannot add (it has no connection
          * for them, as a file from before connections were kept): add them, then import again.
-         */missing: [String]) {
+         */missing: [String], 
+        /**
+         * How many Spaces the file brings, replacing the device's ("Its 3 Spaces replace
+         * yours."); 0 when it has fewer than two, and the device's are left as they are.
+         */spaces: UInt32 = UInt32(0)) {
         self.accounts = accounts
         self.added = added
         self.missing = missing
+        self.spaces = spaces
     }
 
     
@@ -5907,7 +6164,8 @@ public struct FfiConverterTypeBackupReview: FfiConverterRustBuffer {
             try BackupReview(
                 accounts: FfiConverterSequenceString.read(from: &buf), 
                 added: FfiConverterSequenceString.read(from: &buf), 
-                missing: FfiConverterSequenceString.read(from: &buf)
+                missing: FfiConverterSequenceString.read(from: &buf), 
+                spaces: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -5915,6 +6173,7 @@ public struct FfiConverterTypeBackupReview: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.accounts, into: &buf)
         FfiConverterSequenceString.write(value.added, into: &buf)
         FfiConverterSequenceString.write(value.missing, into: &buf)
+        FfiConverterUInt32.write(value.spaces, into: &buf)
     }
 }
 
@@ -9398,6 +9657,109 @@ public func FfiConverterTypeSnoozedThread_lift(_ buf: RustBuffer) throws -> Snoo
 
 
 /**
+ * A named group of accounts the app shows one at a time (`Engine::spaces`).
+ */
+public struct Space: Equatable, Hashable {
+    /**
+     * Random, and never reused.
+     */
+    public var id: String
+    /**
+     * One line, at most `space_name_chars()`.
+     */
+    public var name: String
+    /**
+     * The app's name for its icon ("briefcase"), as the Mac names them; `None` (or one the
+     * app doesn't know) shows the name's first letter.
+     */
+    public var icon: String?
+    /**
+     * Its colour (`#rrggbb`, one of `color_palette()`); `None` for the app's own.
+     */
+    public var color: String?
+    /**
+     * Its accounts' new mail sends no notification and is left off the badge
+     * (`Engine::mute_space`).
+     */
+    public var muted: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Random, and never reused.
+         */id: String, 
+        /**
+         * One line, at most `space_name_chars()`.
+         */name: String, 
+        /**
+         * The app's name for its icon ("briefcase"), as the Mac names them; `None` (or one the
+         * app doesn't know) shows the name's first letter.
+         */icon: String?, 
+        /**
+         * Its colour (`#rrggbb`, one of `color_palette()`); `None` for the app's own.
+         */color: String?, 
+        /**
+         * Its accounts' new mail sends no notification and is left off the badge
+         * (`Engine::mute_space`).
+         */muted: Bool) {
+        self.id = id
+        self.name = name
+        self.icon = icon
+        self.color = color
+        self.muted = muted
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Space: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSpace: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Space {
+        return
+            try Space(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                icon: FfiConverterOptionString.read(from: &buf), 
+                color: FfiConverterOptionString.read(from: &buf), 
+                muted: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Space, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.icon, into: &buf)
+        FfiConverterOptionString.write(value.color, into: &buf)
+        FfiConverterBool.write(value.muted, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpace_lift(_ buf: RustBuffer) throws -> Space {
+    return try FfiConverterTypeSpace.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSpace_lower(_ value: Space) -> RustBuffer {
+    return FfiConverterTypeSpace.lower(value)
+}
+
+
+/**
  * What changed since a sync point (`Engine::check_for_changes`).
  */
 public struct SyncResult: Equatable, Hashable {
@@ -9423,7 +9785,7 @@ public struct SyncResult: Equatable, Hashable {
      */
     public var moreNew: UInt32
     /**
-     * Notifications are on in Preferences.
+     * Notifications are on in Preferences, and the account's Space is not muted.
      */
     public var notify: Bool
     /**
@@ -9458,7 +9820,7 @@ public struct SyncResult: Equatable, Hashable {
          * How many more arrived, summed up in one notification ("N more new messages").
          */moreNew: UInt32, 
         /**
-         * Notifications are on in Preferences.
+         * Notifications are on in Preferences, and the account's Space is not muted.
          */notify: Bool, 
         /**
          * The cursor given was too old: list the mailboxes afresh.
@@ -14859,6 +15221,31 @@ fileprivate struct FfiConverterSequenceTypeSnoozedThread: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSpace: FfiConverterRustBuffer {
+    typealias SwiftType = [Space]
+
+    public static func write(_ value: [Space], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSpace.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Space] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Space]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSpace.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSystemContact: FfiConverterRustBuffer {
     typealias SwiftType = [SystemContact]
 
@@ -15410,6 +15797,16 @@ public func sendLaterTimes() -> [SendLaterTime]  {
     )
 })
 }
+/**
+ * The longest a Space's name is kept, in characters (longer ones are cut). Memory only.
+ */
+public func spaceNameChars() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_space_name_chars(uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -15504,6 +15901,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_func_send_later_times() != 41834) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_func_space_name_chars() != 9970) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_dnsresolver_mx() != 15024) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15555,7 +15955,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_avatar_sources() != 27559) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_badge_count() != 41925) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_badge_count() != 9347) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_begin_google_sign_in() != 22136) {
@@ -15792,7 +16192,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_cached_counts() != 424) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_cached_every_mailbox() != 30189) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_cached_every_mailbox() != 17804) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_cached_thread() != 43404) {
@@ -15801,7 +16201,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_cached_threads() != 14555) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_every_mailbox() != 2638) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_every_mailbox() != 19916) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_load_more() != 48061) {
@@ -15856,6 +16256,39 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_wait_for_connection() != 47733) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_active_space() != 15915) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_add_space() != 7382) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_move_space() != 64742) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_mute_space() != 62980) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_remove_space() != 42496) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_account_space() != 45364) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_space_accounts() != 44560) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_space_default_account() != 19507) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_spaces() != 55571) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_switch_space() != 58112) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_update_space() != 11412) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_clear_system_contacts() != 61968) {

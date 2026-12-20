@@ -204,13 +204,14 @@ impl Engine {
         self.cached_every_mailbox(Mailbox::Inbox)
     }
 
-    /// Every account's `mailbox` as kept, newest first, each row with its account. Gmail's
+    /// Every account's `mailbox` as kept, newest first, each row with its account: the
+    /// accounts of the Space shown (`space_accounts`). Gmail's
     /// own mailboxes (the Split Inbox categories, Important) leave out the accounts with
     /// their own servers. Not for a label: labels are each account's own. Disk.
     pub fn cached_every_mailbox(&self, mailbox: Mailbox) -> Result<Vec<ThreadRow>> {
         let view = every_view(&mailbox)?;
         let mut all: Vec<Row> = Vec::new();
-        for account in self.accounts() {
+        for account in self.listed_accounts() {
             if !listing::takes_part(view, account.kind != AccountKind::Gmail) {
                 continue;
             }
@@ -239,7 +240,8 @@ impl Engine {
         self.every_mailbox(Mailbox::Inbox, per_account)
     }
 
-    /// Every account's `mailbox`, as `all_inboxes` lists the inbox: each account's newest
+    /// Every account's `mailbox` (the Space shown's, `space_accounts`), as `all_inboxes`
+    /// lists the inbox: each account's newest
     /// `per_account` threads of it, merged newest first, with each account's count of it
     /// (`unread`: unread threads, or every draft for Drafts). Gmail's own mailboxes leave
     /// out the accounts with their own servers. Not for a label: labels are each account's
@@ -248,7 +250,7 @@ impl Engine {
         let view = every_view(&mailbox)?;
         let count = listing::all_inboxes_count(per_account as usize);
         let mut opened = Vec::new();
-        for account in self.accounts() {
+        for account in self.listed_accounts() {
             if listing::takes_part(view, account.kind != AccountKind::Gmail) {
                 opened.push((account.id.clone(), self.connect(&account.id)));
             }

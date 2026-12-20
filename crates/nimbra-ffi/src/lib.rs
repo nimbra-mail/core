@@ -23,6 +23,7 @@ mod mailboxes;
 mod push;
 mod secrets;
 mod sending;
+mod spaces;
 mod system_contacts;
 mod types;
 mod watching;
