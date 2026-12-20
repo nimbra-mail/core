@@ -350,6 +350,108 @@ fn an_expired_feed_lists_again_without_dropping_what_is_kept() {
     remove_db(&db);
 }
 
+/// A check given up on for good takes back its write while the writer is busy with another
+/// (one ran for over an hour on a user's slow computer). A fill only paused keeps its
+/// write, and a write begun is waited for: nothing half done.
+#[test]
+fn a_write_given_up_on_is_taken_back_until_it_begins() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let db = MailStore::temp();
+    // The writer busy until `release`.
+    let (release, released) = channel::<()>();
+    db.write_soon(move |_| {
+        released.recv().ok();
+        Ok(())
+    });
+    let ran = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(true));
+    let running = ran.clone();
+    let answer = crate::quota::unless(&stop, || {
+        db.write(move |_| {
+            running.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+    });
+    assert!(answer.unwrap_err().is::<crate::quota::Held>());
+    // A paused fill waits its turn instead.
+    let hold = Arc::new(AtomicBool::new(true));
+    let fill = {
+        let db = db.clone();
+        std::thread::spawn(move || crate::quota::background_unless(&hold, || db.write(|_| Ok(7))))
+    };
+    std::thread::sleep(Duration::from_millis(600));
+    release.send(()).unwrap();
+    assert_eq!(fill.join().unwrap().unwrap(), 7);
+    assert!(!ran.load(Ordering::SeqCst), "a write taken back ran");
+    // Begun before its caller was given up on: waited for, and done.
+    let stop = Arc::new(AtomicBool::new(false));
+    let (began, begun) = channel::<()>();
+    let (finish, finished) = channel::<()>();
+    let caller = {
+        let (db, stop) = (db.clone(), stop.clone());
+        std::thread::spawn(move || {
+            crate::quota::unless(&stop, || {
+                db.write(move |_| {
+                    began.send(()).ok();
+                    finished.recv().ok();
+                    Ok(1)
+                })
+            })
+        })
+    };
+    begun.recv().unwrap();
+    stop.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(600));
+    finish.send(()).unwrap();
+    assert_eq!(caller.join().unwrap().unwrap(), 1);
+    remove_db(&db);
+}
+
+/// On a big account listing every kept mailbox again can take longer than a check: one
+/// cut short goes on where it stopped, never from the first again.
+#[test]
+fn a_relist_cut_short_goes_on_where_it_stopped() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("a", &["INBOX"], 3_000),
+        ("c", &["Label_1"], 2_000),
+        ("s", &["SENT"], 1_000),
+    ]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    page(&*fake, &db, View::Label(0), Some("Label_1"), None, 10).unwrap();
+    page(&*fake, &db, View::Sent, None, None, 10).unwrap();
+    db.write(|tx| set_value(tx, HISTORY, &EXPIRED)).unwrap();
+    let due = || {
+        db.value::<network::RelistDue>(RELIST_DUE)
+            .unwrap()
+            .map(|due| due.names.len())
+    };
+    // Given up before the first mailbox: all three still to list, the point not kept.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    assert!(crate::quota::unless(&stop, || sync(&*fake, &db, &[])).is_err());
+    assert_eq!(due(), Some(3));
+    assert_eq!(db.history().unwrap().as_deref(), Some(EXPIRED));
+    // The inbox reloaded meanwhile: listed, so off the list.
+    assert!(relist_kept(&*fake, &db, View::Inbox, None, false).unwrap());
+    assert_eq!(due(), Some(2));
+    // Elsewhere: a archived, c out of the label.
+    fake.change("a", Change::Archive).unwrap();
+    fake.relabel("c", &[], &["Label_1"]).unwrap();
+    let synced = sync(&*fake, &db, &[]).unwrap();
+    assert!(synced.relisted);
+    assert_eq!(due(), None);
+    assert_eq!(db.history().unwrap().as_deref(), Some("1"));
+    let list = |view, label| ids(&db.page(view, label, None, 10).unwrap().rows);
+    // The label was listed again; the inbox, listed already, was not (its change is the
+    // feed's, read from the point kept).
+    assert!(list(View::Label(0), Some("Label_1")).is_empty());
+    assert_eq!(list(View::Inbox, None), ["a"]);
+    assert_eq!(list(View::Sent, None), ["s"]);
+    remove_db(&db);
+}
+
 #[test]
 fn sent_names_the_recipient_and_the_inbox_the_sender() {
     let db = MailStore::temp();

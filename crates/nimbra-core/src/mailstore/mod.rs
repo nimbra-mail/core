@@ -25,7 +25,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::panic::Location;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
@@ -56,6 +56,13 @@ const READERS: usize = 4;
 const QUIET: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// How long a read waits for the writes handed over before it.
 const READ_WAIT: Duration = Duration::from_secs(10);
+
+/// How often a write waiting its turn looks whether its caller was given up on (`write`).
+const GIVE_UP_EVERY: Duration = Duration::from_millis(250);
+/// A write's turn (`write`): waiting, begun on the writer, or taken back by its caller.
+const WAITING: u8 = 0;
+const BEGUN: u8 = 1;
+const TAKEN_BACK: u8 = 2;
 /// The folder inside the record store, and the database in it.
 const FOLDER: &str = "mail";
 const FILE: &str = "mail.db";
@@ -311,12 +318,42 @@ impl MailStore {
             bail!("a mail database write inside another");
         }
         let (answer, answered) = mpsc::channel();
+        // Taken back while it waits its turn once the caller is given up on for good
+        // (`quota::unless`: a check nobody waits for any more), so a jammed writer is not
+        // also kept busy with work nobody wants. Once begun it is waited for: nothing is
+        // half done, and nothing written after the caller was told it was not.
+        let turn = Arc::new(AtomicU8::new(WAITING));
+        let taken = turn.clone();
         self.hand_over(Box::new(move |connection| {
-            answer.send(in_transaction(connection, work)).ok();
+            if taken
+                .compare_exchange(WAITING, BEGUN, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                answer.send(in_transaction(connection, work)).ok();
+            }
         }));
-        answered
-            .recv()
-            .unwrap_or_else(|_| Err(anyhow!("the mail database is closed")))
+        loop {
+            match answered.recv_timeout(GIVE_UP_EVERY) {
+                Ok(answer) => return answer,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(anyhow!("the mail database is closed"));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if crate::quota::stopped()
+                        && turn
+                            .compare_exchange(
+                                WAITING,
+                                TAKEN_BACK,
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            )
+                            .is_ok()
+                    {
+                        return Err(crate::quota::Held.into());
+                    }
+                }
+            }
+        }
     }
 
     /// Hands `work` to the writer and returns at once. A failure is reported (without its
@@ -1435,6 +1472,10 @@ fn past_prefix(prefix: &str) -> String {
 /// The state key of the threads whose message rows a sync could not read: read again with
 /// the next changes (`network::keep_message_rows`).
 const MESSAGES_DUE: &str = "messages_due";
+
+/// The state key of a relist under way (`network::relist`): the feed's point it saves once
+/// done, and the kept mailboxes still to list. A relist cut short goes on from it.
+const RELIST_DUE: &str = "relist_due";
 
 /// The mailbox a view's messages are kept under when listed one by one
 /// (`Provider::messages_page`), beside its conversations' (`stored_name`): both lists are

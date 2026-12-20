@@ -2261,6 +2261,16 @@ impl Client {
                     .capabilities()
                     .map(|c| ability_names(&c))
                     .unwrap_or_default();
+                // What makes a big account quick to keep up with, for a diagnostics report:
+                // without CONDSTORE every check reads every message's flags again.
+                let says = |name: &str| if can(&after, name) { "yes" } else { "no" };
+                eprintln!(
+                    "nimbra: the mail server: CONDSTORE {}, QRESYNC {}, LIST-STATUS {}, PREVIEW {}",
+                    says("CONDSTORE"),
+                    says("QRESYNC"),
+                    says("LIST-STATUS"),
+                    says("PREVIEW")
+                );
                 self.watch.keep_known(Some(Known {
                     before,
                     after: after.clone(),
@@ -2777,6 +2787,11 @@ impl Client {
                 .collect()
         };
         for folder in folders {
+            // Read with the change feed, so a check waits for it: once the check was given
+            // up, the rest is left due for the next time.
+            if crate::quota::go_on().is_err() {
+                return;
+            }
             let lock = self.folder_lock(&folder);
             let (validity, due) = {
                 let _indexing = lock.lock().unwrap();
@@ -2794,7 +2809,7 @@ impl Client {
             let mut uids: Vec<u32> = due.keys().copied().collect();
             uids.sort_unstable();
             let found = crate::quota::background(|| {
-                self.with(true, |connection| {
+                let work = |connection: &mut Connection| {
                     let mailbox = Self::select(connection, &folder)?;
                     if mailbox.uid_validity.unwrap_or(0) != validity {
                         return Ok(Vec::new());
@@ -2824,9 +2839,30 @@ impl Client {
                         .collect();
                     found.extend(self.html_previews(connection, &folder, &html)?);
                     Ok(found)
-                })
+                };
+                // A shared mailbox has its one connection alone (`shared_mailbox`).
+                if self.delegate.is_some() {
+                    return Some(self.with(true, work));
+                }
+                // Never waited for: the fill can hold the background connection a minute
+                // at a time on a slow server, and a check would wait with it. (Taken only
+                // after the folder's lock is let go: the fill takes them the other way.)
+                let mut slot = self.background.try_lock().ok()?;
+                Some(self.run_on(&mut slot, true, work))
             });
-            let Ok(found) = found else { continue };
+            let found = match found {
+                Some(Ok(found)) => found,
+                // Busy, or the check given up: due again, for the next time.
+                None => {
+                    self.previews_due_again(&folder, validity, due);
+                    return;
+                }
+                Some(Err(error)) if error.is::<crate::quota::Held>() => {
+                    self.previews_due_again(&folder, validity, due);
+                    return;
+                }
+                Some(Err(_)) => continue,
+            };
             let _indexing = lock.lock().unwrap();
             let mut state = self.state.lock().unwrap();
             let Some(known) = state.folders.get_mut(&folder) else {
@@ -2847,6 +2883,27 @@ impl Client {
             }
             for thread in touched {
                 state.note(&thread, Arrival::No);
+            }
+        }
+    }
+
+    /// Puts back the previews `fill_previews` took for a folder and could not fill now, when
+    /// the folder is still the one they were taken from.
+    fn previews_due_again(&self, folder: &str, validity: u32, due: HashMap<u32, PreviewDue>) {
+        let lock = self.folder_lock(folder);
+        let _indexing = lock.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        let Some(known) = state.folders.get_mut(folder) else {
+            return;
+        };
+        if known.uid_validity != validity {
+            return;
+        }
+        for (uid, preview) in due {
+            if let Some(entry) = known.messages.get_mut(&uid)
+                && entry.preview_due.is_none()
+            {
+                entry.preview_due = Some(preview);
             }
         }
     }
@@ -13065,6 +13122,48 @@ mod tests {
             next_uid_cursor(500, Some(10), 0, 11, Some(502)),
             (503, Some(11))
         );
+    }
+
+    /// Previews are made with the change feed, which a check waits for: never waiting for
+    /// the background connection (the fill holds it a minute at a time on a slow server),
+    /// nor once the check was given up; what is not made stays due.
+    #[test]
+    fn previews_never_wait_for_a_busy_connection_or_a_check_given_up() {
+        let client = Arc::new(offline_client());
+        let mut due = entry("<a@x>", "t", 1, true);
+        due.preview_due = Some(PreviewDue {
+            alternative: false,
+            html: None,
+        });
+        client.state.lock().unwrap().folders.insert(
+            "INBOX".into(),
+            Indexed {
+                uid_validity: 9,
+                messages: BTreeMap::from([(5, due)]),
+                ..Indexed::default()
+            },
+        );
+        let still_due = || {
+            client.state.lock().unwrap().folders["INBOX"].messages[&5]
+                .preview_due
+                .is_some()
+        };
+        // The fill has the background connection.
+        let held = client.background.lock().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        let filling = client.clone();
+        std::thread::spawn(move || {
+            filling.fill_previews();
+            done.send(()).ok();
+        });
+        let waited = finished.recv_timeout(Duration::from_secs(5)).is_err();
+        drop(held);
+        assert!(!waited, "waited for the background connection");
+        assert!(still_due());
+        // The check given up: not even tried.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        crate::quota::unless(&stop, || client.fill_previews());
+        assert!(still_due());
     }
 
     fn offline_client() -> Client {

@@ -4,6 +4,14 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- Listing every kept mailbox again after the change feed expired (`mailstore::sync`) goes on where it stopped when it is cut short (a check given up, the app quit), instead of starting over from the first mailbox. On a big account on a slow server it could start over at every check and never finish. What is still to list is kept in the store's state (`relist_due`); older versions ignore it.
+- Previews made in the background (IMAP, read with the change feed) no longer hold up a check: they never wait for the background connection while the fill has it, and stop once the check is given up. What is not made stays due for the next time.
+- A write to the mail database (`MailStore::write`) whose caller was given up on for good (`quota::unless`) is taken back while it still waits its turn, and returns `quota::Held`, so a check stuck behind a long write no longer waits for ever. A write already begun is still waited for, and a paused fill (`quota::background_unless`) keeps its writes.
+
+### Changed
+- The log says which of CONDSTORE, QRESYNC, LIST-STATUS and PREVIEW an IMAP server offers when the account first connects, and when the change feed expired and every kept mailbox is listed again, for diagnostics reports.
+
 ## [0.1.105] - 2026-12-20
 
 ### Breaking
