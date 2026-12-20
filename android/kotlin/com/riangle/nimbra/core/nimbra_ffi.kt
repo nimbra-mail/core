@@ -847,6 +847,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_send_later_times(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_space_name_chars(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_dnsresolver_mx(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_dnsresolver_txt(
@@ -1082,6 +1084,28 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nimbra_ffi_checksum_method_engine_unsent(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_wait_for_connection(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_active_space(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_add_space(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_move_space(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_mute_space(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_remove_space(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_account_space(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_space_accounts(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_space_default_account(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_spaces(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_switch_space(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_update_space(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_clear_system_contacts(
     ): Int
@@ -1408,6 +1432,28 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_wait_for_connection(`ptr`: Long,`send`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_active_space(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_add_space(`ptr`: Long,`firstName`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`icon`: RustBuffer.ByValue,`color`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_move_space(`ptr`: Long,`spaceId`: RustBuffer.ByValue,`to`: Int,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_mute_space(`ptr`: Long,`spaceId`: RustBuffer.ByValue,`muted`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_remove_space(`ptr`: Long,`spaceId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_account_space(`ptr`: Long,`accountId`: RustBuffer.ByValue,`spaceId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_space_accounts(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_space_default_account(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_spaces(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_switch_space(`ptr`: Long,`spaceId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_update_space(`ptr`: Long,`spaceId`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`icon`: RustBuffer.ByValue,`color`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_clear_system_contacts(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_search_people(`ptr`: Long,`query`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
@@ -1534,6 +1580,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nimbra_ffi_fn_func_send_later_times(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_space_name_chars(uniffi_out_err: Pointer, 
+    ): Int
     external fun ffi_nimbra_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_nimbra_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer, 
@@ -1731,6 +1779,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_func_send_later_times() and 0xFFFF) != 41834) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_space_name_chars() and 0xFFFF) != 9970) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_dnsresolver_mx() and 0xFFFF) != 15024) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1782,7 +1833,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_avatar_sources() and 0xFFFF) != 27559) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_badge_count() and 0xFFFF) != 41925) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_badge_count() and 0xFFFF) != 9347) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_begin_google_sign_in() and 0xFFFF) != 22136) {
@@ -2019,7 +2070,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_counts() and 0xFFFF) != 424) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_every_mailbox() and 0xFFFF) != 30189) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_every_mailbox() and 0xFFFF) != 17804) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_thread() and 0xFFFF) != 43404) {
@@ -2028,7 +2079,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_threads() and 0xFFFF) != 14555) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_every_mailbox() and 0xFFFF) != 2638) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_every_mailbox() and 0xFFFF) != 19916) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_load_more() and 0xFFFF) != 48061) {
@@ -2083,6 +2134,39 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_wait_for_connection() and 0xFFFF) != 47733) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_active_space() and 0xFFFF) != 15915) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_space() and 0xFFFF) != 7382) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_move_space() and 0xFFFF) != 64742) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_mute_space() and 0xFFFF) != 62980) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_remove_space() and 0xFFFF) != 42496) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_account_space() and 0xFFFF) != 45364) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_space_accounts() and 0xFFFF) != 44560) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_space_default_account() and 0xFFFF) != 19507) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_spaces() and 0xFFFF) != 55571) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_switch_space() and 0xFFFF) != 58112) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_update_space() and 0xFFFF) != 11412) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_clear_system_contacts() and 0xFFFF) != 61968) {
@@ -3524,7 +3608,8 @@ public interface EngineInterface {
      * The app icon's number: unread threads in every account's inbox, as last counted
      * (each account once), and while Preferences count all folders
      * (`badge_all_folders`) each account's unread in its own folders and labels as
-     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Disk.
+     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Every Space's
+     * accounts count but a muted Space's. Disk.
      */
     fun `badgeCount`(): kotlin.UInt
     
@@ -4130,7 +4215,8 @@ public interface EngineInterface {
     fun `cachedCounts`(`accountId`: kotlin.String): List<LabelCount>
     
     /**
-     * Every account's `mailbox` as kept, newest first, each row with its account. Gmail's
+     * Every account's `mailbox` as kept, newest first, each row with its account: the
+     * accounts of the Space shown (`space_accounts`). Gmail's
      * own mailboxes (the Split Inbox categories, Important) leave out the accounts with
      * their own servers. Not for a label: labels are each account's own. Disk.
      */
@@ -4149,7 +4235,8 @@ public interface EngineInterface {
     fun `cachedThreads`(`accountId`: kotlin.String, `mailbox`: Mailbox): List<ThreadRow>
     
     /**
-     * Every account's `mailbox`, as `all_inboxes` lists the inbox: each account's newest
+     * Every account's `mailbox` (the Space shown's, `space_accounts`), as `all_inboxes`
+     * lists the inbox: each account's newest
      * `per_account` threads of it, merged newest first, with each account's count of it
      * (`unread`: unread threads, or every draft for Drafts). Gmail's own mailboxes leave
      * out the accounts with their own servers. Not for a label: labels are each account's
@@ -4311,6 +4398,77 @@ public interface EngineInterface {
      * Memory only.
      */
     fun `waitForConnection`(`send`: OutgoingSend)
+    
+    /**
+     * The id of the Space shown; empty when there are no Spaces. Memory only.
+     */
+    fun `activeSpace`(): kotlin.String
+    
+    /**
+     * Makes a Space at the end and returns its id. With no Spaces yet, a first one named
+     * `first_name` ("Personal", in the app's language) is made before it, holding every
+     * account, so there are two. The name is kept as one line of at most
+     * `space_name_chars()`, trimmed; an empty one is refused (`invalid`). `icon` is the
+     * app's name for it (`None`: the name's first letter); a `color` that is not one of
+     * `color_palette()`'s is taken as `None`. It is not shown: `switch_space` to it. Disk.
+     */
+    fun `addSpace`(`firstName`: kotlin.String, `name`: kotlin.String, `icon`: kotlin.String?, `color`: kotlin.String?): kotlin.String
+    
+    /**
+     * Moves a Space to another place in the switcher: `to` is its place after the move (0
+     * is first; past the end is last). Accounts stay in their Spaces. Disk.
+     */
+    fun `moveSpace`(`spaceId`: kotlin.String, `to`: kotlin.UInt)
+    
+    /**
+     * Mutes a Space, or not: a muted Space's accounts still sync, and their unread still
+     * shows in the app, but new mail sends no notification (`SyncResult::notify` is
+     * false) and is left off the badge. Disk.
+     */
+    fun `muteSpace`(`spaceId`: kotlin.String, `muted`: kotlin.Boolean)
+    
+    /**
+     * Deletes a Space (no mail is touched): its accounts go to the first Space left, which
+     * is shown if it was. Down to one, there are no Spaces any more and every account is
+     * listed again. Disk.
+     */
+    fun `removeSpace`(`spaceId`: kotlin.String)
+    
+    /**
+     * Puts an account in a Space (an account is in one Space). Disk.
+     */
+    fun `setAccountSpace`(`accountId`: kotlin.String, `spaceId`: kotlin.String)
+    
+    /**
+     * The ids of the accounts the app lists in the Space shown, in their order: All
+     * inboxes, the From menu and Mailboxes' accounts show only these. Every account when
+     * there are no Spaces. Memory only.
+     */
+    fun `spaceAccounts`(): List<kotlin.String>
+    
+    /**
+     * The account new mail is from in the Space shown: the default account when it is in
+     * it, else the Space's first account; `None` with no account in it. Memory only.
+     */
+    fun `spaceDefaultAccount`(): kotlin.String?
+    
+    /**
+     * The Spaces, in the order the switcher shows them; empty while there are fewer than
+     * two (every account is then in the one implicit Space). Memory only.
+     */
+    fun `spaces`(): List<Space>
+    
+    /**
+     * Shows a Space: from now on `space_accounts`, the every-account mailboxes and
+     * `space_default_account` are its. Nothing reconnects. Disk.
+     */
+    fun `switchSpace`(`spaceId`: kotlin.String)
+    
+    /**
+     * Sets a Space's name, icon and colour, as `add_space` keeps them; an empty name keeps
+     * the one it has. Disk.
+     */
+    fun `updateSpace`(`spaceId`: kotlin.String, `name`: kotlin.String, `icon`: kotlin.String?, `color`: kotlin.String?)
     
     /**
      * Forgets every card handed over, and their photos: call it when the user turns Apple
@@ -4823,7 +4981,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * The app icon's number: unread threads in every account's inbox, as last counted
      * (each account once), and while Preferences count all folders
      * (`badge_all_folders`) each account's unread in its own folders and labels as
-     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Disk.
+     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Every Space's
+     * accounts count but a muted Space's. Disk.
      */
     @Throws(NimbraException::class)override fun `badgeCount`(): kotlin.UInt {
             return FfiConverterUInt.lift(
@@ -6488,7 +6647,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * Every account's `mailbox` as kept, newest first, each row with its account. Gmail's
+     * Every account's `mailbox` as kept, newest first, each row with its account: the
+     * accounts of the Space shown (`space_accounts`). Gmail's
      * own mailboxes (the Split Inbox categories, Important) leave out the accounts with
      * their own servers. Not for a label: labels are each account's own. Disk.
      */
@@ -6548,7 +6708,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * Every account's `mailbox`, as `all_inboxes` lists the inbox: each account's newest
+     * Every account's `mailbox` (the Space shown's, `space_accounts`), as `all_inboxes`
+     * lists the inbox: each account's newest
      * `per_account` threads of it, merged newest first, with each account's count of it
      * (`unread`: unread threads, or every draft for Drafts). Gmail's own mailboxes leave
      * out the accounts with their own servers. Not for a label: labels are each account's
@@ -6966,6 +7127,215 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         it,
         
         FfiConverterTypeOutgoingSend.lower(`send`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The id of the Space shown; empty when there are no Spaces. Memory only.
+     */override fun `activeSpace`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_active_space(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Makes a Space at the end and returns its id. With no Spaces yet, a first one named
+     * `first_name` ("Personal", in the app's language) is made before it, holding every
+     * account, so there are two. The name is kept as one line of at most
+     * `space_name_chars()`, trimmed; an empty one is refused (`invalid`). `icon` is the
+     * app's name for it (`None`: the name's first letter); a `color` that is not one of
+     * `color_palette()`'s is taken as `None`. It is not shown: `switch_space` to it. Disk.
+     */
+    @Throws(NimbraException::class)override fun `addSpace`(`firstName`: kotlin.String, `name`: kotlin.String, `icon`: kotlin.String?, `color`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_add_space(
+        it,
+        
+        FfiConverterString.lower(`firstName`),
+        FfiConverterString.lower(`name`),
+        FfiConverterOptionalString.lower(`icon`),
+        FfiConverterOptionalString.lower(`color`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Moves a Space to another place in the switcher: `to` is its place after the move (0
+     * is first; past the end is last). Accounts stay in their Spaces. Disk.
+     */
+    @Throws(NimbraException::class)override fun `moveSpace`(`spaceId`: kotlin.String, `to`: kotlin.UInt)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_move_space(
+        it,
+        
+        FfiConverterString.lower(`spaceId`),
+        FfiConverterUInt.lower(`to`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Mutes a Space, or not: a muted Space's accounts still sync, and their unread still
+     * shows in the app, but new mail sends no notification (`SyncResult::notify` is
+     * false) and is left off the badge. Disk.
+     */
+    @Throws(NimbraException::class)override fun `muteSpace`(`spaceId`: kotlin.String, `muted`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_mute_space(
+        it,
+        
+        FfiConverterString.lower(`spaceId`),
+        FfiConverterBoolean.lower(`muted`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Deletes a Space (no mail is touched): its accounts go to the first Space left, which
+     * is shown if it was. Down to one, there are no Spaces any more and every account is
+     * listed again. Disk.
+     */
+    @Throws(NimbraException::class)override fun `removeSpace`(`spaceId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_remove_space(
+        it,
+        
+        FfiConverterString.lower(`spaceId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Puts an account in a Space (an account is in one Space). Disk.
+     */
+    @Throws(NimbraException::class)override fun `setAccountSpace`(`accountId`: kotlin.String, `spaceId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_account_space(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`spaceId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The ids of the accounts the app lists in the Space shown, in their order: All
+     * inboxes, the From menu and Mailboxes' accounts show only these. Every account when
+     * there are no Spaces. Memory only.
+     */override fun `spaceAccounts`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_space_accounts(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The account new mail is from in the Space shown: the default account when it is in
+     * it, else the Space's first account; `None` with no account in it. Memory only.
+     */override fun `spaceDefaultAccount`(): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_space_default_account(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The Spaces, in the order the switcher shows them; empty while there are fewer than
+     * two (every account is then in the one implicit Space). Memory only.
+     */override fun `spaces`(): List<Space> {
+            return FfiConverterSequenceTypeSpace.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_spaces(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Shows a Space: from now on `space_accounts`, the every-account mailboxes and
+     * `space_default_account` are its. Nothing reconnects. Disk.
+     */
+    @Throws(NimbraException::class)override fun `switchSpace`(`spaceId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_switch_space(
+        it,
+        
+        FfiConverterString.lower(`spaceId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Sets a Space's name, icon and colour, as `add_space` keeps them; an empty name keeps
+     * the one it has. Disk.
+     */
+    @Throws(NimbraException::class)override fun `updateSpace`(`spaceId`: kotlin.String, `name`: kotlin.String, `icon`: kotlin.String?, `color`: kotlin.String?)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_update_space(
+        it,
+        
+        FfiConverterString.lower(`spaceId`),
+        FfiConverterString.lower(`name`),
+        FfiConverterOptionalString.lower(`icon`),
+        FfiConverterOptionalString.lower(`color`),_status)
 }
     }
     
@@ -8702,6 +9072,12 @@ data class Account (
      * selected while it is shown; `None` for the app's own. Set with `set_account_color`.
      */
     var `color`: kotlin.String? = null 
+    , 
+    /**
+     * The id of the Space the account is in (`Engine::spaces`); empty when there are no
+     * Spaces. Set with `Engine::set_account_space`.
+     */
+    var `space`: kotlin.String = "" 
     
 ){
     
@@ -8729,6 +9105,7 @@ public object FfiConverterTypeAccount: FfiConverterRustBuffer<Account> {
             FfiConverterBoolean.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
         )
     }
 
@@ -8743,7 +9120,8 @@ public object FfiConverterTypeAccount: FfiConverterRustBuffer<Account> {
             FfiConverterString.allocationSize(value.`replyTo`) +
             FfiConverterBoolean.allocationSize(value.`gmailSignature`) +
             FfiConverterString.allocationSize(value.`nickname`) +
-            FfiConverterOptionalString.allocationSize(value.`color`)
+            FfiConverterOptionalString.allocationSize(value.`color`) +
+            FfiConverterString.allocationSize(value.`space`)
     )
 
     override fun write(value: Account, buf: ByteBuffer) {
@@ -8758,6 +9136,7 @@ public object FfiConverterTypeAccount: FfiConverterRustBuffer<Account> {
             FfiConverterBoolean.write(value.`gmailSignature`, buf)
             FfiConverterString.write(value.`nickname`, buf)
             FfiConverterOptionalString.write(value.`color`, buf)
+            FfiConverterString.write(value.`space`, buf)
     }
 }
 
@@ -9178,6 +9557,12 @@ data class BackupReview (
      * for them, as a file from before connections were kept): add them, then import again.
      */
     var `missing`: List<kotlin.String>
+    , 
+    /**
+     * How many Spaces the file brings, replacing the device's ("Its 3 Spaces replace
+     * yours."); 0 when it has fewer than two, and the device's are left as they are.
+     */
+    var `spaces`: kotlin.UInt = 0u 
     
 ){
     
@@ -9197,19 +9582,22 @@ public object FfiConverterTypeBackupReview: FfiConverterRustBuffer<BackupReview>
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
     override fun allocationSize(value: BackupReview) = (
             FfiConverterSequenceString.allocationSize(value.`accounts`) +
             FfiConverterSequenceString.allocationSize(value.`added`) +
-            FfiConverterSequenceString.allocationSize(value.`missing`)
+            FfiConverterSequenceString.allocationSize(value.`missing`) +
+            FfiConverterUInt.allocationSize(value.`spaces`)
     )
 
     override fun write(value: BackupReview, buf: ByteBuffer) {
             FfiConverterSequenceString.write(value.`accounts`, buf)
             FfiConverterSequenceString.write(value.`added`, buf)
             FfiConverterSequenceString.write(value.`missing`, buf)
+            FfiConverterUInt.write(value.`spaces`, buf)
     }
 }
 
@@ -11793,6 +12181,79 @@ public object FfiConverterTypeSnoozedThread: FfiConverterRustBuffer<SnoozedThrea
 
 
 /**
+ * A named group of accounts the app shows one at a time (`Engine::spaces`).
+ */
+data class Space (
+    /**
+     * Random, and never reused.
+     */
+    var `id`: kotlin.String
+    , 
+    /**
+     * One line, at most `space_name_chars()`.
+     */
+    var `name`: kotlin.String
+    , 
+    /**
+     * The app's name for its icon ("briefcase"), as the Mac names them; `None` (or one the
+     * app doesn't know) shows the name's first letter.
+     */
+    var `icon`: kotlin.String?
+    , 
+    /**
+     * Its colour (`#rrggbb`, one of `color_palette()`); `None` for the app's own.
+     */
+    var `color`: kotlin.String?
+    , 
+    /**
+     * Its accounts' new mail sends no notification and is left off the badge
+     * (`Engine::mute_space`).
+     */
+    var `muted`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSpace: FfiConverterRustBuffer<Space> {
+    override fun read(buf: ByteBuffer): Space {
+        return Space(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: Space) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterOptionalString.allocationSize(value.`icon`) +
+            FfiConverterOptionalString.allocationSize(value.`color`) +
+            FfiConverterBoolean.allocationSize(value.`muted`)
+    )
+
+    override fun write(value: Space, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterOptionalString.write(value.`icon`, buf)
+            FfiConverterOptionalString.write(value.`color`, buf)
+            FfiConverterBoolean.write(value.`muted`, buf)
+    }
+}
+
+
+
+/**
  * What changed since a sync point (`Engine::check_for_changes`).
  */
 data class SyncResult (
@@ -11823,7 +12284,7 @@ data class SyncResult (
     var `moreNew`: kotlin.UInt
     , 
     /**
-     * Notifications are on in Preferences.
+     * Notifications are on in Preferences, and the account's Space is not muted.
      */
     var `notify`: kotlin.Boolean
     , 
@@ -16677,6 +17138,34 @@ public object FfiConverterSequenceTypeSnoozedThread: FfiConverterRustBuffer<List
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeSpace: FfiConverterRustBuffer<List<Space>> {
+    override fun read(buf: ByteBuffer): List<Space> {
+        val len = buf.getInt()
+        return List<Space>(len) {
+            FfiConverterTypeSpace.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<Space>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeSpace.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<Space>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeSpace.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeSystemContact: FfiConverterRustBuffer<List<SystemContact>> {
     override fun read(buf: ByteBuffer): List<SystemContact> {
         val len = buf.getInt()
@@ -17326,6 +17815,19 @@ public object FfiConverterSequenceOptionalTypeThreadRow: FfiConverterRustBuffer<
             return FfiConverterSequenceTypeSendLaterTime.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_nimbra_ffi_fn_func_send_later_times(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The longest a Space's name is kept, in characters (longer ones are cut). Memory only.
+         */ fun `spaceNameChars`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_space_name_chars(
     
         _status)
 }
