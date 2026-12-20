@@ -1175,9 +1175,10 @@ pub fn same_labels(a: &[Label], b: &[Label]) -> bool {
         })
 }
 
-/// Labels as they are listed: by name, in any case.
+/// Labels as they are listed: folders, then tags (`Label::is_tag`), each by name, in any
+/// case.
 pub fn sort_labels(labels: &mut [Label]) {
-    labels.sort_by_key(|l| label_order(&l.name));
+    labels.sort_by_key(|l| (l.is_tag(), label_order(&l.name)));
 }
 
 /// Where a label's name sorts: alphabetically, in any case, each level of a nested name
@@ -1215,13 +1216,19 @@ pub struct NamedLabel {
 
 /// Every account's labels, one per name in any case (a label is each account's own, so
 /// labels by the same name are one), sorted by name. A shared mailbox's folders are not
-/// the account's own: they are left out.
+/// the account's own: they are left out. An account with a folder and a tag by one name
+/// (IMAP) has its tag in the row: a tag is a label as Gmail's are, the folder a place mail
+/// is moved to.
 pub fn labels_by_name<'a>(
     accounts: impl IntoIterator<Item = (&'a str, &'a [Label])>,
 ) -> Vec<NamedLabel> {
     let mut named: Vec<NamedLabel> = Vec::new();
     for (account, labels) in accounts {
-        for label in labels.iter().filter(|label| label.shared.is_none()) {
+        let own = || labels.iter().filter(|label| label.shared.is_none());
+        let tags_first = own()
+            .filter(|label| label.is_tag())
+            .chain(own().filter(|label| !label.is_tag()));
+        for label in tags_first {
             let id = (account.to_string(), label.id.clone());
             match named
                 .iter_mut()
@@ -1567,6 +1574,7 @@ mod tests {
             proton: None,
             shared: None,
             fixed: false,
+            kind: crate::mail::LabelKind::Folder,
         };
         let labels = [
             label("1", "Finance"),
@@ -2110,6 +2118,7 @@ mod tests {
             proton: None,
             shared: None,
             fixed: false,
+            kind: crate::mail::LabelKind::Folder,
         };
         let one = [label("L1", "Receipts"), label("L2", "Travel")];
         let two = [label("L9", "receipts"), label("L1", "Work")];
@@ -2142,6 +2151,29 @@ mod tests {
         let names: Vec<&str> = named.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["Receipts", "Travel"]);
         assert_eq!(named[0].ids, [("a".into(), "L1".into())]);
+    }
+
+    /// An IMAP account with a folder "Work" and a tag "work": the tag joins Gmail's
+    /// "Work", whichever is listed first, and the folder is not merged.
+    #[test]
+    fn a_tag_joins_labels_of_its_name_over_a_folder_of_it() {
+        let gmail = [Label::new("Label_1", "Work")];
+        let imap = [
+            Label::new("f576f726b", "Work"),
+            Label::tag("k776f726b", "work"),
+        ];
+        let named = labels_by_name([("g", &gmail[..]), ("i", &imap[..])]);
+        assert_eq!(named.len(), 1);
+        assert_eq!(
+            named[0].ids,
+            [
+                ("g".into(), "Label_1".into()),
+                ("i".into(), "k776f726b".into())
+            ]
+        );
+        // Alone, its tag is the row too.
+        let named = labels_by_name([("i", &imap[..])]);
+        assert_eq!(named[0].ids, [("i".into(), "k776f726b".into())]);
     }
 
     #[test]
@@ -2405,6 +2437,7 @@ mod tests {
             proton: None,
             shared: None,
             fixed: false,
+            kind: crate::mail::LabelKind::Folder,
         }
     }
 

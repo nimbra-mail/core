@@ -917,6 +917,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_create_label(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_create_tag(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_delete_draft(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_delete_label(
@@ -948,6 +950,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nimbra_ffi_checksum_method_engine_folders_only(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_import_gmail_signature(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_keeps_tags(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo(
     ): Int
@@ -1264,6 +1268,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_create_label(`ptr`: Long,`accountId`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_create_tag(`ptr`: Long,`accountId`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_delete_draft(`ptr`: Long,`accountId`: RustBuffer.ByValue,`draftId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_delete_label(`ptr`: Long,`accountId`: RustBuffer.ByValue,`labelId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1296,6 +1302,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_nimbra_ffi_fn_method_engine_import_gmail_signature(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_keeps_tags(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_nimbra_ffi_fn_method_engine_kept_account_photo(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_labels(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1884,6 +1892,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_create_label() and 0xFFFF) != 37073) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_create_tag() and 0xFFFF) != 12145) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_delete_draft() and 0xFFFF) != 54643) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1930,6 +1941,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_gmail_signature() and 0xFFFF) != 22459) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_keeps_tags() and 0xFFFF) != 29413) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() and 0xFFFF) != 12275) {
@@ -3756,6 +3770,14 @@ public interface EngineInterface {
     fun `createLabel`(`accountId`: kotlin.String, `name`: kotlin.String): Label
     
     /**
+     * A new tag (`Label::tag`), unless the account already has one that is the same tag
+     * on the server (a name that differs only in the case of its letters, as the engine
+     * tells them apart): then that one. Only on an account that `keeps_tags`; an error
+     * elsewhere. Nothing reaches the server until a thread gets it (`relabel`). Disk.
+     */
+    fun `createTag`(`accountId`: kotlin.String, `name`: kotlin.String): Label
+    
+    /**
      * Network.
      */
     fun `deleteDraft`(`accountId`: kotlin.String, `draftId`: kotlin.String)
@@ -3864,6 +3886,16 @@ public interface EngineInterface {
      * address, the account's default (`Account.gmail_signature`). Its id. Disk.
      */
     fun `importGmailSignature`(`accountId`: kotlin.String, `address`: kotlin.String): kotlin.String
+    
+    /**
+     * Whether the account keeps tags beside its folders (an IMAP server that keeps its own
+     * keywords; never Gmail, Proton Mail Bridge or an account that `folders_only`): its
+     * `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
+     * like without moving anything, and made with `create_tag`. Offer them as labels and
+     * its folders in Move to. Opens the account; no network of its own (`false` until its
+     * inbox was first opened).
+     */
+    fun `keepsTags`(`accountId`: kotlin.String): kotlin.Boolean
     
     /**
      * The account's picture as it is shown, from what is kept alone, to show at once: the
@@ -5348,6 +5380,28 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * A new tag (`Label::tag`), unless the account already has one that is the same tag
+     * on the server (a name that differs only in the case of its letters, as the engine
+     * tells them apart): then that one. Only on an account that `keeps_tags`; an error
+     * elsewhere. Nothing reaches the server until a thread gets it (`relabel`). Disk.
+     */
+    @Throws(NimbraException::class)override fun `createTag`(`accountId`: kotlin.String, `name`: kotlin.String): Label {
+            return FfiConverterTypeLabel.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_create_tag(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`name`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Network.
      */
     @Throws(NimbraException::class)override fun `deleteDraft`(`accountId`: kotlin.String, `draftId`: kotlin.String)
@@ -5666,6 +5720,29 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         
         FfiConverterString.lower(`accountId`),
         FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether the account keeps tags beside its folders (an IMAP server that keeps its own
+     * keywords; never Gmail, Proton Mail Bridge or an account that `folders_only`): its
+     * `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
+     * like without moving anything, and made with `create_tag`. Offer them as labels and
+     * its folders in Move to. Opens the account; no network of its own (`false` until its
+     * inbox was first opened).
+     */
+    @Throws(NimbraException::class)override fun `keepsTags`(`accountId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_keeps_tags(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
 }
     }
     )
@@ -10181,6 +10258,13 @@ data class Label (
      * deleted there (NetEase's Ads, Subscriptions and Virus folders): offer neither.
      */
     var `fixed`: kotlin.Boolean = false 
+    , 
+    /**
+     * A tag the server keeps on each message (an IMAP keyword) rather than a folder: any
+     * number per message, and adding or removing it never moves the message. Only on an
+     * account that `keeps_tags`; made with `create_tag`.
+     */
+    var `tag`: kotlin.Boolean = false 
     
 ){
     
@@ -10203,6 +10287,7 @@ public object FfiConverterTypeLabel: FfiConverterRustBuffer<Label> {
             FfiConverterOptionalTypeProtonPlace.read(buf),
             FfiConverterOptionalTypeSharedPlace.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -10212,7 +10297,8 @@ public object FfiConverterTypeLabel: FfiConverterRustBuffer<Label> {
             FfiConverterOptionalString.allocationSize(value.`color`) +
             FfiConverterOptionalTypeProtonPlace.allocationSize(value.`proton`) +
             FfiConverterOptionalTypeSharedPlace.allocationSize(value.`shared`) +
-            FfiConverterBoolean.allocationSize(value.`fixed`)
+            FfiConverterBoolean.allocationSize(value.`fixed`) +
+            FfiConverterBoolean.allocationSize(value.`tag`)
     )
 
     override fun write(value: Label, buf: ByteBuffer) {
@@ -10222,6 +10308,7 @@ public object FfiConverterTypeLabel: FfiConverterRustBuffer<Label> {
             FfiConverterOptionalTypeProtonPlace.write(value.`proton`, buf)
             FfiConverterOptionalTypeSharedPlace.write(value.`shared`, buf)
             FfiConverterBoolean.write(value.`fixed`, buf)
+            FfiConverterBoolean.write(value.`tag`, buf)
     }
 }
 

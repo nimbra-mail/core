@@ -1390,6 +1390,14 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func createLabel(accountId: String, name: String) throws  -> Label
     
     /**
+     * A new tag (`Label::tag`), unless the account already has one that is the same tag
+     * on the server (a name that differs only in the case of its letters, as the engine
+     * tells them apart): then that one. Only on an account that `keeps_tags`; an error
+     * elsewhere. Nothing reaches the server until a thread gets it (`relabel`). Disk.
+     */
+    func createTag(accountId: String, name: String) throws  -> Label
+    
+    /**
      * Network.
      */
     func deleteDraft(accountId: String, draftId: String) throws 
@@ -1498,6 +1506,16 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * address, the account's default (`Account.gmail_signature`). Its id. Disk.
      */
     func importGmailSignature(accountId: String, address: String) throws  -> String
+    
+    /**
+     * Whether the account keeps tags beside its folders (an IMAP server that keeps its own
+     * keywords; never Gmail, Proton Mail Bridge or an account that `folders_only`): its
+     * `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
+     * like without moving anything, and made with `create_tag`. Offer them as labels and
+     * its folders in Move to. Opens the account; no network of its own (`false` until its
+     * inbox was first opened).
+     */
+    func keepsTags(accountId: String) throws  -> Bool
     
     /**
      * The account's picture as it is shown, from what is kept alone, to show at once: the
@@ -2772,6 +2790,23 @@ open func createLabel(accountId: String, name: String)throws  -> Label  {
 }
     
     /**
+     * A new tag (`Label::tag`), unless the account already has one that is the same tag
+     * on the server (a name that differs only in the case of its letters, as the engine
+     * tells them apart): then that one. Only on an account that `keeps_tags`; an error
+     * elsewhere. Nothing reaches the server until a thread gets it (`relabel`). Disk.
+     */
+open func createTag(accountId: String, name: String)throws  -> Label  {
+    return try  FfiConverterTypeLabel_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_create_tag(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Network.
      */
 open func deleteDraft(accountId: String, draftId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3014,6 +3049,24 @@ open func importGmailSignature(accountId: String, address: String)throws  -> Str
             self.uniffiCloneHandle(),
         FfiConverterString.lower(accountId),
         FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the account keeps tags beside its folders (an IMAP server that keeps its own
+     * keywords; never Gmail, Proton Mail Bridge or an account that `folders_only`): its
+     * `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
+     * like without moving anything, and made with `create_tag`. Offer them as labels and
+     * its folders in Move to. Opens the account; no network of its own (`false` until its
+     * inbox was first opened).
+     */
+open func keepsTags(accountId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_keeps_tags(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
     )
 })
 }
@@ -6951,6 +7004,12 @@ public struct Label: Equatable, Hashable {
      * deleted there (NetEase's Ads, Subscriptions and Virus folders): offer neither.
      */
     public var fixed: Bool
+    /**
+     * A tag the server keeps on each message (an IMAP keyword) rather than a folder: any
+     * number per message, and adding or removing it never moves the message. Only on an
+     * account that `keeps_tags`; made with `create_tag`.
+     */
+    public var tag: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6971,13 +7030,19 @@ public struct Label: Equatable, Hashable {
         /**
          * One of the server's own folders, listed like the user's but never renamed or
          * deleted there (NetEase's Ads, Subscriptions and Virus folders): offer neither.
-         */fixed: Bool = false) {
+         */fixed: Bool = false, 
+        /**
+         * A tag the server keeps on each message (an IMAP keyword) rather than a folder: any
+         * number per message, and adding or removing it never moves the message. Only on an
+         * account that `keeps_tags`; made with `create_tag`.
+         */tag: Bool = false) {
         self.id = id
         self.name = name
         self.color = color
         self.proton = proton
         self.shared = shared
         self.fixed = fixed
+        self.tag = tag
     }
 
     
@@ -7001,7 +7066,8 @@ public struct FfiConverterTypeLabel: FfiConverterRustBuffer {
                 color: FfiConverterOptionString.read(from: &buf), 
                 proton: FfiConverterOptionTypeProtonPlace.read(from: &buf), 
                 shared: FfiConverterOptionTypeSharedPlace.read(from: &buf), 
-                fixed: FfiConverterBool.read(from: &buf)
+                fixed: FfiConverterBool.read(from: &buf), 
+                tag: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -7012,6 +7078,7 @@ public struct FfiConverterTypeLabel: FfiConverterRustBuffer {
         FfiConverterOptionTypeProtonPlace.write(value.proton, into: &buf)
         FfiConverterOptionTypeSharedPlace.write(value.shared, into: &buf)
         FfiConverterBool.write(value.fixed, into: &buf)
+        FfiConverterBool.write(value.tag, into: &buf)
     }
 }
 
@@ -16006,6 +16073,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_create_label() != 37073) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_create_tag() != 12145) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_delete_draft() != 54643) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -16052,6 +16122,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_import_gmail_signature() != 22459) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_keeps_tags() != 29413) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() != 12275) {

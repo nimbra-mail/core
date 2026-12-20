@@ -250,6 +250,7 @@ impl Mailboxes {
                     ..shared
                 }),
                 fixed: false,
+                kind: crate::mail::LabelKind::Folder,
             })
             .collect();
         crate::listing::sort_labels(&mut labels);

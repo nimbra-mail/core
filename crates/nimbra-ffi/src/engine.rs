@@ -836,6 +836,16 @@ impl Engine {
         Ok(self.connect(&account_id)?.client.folders_only())
     }
 
+    /// Whether the account keeps tags beside its folders (an IMAP server that keeps its own
+    /// keywords; never Gmail, Proton Mail Bridge or an account that `folders_only`): its
+    /// `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
+    /// like without moving anything, and made with `create_tag`. Offer them as labels and
+    /// its folders in Move to. Opens the account; no network of its own (`false` until its
+    /// inbox was first opened).
+    pub fn keeps_tags(&self, account_id: String) -> Result<bool> {
+        Ok(self.connect(&account_id)?.client.keeps_tags())
+    }
+
     /// Unread and total threads for these labels ("INBOX", "STARRED", label ids). Network.
     ///
     /// For a Gmail account, Gmail counts each label over all mail, as the Mac shows it:
@@ -1181,12 +1191,41 @@ impl Engine {
         }
         let open = self.connect(&account_id)?;
         let meta: listing::Meta = open.store.load(listing::META).unwrap_or_default();
-        if let Some(existing) = listing::label_named(&meta.labels, name) {
+        // A tag by that name is another thing (`create_tag`): a folder is made beside it.
+        let folders: Vec<_> = meta
+            .labels
+            .iter()
+            .filter(|l| !l.is_tag())
+            .cloned()
+            .collect();
+        if let Some(existing) = listing::label_named(&folders, name) {
             return Ok(self.label_out(&account_id, existing.clone()));
         }
         let label = open.client.create_label(name)?;
         let made = label.clone();
         Self::keep_labels(&open, move |kept| kept.push(made))?;
+        Ok(self.label_out(&account_id, label))
+    }
+
+    /// A new tag (`Label::tag`), unless the account already has one that is the same tag
+    /// on the server (a name that differs only in the case of its letters, as the engine
+    /// tells them apart): then that one. Only on an account that `keeps_tags`; an error
+    /// elsewhere. Nothing reaches the server until a thread gets it (`relabel`). Disk.
+    pub fn create_tag(&self, account_id: String, name: String) -> Result<Label> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(NimbraError::invalid("A tag needs a name."));
+        }
+        let open = self.connect(&account_id)?;
+        // The engine knows when two names are one tag (its id is its keyword's): the same
+        // tag comes back with the id it has.
+        let label = open.client.create_tag(name)?;
+        let made = label.clone();
+        Self::keep_labels(&open, move |kept| {
+            if !kept.iter().any(|l| l.id == made.id) {
+                kept.push(made);
+            }
+        })?;
         Ok(self.label_out(&account_id, label))
     }
 
@@ -1204,7 +1243,7 @@ impl Engine {
             Ok(mut labels) => {
                 listing::sort_labels(&mut labels);
                 if let Some(old) = before.labels.iter().find(|l| l.id == label_id) {
-                    self.move_label_colors(&account_id, &before.labels, &labels, &old.name, &name)?;
+                    self.move_label_colors(&account_id, &before.labels, &labels, old, &name)?;
                 }
                 Self::keep_labels(&open, |kept| *kept = labels)
             }
@@ -2104,17 +2143,22 @@ impl Engine {
         out
     }
 
-    /// The colours kept on this device for an account's labels follow a rename of `old`
-    /// to `new` to the ids they are listed under now (`after`): an IMAP folder's id is its
-    /// name, so it and every folder inside it has a new one. As the Mac does. Disk.
+    /// The colours kept on this device for an account's labels follow a rename of
+    /// `renamed_label` to `new` to the ids they are listed under now (`after`): an IMAP
+    /// folder's id is its name, so it and every folder inside it has a new one, and a tag's
+    /// is its keyword's. Only labels of its kind move (`Label::kind`). As the Mac does.
+    /// Disk.
     fn move_label_colors(
         &self,
         account_id: &str,
         before: &[mail::Label],
         after: &[mail::Label],
-        old: &str,
+        renamed_label: &mail::Label,
         new: &str,
     ) -> Result<()> {
+        // A folder's colour moves to folders, a tag's to the tag: an IMAP account may have
+        // a folder and a tag by one name, and only the one renamed moves.
+        let (old, kind) = (renamed_label.name.as_str(), renamed_label.kind);
         let renamed = |name: &str| -> Option<String> {
             if name == old {
                 Some(new.to_string())
@@ -2127,10 +2171,13 @@ impl Engine {
         self.change_settings(|settings| {
             let moved: Vec<(String, String, String)> = before
                 .iter()
+                .filter(|label| label.kind == kind)
                 .filter_map(|label| {
                     let color = settings.label_color(account_id, &label.id)?.to_string();
                     let name = renamed(&label.name)?;
-                    let to = after.iter().find(|l| l.name == name)?;
+                    let to = after
+                        .iter()
+                        .find(|l| l.name == name && l.kind == label.kind)?;
                     (to.id != label.id).then(|| (label.id.clone(), to.id.clone(), color))
                 })
                 .collect();
@@ -3021,6 +3068,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tags_are_made_once_by_name_beside_folders_where_the_account_keeps_them() {
+        let engine = engine();
+        let (id, fake) = fake_account(&engine, "tags@example.com");
+        assert!(!engine.keeps_tags(id.clone()).unwrap());
+        assert!(engine.create_tag(id.clone(), "Later".into()).is_err());
+        fake.keeps_tags
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(engine.keeps_tags(id.clone()).unwrap());
+        let tag = engine.create_tag(id.clone(), "Work".into()).unwrap();
+        assert!(tag.tag);
+        assert_eq!(
+            tag.id, "k776f726b",
+            "an IMAP account's id: k and the keyword in hex"
+        );
+        let again = engine.create_tag(id.clone(), " work ".into()).unwrap();
+        assert_eq!(tag, again, "a tag by that name is that tag");
+        assert_eq!(*locked(&fake.tags_asked), ["Later", "Work", "work"]);
+        assert!(matches!(
+            engine.create_tag(id.clone(), "  ".into()),
+            Err(NimbraError::Invalid { .. })
+        ));
+        // A folder by the same name is another thing: made beside the tag.
+        let folder = engine.create_label(id.clone(), "Work".into()).unwrap();
+        assert!(!folder.tag);
+        assert_ne!(folder.id, tag.id);
+        // Listed: folders, then tags.
+        let listed: Vec<(String, bool)> = engine
+            .labels(id.clone())
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.name, l.tag))
+            .collect();
+        assert_eq!(
+            listed,
+            [("Work".to_string(), false), ("Work".to_string(), true)]
+        );
+        engine.remove_account(id).unwrap();
+    }
+
+    #[test]
+    fn a_label_says_whether_it_is_a_tag() {
+        let tag = Label::from(mail::Label::tag("k776f726b", "work"));
+        assert!(tag.tag);
+        let folder = Label::from(mail::Label::new("f576f726b", "Work"));
+        assert!(!folder.tag);
+    }
+
+    #[test]
     fn a_watch_wakes_on_a_change_and_stops_when_cancelled() {
         let engine = engine();
         let (id, fake) = fake_account(&engine, "watch@example.com");
@@ -3773,6 +3868,64 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn many_folders_never_hide_the_tags() {
+        let engine = engine();
+        let (id, fake) = fake_account(&engine, "many@example.com");
+        for i in 0..listing::LABELS_SHOWN + 5 {
+            locked(&fake.labels).push(mail::Label::new(format!("F{i:02}"), format!("F{i:02}")));
+        }
+        locked(&fake.labels).push(mail::Label::tag("k6c61746572", "later"));
+        engine.labels(id.clone()).unwrap();
+        let listed: Vec<Mailbox> = engine
+            .mailboxes(id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.section == MailboxSection::Labels)
+            .map(|e| e.mailbox)
+            .collect();
+        assert_eq!(listed.len(), listing::LABELS_SHOWN + 1);
+        assert_eq!(
+            listed.last(),
+            Some(&Mailbox::Label {
+                id: "k6c61746572".into()
+            })
+        );
+    }
+
+    /// A tag renamed beside a folder of the same name: the tag's colour goes to the tag,
+    /// the folder keeps its own.
+    #[test]
+    fn a_renamed_tag_takes_its_own_colour_not_a_folders() {
+        let engine = engine();
+        let id = fake_imap_account(&engine, "tagcolour@example.com");
+        let before = [
+            mail::Label::new("fA", "Work"),
+            mail::Label::new("fB", "Job"),
+            mail::Label::tag("kA", "Work"),
+        ];
+        let after = [
+            mail::Label::new("fA", "Work"),
+            mail::Label::new("fB", "Job"),
+            mail::Label::tag("kB", "Job"),
+        ];
+        engine
+            .change_settings(|settings| {
+                settings.set_label_color(&id, "fA", Some("#fb4c2f"));
+                settings.set_label_color(&id, "fB", Some("#999999"));
+                settings.set_label_color(&id, "kA", Some("#4a86e8"));
+                Ok(())
+            })
+            .unwrap();
+        engine
+            .move_label_colors(&id, &before, &after, &before[2], "Job")
+            .unwrap();
+        let settings = locked(&engine.settings);
+        assert_eq!(settings.label_color(&id, "kB"), Some("#4a86e8"));
+        assert_eq!(settings.label_color(&id, "kA"), None);
+        assert_eq!(settings.label_color(&id, "fB"), Some("#999999"));
+    }
+
+    #[test]
     fn a_renamed_folder_keeps_its_colour_and_so_do_those_inside_it() {
         let engine = engine();
         let id = fake_imap_account(&engine, "renamed@example.com");
@@ -3795,7 +3948,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         engine
-            .move_label_colors(&id, &before, &after, "Finance", "Money")
+            .move_label_colors(&id, &before, &after, &before[0], "Money")
             .unwrap();
         let settings = locked(&engine.settings);
         assert_eq!(settings.label_color(&id, "Money"), Some("#fb4c2f"));

@@ -1906,6 +1906,30 @@ pub struct Label {
     /// `false` for the user's own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fixed: bool,
+    /// What it is on the server: a folder (or Gmail's label, Proton's place), or a tag the
+    /// server keeps as a keyword on each message (IMAP, `Provider::keeps_tags`). A tag
+    /// never moves a message: adding or removing it leaves the message where it is.
+    #[serde(default, skip_serializing_if = "LabelKind::is_folder")]
+    pub kind: LabelKind,
+}
+
+/// What a label is on the server (`Label::kind`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelKind {
+    /// A folder, or a label the server keeps as one (Gmail's, Proton Bridge's).
+    #[default]
+    Folder,
+    /// A tag kept as an IMAP keyword on each message: any number per message, and adding
+    /// or removing one never moves the message.
+    Tag,
+}
+
+impl LabelKind {
+    /// Whether it is a folder (`LabelKind::Folder`).
+    pub fn is_folder(&self) -> bool {
+        *self == LabelKind::Folder
+    }
 }
 
 impl Label {
@@ -1918,7 +1942,21 @@ impl Label {
             proton: None,
             shared: None,
             fixed: false,
+            kind: LabelKind::Folder,
         }
+    }
+
+    /// A tag (`LabelKind::Tag`) without a colour.
+    pub fn tag(id: impl Into<String>, name: impl Into<String>) -> Label {
+        Label {
+            kind: LabelKind::Tag,
+            ..Label::new(id, name)
+        }
+    }
+
+    /// Whether it is a tag (`LabelKind::Tag`) rather than a folder.
+    pub fn is_tag(&self) -> bool {
+        self.kind == LabelKind::Tag
     }
 
     /// Whether its count is every thread rather than the unread ones: a shared mailbox's
@@ -2734,6 +2772,20 @@ pub trait Provider: Send + Sync {
         false
     }
     fn create_label(&self, name: &str) -> Result<Label>;
+    /// Whether the account keeps tags (`LabelKind::Tag`) beside its folders: an IMAP server
+    /// that lets a client make its own keywords (INBOX's PERMANENTFLAGS has `\*`), and is
+    /// neither Gmail nor Proton Mail Bridge nor seen to keep each message in one folder.
+    /// `labels` then lists its tags after its folders, and a tag's id may be added or
+    /// removed with `relabel` like a label's, without moving anything. Not blocking: what
+    /// is known so far (`false` before the inbox was first opened).
+    fn keeps_tags(&self) -> bool {
+        false
+    }
+    /// A new tag called `name` (`Label::tag`), only where `keeps_tags`. Nothing is written
+    /// to the server until a message gets it. Not blocking.
+    fn create_tag(&self, _name: &str) -> Result<Label> {
+        anyhow::bail!("This mail server does not keep tags.")
+    }
     fn rename_label(&self, id: &str, name: &str) -> Result<()>;
     /// Whether the server keeps label colours (Gmail): a colour is then set with
     /// `set_label_color` and read back in `Label::color`. Elsewhere the app keeps it

@@ -294,6 +294,11 @@ pub struct Label {
     /// deleted there (NetEase's Ads, Subscriptions and Virus folders): offer neither.
     #[uniffi(default = false)]
     pub fixed: bool,
+    /// A tag the server keeps on each message (an IMAP keyword) rather than a folder: any
+    /// number per message, and adding or removing it never moves the message. Only on an
+    /// account that `keeps_tags`; made with `create_tag`.
+    #[uniffi(default = false)]
+    pub tag: bool,
 }
 
 /// A shared mailbox a label is a folder of (`mail::Shared`).
@@ -1481,6 +1486,7 @@ impl From<mail::Label> for Label {
     /// The label as its server keeps it; `Engine` puts a colour picked on the device over
     /// it (`Engine::label_out`).
     fn from(label: mail::Label) -> Self {
+        let tag = label.is_tag();
         Label {
             id: label.id,
             name: label.name,
@@ -1488,6 +1494,7 @@ impl From<mail::Label> for Label {
             proton: label.proton.map(ProtonPlace::from),
             shared: label.shared.map(SharedPlace::from),
             fixed: label.fixed,
+            tag,
         }
     }
 }

@@ -817,6 +817,12 @@ impl<P: Provider> Provider for Learning<P> {
     fn folders_only(&self) -> bool {
         self.inner.folders_only()
     }
+    fn keeps_tags(&self) -> bool {
+        self.inner.keeps_tags()
+    }
+    fn create_tag(&self, name: &str) -> Result<Label> {
+        self.inner.create_tag(name)
+    }
     fn create_label(&self, name: &str) -> Result<Label> {
         self.inner.create_label(name)
     }

@@ -66,6 +66,11 @@ pub struct Fake {
     pub changed: AtomicBool,
     /// How many times `counts` was asked.
     pub counts_asked: AtomicU64,
+    /// It keeps tags (`Provider::keeps_tags`), as an IMAP server with keywords does. Off
+    /// unless a test turns it on.
+    pub keeps_tags: AtomicBool,
+    /// The names `create_tag` was asked for, in order (refused ones too).
+    pub tags_asked: Mutex<Vec<String>>,
     /// How many times `message_rows` was asked.
     pub message_rows_asked: AtomicU64,
     /// `message_rows` fails (the server had no room for it) while the rest is answered.
@@ -100,6 +105,8 @@ impl Fake {
             busy: AtomicBool::new(false),
             changed: AtomicBool::new(false),
             counts_asked: AtomicU64::new(0),
+            keeps_tags: AtomicBool::new(false),
+            tags_asked: Mutex::new(Vec::new()),
             message_rows_asked: AtomicU64::new(0),
             message_rows_fail: AtomicBool::new(false),
             messages_cost: AtomicBool::new(false),
@@ -654,8 +661,29 @@ impl Provider for Fake {
             proton: None,
             shared: None,
             fixed: false,
+            kind: crate::mail::LabelKind::Folder,
         };
         locked(&self.labels).push(label.clone());
+        Ok(label)
+    }
+    fn keeps_tags(&self) -> bool {
+        self.keeps_tags.load(Ordering::SeqCst)
+    }
+    /// Recorded (`tags_asked`), then made with the id an IMAP account gives it (`k` and its
+    /// keyword in hex) and listed by `labels`; one already listed is returned as it is.
+    fn create_tag(&self, name: &str) -> Result<Label> {
+        locked(&self.tags_asked).push(name.to_string());
+        if !self.keeps_tags() {
+            anyhow::bail!("This mail server does not keep tags.");
+        }
+        self.online()?;
+        let id = crate::imap_mail::tag_label_id(name)?;
+        let mut labels = locked(&self.labels);
+        if let Some(kept) = labels.iter().find(|l| l.id == id) {
+            return Ok(kept.clone());
+        }
+        let label = Label::tag(id, name.trim());
+        labels.push(label.clone());
         Ok(label)
     }
     fn rename_label(&self, id: &str, name: &str) -> Result<()> {

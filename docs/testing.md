@@ -107,7 +107,8 @@ docker run -d --name nimbra-mailpit -p 127.0.0.1:10587:1025 -v "$PWD/certs:/cert
 NIMBRA_TEST_CA=~/nimbra-mailtest/certs/ca.pem cargo test live -- --ignored --test-threads=1
 ```
 
-Each test makes its own mail user, so they can run again without cleaning up. When you're done:
+Each test makes its own mail user, so they can run again without cleaning up. With Dovecot on another port than
+10993 (another one already there), set `NIMBRA_TEST_IMAP_PORT` to it. When you're done:
 
 ```sh
 docker rm -f nimbra-dovecot nimbra-mailpit

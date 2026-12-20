@@ -4,13 +4,17 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- Tags on IMAP accounts, kept as IMAP keywords on each message, written as Thunderbird writes its tags' keys (`Work stuff` is `work=20stuff`, a long name hashed as Thunderbird hashes it), so a tag made in Thunderbird is the same tag here and the other way round. A tag is a `Label` with the new `kind: LabelKind::Tag` (`Label::tag`, `Label::is_tag`; the FFI's `Label::tag`), its id `k` and its keyword in hex. `Provider::keeps_tags` (FFI `Engine::keeps_tags`) says whether an account keeps them: an IMAP server whose inbox lets a client make keywords (`\*` in PERMANENTFLAGS), never Gmail, Proton Mail Bridge, Zoho or Exchange. There `labels` lists tags after the folders, `create_tag` (FFI `Engine::create_tag`) makes one, `relabel` and the like add and remove them with UID STORE without copying or moving anything (taking the last tag off never archives), `rename_label` and `delete_label` change every message that has one, a tag's mailbox (`View::Label` with its id) lists its messages from the account's folders, `counts` counts it from the index, and `label:` and `in:` with a tag's name search for its keyword. Tags other mail programs set show too, by their keyword; keywords mail programs set for themselves (`$Junk`, `$Forwarded`, `NonJunk` and the like) are not tags. An index kept before reads its messages' flags once more, for their tags.
+- `listing::labels_by_name` puts an account's tag in the row of its name when the account has a folder by that name too, and the FFI's `mailboxes` lists up to `LABELS_SHOWN` tags beside up to `LABELS_SHOWN` folders, so many folders never hide the tags.
+
+### Changed
+- The log says which of CONDSTORE, QRESYNC, LIST-STATUS and PREVIEW an IMAP server offers when the account first connects, and when the change feed expired and every kept mailbox is listed again, for diagnostics reports.
+
 ### Fixed
 - Listing every kept mailbox again after the change feed expired (`mailstore::sync`) goes on where it stopped when it is cut short (a check given up, the app quit), instead of starting over from the first mailbox. On a big account on a slow server it could start over at every check and never finish. What is still to list is kept in the store's state (`relist_due`); older versions ignore it.
 - Previews made in the background (IMAP, read with the change feed) no longer hold up a check: they never wait for the background connection while the fill has it, and stop once the check is given up. What is not made stays due for the next time.
 - A write to the mail database (`MailStore::write`) whose caller was given up on for good (`quota::unless`) is taken back while it still waits its turn, and returns `quota::Held`, so a check stuck behind a long write no longer waits for ever. A write already begun is still waited for, and a paused fill (`quota::background_unless`) keeps its writes.
-
-### Changed
-- The log says which of CONDSTORE, QRESYNC, LIST-STATUS and PREVIEW an IMAP server offers when the account first connects, and when the change feed expired and every kept mailbox is listed again, for diagnostics reports.
 
 ## [0.1.105] - 2026-12-20
 

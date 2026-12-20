@@ -2642,3 +2642,23 @@ fn a_row_keeps_who_it_can_name_until_the_thread_changes() {
     assert_eq!(row.cast.senders, vec![person("Ana", "ana@x.test")]);
     remove_db(&db);
 }
+
+/// A tag (`Label::is_tag`) put on a kept thread here, before the server says so: its id is
+/// one more of the row's labels, so the thread shows in the tag's mailbox at once and stays
+/// in the inbox, and taking it off takes it out of that mailbox alone.
+#[test]
+fn a_tag_put_on_here_lists_the_thread_in_its_mailbox_and_leaves_it_where_it_is() {
+    let tag = "k746f646f";
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 2_000), ("b", &["INBOX"], 1_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    page(&*fake, &db, View::Label(0), Some(tag), None, 10).unwrap();
+    db.relabel("a", &[tag], &[]).unwrap();
+    let list = |view, label| ids(&db.page(view, label, None, 10).unwrap().rows);
+    assert_eq!(list(View::Label(0), Some(tag)), ["a"]);
+    assert_eq!(list(View::Inbox, None), ["a", "b"]);
+    db.relabel("a", &[], &[tag]).unwrap();
+    assert!(list(View::Label(0), Some(tag)).is_empty());
+    assert_eq!(list(View::Inbox, None), ["a", "b"]);
+    remove_db(&db);
+}

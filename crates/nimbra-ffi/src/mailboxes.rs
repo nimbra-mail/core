@@ -46,11 +46,18 @@ impl Engine {
                     .filter_map(|view| entry(view, MailboxSection::Mailboxes)),
             )
             .collect();
+        // Folders and tags are each cut at `LABELS_SHOWN`: tags list after the folders, and
+        // an account with many folders still shows its tags.
+        let own = || meta.labels.iter().filter(|label| label.shared.is_none());
         entries.extend(
-            meta.labels
-                .iter()
-                .filter(|label| label.shared.is_none())
+            own()
+                .filter(|label| !label.is_tag())
                 .take(listing::LABELS_SHOWN)
+                .chain(
+                    own()
+                        .filter(|label| label.is_tag())
+                        .take(listing::LABELS_SHOWN),
+                )
                 .map(|label| MailboxEntry {
                     mailbox: Mailbox::Label {
                         id: label.id.clone(),

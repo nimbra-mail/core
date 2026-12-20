@@ -758,6 +758,13 @@ impl Provider for Delegated {
     fn folders_only(&self) -> bool {
         self.own.folders_only()
     }
+    fn keeps_tags(&self) -> bool {
+        self.own.keeps_tags()
+    }
+    /// In the account's own mailbox.
+    fn create_tag(&self, name: &str) -> Result<Label> {
+        self.own.create_tag(name)
+    }
 
     /// In the account's own mailbox.
     fn create_label(&self, name: &str) -> Result<Label> {

@@ -726,6 +726,7 @@ impl Client {
                 proton: None,
                 shared: None,
                 fixed: false,
+                kind: crate::mail::LabelKind::Folder,
             });
         }
         let mut create = Map::new();
@@ -752,6 +753,7 @@ impl Client {
             proton: None,
             shared: None,
             fixed: false,
+            kind: crate::mail::LabelKind::Folder,
         })
     }
 
