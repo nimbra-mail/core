@@ -339,8 +339,10 @@ answered "too many requests". `quota.rs` keeps the limit on this side:
 
 ## Retention and disk use
 
-**The window** (`Window`, the setting "Keep mail on this Mac for"): `ThreeMonths`,
-`SixMonths`, `OneYear` (the default), `TwoYears`, `FiveYears`, `Everything`.
+**The window** (`Window`, the setting "Keep mail on this Mac for"): `OneWeek`,
+`OneMonth` (30 days), `ThreeMonths`, `SixMonths`, `OneYear` (the default), `TwoYears`,
+`FiveYears`, `Everything`. A name it does not know (a newer version's) reads as the
+default, so a settings file, backup or store written by a newer version still opens.
 `MailStore::window()` and `set_window(window)` read and change it. It is kept in the
 database. `Window::ALL` lists the choices in order for the Settings row. Each account
 has its own (`Settings::keep_mail_of`): the one chosen for it, else `Settings::keep_mail`.

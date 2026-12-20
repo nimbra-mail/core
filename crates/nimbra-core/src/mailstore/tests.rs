@@ -1122,6 +1122,28 @@ fn a_shorter_window_prunes_rows_messages_and_search_but_never_drafts() {
 }
 
 #[test]
+fn a_week_keeps_only_the_last_seven_days() {
+    let db = MailStore::temp();
+    let now = now_ms();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("today", &["INBOX"], now));
+    fake.add(Fake::thread("six", &["INBOX"], now - 6 * DAY));
+    fake.add(Fake::thread("eight", &["INBOX"], now - 8 * DAY));
+    fake.add(Fake::thread("month", &["INBOX"], now - 29 * DAY));
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert_eq!(db.counts().unwrap().0, 4);
+    db.set_window(Window::OneMonth).unwrap();
+    assert_eq!(db.counts().unwrap().0, 4);
+    db.set_window(Window::OneWeek).unwrap();
+    assert_eq!(db.window().unwrap(), Window::OneWeek);
+    assert_eq!(
+        ids(&db.page(View::Inbox, None, None, 10).unwrap().rows),
+        ["today", "six"]
+    );
+    remove_db(&db);
+}
+
+#[test]
 fn drafts_are_never_pruned_by_the_window() {
     let db = MailStore::temp();
     db.set_window(Window::Everything).unwrap();

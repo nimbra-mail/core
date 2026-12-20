@@ -2626,6 +2626,18 @@ mod tests {
     }
 
     #[test]
+    fn a_window_from_a_newer_version_keeps_the_rest_of_the_settings() {
+        use crate::mailstore::Window;
+        let file = br#"{"keep_mail": "TenYears",
+            "keep_mail_for": {"a": "OneWeek", "b": "TenYears"}, "undo_send": 7}"#;
+        let settings = from_file(file).unwrap();
+        assert_eq!(settings.undo_send, 7);
+        assert_eq!(settings.keep_mail, Window::OneYear);
+        assert_eq!(settings.keep_mail_of("a"), Window::OneWeek);
+        assert_eq!(settings.keep_mail_of("b"), Window::OneYear);
+    }
+
+    #[test]
     fn mail_is_kept_a_year_unless_chosen() {
         let kept_before: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(kept_before.keep_mail, crate::mailstore::Window::OneYear);

@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **Two shorter windows for "Keep mail on this Mac for": `Window::OneWeek` (7 days) and `Window::OneMonth` (30 days)**, first in `Window::ALL`, so an account can keep only its recent mail on the device. A `match` on `Window` needs the two new arms, and `Window::ALL` is now `[Window; 8]`.
+
+### Fixed
+- A window the version does not know (one a newer version chose) reads as the default (one year) instead of failing, so a settings file or backup written by a newer version no longer loads as the defaults.
+
 ## [0.1.103] - 2026-12-20
 
 ### Added

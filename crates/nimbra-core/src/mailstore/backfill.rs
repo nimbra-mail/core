@@ -24,8 +24,13 @@ use crate::mail::{self, View};
 /// bounds what the store keeps (a thread whose latest message is older goes, drafts
 /// aside), how far back the background fill goes, and so how much room the mail takes.
 /// Kept in the store (`MailStore::window`, `set_window`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// A name it does not know (a newer version's choice) reads as the default, so a settings
+/// file, a backup or a store written by a newer version still opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub enum Window {
+    OneWeek,
+    OneMonth,
     ThreeMonths,
     SixMonths,
     #[default]
@@ -37,7 +42,9 @@ pub enum Window {
 
 impl Window {
     /// Every choice, shortest first, for the Settings row.
-    pub const ALL: [Window; 6] = [
+    pub const ALL: [Window; 8] = [
+        Window::OneWeek,
+        Window::OneMonth,
         Window::ThreeMonths,
         Window::SixMonths,
         Window::OneYear,
@@ -49,6 +56,8 @@ impl Window {
     /// How many days it keeps, `None` for everything.
     pub fn days(self) -> Option<i64> {
         Some(match self {
+            Window::OneWeek => 7,
+            Window::OneMonth => 30,
             Window::ThreeMonths => 91,
             Window::SixMonths => 182,
             Window::OneYear => 365,
@@ -62,6 +71,17 @@ impl Window {
     pub fn cutoff_ms(self, now_ms: i64) -> Option<i64> {
         const DAY_MS: i64 = 24 * 60 * 60 * 1000;
         self.days().map(|days| now_ms - days * DAY_MS)
+    }
+}
+
+impl<'de> Deserialize<'de> for Window {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        // The derived `Debug` and `Serialize` both write the variant's name.
+        Ok(Window::ALL
+            .into_iter()
+            .find(|window| format!("{window:?}") == name)
+            .unwrap_or_default())
     }
 }
 
@@ -574,6 +594,28 @@ fn rate_limited(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_window_reads_back_and_an_unknown_one_is_the_default() {
+        for window in Window::ALL {
+            let json = serde_json::to_string(&window).unwrap();
+            assert_eq!(serde_json::from_str::<Window>(&json).unwrap(), window);
+        }
+        assert_eq!(
+            serde_json::from_str::<Window>("\"TenYears\"").unwrap(),
+            Window::OneYear
+        );
+        assert!(serde_json::from_str::<Window>("7").is_err());
+    }
+
+    #[test]
+    fn the_short_windows_keep_a_week_and_a_month() {
+        assert_eq!(Window::OneWeek.days(), Some(7));
+        assert_eq!(Window::OneMonth.days(), Some(30));
+        // Shortest first, for the Settings row.
+        let days: Vec<i64> = Window::ALL.iter().filter_map(|w| w.days()).collect();
+        assert!(days.is_sorted());
+    }
 
     #[test]
     fn adaptive_pause_tracks_successful_pages_within_bounds() {
