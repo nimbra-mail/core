@@ -1316,7 +1316,7 @@ fn leave_spam_and_trash(tx: &Transaction) -> Result<()> {
     for kept in mailboxes(tx)? {
         let mut statement = tx.prepare(&format!(
             "SELECT {COLUMNS} FROM members m JOIN threads t ON t.rowid = m.thread
-             LEFT JOIN contents c ON 0 WHERE m.mailbox = ?1"
+             {NO_CONTENTS} WHERE m.mailbox = ?1"
         ))?;
         let listed = statement
             .query_map(params![kept.name], read_stored)?
@@ -1710,7 +1710,7 @@ fn kept_for(db: &Connection, kept: &Mailbox, since: Option<i64>) -> Result<Vec<K
         .flatten()
         .filter(|_| since.is_none());
     let mut every = db.prepare(&format!(
-        "SELECT {COLUMNS} FROM threads t LEFT JOIN contents c ON 0
+        "SELECT {COLUMNS} FROM threads t {NO_CONTENTS}
          WHERE {} AND (?1 IS NULL OR EXISTS (SELECT 1 FROM json_each(t.labels) WHERE value = ?1))
            AND (?2 IS NULL OR t.fetched_ms >= ?2)",
         rows_of(kept.messages)
@@ -2036,6 +2036,12 @@ fn prune_listed(tx: &Transaction) -> Result<()> {
 
 // ---------------------------------------------------------------- threads
 
+/// What a thread read without its content joins as `c`: its content's columns, all NULL
+/// (`read_stored`). A row of NULLs, not `contents` itself: `LEFT JOIN contents c ON 0`
+/// walks the whole table for each thread, and drops every row only after.
+const NO_CONTENTS: &str = "LEFT JOIN (SELECT NULL AS snippet, NULL AS message_count,
+    NULL AS data, NULL AS html) c ON 0";
+
 /// The columns a thread is read with (`read_row`), its content's beside them.
 const COLUMNS: &str = "t.rowid, t.id, t.sender, t.sender_address, t.brand_domain, t.recipient,
     t.recipient_address, t.subject, t.snippet, t.timestamp_ms, t.message_count, t.unread,
@@ -2154,7 +2160,7 @@ fn read_row(
 
 fn stored_thread(db: &Connection, id: &str) -> Result<Option<Kept>> {
     let mut statement = db.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM threads t LEFT JOIN contents c ON 0 WHERE t.id = ?1"
+        "SELECT {COLUMNS} FROM threads t {NO_CONTENTS} WHERE t.id = ?1"
     ))?;
     Ok(statement.query_row(params![id], read_stored).optional()?)
 }

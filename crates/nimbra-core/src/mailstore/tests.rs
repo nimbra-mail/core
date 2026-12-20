@@ -2391,6 +2391,50 @@ fn rows_of_one_kind_are_found_through_the_index_on_their_ids() {
 }
 
 #[test]
+fn a_thread_read_without_its_content_reads_no_content() {
+    // Every thread's content kept, as the fill keeps it: reading threads without it
+    // takes the same steps as with none kept. (`LEFT JOIN contents c ON 0` walked all of
+    // `contents` again for each thread read, minutes on a store of thousands.)
+    let db = MailStore::temp();
+    page(&*inbox(20), &db, View::Inbox, None, None, 20).unwrap();
+    let steps = |db: &MailStore| -> Vec<i32> {
+        db.read(|c| {
+            let sqls = [
+                format!("SELECT {COLUMNS} FROM threads t {NO_CONTENTS} WHERE t.id = 't3'"),
+                format!("SELECT {COLUMNS} FROM threads t {NO_CONTENTS}"),
+                format!(
+                    "SELECT {COLUMNS} FROM members m JOIN threads t ON t.rowid = m.thread
+                     {NO_CONTENTS} WHERE m.mailbox = (SELECT min(mailbox) FROM members)"
+                ),
+            ];
+            let mut steps = Vec::new();
+            for sql in sqls {
+                let mut statement = c.prepare(&sql)?;
+                let rows = statement
+                    .query_map([], read_stored)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                assert!(!rows.is_empty(), "{sql}");
+                steps.push(statement.get_status(rusqlite::StatementStatus::VmStep));
+            }
+            Ok(steps)
+        })
+        .unwrap()
+    };
+    let without = steps(&db);
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO contents (thread, snippet, message_count, data, html, bytes, opened_ms)
+             SELECT rowid, '', 1, zeroblob(100), NULL, 100, 0 FROM threads",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(steps(&db), without);
+    remove_db(&db);
+}
+
+#[test]
 fn a_page_given_up_on_asks_the_server_no_more() {
     let db = MailStore::temp();
     let fake = inbox(3);

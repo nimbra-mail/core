@@ -7,6 +7,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Added
 - A Space can be kept off the app's badge while its new mail still notifies: `Settings::unbadged_spaces`, set with `hide_space_from_badge`, and `badges_account`, which says whether an account's Space counts on the badge (not when it is muted or kept off). Removing a Space, going down to one and `migrate` clear it as they clear the muted ones, and a settings backup keeps it per Space (`SpaceBackup::off_badge`); older versions ignore it.
 
+### Fixed
+- A thread read from the mail store without its content no longer reads every kept content first. `LEFT JOIN contents c ON 0` made SQLite walk the whole `contents` table again for each thread it read, so on a big account whose messages the fill has kept, opening a mailbox for the first time (`kept_for`) held the database writer for many minutes or never finished, and keeping each thread a server listed (`stored_thread`) slowed with every content kept. Every check, list and write waited behind it: "The mail server took too long to answer", an empty list. They join a row of NULLs now (`NO_CONTENTS`). Thanks, [wbonis](https://github.com/wbonis).
+
 ## [0.1.106] - 2026-12-20
 
 ### Added
