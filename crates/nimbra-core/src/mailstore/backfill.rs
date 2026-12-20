@@ -197,10 +197,54 @@ pub struct Progress {
     /// A job is running (`Backfill`), and paused.
     pub running: bool,
     pub paused: bool,
-    /// Why the last step failed, when it did (it tries again later).
-    pub error: Option<String>,
+    /// Why the last step failed, when it did; `None` once one goes through.
+    pub stalled: Option<Stalled>,
+    /// When it tries again after that failure; `None` when it has stopped (signed out).
+    pub retry_at: Option<SystemTime>,
     /// When the step under way started; `None` between steps.
     pub step_since: Option<Instant>,
+}
+
+/// Why a step of the fill failed, for the app to say. Never what the server said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stalled {
+    Offline,
+    SignedOut,
+    /// The server asked to slow down (Gmail's rate limit, or a 429).
+    SlowDown,
+    /// Anything else: the server did not answer, or answered with an error.
+    NoAnswer,
+    /// The day's download budget is used (`Pace::daily_bytes`).
+    DailyLimit,
+}
+
+impl Stalled {
+    /// Why `error` failed a step; `None` when it was only the account's other requests
+    /// keeping its request slots taken (`mail::Busy`): no failure to show.
+    fn of(error: &anyhow::Error) -> Option<Stalled> {
+        Some(if error.is::<mail::Offline>() {
+            Stalled::Offline
+        } else if error.is::<mail::SignedOut>() {
+            Stalled::SignedOut
+        } else if rate_limited(error) {
+            Stalled::SlowDown
+        } else if error.is::<mail::Busy>() {
+            return None;
+        } else {
+            Stalled::NoAnswer
+        })
+    }
+
+    /// In a few words, for the log.
+    fn words(self) -> &'static str {
+        match self {
+            Stalled::Offline => "offline",
+            Stalled::SignedOut => "signed out",
+            Stalled::SlowDown => "the server asked to slow down",
+            Stalled::NoAnswer => "the server did not answer",
+            Stalled::DailyLimit => "the day's download budget is used",
+        }
+    }
 }
 
 impl Progress {
@@ -416,6 +460,8 @@ pub fn progress(db: &MailStore) -> Result<Progress> {
 struct Control {
     stop: bool,
     paused: bool,
+    /// Ends the wait before the next step (`Backfill::wake`).
+    woken: bool,
     progress: Progress,
 }
 
@@ -456,6 +502,7 @@ impl Backfill {
             control: Mutex::new(Control {
                 stop: false,
                 paused: false,
+                woken: false,
                 progress: Progress {
                     running: true,
                     ..progress(&db).unwrap_or_default()
@@ -494,6 +541,13 @@ impl Backfill {
         control.paused = false;
         control.progress.paused = false;
         self.shared.hold.store(false, Ordering::SeqCst);
+        self.shared.wake.notify_all();
+    }
+
+    /// Takes the next step now, not after the wait: the network went or came back, so it
+    /// says so (`Progress::stalled`) or goes on at once. Not while paused.
+    pub fn wake(&self) {
+        locked(&self.shared.control).woken = true;
         self.shared.wake.notify_all();
     }
 
@@ -553,7 +607,9 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, adapt
                 "nimbra: older mail: the day's download budget is used; going on in {} min",
                 wait.as_secs().div_ceil(60)
             );
-            let control = locked(&shared.control);
+            let mut control = locked(&shared.control);
+            control.progress.stalled = Some(Stalled::DailyLimit);
+            control.progress.retry_at = Some(SystemTime::now() + wait);
             let (control, _) = shared
                 .wake
                 .wait_timeout_while(control, wait, |c| !c.stop && !c.paused)
@@ -603,7 +659,8 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, adapt
         match step {
             Ok(Step::Done) => {
                 control.progress.done = true;
-                control.progress.error = None;
+                control.progress.stalled = None;
+                control.progress.retry_at = None;
                 eprintln!(
                     "nimbra: older mail all kept ({} threads, {} passed over)",
                     control.progress.threads,
@@ -612,21 +669,18 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, adapt
                 break;
             }
             Ok(Step::More) => {
-                control.progress.error = None;
+                control.progress.stalled = None;
+                control.progress.retry_at = None;
                 wait = page_pause(pace, adaptive, started.elapsed());
             }
             // Paused or stopped while it waited: asked again on resume, no error.
             Err(error) if error.is::<crate::quota::Held>() => {}
             Err(error) => {
-                let signed_out = error.is::<mail::SignedOut>();
-                // Gmail saying to slow down is no error to show: it waits, and goes on.
-                control.progress.error = describe(&error);
-                let why = control
-                    .progress
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "the server asked to slow down".into());
-                if signed_out {
+                let stalled = Stalled::of(&error);
+                let why = stalled.map_or("the account is busy", Stalled::words);
+                control.progress.stalled = stalled;
+                control.progress.retry_at = None;
+                if stalled == Some(Stalled::SignedOut) {
                     eprintln!("nimbra: older mail stopped ({why})");
                     break;
                 }
@@ -635,17 +689,21 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, adapt
                 if adaptive && error.is::<mail::RateLimited>() {
                     wait = wait.max(Duration::from_secs(5)).min(pace.longest_wait);
                 }
+                if stalled.is_some() {
+                    control.progress.retry_at = Some(SystemTime::now() + wait);
+                }
                 eprintln!(
                     "nimbra: older mail paused ({why}); trying again in {} s",
                     wait.as_secs()
                 );
             }
         }
-        let (control, _) = shared
+        let (mut control, _) = shared
             .wake
             // A pause ends the wait too: the loop then waits for `resume`.
-            .wait_timeout_while(control, wait, |c| !c.stop && !c.paused)
+            .wait_timeout_while(control, wait, |c| !c.stop && !c.paused && !c.woken)
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        control.woken = false;
         if control.stop {
             break;
         }
@@ -661,21 +719,6 @@ fn say(progress: &Progress) {
             progress.threads, progress.messages, progress.without_messages
         );
     }
-}
-
-/// Why a step failed, in a few words (never what the server said about the mail), or
-/// `None` when it is only the server's rate limit, or the account's other requests keeping
-/// its request slots taken (`mail::Busy`).
-fn describe(error: &anyhow::Error) -> Option<String> {
-    Some(if error.is::<mail::Offline>() {
-        "offline".into()
-    } else if error.is::<mail::SignedOut>() {
-        "signed out".into()
-    } else if rate_limited(error) || error.is::<mail::Busy>() {
-        return None;
-    } else {
-        "the server did not answer".into()
-    })
 }
 
 /// Gmail said to slow down (`mail::RateLimited`), or another server answered 429.
@@ -746,20 +789,28 @@ mod tests {
     }
 
     #[test]
-    fn a_rate_limit_is_no_error_to_show() {
-        assert_eq!(describe(&mail::RateLimited.into()), None);
-        // Waiting on the account's own requests is no error to show either.
-        assert_eq!(describe(&mail::Busy.into()), None);
+    fn each_failure_says_why_it_stalled() {
+        let of = |error: anyhow::Error| Stalled::of(&error);
+        assert_eq!(of(mail::RateLimited.into()), Some(Stalled::SlowDown));
         let answered = mail::Answered {
             code: 429,
             text: String::new(),
             from: Some("Gmail"),
         };
-        assert_eq!(describe(&answered.into()), None);
-        assert_eq!(describe(&mail::Offline.into()).as_deref(), Some("offline"));
+        assert_eq!(of(answered.into()), Some(Stalled::SlowDown));
+        assert_eq!(of(mail::Offline.into()), Some(Stalled::Offline));
         assert_eq!(
-            describe(&anyhow::anyhow!("Gmail error 500")).as_deref(),
-            Some("the server did not answer")
+            of(mail::SignedOut {
+                account: String::new()
+            }
+            .into()),
+            Some(Stalled::SignedOut)
         );
+        assert_eq!(
+            of(anyhow::anyhow!("Gmail error 500")),
+            Some(Stalled::NoAnswer)
+        );
+        // Waiting on the account's own requests is no failure to show.
+        assert_eq!(of(mail::Busy.into()), None);
     }
 }

@@ -40,7 +40,7 @@ use crate::rich::Block;
 use crate::store::{DbKey, Store};
 
 pub use backfill::{
-    Backfill, Pace, Progress, Step, Window, backfill_step, progress as backfill_progress,
+    Backfill, Pace, Progress, Stalled, Step, Window, backfill_step, progress as backfill_progress,
 };
 pub use network::{
     Page, Synced, attachment_flags, initial_page, messages_page, page, recheck, relist_kept, sync,

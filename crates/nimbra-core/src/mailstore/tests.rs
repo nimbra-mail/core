@@ -1248,15 +1248,47 @@ fn a_fill_job_runs_on_its_own_and_stops_when_told() {
     let db = MailStore::temp();
     fake.offline.store(true, Ordering::SeqCst);
     let job = Backfill::start(fake.clone(), db.clone(), pace);
-    while job.progress().error.is_none() && Instant::now() < deadline {
+    while job.progress().stalled.is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(job.progress().error.as_deref(), Some("offline"));
+    // With when it tries again.
+    let stalled = job.progress();
+    assert_eq!(stalled.stalled, Some(Stalled::Offline));
+    assert!(stalled.retry_at.is_some(), "{stalled:?}");
     job.stop();
     while job.progress().running && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!job.progress().running);
+    remove_db(&db);
+}
+
+#[test]
+fn a_woken_fill_tries_again_at_once() {
+    let db = MailStore::temp();
+    let fake = inbox(20);
+    fake.offline.store(true, Ordering::SeqCst);
+    // Waits far longer than the test: only `wake` moves it on.
+    let pace = Pace {
+        pause: Duration::from_secs(600),
+        longest_wait: Duration::from_secs(600),
+        ..Pace::DEFAULT
+    };
+    db.set_window(Window::Everything).unwrap();
+    let job = Backfill::start(fake.clone(), db.clone(), pace);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while job.progress().stalled.is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(job.progress().stalled, Some(Stalled::Offline));
+    // Back online: woken, it goes on without waiting out its pause.
+    fake.offline.store(false, Ordering::SeqCst);
+    job.wake();
+    while job.progress().stalled.is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(job.progress().stalled, None);
+    job.stop();
     remove_db(&db);
 }
 
