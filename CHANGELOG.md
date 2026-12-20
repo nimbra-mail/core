@@ -5,7 +5,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ## [Unreleased]
 
 ### Changed
-- The license is now GPL-3.0-or-later (`LICENSE`), with an additional permission to ship the engine, or an app built on it, through the App Store, Google Play or the Microsoft Store as long as its source stays available under the same license (`APP_STORE_EXCEPTION.md`). The crates' `license` field is `GPL-3.0-or-later`. Earlier releases (0.1.102 and before) stay MIT (`LICENSE-MIT-PRIOR`).
+- The license is now GPL-3.0-or-later (`LICENSE`), with an additional permission to ship the engine, or an app built on it, through the App Store, Google Play or the Microsoft Store as long as its source stays available under the same license (`APP_STORE_EXCEPTION.md`). The crates' `license` field is `GPL-3.0-or-later`. Earlier releases (0.1.102 and before) stay MIT (`docs/license-history/MIT-LICENSE.txt`).
 
 ## [0.1.102] - 2026-12-20
 
