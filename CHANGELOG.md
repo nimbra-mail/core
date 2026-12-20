@@ -6,6 +6,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Breaking
 - **`Row::cast`, who a list row can name ([`mail::Cast`]).** A new public field: each sender of the conversation once, newest first, and the recipients (To, then Cc) of the latest message the account sent, so an app can name two people and count the rest, with their pictures. Kept in a new `threads.people` column (NULL for rows kept before it, filled when the conversation is listed again). Thanks, [kwinchester531](https://github.com/kwinchester531).
+- `AccountRef` has a new field `space` (`Option<String>`, below): code that builds one as a struct literal adds `space: None`.
+
+### Added
+- Spaces: named, ordered groups of accounts (`settings::Space`: id, name, icon, colour from `label_colors::PALETTE`). `Settings::spaces` keeps them in order, `active_space` the one shown, `muted_spaces` those whose accounts' new mail is silent (`notifies_account`), and `AccountRef::space` the one each account is in (none or one that is gone: the first). Fewer than two means none, and every account is in one implicit Space: `migrate` clears a lone Space and drops ids that name none. `spaces_on`, `active_space_id`, `space_of`, `space_accounts` (`on_accounts` in the Space shown), `accounts_in_space` and `space_default_account` read them; `add_space` (the first makes a first Space holding every account), `update_space`, `remove_space` (never the last; its accounts go to the first left, and down to one there are none), `move_space`, `set_account_space`, `switch_space` and `mute_space` change them. Settings files with no Spaces are written as before. Backups carry the Spaces, their mutes and each account's Space, matched by address; a file without Spaces leaves the importing device's. Not in the Swift or Kotlin API yet.
 
 ## [0.1.101] - 2026-12-19
 

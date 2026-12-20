@@ -482,6 +482,7 @@ mod tests {
 
     fn account(id: &str, email: &str) -> AccountRef {
         AccountRef {
+            space: None,
             shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
@@ -821,6 +822,7 @@ mod tests {
     #[test]
     fn every_kind_of_account_is_told_apart() {
         let account = |servers: bool, oauth: Option<&str>, jmap: bool| AccountRef {
+            space: None,
             shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,

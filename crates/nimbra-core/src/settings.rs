@@ -65,6 +65,16 @@ pub struct Settings {
     /// The account that is yours by default: its profile at the bottom of the sidebar, and
     /// new messages are from it. `None`, or one signed out since: the first account.
     pub default_account: Option<String>,
+    /// The Spaces accounts are grouped into, in the order they are shown. Empty: none, and
+    /// every account is in the one implicit Space. Never just one (`migrate`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spaces: Vec<Space>,
+    /// The Space shown, by id. Empty or unknown: the first (`active_space_id`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub active_space: String,
+    /// Space ids whose accounts' new mail stays silent (`notifies_account`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub muted_spaces: std::collections::BTreeSet<String>,
     /// Sidebar sections folded away ("split", "mailbox", "labels").
     pub collapsed: Vec<String>,
     /// The sidebar's order, by section ("split", "mailbox", "labels:<account>"): mailbox
@@ -534,6 +544,59 @@ pub struct AccountRef {
     /// Set with `add_shared_mailbox` and `remove_shared_mailbox`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_mailboxes: Vec<SharedMailbox>,
+    /// The Space the account is in, by id (`Settings::spaces`). None or one that is gone:
+    /// the first Space. Set with `Settings::set_account_space`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+/// A named group of accounts (`Settings::spaces`). A scope, not a partition: each account
+/// keeps its own store and connection; the Space shown decides which accounts are listed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space {
+    /// Random (`mail::new_account_id`'s kind), and never reused.
+    pub id: String,
+    pub name: String,
+    /// The app's name for its icon; None for the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Its colour (`#rrggbb`, one of `label_colors::PALETTE`); None for the app's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// The longest a Space's name is kept, in characters.
+pub const SPACE_NAME_CHARS: usize = 40;
+/// The longest a Space's icon name is kept, in characters.
+const SPACE_ICON_CHARS: usize = 64;
+
+/// A Space's colour as kept: one of `label_colors::PALETTE`, else None.
+pub(crate) fn space_color(color: Option<String>) -> Option<String> {
+    color
+        .as_deref()
+        .and_then(crate::label_colors::normalize)
+        .filter(|c| crate::label_colors::PALETTE.iter().any(|(_, p)| p == c))
+}
+
+/// A Space's icon name as kept: one line, not too long; empty is None.
+pub(crate) fn space_icon(icon: Option<String>) -> Option<String> {
+    let icon: String = crate::mail::clean_header(icon.as_deref()?)
+        .chars()
+        .take(SPACE_ICON_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    (!icon.is_empty()).then_some(icon)
+}
+
+/// A Space's name as kept: one line, no control characters, not too long, trimmed.
+pub(crate) fn space_name(name: &str) -> String {
+    crate::mail::clean_header(name)
+        .chars()
+        .take(SPACE_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// A shared mailbox a Microsoft account opens beside its own (`AccountRef::shared_mailboxes`).
@@ -1085,6 +1148,9 @@ impl Default for Settings {
             accounts: Vec::new(),
             active: String::new(),
             default_account: None,
+            spaces: Vec::new(),
+            active_space: String::new(),
+            muted_spaces: Default::default(),
             collapsed: Vec::new(),
             sidebar_order: Default::default(),
             sidebar_hidden: Vec::new(),
@@ -1156,8 +1222,11 @@ impl Settings {
     }
 
     /// Apply both switches to the account that received the mail.
+    /// Also silent when the account's Space is muted.
     pub fn notifies_account(&self, id: &str) -> bool {
-        self.notifications && !self.muted_accounts.contains(id)
+        self.notifications
+            && !self.muted_accounts.contains(id)
+            && !(self.spaces_on() && self.muted_spaces.contains(self.space_of(id)))
     }
 
     /// Shows `action` on new-mail notifications, or not, keeping `NotificationAction::ALL`'s
@@ -1289,6 +1358,245 @@ impl Settings {
             .iter()
             .find(|a| a.id == id)
             .map(|a| a.email.as_str())
+    }
+}
+
+impl Settings {
+    /// Whether accounts are grouped into Spaces: two or more. With fewer, every account is in
+    /// the one implicit Space and nothing is scoped.
+    pub fn spaces_on(&self) -> bool {
+        self.spaces.len() >= 2
+    }
+
+    fn space(&self, id: &str) -> Option<&Space> {
+        self.spaces.iter().find(|s| s.id == id)
+    }
+
+    /// The id of the Space shown: `active_space` when it is one, else the first. "" when
+    /// there are no Spaces.
+    pub fn active_space_id(&self) -> &str {
+        self.space(&self.active_space)
+            .or_else(|| self.spaces.first())
+            .map_or("", |s| s.id.as_str())
+    }
+
+    /// The id of the Space `account` is in: its own when it is one, else the first. "" when
+    /// there are no Spaces.
+    pub fn space_of(&self, account: &str) -> &str {
+        self.accounts
+            .iter()
+            .find(|a| a.id == account)
+            .and_then(|a| a.space.as_deref())
+            .and_then(|id| self.space(id))
+            .or_else(|| self.spaces.first())
+            .map_or("", |s| s.id.as_str())
+    }
+
+    /// The accounts that are on in the Space shown, in their order (`on_accounts` when there
+    /// are no Spaces).
+    pub fn space_accounts(&self) -> impl Iterator<Item = &AccountRef> {
+        let active = self.active_space_id();
+        self.accounts_in_space(active)
+    }
+
+    /// The accounts that are on in the Space `space`, in their order.
+    pub fn accounts_in_space<'a>(&'a self, space: &'a str) -> impl Iterator<Item = &'a AccountRef> {
+        self.on_accounts()
+            .filter(move |a| self.space_of(&a.id) == space)
+    }
+
+    /// Writes down the Space each account is in and the one shown, as resolved now, so that
+    /// moving or removing a Space never moves an account that had none with it.
+    fn pin_spaces(&mut self) {
+        let resolved: Vec<String> = self
+            .accounts
+            .iter()
+            .map(|a| self.space_of(&a.id).to_string())
+            .collect();
+        for (account, space) in self.accounts.iter_mut().zip(resolved) {
+            account.space = (!space.is_empty()).then_some(space);
+        }
+        self.active_space = self.active_space_id().to_string();
+    }
+
+    pub(crate) fn new_space_id(&self) -> String {
+        let mut n = self.spaces.len();
+        loop {
+            let id = crate::mail::new_account_id().unwrap_or_else(|_| {
+                n += 1;
+                format!("space{n}")
+            });
+            if self.space(&id).is_none() {
+                return id;
+            }
+        }
+    }
+
+    /// Adds a Space at the end and returns its id. With no Spaces yet, the first is made
+    /// before it, named `first_name` and holding every account. A colour that is not one of
+    /// `label_colors::PALETTE` is taken as None.
+    pub fn add_space(
+        &mut self,
+        first_name: &str,
+        name: &str,
+        icon: Option<String>,
+        color: Option<String>,
+    ) -> String {
+        if self.spaces.is_empty() {
+            let id = self.new_space_id();
+            self.spaces.push(Space {
+                id,
+                name: space_name(first_name),
+                icon: None,
+                color: None,
+            });
+            self.muted_spaces.clear();
+        }
+        self.pin_spaces();
+        let id = self.new_space_id();
+        self.spaces.push(Space {
+            id: id.clone(),
+            name: space_name(name),
+            icon: space_icon(icon),
+            color: space_color(color),
+        });
+        id
+    }
+
+    /// Changes what is given of a Space: its name (one left empty is not taken), its icon and
+    /// its colour (`Some(None)` clears them).
+    pub fn update_space(
+        &mut self,
+        id: &str,
+        name: Option<String>,
+        icon: Option<Option<String>>,
+        color: Option<Option<String>>,
+    ) {
+        let Some(space) = self.spaces.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        if let Some(name) = name.map(|n| space_name(&n)).filter(|n| !n.is_empty()) {
+            space.name = name;
+        }
+        if let Some(icon) = icon {
+            space.icon = space_icon(icon);
+        }
+        if let Some(color) = color {
+            space.color = space_color(color);
+        }
+    }
+
+    /// Removes a Space: its accounts go to the first one left, which is shown if it was. The
+    /// last Space is never removed. Down to one, there are no Spaces any more: `spaces`, each
+    /// account's Space, the one shown and the muted ones are cleared. Whether it was removed.
+    pub fn remove_space(&mut self, id: &str) -> bool {
+        if self.spaces.len() < 2 || self.space(id).is_none() {
+            return false;
+        }
+        self.pin_spaces();
+        self.spaces.retain(|s| s.id != id);
+        self.muted_spaces.remove(id);
+        if self.spaces.len() < 2 {
+            self.clear_spaces();
+            return true;
+        }
+        let first = self.spaces[0].id.clone();
+        for account in &mut self.accounts {
+            if account.space.as_deref() == Some(id) {
+                account.space = Some(first.clone());
+            }
+        }
+        if self.active_space == id {
+            self.active_space = first;
+        }
+        true
+    }
+
+    /// No Spaces: every account in the one implicit Space.
+    fn clear_spaces(&mut self) {
+        self.spaces.clear();
+        self.active_space.clear();
+        self.muted_spaces.clear();
+        for account in &mut self.accounts {
+            account.space = None;
+        }
+    }
+
+    /// Moves a Space to another place in the list (past the end: the last). Accounts stay in
+    /// their Spaces, the first included.
+    pub fn move_space(&mut self, id: &str, to: usize) {
+        let Some(from) = self.spaces.iter().position(|s| s.id == id) else {
+            return;
+        };
+        let to = to.min(self.spaces.len() - 1);
+        if from == to {
+            return;
+        }
+        self.pin_spaces();
+        let space = self.spaces.remove(from);
+        self.spaces.insert(to, space);
+    }
+
+    /// Puts an account in a Space; nothing when either is not there.
+    pub fn set_account_space(&mut self, account: &str, space: &str) {
+        if self.space(space).is_none() || !self.accounts.iter().any(|a| a.id == account) {
+            return;
+        }
+        self.pin_spaces();
+        if let Some(account) = self.accounts.iter_mut().find(|a| a.id == account) {
+            account.space = Some(space.to_string());
+        }
+    }
+
+    /// Shows the Space `id`; nothing when it is not one.
+    pub fn switch_space(&mut self, id: &str) {
+        if self.space(id).is_some() {
+            self.active_space = id.to_string();
+        }
+    }
+
+    /// Mutes or unmutes the new mail of a Space's accounts; nothing when it is not one.
+    pub fn mute_space(&mut self, id: &str, muted: bool) {
+        if self.space(id).is_none() {
+            return;
+        }
+        if muted {
+            self.muted_spaces.insert(id.to_string());
+        } else {
+            self.muted_spaces.remove(id);
+        }
+    }
+
+    /// The account new mail is from in the Space shown: the default account when it is in
+    /// it, else the Space's first account that is on.
+    pub fn space_default_account(&self) -> Option<&AccountRef> {
+        let active = self.active_space_id();
+        self.default_account()
+            .filter(|id| self.space_of(id) == active)
+            .and_then(|id| self.accounts.iter().find(|a| a.id == id))
+            .or_else(|| self.space_accounts().next())
+    }
+
+    /// Keeps the Spaces to what is consistent: each id once, accounts' Spaces, the one shown
+    /// and the muted ones among them, and no Spaces at all with fewer than two.
+    pub(crate) fn migrate_spaces(&mut self) {
+        let mut seen = std::collections::BTreeSet::new();
+        self.spaces.retain(|s| seen.insert(s.id.clone()));
+        if self.spaces.len() < 2 {
+            self.clear_spaces();
+            return;
+        }
+        let ids: std::collections::BTreeSet<String> =
+            self.spaces.iter().map(|s| s.id.clone()).collect();
+        for account in &mut self.accounts {
+            if account.space.as_ref().is_some_and(|s| !ids.contains(s)) {
+                account.space = None;
+            }
+        }
+        if !ids.contains(&self.active_space) {
+            self.active_space.clear();
+        }
+        self.muted_spaces.retain(|s| ids.contains(s));
     }
 }
 
@@ -1611,6 +1919,7 @@ impl Settings {
     /// first (and default) signature. Done once, when there are accounts to give it to; the
     /// old text is emptied so a signature deleted later stays deleted.
     pub fn migrate(&mut self) {
+        self.migrate_spaces();
         self.avatar_sources = crate::avatars::normalize(&self.avatar_sources);
         self.images_from = crate::remote_images::normalize(&self.images_from);
         self.signatures
@@ -1892,6 +2201,7 @@ mod tests {
 
     fn three() -> Settings {
         let account = |id: &str| AccountRef {
+            space: None,
             shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
@@ -1908,6 +2218,266 @@ mod tests {
             accounts: vec![account("a"), account("b"), account("c")],
             ..Settings::default()
         }
+    }
+
+    fn ids<'a>(accounts: impl Iterator<Item = &'a AccountRef>) -> Vec<&'a str> {
+        accounts.map(|a| a.id.as_str()).collect()
+    }
+
+    #[test]
+    fn with_no_spaces_everything_is_in_the_one_implicit_space() {
+        let mut settings = three();
+        settings.off_accounts.insert("b".into());
+        assert!(!settings.spaces_on());
+        assert_eq!(settings.active_space_id(), "");
+        assert_eq!(settings.space_of("a"), "");
+        assert_eq!(ids(settings.space_accounts()), ids(settings.on_accounts()));
+        assert_eq!(ids(settings.accounts_in_space("")), ["a", "c"]);
+        assert_eq!(settings.space_default_account().unwrap().id, "a");
+        // Nothing happens to Spaces that are not there.
+        settings.switch_space("x");
+        settings.mute_space("x", true);
+        settings.set_account_space("a", "x");
+        settings.move_space("x", 0);
+        assert!(!settings.remove_space("x"));
+        assert_eq!(settings, {
+            let mut s = three();
+            s.off_accounts.insert("b".into());
+            s
+        });
+    }
+
+    #[test]
+    fn the_first_space_added_makes_two_holding_every_account_in_the_first() {
+        let mut settings = three();
+        let work = settings.add_space(
+            "Personal",
+            "Work",
+            Some("briefcase".into()),
+            Some("#FB4C2F".into()),
+        );
+        assert!(settings.spaces_on());
+        assert_eq!(settings.spaces.len(), 2);
+        let first = settings.spaces[0].clone();
+        assert_eq!(first.name, "Personal");
+        assert_eq!(
+            (first.icon.as_deref(), first.color.as_deref()),
+            (None, None)
+        );
+        let space = &settings.spaces[1];
+        assert_eq!(space.id, work);
+        assert_eq!(space.name, "Work");
+        assert_eq!(space.icon.as_deref(), Some("briefcase"));
+        assert_eq!(space.color.as_deref(), Some("#fb4c2f"));
+        assert_ne!(first.id, work);
+        assert!(
+            settings
+                .accounts
+                .iter()
+                .all(|a| a.space.as_deref() == Some(&*first.id))
+        );
+        assert_eq!(settings.active_space_id(), first.id);
+        // A third does not make another first; a colour not on offer is none.
+        let third =
+            settings.add_space("Ignored", "  Side\nproject  ", None, Some("#123456".into()));
+        assert_eq!(settings.spaces.len(), 3);
+        assert_eq!(settings.spaces[2].name, "Side project");
+        assert_eq!(settings.spaces[2].color, None);
+        assert!(![first.id.as_str(), work.as_str()].contains(&third.as_str()));
+    }
+
+    #[test]
+    fn space_accounts_are_the_shown_spaces_accounts_that_are_on() {
+        let mut settings = three();
+        let work = settings.add_space("Personal", "Work", None, None);
+        let personal = settings.spaces[0].id.clone();
+        settings.set_account_space("b", &work);
+        settings.set_account_space("c", &work);
+        settings.set_account_space("c", "gone");
+        settings.off_accounts.insert("c".into());
+        assert_eq!(ids(settings.space_accounts()), ["a"]);
+        settings.switch_space(&work);
+        assert_eq!(settings.active_space_id(), work);
+        assert_eq!(ids(settings.space_accounts()), ["b"]);
+        assert_eq!(ids(settings.accounts_in_space(&personal)), ["a"]);
+        assert_eq!(settings.space_of("c"), work);
+        // The default account is a; in Work, its first account on stands in.
+        assert_eq!(settings.space_default_account().unwrap().id, "b");
+        settings.default_account = Some("b".into());
+        settings.switch_space(&personal);
+        assert_eq!(settings.space_default_account().unwrap().id, "a");
+        // An account with no Space, or one that is gone, is in the first.
+        settings.accounts[1].space = Some("gone".into());
+        assert_eq!(settings.space_of("b"), personal);
+        settings.accounts[1].space = None;
+        assert_eq!(settings.space_of("b"), personal);
+        // A Space shown that is gone: the first.
+        settings.active_space = "gone".into();
+        assert_eq!(settings.active_space_id(), personal);
+    }
+
+    #[test]
+    fn removing_a_space_moves_its_accounts_to_the_first_left() {
+        let mut settings = three();
+        let work = settings.add_space("Personal", "Work", None, None);
+        let side = settings.add_space("", "Side", None, None);
+        let personal = settings.spaces[0].id.clone();
+        settings.set_account_space("b", &work);
+        settings.set_account_space("c", &side);
+        settings.switch_space(&work);
+        settings.mute_space(&work, true);
+        // Removing the first: what had no Space of its own stays with the accounts' new first.
+        assert!(settings.remove_space(&personal));
+        assert_eq!(settings.space_of("a"), work);
+        assert_eq!(settings.active_space_id(), work);
+        assert_eq!(settings.spaces.len(), 2);
+        assert!(settings.remove_space(&work));
+        // Down to one: no Spaces.
+        assert!(settings.spaces.is_empty());
+        assert!(settings.active_space.is_empty());
+        assert!(settings.muted_spaces.is_empty());
+        assert!(settings.accounts.iter().all(|a| a.space.is_none()));
+        assert_eq!(ids(settings.space_accounts()), ["a", "b", "c"]);
+        assert!(!settings.remove_space(&side));
+    }
+
+    #[test]
+    fn removing_the_shown_space_shows_the_first() {
+        let mut settings = three();
+        let work = settings.add_space("Personal", "Work", None, None);
+        let side = settings.add_space("", "Side", None, None);
+        let personal = settings.spaces[0].id.clone();
+        settings.set_account_space("c", &side);
+        settings.switch_space(&side);
+        settings.mute_space(&side, true);
+        assert!(settings.remove_space(&side));
+        assert_eq!(settings.active_space, personal);
+        assert_eq!(settings.accounts[2].space.as_deref(), Some(&*personal));
+        assert!(settings.muted_spaces.is_empty());
+        assert_eq!(ids(settings.accounts_in_space(&work)), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn moving_a_space_keeps_every_account_where_it_was() {
+        let mut settings = three();
+        let work = settings.add_space("Personal", "Work", None, None);
+        let personal = settings.spaces[0].id.clone();
+        settings.accounts[0].space = None;
+        settings.move_space(&work, 99);
+        assert_eq!(settings.spaces[1].id, work);
+        settings.move_space(&personal, 5);
+        assert_eq!(settings.spaces[0].id, work);
+        assert_eq!(settings.space_of("a"), personal);
+        assert_eq!(settings.active_space_id(), personal);
+        settings.move_space("gone", 0);
+        assert_eq!(settings.spaces[1].id, personal);
+    }
+
+    #[test]
+    fn a_space_is_renamed_and_recoloured_as_asked() {
+        let mut settings = three();
+        let work = settings.add_space(
+            "Personal",
+            "Work",
+            Some("bag".into()),
+            Some("#fb4c2f".into()),
+        );
+        settings.update_space(&work, Some("  ".into()), None, None);
+        assert_eq!(settings.spaces[1].name, "Work");
+        settings.update_space(
+            &work,
+            Some("Office".into()),
+            Some(None),
+            Some(Some("#ffad47".into())),
+        );
+        let space = &settings.spaces[1];
+        assert_eq!(
+            (space.name.as_str(), space.icon.as_deref()),
+            ("Office", None)
+        );
+        assert_eq!(space.color.as_deref(), Some("#ffad47"));
+        settings.update_space(&work, None, Some(Some(" ".into())), Some(None));
+        assert_eq!(
+            (
+                settings.spaces[1].icon.as_deref(),
+                settings.spaces[1].color.as_deref()
+            ),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_muted_space_silences_its_accounts() {
+        let mut settings = three();
+        let work = settings.add_space("Personal", "Work", None, None);
+        settings.set_account_space("b", &work);
+        settings.mute_space(&work, true);
+        assert!(settings.notifies_account("a"));
+        assert!(!settings.notifies_account("b"));
+        let back = from_file(&to_file(&settings).unwrap()).unwrap();
+        assert!(!back.notifies_account("b"));
+        settings.mute_space(&work, false);
+        assert!(settings.notifies_account("b"));
+    }
+
+    #[test]
+    fn spaces_survive_saving_and_a_file_without_them_is_as_before() {
+        let settings = three();
+        let file = to_file(&settings).unwrap();
+        let text = String::from_utf8_lossy(&file);
+        for key in ["spaces", "active_space", "muted_spaces", "\"space\""] {
+            assert!(!text.contains(key), "{key}");
+        }
+        // A file from before Spaces loads with none.
+        let old: Settings =
+            serde_json::from_str(r#"{"accounts":[{"id":"a","email":"a@example.com"}]}"#).unwrap();
+        assert!(old.spaces.is_empty() && old.accounts[0].space.is_none());
+
+        let mut settings = three();
+        let work = settings.add_space("Personal", "Work", Some("bag".into()), None);
+        settings.set_account_space("c", &work);
+        settings.switch_space(&work);
+        settings.mute_space(&work, true);
+        let mut back = from_file(&to_file(&settings).unwrap()).unwrap();
+        back.migrate();
+        assert_eq!(back.spaces, settings.spaces);
+        assert_eq!(back.active_space, work);
+        assert_eq!(back.muted_spaces, settings.muted_spaces);
+        assert_eq!(back.accounts, settings.accounts);
+    }
+
+    #[test]
+    fn migrating_drops_what_names_no_space_and_a_lone_space() {
+        let mut settings = three();
+        let work = settings.add_space("Personal", "Work", None, None);
+        settings.accounts[1].space = Some("gone".into());
+        settings.active_space = "gone".into();
+        settings.muted_spaces = [work.clone(), "gone".into()].into();
+        let twin = settings.spaces[1].clone();
+        settings.spaces.push(twin);
+        settings.migrate();
+        assert_eq!(settings.spaces.len(), 2);
+        assert_eq!(settings.accounts[1].space, None);
+        assert!(settings.active_space.is_empty());
+        assert_eq!(settings.muted_spaces, [work].into());
+
+        // One Space alone is none (a file edited by hand, or an older version's removal).
+        settings.spaces.truncate(1);
+        settings.migrate();
+        assert!(settings.spaces.is_empty());
+        assert!(settings.muted_spaces.is_empty());
+        assert!(settings.accounts.iter().all(|a| a.space.is_none()));
+    }
+
+    #[test]
+    fn removing_an_account_leaves_the_spaces() {
+        let mut settings = three();
+        let work = settings.add_space("Personal", "Work", None, None);
+        settings.set_account_space("b", &work);
+        crate::accounts::remove(&mut settings, "b");
+        assert_eq!(settings.spaces.len(), 2);
+        assert!(settings.accounts_in_space(&work).next().is_none());
+        assert_eq!(settings.space_default_account().unwrap().id, "a");
     }
 
     fn order(settings: &Settings) -> Vec<&str> {
@@ -2324,6 +2894,7 @@ mod tests {
         Settings {
             accounts: vec![
                 AccountRef {
+                    space: None,
                     shared_mailboxes: Vec::new(),
                     nickname: String::new(),
                     color: None,
@@ -2337,6 +2908,7 @@ mod tests {
                     own: Default::default(),
                 },
                 AccountRef {
+                    space: None,
                     shared_mailboxes: Vec::new(),
                     nickname: String::new(),
                     color: None,
@@ -2529,6 +3101,7 @@ mod tests {
 
     fn gmail_account() -> AccountRef {
         AccountRef {
+            space: None,
             shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
@@ -3046,6 +3619,7 @@ mod tests {
 
     fn jmap(id: &str) -> AccountRef {
         AccountRef {
+            space: None,
             shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,

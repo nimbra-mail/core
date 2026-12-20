@@ -31,7 +31,7 @@ use crate::servers::Servers;
 use crate::settings::{
     AccountRef, AliasSource, AvatarSourceSetting, BadgeCount, CustomColors, MarkRead, NotifyAbout,
     PicturePlacement, PictureSize, SIGNATURES_PER_ACCOUNT, Settings, Signature, SignaturePicture,
-    TextSize, ThemeChoice, ThemeColors, ZOOM_STEPS,
+    Space, TextSize, ThemeChoice, ThemeColors, ZOOM_STEPS,
 };
 
 /// What the file says it is, so another JSON file is never taken for one.
@@ -48,6 +48,10 @@ pub const FILE_NAME: &str = "Nimbra Settings.json";
 const MAX_ACCOUNTS: usize = 100;
 /// Typed addresses read for an account.
 const MAX_ALIASES: usize = 100;
+/// The most Spaces read from a file.
+const MAX_SPACES: usize = 50;
+/// The longest Space id kept from a file.
+const MAX_SPACE_ID: usize = 32;
 /// Label colours, or labels in a sidebar order, read for an account.
 const MAX_LABELS: usize = 2000;
 /// Names in one list (folded sections, hidden mailboxes, an order).
@@ -93,6 +97,10 @@ pub struct Backup {
     pub preferences: Preferences,
     #[serde(default)]
     pub accounts: Vec<AccountBackup>,
+    /// The Spaces accounts are grouped into, in order (`Settings::spaces`). Empty: none, or a
+    /// file made before Spaces; importing it leaves this device's Spaces as they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spaces: Vec<SpaceBackup>,
     /// What only one app keeps, by name, as that app wrote it: the app reads and checks it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub app: BTreeMap<String, serde_json::Value>,
@@ -204,6 +212,7 @@ impl Connection {
             Connection::Jmap { server } => (None, None, Some(server)),
         };
         AccountRef {
+            space: None,
             shared_mailboxes: Vec::new(),
             id,
             email: email.to_string(),
@@ -217,6 +226,21 @@ impl Connection {
             color: None,
         }
     }
+}
+
+/// A Space (`settings::Space`), and whether its accounts' new mail is silent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpaceBackup {
+    /// Its id, which the file's accounts name it by (`AccountBackup::space`).
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 /// What is set up for one account.
@@ -270,6 +294,9 @@ pub struct AccountBackup {
     /// order): the importing device keeps its own.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sidebar_labels: Vec<String>,
+    /// The Space it is in, by the file's id (`Backup::spaces`). None: the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -607,14 +634,33 @@ pub fn export(settings: &Settings, app: BTreeMap<String, serde_json::Value>) -> 
                     .get(&labels_key(id))
                     .cloned()
                     .unwrap_or_default(),
+                space: settings
+                    .spaces_on()
+                    .then(|| settings.space_of(id).to_string()),
             }
         })
         .collect();
+    let spaces = if settings.spaces_on() {
+        settings
+            .spaces
+            .iter()
+            .map(|space| SpaceBackup {
+                id: space.id.clone(),
+                name: space.name.clone(),
+                icon: space.icon.clone(),
+                color: space.color.clone(),
+                muted: settings.muted_spaces.contains(&space.id),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let backup = Backup {
         kind: KIND.into(),
         format: FORMAT,
         preferences: Preferences::of(settings),
         accounts,
+        spaces,
         app,
     };
     Ok(serde_json::to_vec_pretty(&backup)?)
@@ -708,6 +754,7 @@ impl Backup {
             }
         }
         self.preferences.put(settings);
+        let spaces = self.put_spaces(settings);
         let matched: Vec<(&AccountBackup, String)> = self
             .accounts
             .iter()
@@ -780,6 +827,9 @@ impl Backup {
                 }
             }
             if let Some(local) = settings.accounts.iter_mut().find(|a| a.id == *id) {
+                if let Some(spaces) = &spaces {
+                    local.space = account.space.as_ref().and_then(|s| spaces.get(s)).cloned();
+                }
                 local.set_name(&account.name);
                 local.set_nickname(&account.nickname);
                 local.set_color(account.color.as_deref());
@@ -833,7 +883,60 @@ impl Backup {
                 settings.default_account = Some(id.clone());
             }
         }
+        settings.migrate_spaces();
         plan
+    }
+
+    /// Replaces this device's Spaces with the file's, when it has two or more: their names,
+    /// icons, colours, order and mutes. The Space shown stays when it is still one. Returns
+    /// the file's Space ids turned into this device's, or None when the file has no Spaces
+    /// (this device's are left as they are).
+    fn put_spaces(&self, settings: &mut Settings) -> Option<HashMap<String, String>> {
+        let mut ids: HashMap<String, String> = HashMap::new();
+        let mut spaces: Vec<Space> = Vec::new();
+        let mut muted = std::collections::BTreeSet::new();
+        for space in self.spaces.iter().take(MAX_SPACES) {
+            if ids.contains_key(&space.id) {
+                continue;
+            }
+            // The file's id where it is a plain one, so importing again keeps the Space shown.
+            let id = Some(space.id.as_str())
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= MAX_SPACE_ID
+                        && id.chars().all(|c| c.is_ascii_alphanumeric())
+                        && !spaces.iter().any(|s| s.id == *id)
+                })
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    let mut id = settings.new_space_id();
+                    while spaces.iter().any(|s| s.id == id) {
+                        id = settings.new_space_id();
+                    }
+                    id
+                });
+            if space.muted {
+                muted.insert(id.clone());
+            }
+            let name = crate::settings::space_name(&space.name);
+            spaces.push(Space {
+                id: id.clone(),
+                name: if name.is_empty() {
+                    "Space".into()
+                } else {
+                    name
+                },
+                icon: crate::settings::space_icon(space.icon.clone()),
+                color: crate::settings::space_color(space.color.clone()),
+            });
+            ids.insert(space.id.clone(), id);
+        }
+        if spaces.len() < 2 {
+            return None;
+        }
+        settings.spaces = spaces;
+        settings.muted_spaces = muted;
+        Some(ids)
     }
 }
 
@@ -845,6 +948,7 @@ mod tests {
 
     fn account(id: &str, email: &str) -> AccountRef {
         AccountRef {
+            space: None,
             shared_mailboxes: Vec::new(),
             nickname: String::new(),
             color: None,
@@ -987,6 +1091,96 @@ mod tests {
         legacy.accounts[0].notifications_muted = None;
         legacy.apply(&mut into);
         assert!(!into.notifies_account("changed"));
+    }
+
+    #[test]
+    fn spaces_come_back_with_their_accounts_matched_by_address() {
+        let mut from = set_up();
+        let work = from.add_space(
+            "Personal",
+            "Work",
+            Some("bag".into()),
+            Some("#fb4c2f".into()),
+        );
+        from.set_account_space("b1", &work);
+        from.mute_space(&work, true);
+        let mut into = Settings {
+            accounts: vec![
+                account("x2", "bo@example.com"),
+                account("x1", "ana@example.com"),
+                account("x3", "only@here.example"),
+            ],
+            ..Settings::default()
+        };
+        round_trip(&from, &mut into);
+        assert_eq!(into.spaces, from.spaces);
+        assert_eq!(into.muted_spaces, from.muted_spaces);
+        assert_eq!(into.space_of("x2"), work);
+        assert_eq!(into.space_of("x1"), from.spaces[0].id);
+        // An account the file does not have goes to the first Space.
+        assert_eq!(into.space_of("x3"), from.spaces[0].id);
+        assert!(!into.notifies_account("x2"));
+        // The Space shown is this device's: kept when it is still one.
+        into.switch_space(&work);
+        round_trip(&from, &mut into);
+        assert_eq!(into.active_space_id(), work);
+    }
+
+    #[test]
+    fn a_file_without_spaces_leaves_the_ones_here() {
+        let from = set_up();
+        let bytes = export(&from, BTreeMap::new()).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("\"spaces\"") && !text.contains("\"space\""));
+        let mut into = set_up();
+        let work = into.add_space("Personal", "Work", None, None);
+        into.set_account_space("b1", &work);
+        Backup::read(&bytes).unwrap().apply(&mut into);
+        assert_eq!(into.spaces.len(), 2);
+        assert_eq!(into.space_of("b1"), work);
+    }
+
+    #[test]
+    fn spaces_edited_by_hand_are_held_to_what_settings_allow() {
+        let from = set_up();
+        let mut backup = Backup::read(&export(&from, BTreeMap::new()).unwrap()).unwrap();
+        backup.spaces = vec![
+            SpaceBackup {
+                id: "a b".into(),
+                name: "".into(),
+                color: Some("#123456".into()),
+                ..Default::default()
+            },
+            SpaceBackup {
+                id: "a b".into(),
+                name: "Twice".into(),
+                ..Default::default()
+            },
+            SpaceBackup {
+                id: "w".into(),
+                name: "Work".into(),
+                muted: true,
+                ..Default::default()
+            },
+        ];
+        backup.accounts[0].space = Some("a b".into());
+        backup.accounts[1].space = Some("gone".into());
+        let mut into = set_up();
+        backup.apply(&mut into);
+        assert_eq!(into.spaces.len(), 2);
+        let first = into.spaces[0].clone();
+        assert_ne!(first.id, "a b");
+        assert_eq!((first.name.as_str(), first.color), ("Space", None));
+        assert_eq!(into.spaces[1].id, "w");
+        assert_eq!(into.muted_spaces, ["w".to_string()].into());
+        assert_eq!(into.space_of(""), first.id);
+        assert_eq!(into.accounts[1].space, None);
+
+        // One Space alone is none.
+        backup.spaces.truncate(1);
+        let mut into = set_up();
+        backup.apply(&mut into);
+        assert!(into.spaces.is_empty());
     }
 
     #[test]

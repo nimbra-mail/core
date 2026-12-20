@@ -774,6 +774,7 @@ fn support_mail() -> Vec<Mail> {
 /// A Microsoft account on `exchange`, with `shared` added as its shared mailboxes.
 fn microsoft_account(exchange: &Exchange, shared: &[&str]) -> AccountRef {
     let mut account = AccountRef {
+        space: None,
         shared_mailboxes: Vec::new(),
         nickname: String::new(),
         color: None,
