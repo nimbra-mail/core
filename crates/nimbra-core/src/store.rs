@@ -21,10 +21,9 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use chacha20poly1305::aead::{Aead, KeyInit};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -204,10 +203,16 @@ fn holding<R>(key: &Path, work: impl FnOnce() -> R) -> R {
 
 pub struct Store {
     dir: PathBuf,
-    cipher: ChaCha20Poly1305,
+    cipher: Arc<LessSafeKey>,
     writer: Arc<Writer>,
     /// The key of the account's mail database (`mailstore`), made from this store's key.
     db_key: DbKey,
+}
+
+/// The store's ChaCha20-Poly1305 key, shared by every handle on the store.
+fn cipher(key: &[u8; 32]) -> Arc<LessSafeKey> {
+    let key = UnboundKey::new(&CHACHA20_POLY1305, key).expect("a 256-bit key");
+    Arc::new(LessSafeKey::new(key))
 }
 
 /// A key kept in memory only, wiped when it goes.
@@ -296,7 +301,7 @@ impl Store {
         }
         Ok(Self {
             dir,
-            cipher: ChaCha20Poly1305::new(&Key::from(key)),
+            cipher: cipher(&key),
             writer: Writer::global(),
             db_key: DbKey::from_store_key(&key),
         })
@@ -329,7 +334,7 @@ impl Store {
         remove_stale_writes(&dir);
         Ok(Self {
             dir,
-            cipher: ChaCha20Poly1305::new(&Key::from(*key)),
+            cipher: cipher(key),
             writer,
             db_key: DbKey::from_store_key(key),
         })
@@ -440,19 +445,16 @@ impl Store {
 
     fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
         let path = self.path(name)?;
-        let plain = serde_json::to_vec(value)?;
+        let mut sealed = serde_json::to_vec(value)?;
         let mut nonce = [0u8; 12];
         getrandom::fill(&mut nonce).map_err(|e| anyhow!("no secure random source: {e}"))?;
         // The record name is bound in as associated data, so one record cannot be swapped
         // in for another.
-        let sealed = self
-            .cipher
-            .encrypt(
-                &Nonce::from(nonce),
-                chacha20poly1305::aead::Payload {
-                    msg: &plain,
-                    aad: name.as_bytes(),
-                },
+        self.cipher
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(name.as_bytes()),
+                &mut sealed,
             )
             .map_err(|_| anyhow!("encrypting the mail store failed"))?;
         let mut file = Vec::with_capacity(1 + nonce.len() + sealed.len());
@@ -484,22 +486,16 @@ impl Store {
     }
 
     fn read<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
-        let file = std::fs::read(self.path(name).ok()?).ok()?;
+        let mut file = std::fs::read(self.path(name).ok()?).ok()?;
         if file.len() < 13 || file[0] != FORMAT {
             return None;
         }
-        let nonce = Nonce::try_from(&file[1..13]).ok()?;
+        let nonce = Nonce::try_assume_unique_for_key(&file[1..13]).ok()?;
         let plain = self
             .cipher
-            .decrypt(
-                &nonce,
-                chacha20poly1305::aead::Payload {
-                    msg: &file[13..],
-                    aad: name.as_bytes(),
-                },
-            )
+            .open_within(nonce, Aad::from(name.as_bytes()), &mut file, 13..)
             .ok()?;
-        serde_json::from_slice(&plain).ok()
+        serde_json::from_slice(plain).ok()
     }
 
     /// Numbers a copy that is about to be saved in the background, for `save_newest`.

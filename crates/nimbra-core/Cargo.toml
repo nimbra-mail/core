@@ -13,7 +13,8 @@ test-support = []
 [dependencies]
 anyhow = "1.0.105"
 base64 = "0.23"
-chacha20poly1305 = "0.11"
+# The store's ChaCha20-Poly1305 (`store`), from the aws-lc rustls already builds.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
 chrono = "0.4.45"
 futures = "0.3"
 getrandom = "0.4"
