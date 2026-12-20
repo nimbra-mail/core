@@ -798,6 +798,24 @@ fn ids_of(args: &Value, name: &str) -> Option<Vec<String>> {
     })
 }
 
+/// The refusal of a mailbox named `name` under `parent` when another one there (not `except`)
+/// has that name, as RFC 8621 2.5 has a server refuse it, in Stalwart's words.
+fn sibling_taken(
+    model: &Model,
+    name: &str,
+    parent: Option<&str>,
+    except: Option<&str>,
+) -> Option<Value> {
+    model
+        .mailboxes
+        .iter()
+        .any(|b| b.parent.as_deref() == parent && b.name == name && Some(b.id.as_str()) != except)
+        .then(|| {
+            json!({ "type": "invalidProperties", "properties": ["name"],
+                "description": format!("A mailbox with name {name} already exists.") })
+        })
+}
+
 fn resolve(id: &str, created: &HashMap<String, String>) -> String {
     match id.strip_prefix('#') {
         Some(creation) => created.get(creation).cloned().unwrap_or_default(),
@@ -1080,17 +1098,35 @@ fn method(
             let mut out = json!({ "accountId": account, "created": {}, "updated": {}, "destroyed": [],
                 "notCreated": {}, "notUpdated": {}, "notDestroyed": {} });
             for (creation, spec) in args["create"].as_object().cloned().unwrap_or_default() {
+                let name = spec["name"].as_str().unwrap_or_default().to_string();
+                let parent = spec["parentId"].as_str().map(|p| resolve(p, created));
+                if let Some(refused) = sibling_taken(model, &name, parent.as_deref(), None) {
+                    out["notCreated"][&creation] = refused;
+                    continue;
+                }
                 let id = model.new_id("L");
                 created.insert(creation.clone(), id.clone());
                 model.mailboxes.push(Box_ {
                     id: id.clone(),
-                    name: spec["name"].as_str().unwrap_or_default().to_string(),
-                    parent: spec["parentId"].as_str().map(|p| resolve(p, created)),
+                    name,
+                    parent,
                     role: spec["role"].as_str().map(str::to_string),
                 });
                 out["created"][&creation] = json!({ "id": id });
             }
             for (id, spec) in args["update"].as_object().cloned().unwrap_or_default() {
+                if let Some(now) = model.mailboxes.iter().find(|b| b.id == id) {
+                    let name = spec["name"].as_str().unwrap_or(&now.name).to_string();
+                    let parent = match spec.get("parentId") {
+                        Some(p) => p.as_str().map(|p| resolve(p, created)),
+                        None => now.parent.clone(),
+                    };
+                    if let Some(refused) = sibling_taken(model, &name, parent.as_deref(), Some(&id))
+                    {
+                        out["notUpdated"][&id] = refused;
+                        continue;
+                    }
+                }
                 let found = model.mailboxes.iter_mut().find(|b| b.id == id);
                 match found {
                     Some(mailbox) => {

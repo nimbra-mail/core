@@ -1236,6 +1236,46 @@ fn emptying_spam_destroys_every_message_in_it_and_nothing_else() {
 }
 
 #[test]
+fn a_label_goes_inside_the_inbox() {
+    // A mailbox with a role can hold the user's own (Stalwart's Inbox, or folders kept under
+    // INBOX on the IMAP server they came from): it is the parent, never made again.
+    let fake = Fake::start();
+    let client = fake.client();
+    let trips = client.create_label("Inbox/Trips").unwrap();
+    assert_eq!(trips.name, "Inbox/Trips");
+    let again = client.create_label("inbox/trips").unwrap();
+    assert_eq!(again.id, trips.id, "one there by that path is it");
+    let work = client.create_label("Work").unwrap();
+    client.rename_label(&work.id, "Inbox/Work").unwrap();
+    let model = fake.model();
+    let inbox = model
+        .mailboxes
+        .iter()
+        .find(|b| b.role.as_deref() == Some("inbox"))
+        .unwrap();
+    let inside: Vec<&str> = model
+        .mailboxes
+        .iter()
+        .filter(|b| b.parent.as_deref() == Some(inbox.id.as_str()))
+        .map(|b| b.name.as_str())
+        .collect();
+    assert_eq!(inside, ["Trips", "Work"]);
+    assert_eq!(
+        model.mailboxes.iter().filter(|b| b.name == "Inbox").count(),
+        1,
+        "no second Inbox"
+    );
+    drop(model);
+    let names: Vec<String> = client
+        .labels()
+        .unwrap()
+        .into_iter()
+        .map(|l| l.name)
+        .collect();
+    assert_eq!(names, ["Inbox/Trips", "Inbox/Work"]);
+}
+
+#[test]
 fn labels_are_made_renamed_and_deleted_as_mailboxes() {
     let fake = Fake::start();
     let (ana, ben, _) = three_threads(&fake);

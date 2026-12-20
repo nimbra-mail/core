@@ -230,6 +230,19 @@ impl Mailboxes {
         })
     }
 
+    /// The mailbox whose path is `path` that a label can go inside: a label (`by_path`), or
+    /// else one with a role, as the Inbox, which a server lets hold the user's own (folders
+    /// kept under INBOX on the IMAP server they came from).
+    pub(crate) fn parent_by_path(&self, path: &str) -> Option<&Mailbox> {
+        self.by_path(path).or_else(|| {
+            self.all.iter().find(|m| {
+                m.role.is_some()
+                    && self.label_of(&m.id).is_some()
+                    && self.path(&m.id).eq_ignore_ascii_case(path)
+            })
+        })
+    }
+
     /// The labels: every mailbox without a role, by path, in name order. In a shared
     /// account, every shown mailbox, each with its role.
     pub(crate) fn labels(&self) -> Vec<Label> {
