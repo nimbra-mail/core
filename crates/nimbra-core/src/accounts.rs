@@ -185,21 +185,17 @@ pub fn gmail_connection(
     )
 }
 
-/// Signs an account out for good, as removing it or signing out does: first ends its
-/// sign-in at the provider where the provider allows it (Google: the refresh token is
-/// revoked), then forgets everything kept of it (`forget_secrets_and_mail`). Microsoft has
-/// no way for an installed app to end one refresh token, and a password stays the user's
-/// at their provider: for those the copy on this device is deleted. Not for a duplicate
-/// sign-in being dropped, which shares its Google grant with the account that stays.
-/// Blocking (Keychain, disk; network: Google).
+/// Signs an account out on this device, as removing it or signing out does: forgets
+/// everything kept of it here (`forget_secrets_and_mail`). Its sign-in at the provider is
+/// left alone: Google ends the whole grant when one token is revoked, which would sign the
+/// same account out of Nimbra on every other device too. Blocking (Keychain, disk).
 pub fn sign_out(id: &str) {
-    gmail::revoke_refresh_token(id);
     forget_secrets_and_mail(id);
 }
 
 /// Deletes what the device keeps of an account: its sign-ins, password, API token, push
 /// key and S/MIME certificate in the Keychain, and its encrypted store. Nothing at the
-/// provider changes (`sign_out` ends the sign-in there first). Blocking (Keychain, disk).
+/// provider changes. Blocking (Keychain, disk).
 pub fn forget_secrets_and_mail(id: &str) {
     gmail::forget_refresh_token(id);
     servers::forget_password(id);

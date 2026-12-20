@@ -4,6 +4,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- `gmail::revoke_refresh_token` is gone: nothing ends a Google sign-in at Google any more (see Changed).
+
+### Changed
+- Signing out of an account (`accounts::sign_out`, the FFI's `Engine::remove_account`) signs it out on this device only: its sign-in, password and kept mail here are forgotten, and its Google sign-in is no longer revoked at Google. Revoking ended Google's whole grant, so the same account was signed out of Nimbra on every other device too, and those lost the mail they kept. To end Nimbra's access everywhere, remove it under Third-party apps in the Google account.
+
 ## [0.1.104] - 2026-12-20
 
 ### Breaking

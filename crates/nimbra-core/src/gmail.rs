@@ -33,8 +33,6 @@ use crate::store::Store;
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-/// Google's endpoint that ends a sign-in (RFC 7009).
-const REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 const API: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 /// `API`'s path, for the calls in a batch request.
 const API_PATH: &str = "/gmail/v1/users/me";
@@ -257,22 +255,6 @@ pub fn forget_refresh_token(account: &str) {
     if let Ok(user) = keychain_user(account) {
         crate::secret_store::forget(KEYCHAIN_SERVICE, &user);
     }
-}
-
-/// Ends the account's saved sign-in at Google, best effort: Google invalidates the refresh
-/// token and every access token made from it, and Nimbra leaves the account's Third-party
-/// apps list. Google ends the whole grant, so the same Google account signed in to Nimbra
-/// on another Mac with the same client has to sign in again too. Nothing is sent when no
-/// sign-in is saved; a token Google already ended, or no network, changes nothing here.
-/// Blocking (Keychain; network: Google).
-pub fn revoke_refresh_token(account: &str) {
-    let Ok(Some(token)) = stored_refresh_token(account) else {
-        return;
-    };
-    let _ = http()
-        .post(REVOKE_URL)
-        .timeout(Duration::from_secs(10))
-        .send_form(&[("token", token.as_str())]);
 }
 
 // ------------------------------------------------------------------ oauth
@@ -6699,44 +6681,15 @@ mod tests {
     }
 
     #[test]
-    fn revoking_sends_the_saved_refresh_token_to_google() {
+    fn signing_out_forgets_the_sign_in_without_ending_it_at_google() {
         use crate::fetching::serve::{Reply, Server};
         crate::testing::keychain_in_memory();
         let server = Server::start(&["oauth2.googleapis.com"]);
         server.handle(|_| Some(Reply::json(200, &serde_json::json!({}))));
-        store_refresh_token("7e01", "saved").unwrap();
-        revoke_refresh_token("7e01");
-        let asked = server.log();
-        assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].method, "POST");
-        assert_eq!(asked[0].path, "/revoke");
-        assert_eq!(asked[0].form("token").as_deref(), Some("saved"));
-    }
-
-    #[test]
-    fn revoking_with_no_saved_sign_in_sends_nothing() {
-        use crate::fetching::serve::{Reply, Server};
-        crate::testing::keychain_in_memory();
-        let server = Server::start(&["oauth2.googleapis.com"]);
-        server.handle(|_| Some(Reply::json(200, &serde_json::json!({}))));
-        revoke_refresh_token("7e02");
-        assert!(server.log().is_empty());
-    }
-
-    #[test]
-    fn a_token_google_already_ended_is_still_forgotten() {
-        use crate::fetching::serve::{Reply, Server};
-        crate::testing::keychain_in_memory();
-        let server = Server::start(&["oauth2.googleapis.com"]);
-        server.handle(|_| {
-            Some(Reply::json(
-                400,
-                &serde_json::json!({"error": "invalid_token"}),
-            ))
-        });
-        store_refresh_token("7e03", "ended").unwrap();
+        store_refresh_token("7e03", "saved").unwrap();
         crate::accounts::sign_out("7e03");
-        assert_eq!(server.log().len(), 1);
+        // Revoking would end the grant, and so the account's sign-in on every other device.
+        assert!(server.log().is_empty());
         assert_eq!(stored_refresh_token("7e03").unwrap(), None);
     }
 
