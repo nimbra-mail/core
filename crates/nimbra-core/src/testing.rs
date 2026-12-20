@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow};
 
 use crate::mail::{
     Busy, Change, Changes, Draft, DraftGone, HistoryExpired, Label, Message, Offline, Outgoing,
-    Person, Provider, SavedDraft, SearchCount, Summary, View,
+    Person, Provider, RateLimited, SavedDraft, SearchCount, Summary, View,
 };
 use crate::store::Store;
 
@@ -49,6 +49,8 @@ pub struct Fake {
     pub draft_threads: Mutex<HashMap<String, String>>,
     /// Everything fails as offline.
     pub offline: AtomicBool,
+    /// Everything fails as the server saying to slow down (`RateLimited`).
+    pub rate_limited: AtomicBool,
     /// Bytes "downloaded" (`Provider::downloaded`): a thousand for each thread read.
     pub downloaded: AtomicU64,
     /// Changes to these threads fail as offline while the server answers the rest (a
@@ -100,6 +102,7 @@ impl Fake {
             drafts: Mutex::new(HashMap::new()),
             draft_threads: Mutex::new(HashMap::new()),
             offline: AtomicBool::new(false),
+            rate_limited: AtomicBool::new(false),
             downloaded: AtomicU64::new(0),
             unreachable_threads: Mutex::new(Vec::new()),
             refused_threads: Mutex::new(Vec::new()),
@@ -222,6 +225,9 @@ impl Fake {
     fn online(&self) -> Result<()> {
         if self.offline.load(Ordering::SeqCst) {
             return Err(Offline.into());
+        }
+        if self.rate_limited.load(Ordering::SeqCst) {
+            return Err(RateLimited.into());
         }
         Ok(())
     }

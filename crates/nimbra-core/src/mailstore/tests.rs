@@ -1293,6 +1293,36 @@ fn a_woken_fill_tries_again_at_once() {
 }
 
 #[test]
+fn waking_a_fill_never_cuts_short_a_rate_limit() {
+    let db = MailStore::temp();
+    let fake = inbox(20);
+    fake.rate_limited.store(true, Ordering::SeqCst);
+    // Waits far longer than the test: only `wake` could move it on.
+    let pace = Pace {
+        pause: Duration::from_secs(600),
+        longest_wait: Duration::from_secs(600),
+        ..Pace::DEFAULT
+    };
+    db.set_window(Window::Everything).unwrap();
+    let job = Backfill::start(fake.clone(), db.clone(), pace);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while job.progress().stalled.is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(job.progress().stalled, Some(Stalled::SlowDown));
+    // The server would answer now, but the backoff is waited out all the same.
+    fake.rate_limited.store(false, Ordering::SeqCst);
+    job.wake();
+    let settle = Instant::now() + Duration::from_secs(1);
+    while job.progress().stalled.is_some() && Instant::now() < settle {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(job.progress().stalled, Some(Stalled::SlowDown));
+    job.stop();
+    remove_db(&db);
+}
+
+#[test]
 fn nothing_older_than_the_window_is_kept_and_scrolling_past_it_still_works() {
     let db = MailStore::temp();
     assert_eq!(db.window().unwrap(), Window::OneYear);

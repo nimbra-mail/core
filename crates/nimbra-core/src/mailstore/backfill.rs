@@ -235,6 +235,12 @@ impl Stalled {
         })
     }
 
+    /// Worth ending its wait for (`Backfill::wake`): the network or the server may be back.
+    /// A rate limit's backoff and the day's budget are waited out.
+    fn wakes(self) -> bool {
+        matches!(self, Stalled::Offline | Stalled::NoAnswer)
+    }
+
     /// In a few words, for the log.
     fn words(self) -> &'static str {
         match self {
@@ -460,7 +466,7 @@ pub fn progress(db: &MailStore) -> Result<Progress> {
 struct Control {
     stop: bool,
     paused: bool,
-    /// Ends the wait before the next step (`Backfill::wake`).
+    /// Ends the wait before the next step (`Backfill::wake`); cleared as each wait starts.
     woken: bool,
     progress: Progress,
 }
@@ -544,11 +550,15 @@ impl Backfill {
         self.shared.wake.notify_all();
     }
 
-    /// Takes the next step now, not after the wait: the network went or came back, so it
-    /// says so (`Progress::stalled`) or goes on at once. Not while paused.
+    /// Takes the next step now, not after the wait for the network or for a server that did
+    /// not answer (`Stalled::Offline`, `NoAnswer`): it may be back. Never a rate limit's
+    /// backoff, the pause between pages or the day's budget. Not while paused.
     pub fn wake(&self) {
-        locked(&self.shared.control).woken = true;
-        self.shared.wake.notify_all();
+        let mut control = locked(&self.shared.control);
+        if !control.paused && control.progress.stalled.is_some_and(Stalled::wakes) {
+            control.woken = true;
+            self.shared.wake.notify_all();
+        }
     }
 
     /// Stops, as `pause` does, for good. Returns at once.
@@ -674,7 +684,10 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, adapt
                 wait = page_pause(pace, adaptive, started.elapsed());
             }
             // Paused or stopped while it waited: asked again on resume, no error.
-            Err(error) if error.is::<crate::quota::Held>() => {}
+            Err(error) if error.is::<crate::quota::Held>() => {
+                control.progress.stalled = None;
+                control.progress.retry_at = None;
+            }
             Err(error) => {
                 let stalled = Stalled::of(&error);
                 let why = stalled.map_or("the account is busy", Stalled::words);
@@ -698,12 +711,13 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, adapt
                 );
             }
         }
-        let (mut control, _) = shared
+        // Only a wake from now on ends this wait, never one from before it.
+        control.woken = false;
+        let (control, _) = shared
             .wake
             // A pause ends the wait too: the loop then waits for `resume`.
             .wait_timeout_while(control, wait, |c| !c.stop && !c.paused && !c.woken)
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        control.woken = false;
         if control.stop {
             break;
         }
