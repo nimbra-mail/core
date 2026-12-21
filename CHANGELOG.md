@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- IMAP: a search for text that is not ASCII ("colchão", a name with an accent, a Gmail label in another script) no longer fails on Gmail ("Could not parse command") and Outlook ("Command Error. 11"). Such text was sent as a quoted string, which IMAP allows only for ASCII; it now goes as a literal with `CHARSET UTF-8` to servers that take one without waiting (LITERAL+, LITERAL- or IMAP4rev2), and quoted as before to others, which is what servers such as iCloud's accept. ASCII searches are sent as before.
+
 ## [0.1.110] - 2026-12-21
 
 ### Added

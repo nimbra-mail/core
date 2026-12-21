@@ -942,6 +942,46 @@ struct Abilities {
     /// NAMESPACE (RFC 2342): where the account's own folders are, and other people's and
     /// shared ones (`Namespaces`).
     namespace: bool,
+    /// The literals it takes without a go-ahead (`Literal`).
+    literal: Literal,
+}
+
+/// The literals a server takes without waiting for its go-ahead (`{n+}`): any size with
+/// LITERAL+ (RFC 7888), up to `LITERAL_MINUS_MOST` bytes with LITERAL- (RFC 7888, which
+/// IMAP4rev2 includes), none otherwise. A search for text that is not ASCII sends it as one
+/// (`search_text`); a synchronizing literal would need the `imap` crate to wait for the
+/// server's go-ahead in the middle of a command, which only its APPEND does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Literal {
+    #[default]
+    None,
+    Minus,
+    Plus,
+}
+
+/// The largest literal LITERAL- lets a client send without a go-ahead.
+const LITERAL_MINUS_MOST: usize = 4096;
+
+impl Literal {
+    /// What the capabilities (upper case, as `Known` keeps them) say.
+    fn of(abilities: &[String]) -> Literal {
+        if can(abilities, "LITERAL+") {
+            Literal::Plus
+        } else if can(abilities, "LITERAL-") || can(abilities, "IMAP4REV2") {
+            Literal::Minus
+        } else {
+            Literal::None
+        }
+    }
+
+    /// Whether a literal of `bytes` can go without a go-ahead.
+    fn takes(self, bytes: usize) -> bool {
+        match self {
+            Literal::Plus => true,
+            Literal::Minus => bytes <= LITERAL_MINUS_MOST,
+            Literal::None => false,
+        }
+    }
 }
 
 /// What SELECT said of a folder, as the feed compares it with what is known.
@@ -2544,6 +2584,7 @@ impl Client {
                 preview: c("PREVIEW"),
                 list_status: c("LIST-STATUS"),
                 namespace: c("NAMESPACE"),
+                literal: Literal::of(&after),
             },
             c("IDLE"),
             c("ENABLE"),
@@ -4787,23 +4828,14 @@ impl Client {
         Self::uid_search(connection, criteria)
     }
 
-    /// The UIDs a UID SEARCH finds, with `CHARSET UTF-8`, or without it where the server
-    /// refused it (and then always without it on this connection).
+    /// The UIDs a UID SEARCH finds (`uid_search_on`).
     fn uid_search(connection: &mut Connection, criteria: &str) -> Result<HashSet<u32>> {
-        if connection.no_charset {
-            return Ok(connection.session.uid_search(criteria)?);
-        }
-        match connection
-            .session
-            .uid_search(format!("CHARSET UTF-8 {criteria}"))
-        {
-            Ok(found) => Ok(found),
-            Err(_) => {
-                let found = connection.session.uid_search(criteria)?;
-                connection.no_charset = true;
-                Ok(found)
-            }
-        }
+        uid_search_on(
+            &mut connection.session,
+            criteria,
+            connection.abilities.literal,
+            &mut connection.no_charset,
+        )
     }
 
     /// The threads that match `criteria` in these folders (`each_folder`), and how many
@@ -11105,6 +11137,74 @@ fn quote(text: &str) -> Result<String> {
     ))
 }
 
+/// Text to search for, as SEARCH takes it: ASCII quoted (`quote`); other text a
+/// non-synchronizing literal of its UTF-8 bytes (`{n+}`, then CRLF and the bytes), as a
+/// quoted string may only hold 7-bit text (RFC 3501 4.3, RFC 9051 4.3). Gmail and Outlook
+/// refuse the command otherwise. `uid_search_on` sends it as the server takes it.
+fn search_text(text: &str) -> Result<String> {
+    let quoted = quote(text)?;
+    if text.is_ascii() {
+        return Ok(quoted);
+    }
+    Ok(format!("{{{}+}}\r\n{text}", text.len()))
+}
+
+/// The criteria (`search_text`'s) as this server takes them: each literal kept where it
+/// can go without a go-ahead and `charset` is said, quoted otherwise (what servers that
+/// take 8-bit quoted strings, as iCloud's do, are left with). Only `search_text` puts a
+/// line break in criteria, as CR and LF cannot be searched for.
+fn for_server(criteria: &str, literal: Literal, charset: bool) -> Result<String> {
+    let mut out = String::with_capacity(criteria.len());
+    let mut rest = criteria;
+    while let Some(at) = rest.find("\r\n") {
+        let head = &rest[..at];
+        let open = head.rfind('{').context("unexpected search criteria")?;
+        let bytes: usize = head[open + 1..]
+            .strip_suffix("+}")
+            .and_then(|n| n.parse().ok())
+            .context("unexpected search criteria")?;
+        let body = at + 2;
+        let text = rest
+            .get(body..body + bytes)
+            .context("unexpected search criteria")?;
+        out.push_str(&head[..open]);
+        if charset && literal.takes(bytes) {
+            out.push_str(&rest[open..body + bytes]);
+        } else {
+            out.push_str(&quote(text)?);
+        }
+        rest = &rest[body + bytes..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// The UIDs a UID SEARCH finds, with `CHARSET UTF-8`, or without it where the server
+/// refused it (and then always without it on this connection: `no_charset`). Text that is
+/// not ASCII goes as a literal where the server takes one (`for_server`); without
+/// `CHARSET` it is quoted, as before.
+fn uid_search_on<T: Read + Write>(
+    session: &mut ::imap::Session<T>,
+    criteria: &str,
+    literal: Literal,
+    no_charset: &mut bool,
+) -> Result<HashSet<u32>> {
+    if *no_charset {
+        return Ok(session.uid_search(for_server(criteria, literal, false)?)?);
+    }
+    match session.uid_search(format!(
+        "CHARSET UTF-8 {}",
+        for_server(criteria, literal, true)?
+    )) {
+        Ok(found) => Ok(found),
+        Err(_) => {
+            let found = session.uid_search(for_server(criteria, literal, false)?)?;
+            *no_charset = true;
+            Ok(found)
+        }
+    }
+}
+
 /// IMAP SEARCH criteria for a search (`query`): from:, to:, cc:, bcc:, with: (From, To or
 /// Cc), subject:, is:unread, is:read, is:starred, has:attachment, filename: (a message with
 /// files that has the name in it), dates (the day it arrived), words and phrases (in the
@@ -11124,15 +11224,15 @@ fn imap_criteria(
                 .map(|day| format!("{key} {}", day.format("%-d-%b-%Y")))
         };
         Ok(Some(match what {
-            What::Text(text) => format!("TEXT {}", quote(text)?),
-            What::From(v) => format!("FROM {}", quote(v)?),
-            What::To(v) => format!("TO {}", quote(v)?),
-            What::Cc(v) => format!("CC {}", quote(v)?),
-            What::Bcc(v) => format!("BCC {}", quote(v)?),
-            What::Subject(v) => format!("SUBJECT {}", quote(v)?),
+            What::Text(text) => format!("TEXT {}", search_text(text)?),
+            What::From(v) => format!("FROM {}", search_text(v)?),
+            What::To(v) => format!("TO {}", search_text(v)?),
+            What::Cc(v) => format!("CC {}", search_text(v)?),
+            What::Bcc(v) => format!("BCC {}", search_text(v)?),
+            What::Subject(v) => format!("SUBJECT {}", search_text(v)?),
             // From, To or Cc: IMAP's OR takes two keys, so two of them nest.
             What::With(address) => {
-                let address = quote(address)?;
+                let address = search_text(address)?;
                 format!("OR OR FROM {address} TO {address} CC {address}")
             }
             What::Is(Flag::Unread) => "UNSEEN".to_string(),
@@ -11140,7 +11240,7 @@ fn imap_criteria(
             What::Is(Flag::Starred) => "FLAGGED".to_string(),
             // IMAP has no criterion for it: a message with files is multipart/mixed.
             What::Attachment => ATTACHED.to_string(),
-            What::Filename(name) => format!("({ATTACHED} TEXT {})", quote(name)?),
+            What::Filename(name) => format!("({ATTACHED} TEXT {})", search_text(name)?),
             // As IMAP writes dates (1-Feb-2026).
             What::Since(when) => return Ok(date("SINCE", when)),
             What::Before(when) => return Ok(date("BEFORE", when)),
@@ -11185,13 +11285,14 @@ const ATTACHED: &str = "HEADER Content-Type \"multipart/mixed\"";
 
 /// A search on Gmail's own IMAP servers: Gmail's search words (`Query::gmail`, or the
 /// app's own), through its X-GM-RAW criterion. Each run of spaces or line breaks is one
-/// space, so no line break reaches the command.
+/// space, so no line break typed reaches the command. Words that are not ASCII go as a
+/// literal (`search_text`).
 fn gmail_search(query: &str) -> Result<String> {
     let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
     if query.is_empty() || query.len() > 2 * crate::query::MAX_LEN {
         bail!("Type something to search for.");
     }
-    Ok(format!("X-GM-RAW {}", quote(&query)?))
+    Ok(format!("X-GM-RAW {}", search_text(&query)?))
 }
 
 /// The Message-ID header of a raw message.
@@ -13068,6 +13169,89 @@ mod tests {
         let typed = gmail_typed("x\r\nA1 DELETE INBOX").unwrap();
         assert!(!typed.contains(['\r', '\n']));
         assert!(gmail_typed(" \n ").is_err());
+    }
+
+    #[test]
+    fn text_that_is_not_ascii_is_searched_for_as_a_literal() {
+        // ASCII stays quoted.
+        assert_eq!(search_text("colchao").unwrap(), "\"colchao\"");
+        // Its length in bytes, not characters: "ã" is two.
+        assert_eq!(search_text("colchão").unwrap(), "{8+}\r\ncolchão");
+        assert_eq!(
+            search_criteria("colchão from:joão").unwrap().unwrap(),
+            "TEXT {8+}\r\ncolchão FROM {5+}\r\njoão"
+        );
+        assert_eq!(
+            gmail_typed("colchão \"cama box\"").unwrap(),
+            "X-GM-RAW {19+}\r\ncolchão \"cama box\""
+        );
+        // A line break still cannot be searched for.
+        assert!(search_text("ã\r\nA1 DELETE INBOX").is_err());
+        assert!(search_text("ã\0").is_err());
+    }
+
+    #[test]
+    fn literals_go_as_the_server_takes_them() {
+        let criteria = "TEXT {8+}\r\ncolchão FROM \"ana\" SUBJECT {5+}\r\n\"é}\"";
+        // LITERAL+ takes them all, LITERAL- those up to 4096 bytes.
+        for literal in [Literal::Plus, Literal::Minus] {
+            assert_eq!(for_server(criteria, literal, true).unwrap(), criteria);
+        }
+        // A server that takes neither, or a search without CHARSET: quoted, as before.
+        let quoted = "TEXT \"colchão\" FROM \"ana\" SUBJECT \"\\\"é}\\\"\"";
+        assert_eq!(for_server(criteria, Literal::None, true).unwrap(), quoted);
+        assert_eq!(for_server(criteria, Literal::Plus, false).unwrap(), quoted);
+        let long = "ã".repeat(LITERAL_MINUS_MOST / 2 + 1);
+        let big = search_text(&long).unwrap();
+        assert_eq!(for_server(&big, Literal::Plus, true).unwrap(), big);
+        assert_eq!(
+            for_server(&big, Literal::Minus, true).unwrap(),
+            format!("\"{long}\"")
+        );
+        // ASCII criteria are untouched.
+        let plain = "OR TEXT \"{3+}\" FROM \"a\"";
+        assert_eq!(for_server(plain, Literal::None, true).unwrap(), plain);
+
+        let says =
+            |names: &[&str]| Literal::of(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(says(&["IMAP4REV1", "LITERAL+"]), Literal::Plus);
+        assert_eq!(says(&["IMAP4REV1", "LITERAL-"]), Literal::Minus);
+        assert_eq!(says(&["IMAP4REV2"]), Literal::Minus);
+        assert_eq!(says(&["IMAP4REV1"]), Literal::None);
+    }
+
+    #[test]
+    fn a_search_for_text_that_is_not_ascii_sends_a_literal() {
+        let criteria = search_criteria("colchão").unwrap().unwrap();
+        let (mut session, sent) = scripted("* SEARCH 4 9\r\na3 OK done\r\n");
+        let mut no_charset = false;
+        let found =
+            uid_search_on(&mut session, &criteria, Literal::Minus, &mut no_charset).unwrap();
+        assert_eq!(found, HashSet::from([4, 9]));
+        assert!(!no_charset);
+        let sent = String::from_utf8(sent.lock().unwrap().clone()).unwrap();
+        assert!(
+            sent.ends_with("a3 UID SEARCH CHARSET UTF-8 TEXT {8+}\r\ncolchão\r\n"),
+            "{sent:?}"
+        );
+
+        // Refused with CHARSET: asked again without it, quoted.
+        let (mut session, sent) = scripted("a3 NO [BADCHARSET] no\r\n* SEARCH 2\r\na4 OK done\r\n");
+        let found = uid_search_on(&mut session, &criteria, Literal::Plus, &mut no_charset).unwrap();
+        assert_eq!(found, HashSet::from([2]));
+        assert!(no_charset);
+        let sent = String::from_utf8(sent.lock().unwrap().clone()).unwrap();
+        assert!(
+            sent.ends_with("a4 UID SEARCH TEXT \"colchão\"\r\n"),
+            "{sent:?}"
+        );
+
+        // Refused both ways: the error reaches the caller.
+        let (mut session, _) =
+            scripted("a3 BAD Could not parse command\r\na4 BAD Could not parse command\r\n");
+        let mut no_charset = false;
+        assert!(uid_search_on(&mut session, &criteria, Literal::Minus, &mut no_charset).is_err());
+        assert!(!no_charset);
     }
 
     #[test]
