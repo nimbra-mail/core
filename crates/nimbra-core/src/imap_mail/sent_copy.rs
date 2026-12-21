@@ -62,13 +62,11 @@ impl Pending {
 /// Only a successful negative search authorizes APPEND. A lost APPEND reply may
 /// mean the copy is already there, so retry only the read, never the write.
 fn file_sent(
-    filed_by_graph: bool,
     mut search: impl FnMut() -> Result<bool>,
     append: impl FnOnce() -> Result<()>,
 ) -> SentCopy {
     match look_for_copy(&mut search) {
         Ok(true) => return SentCopy::Confirmed,
-        _ if filed_by_graph => return SentCopy::ProviderManaged,
         Err(_) => return SentCopy::Unconfirmed,
         Ok(false) => {}
     }
@@ -91,6 +89,55 @@ fn look_for_copy(mut search: impl FnMut() -> Result<bool>) -> Result<bool> {
     search()
 }
 
+/// Hands `raw` to SMTP (`send`), then sees to its copy in Sent (`file`, which looks for it
+/// and files it). Gmail and Microsoft file it in Sent themselves, Microsoft a few seconds
+/// later: for them nothing is kept, looked for or filed, or Sent would show it twice.
+fn submit(
+    servers: &Servers,
+    store: Option<Arc<Store>>,
+    raw: &[u8],
+    send: impl FnOnce() -> Result<()>,
+    file: impl FnOnce() -> SentCopy,
+) -> Result<SentCopy> {
+    if servers.files_sent_itself() {
+        send()?;
+        crate::mail::delivered();
+        return Ok(SentCopy::ProviderManaged);
+    }
+    // Without a copy on disk it is sent all the same, as before: only a later retry of
+    // its filing is lost.
+    let pending = store.and_then(|store| match Pending::prepare(store, raw) {
+        Ok(pending) => Some(pending),
+        Err(_) => {
+            eprintln!("nimbra: could not keep a local Sent copy");
+            None
+        }
+    });
+    if let Err(error) = send() {
+        if let Some(record) = pending {
+            record.submission_failed(&error);
+        }
+        return Err(error);
+    }
+    // A failed receipt write must never turn SMTP acceptance into a send error.
+    let saved = pending.as_ref().is_some_and(Pending::accepted);
+    crate::mail::delivered();
+    let result = file();
+    if result == SentCopy::Confirmed {
+        if let Some(record) = pending {
+            record.clear();
+        }
+        return Ok(result);
+    }
+    if saved {
+        eprintln!("nimbra: SMTP accepted the message, Sent unconfirmed, copy kept locally");
+        Ok(SentCopy::SavedLocally)
+    } else {
+        eprintln!("nimbra: SMTP accepted the message, Sent recovery unavailable");
+        Ok(SentCopy::Unconfirmed)
+    }
+}
+
 impl Client {
     pub(super) fn submit_smtp(
         &self,
@@ -98,49 +145,18 @@ impl Client {
         raw: Vec<u8>,
         recipients: &[String],
     ) -> Result<SentCopy> {
-        if self.servers.is_gmail() {
-            self.send_over_smtp(&raw, recipients)?;
-            crate::mail::delivered();
-            return Ok(SentCopy::ProviderManaged);
-        }
         let store = self.store.lock().unwrap().clone();
-        // Without a copy on disk it is sent all the same, as before: only a later retry of
-        // its filing is lost.
-        let pending = store.and_then(|store| match Pending::prepare(store, &raw) {
-            Ok(pending) => Some(pending),
-            Err(_) => {
-                eprintln!("nimbra: could not keep a local Sent copy");
-                None
-            }
-        });
-        if let Err(error) = self.send_over_smtp(&raw, recipients) {
-            if let Some(record) = pending {
-                record.submission_failed(&error);
-            }
-            return Err(error);
-        }
-        // A failed receipt write must never turn SMTP acceptance into a send error.
-        let saved = pending.as_ref().is_some_and(Pending::accepted);
-        crate::mail::delivered();
-        let result = self.file_sent(false, id, &raw);
-        if result == SentCopy::Confirmed {
-            if let Some(record) = pending {
-                record.clear();
-            }
-            return Ok(result);
-        }
-        if saved {
-            eprintln!("nimbra: SMTP accepted the message, Sent unconfirmed, copy kept locally");
-            Ok(SentCopy::SavedLocally)
-        } else {
-            eprintln!("nimbra: SMTP accepted the message, Sent recovery unavailable");
-            Ok(SentCopy::Unconfirmed)
-        }
+        submit(
+            &self.servers,
+            store,
+            &raw,
+            || self.send_over_smtp(&raw, recipients),
+            || self.file_sent(id, &raw),
+        )
     }
 
-    pub(super) fn file_sent(&self, graph: bool, id: &str, raw: &[u8]) -> SentCopy {
+    fn file_sent(&self, id: &str, raw: &[u8]) -> SentCopy {
         file_sent(
-            graph,
             || {
                 std::thread::sleep(SENT_LOOK_EVERY);
                 self.in_sent(id)
@@ -156,6 +172,10 @@ impl Client {
 
     pub(super) fn retry_copies(&self) -> Option<SentCopy> {
         let store = self.store.lock().unwrap().clone()?;
+        if self.servers.files_sent_itself() {
+            // Copies kept before Nimbra knew the server files them: it has, so they go.
+            return drop_copies(&store);
+        }
         let mut refresh = true;
         let result = recover(
             &store,
@@ -190,6 +210,22 @@ fn forget_old(store: &Store) {
             eprintln!("nimbra: could not remove an old local Sent copy");
         }
     }
+}
+
+/// Forgets every copy kept, for a server that files what it sends itself: none is ever
+/// filed again. `ProviderManaged` when there were any, so Sent is listed again.
+fn drop_copies(store: &Store) -> Option<SentCopy> {
+    let mut result = None;
+    for name in store.names(PREFIX) {
+        let Some(_claim) = store.claim(&name) else {
+            continue;
+        };
+        if clear(store, &name).is_err() {
+            eprintln!("nimbra: could not remove a local Sent copy");
+        }
+        result = Some(SentCopy::ProviderManaged);
+    }
+    result
 }
 
 fn recover(
@@ -366,11 +402,10 @@ mod tests {
 
     #[test]
     fn search_errors_are_not_evidence_of_a_copy_or_permission_to_append() {
-        let copy = file_sent(false, || bail!("timeout"), || panic!("unknown"));
+        let copy = file_sent(|| bail!("timeout"), || panic!("unknown"));
         assert_eq!(copy, SentCopy::Unconfirmed);
         let mut calls = 0;
         let copy = file_sent(
-            false,
             || {
                 calls += 1;
                 if calls == SENT_LOOKS {
@@ -388,7 +423,6 @@ mod tests {
         let mut calls = 0;
         let mut writes = 0;
         let result = file_sent(
-            false,
             || {
                 calls += 1;
                 if calls == 1 {
@@ -407,10 +441,9 @@ mod tests {
     }
 
     #[test]
-    fn a_delayed_server_copy_and_graph_never_get_an_extra_append() {
+    fn a_delayed_server_copy_never_gets_an_extra_append() {
         let mut calls = 0;
         let copy = file_sent(
-            false,
             || {
                 calls += 1;
                 Ok(calls == SENT_LOOKS)
@@ -418,17 +451,12 @@ mod tests {
             || panic!("duplicate"),
         );
         assert_eq!(copy, SentCopy::Confirmed);
-        assert_eq!(
-            file_sent(true, || Ok(false), || panic!("Graph files it")),
-            SentCopy::ProviderManaged
-        );
     }
 
     #[test]
     fn a_lost_append_reply_is_reconciled_by_reading_only() {
         let mut calls = 0;
         let copy = file_sent(
-            false,
             || {
                 calls += 1;
                 Ok(calls > SENT_LOOKS)
@@ -438,7 +466,7 @@ mod tests {
         assert_eq!(copy, SentCopy::Confirmed);
         assert_eq!(calls, SENT_LOOKS + 1);
         assert_eq!(
-            file_sent(false, || Ok(false), || bail!("rejected")),
+            file_sent(|| Ok(false), || bail!("rejected")),
             SentCopy::Unconfirmed
         );
     }
@@ -557,6 +585,123 @@ mod tests {
         );
         assert!(store.names(PREFIX).is_empty());
         assert!(store.names("ok-sent-copy-").is_empty());
+    }
+
+    fn other_servers() -> Servers {
+        Servers {
+            username: "me".into(),
+            imap: crate::servers::Server::new("imap.example.org", 993, Security::Tls),
+            smtp: crate::servers::Server::new("smtp.example.org", 587, Security::StartTls),
+        }
+    }
+
+    /// A client of `servers` with a store, which never reaches a server in these tests.
+    fn client_of(servers: Servers) -> (Client, Arc<Store>) {
+        let client = Client::new(
+            String::new(),
+            "me@example.org".into(),
+            servers,
+            Credential::Password("secret".into()),
+        );
+        let store = Arc::new(Store::temp());
+        *client.store.lock().unwrap() = Some(store.clone());
+        (client, store)
+    }
+
+    #[test]
+    fn microsofts_smtp_files_its_own_copy_so_nimbra_never_looks_or_appends() {
+        let raw = format!("Message-ID: {ID}\r\n\r\nbody").into_bytes();
+        let outlook = Servers {
+            imap: crate::servers::Server::new("imap-mail.outlook.com", 993, Security::Tls),
+            smtp: crate::servers::Server::new("smtp-mail.outlook.com", 587, Security::StartTls),
+            ..other_servers()
+        };
+        for servers in [crate::microsoft::servers("ana@outlook.com"), outlook] {
+            let store = Arc::new(Store::temp());
+            let mut sent = 0;
+            let started = Instant::now();
+            let copy = submit(
+                &servers,
+                Some(store.clone()),
+                &raw,
+                || {
+                    sent += 1;
+                    Ok(())
+                },
+                // Looking (with its sleeps) and appending both go through here.
+                || panic!("Microsoft files it in Sent Items itself"),
+            )
+            .unwrap();
+            assert_eq!(copy, SentCopy::ProviderManaged);
+            assert_eq!(sent, 1);
+            assert!(
+                started.elapsed() < SENT_LOOK_EVERY,
+                "{:?}",
+                started.elapsed()
+            );
+            assert!(store.names(PREFIX).is_empty());
+            assert!(store.names("ok-sent-copy-").is_empty());
+        }
+    }
+
+    #[test]
+    fn other_servers_still_get_a_copy_when_theirs_is_missing() {
+        let raw = format!("Message-ID: {ID}\r\n\r\nbody").into_bytes();
+        let store = Arc::new(Store::temp());
+        let mut writes = 0;
+        let copy = submit(
+            &other_servers(),
+            Some(store.clone()),
+            &raw,
+            || Ok(()),
+            || {
+                assert_eq!(store.names(PREFIX).len(), 1, "kept until it is filed");
+                file_sent(
+                    || Ok(false),
+                    || {
+                        writes += 1;
+                        Ok(())
+                    },
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(copy, SentCopy::Confirmed);
+        assert_eq!(writes, 1);
+        assert!(store.names(PREFIX).is_empty());
+        // Filing that fails keeps the copy for a retry.
+        let copy = submit(
+            &other_servers(),
+            Some(store.clone()),
+            &raw,
+            || Ok(()),
+            || SentCopy::Unconfirmed,
+        )
+        .unwrap();
+        assert_eq!(copy, SentCopy::SavedLocally);
+        assert_eq!(store.names(PREFIX).len(), 1);
+    }
+
+    #[test]
+    fn a_retry_for_microsoft_forgets_old_copies_and_never_appends() {
+        let (client, store) = client_of(crate::microsoft::servers("ana@outlook.com"));
+        // Copies an earlier version kept for a Microsoft account: Microsoft filed them.
+        kept(&store, ID);
+        kept(&store, "<second@example.org>");
+        let lost = prepared(&store, "<lost@example.org>");
+        lost.submission_failed(&anyhow!(Offline).context(MayHaveArrived));
+        drop(lost);
+        // Neither looks nor files (the client would go to the network, and fail).
+        assert_eq!(client.retry_copies(), Some(SentCopy::ProviderManaged));
+        assert!(store.names(PREFIX).is_empty());
+        assert!(store.names("ok-sent-copy-").is_empty());
+        assert_eq!(client.retry_copies(), None);
+        // One another window holds is left to it.
+        kept(&store, ID);
+        let held = store.claim(&store.names(PREFIX)[0]).unwrap();
+        assert_eq!(drop_copies(&store), None);
+        drop(held);
+        assert_eq!(drop_copies(&store), Some(SentCopy::ProviderManaged));
     }
 
     #[test]

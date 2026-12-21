@@ -105,7 +105,8 @@ const SWEEP_NEWEST: usize = 200;
 /// sleep) are spread over the looks that follow.
 const SWEEPS_A_LOOK: usize = 2;
 /// After sending, Sent is looked at this often, this many times, for the copy a server
-/// files itself (some take a few seconds) before Nimbra files one.
+/// files itself (some take a few seconds) before Nimbra files one. Never for Gmail's or
+/// Microsoft's servers, which always file it (`Servers::files_sent_itself`).
 const SENT_LOOK_EVERY: Duration = Duration::from_secs(1);
 const SENT_LOOKS: usize = 5;
 /// How long a look for changes goes on indexing folders not indexed yet (always one at
@@ -6270,20 +6271,22 @@ impl Client {
         let copy = match &self.credential {
             Credential::Microsoft(tokens) if !self.servers.smtp_has_own_login() => {
                 let access = crate::graph::SendAccess(tokens);
+                // Graph files it in Sent Items itself (`saveToSentItems`).
                 let mut copy = SentCopy::ProviderManaged;
                 if send_microsoft(&access, tokens.deadline(), message, |raw| {
                     copy = self.submit_smtp(message_id, raw, recipients)?;
                     Ok(())
                 })? {
                     crate::mail::delivered();
-                    copy = self.file_sent(true, message_id, message);
                 }
                 copy
             }
             _ => self.submit_smtp(message_id, crate::mail::without_bcc(message), recipients)?,
         };
         self.writes.fetch_add(1, Ordering::Relaxed);
-        if !self.servers.is_gmail() {
+        // A copy the server files itself may not be there yet: Sent is listed again by the
+        // app, and by the feed, rather than holding up the send.
+        if copy != SentCopy::ProviderManaged {
             self.index_sent();
         }
         if let Some(id) = draft

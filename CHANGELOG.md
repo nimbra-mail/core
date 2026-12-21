@@ -6,6 +6,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Fixed
 - IMAP: a search for text that is not ASCII ("colchão", a name with an accent, a Gmail label in another script) no longer fails on Gmail ("Could not parse command") and Outlook ("Command Error. 11"). Such text was sent as a quoted string, which IMAP allows only for ASCII; it now goes as a literal with `CHARSET UTF-8` to servers that take one without waiting (LITERAL+, LITERAL- or IMAP4rev2), and quoted as before to others, which is what servers such as iCloud's accept. ASCII searches are sent as before.
+- A message sent from an Outlook.com or Microsoft 365 account over SMTP no longer shows twice in Sent, and sending it is faster (desktop#1060). Microsoft files what is sent through its servers (smtp.office365.com, smtp-mail.outlook.com) in Sent Items itself, a few seconds later, so Nimbra treats them as it does Gmail's: it no longer looks for the copy for up to five seconds and then files one of its own (`SentCopy::ProviderManaged`), and `retry_sent_copies` forgets the copies an earlier version kept for such an account instead of filing them. A message sent through Microsoft Graph no longer waits for its copy either. A Microsoft sign-in that does not allow sending through Graph is remembered until it signs in again (`microsoft::Tokens::send_token`), so each send no longer asks Microsoft for a token it refuses before going over SMTP. `Servers::is_microsoft` and `Servers::files_sent_itself` say which servers these are.
 
 ## [0.1.110] - 2026-12-21
 
