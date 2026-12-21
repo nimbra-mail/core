@@ -1329,6 +1329,7 @@ impl Engine {
             })?;
         if row.labels.iter().any(|label| label == "INBOX") {
             open.client.change(&thread_id, mail::Change::Archive)?;
+            Self::recount_inbox(&open);
         }
         Ok(())
     }
@@ -1352,6 +1353,7 @@ impl Engine {
             })?;
         if had {
             open.client.change(&thread_id, mail::Change::Unarchive)?;
+            Self::recount_inbox(&open);
         }
         Ok(())
     }
@@ -1375,6 +1377,7 @@ impl Engine {
                 snooze::wake_kept(&open.store, &*theirs.client, &item),
                 Ok(true)
             ) {
+                Self::recount_inbox(&theirs);
                 back.push(SnoozedThread::from(&item));
             }
         }
@@ -1441,6 +1444,7 @@ impl Engine {
             return self.apply(account_id, thread_id, ThreadAction::from_change(change));
         };
         blocking::release(&*open.client, &open.store, &thread_id, change, &blocked)?;
+        Self::recount_inbox(&open);
         Ok(ActionOutcome::Done)
     }
 
@@ -1463,6 +1467,9 @@ impl Engine {
         };
         open.client
             .relabel(&thread_id, &[label_id.as_str()], leaves)?;
+        if !leaves.is_empty() {
+            Self::recount_inbox(&open);
+        }
         Ok(())
     }
 
@@ -2138,8 +2145,6 @@ impl Engine {
             .any(|a| a.email.eq_ignore_ascii_case(email))
     }
 
-    /// Changes the account's kept labels (sorted, as they are listed) as the server has
-    /// them now. Disk.
     /// After a change the server took that can change the inbox (read, Done, a move): the
     /// inbox's unread and total as the server counts them now, kept for `badge_count` and
     /// `cached_counts`, which otherwise hold the last listing's until the next refresh.
@@ -2165,6 +2170,8 @@ impl Engine {
         add.contains(&"INBOX") || remove.contains(&"INBOX")
     }
 
+    /// Changes the account's kept labels (sorted, as they are listed) as the server has
+    /// them now. Disk.
     fn keep_labels(open: &Open, change: impl FnOnce(&mut Vec<mail::Label>)) -> Result<()> {
         open.store
             .update(listing::META, |meta: &mut listing::Meta| {
@@ -4199,6 +4206,20 @@ pub(crate) mod tests {
             .relabel(id.clone(), "r2".into(), vec!["INBOX".into()], vec![])
             .unwrap();
         // Back in the inbox, still unread.
+        assert_eq!(inbox(&engine), Some((1, 2)));
+        engine
+            .snooze(id.clone(), "r2".into(), i64::MAX, false)
+            .unwrap();
+        assert_eq!(inbox(&engine), Some((0, 1)));
+        engine.unsnooze(id.clone(), "r2".into()).unwrap();
+        assert_eq!(inbox(&engine), Some((1, 2)));
+        engine
+            .move_to_label(id.clone(), "r2".into(), "L1".into(), Mailbox::Inbox)
+            .unwrap();
+        assert_eq!(inbox(&engine), Some((0, 1)));
+        engine
+            .move_to_inbox(id.clone(), "r2".into(), Mailbox::Label { id: "L1".into() })
+            .unwrap();
         assert_eq!(inbox(&engine), Some((1, 2)));
 
         // Made offline: recounted once it goes out.
