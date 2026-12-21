@@ -240,6 +240,9 @@ impl Engine {
         locked(&self.stuck).insert(account_id.clone(), stuck);
         let (done, sent_copy) = done?;
         let left = outbox::drop_caught_up(&open.store, done.changes)?;
+        if done.changes > 0 {
+            Self::recount_inbox(&open);
+        }
         let mut waiting = locked(&self.waiting);
         if let Some(queue) = waiting.get_mut(&account_id) {
             queue.retain(|job| matches!(job.stage(), Stage::Held | Stage::Out));

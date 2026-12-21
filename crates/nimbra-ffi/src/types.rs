@@ -1665,6 +1665,11 @@ impl From<&mail::Message> for MailMessage {
 }
 
 impl ThreadAction {
+    /// Whether it can change the inbox's unread or total (everything but a star).
+    pub(crate) fn changes_counts(self) -> bool {
+        !matches!(self, ThreadAction::Star | ThreadAction::Unstar)
+    }
+
     pub(crate) fn change(self) -> mail::Change {
         match self {
             ThreadAction::Done => mail::Change::Archive,
