@@ -241,11 +241,11 @@ pub(super) fn parts<'a>(body: &'a [u8], boundary: &str) -> Vec<&'a [u8]> {
         let Some(rest) = body[at..].strip_prefix(delimiter) else {
             continue;
         };
-        // A longer boundary that starts with this one is not this one.
-        if !matches!(
-            rest.first(),
-            None | Some(b'\r' | b'\n' | b' ' | b'\t' | b'-')
-        ) {
+        // A longer boundary that starts with this one is not this one, nor one that goes on
+        // after a single dash (a PEC envelope's `----=_Part_1-outer` inside the signature's
+        // `----=_Part_1`): only the closing `--` or the end of the line may follow.
+        let closing = rest.starts_with(b"--");
+        if !closing && !matches!(rest.first(), None | Some(b'\r' | b'\n' | b' ' | b'\t')) {
             continue;
         }
         if let Some(start) = open {
@@ -258,7 +258,7 @@ pub(super) fn parts<'a>(body: &'a [u8], boundary: &str) -> Vec<&'a [u8]> {
             }
             parts.push(&body[start..end]);
         }
-        if rest.starts_with(b"--") {
+        if closing {
             break;
         }
         let next_line = body[at..]
