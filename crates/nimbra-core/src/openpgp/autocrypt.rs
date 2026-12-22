@@ -124,7 +124,7 @@ pub fn learn(from: &str, header_value: &str, date_ms: i64) {
     let [key] = keys.as_slice() else {
         return;
     };
-    super::book::learn_autocrypt(key, &header.addr, date_ms);
+    super::book::learn_autocrypt(key, &header.addr, date_ms, header.prefer_mutual);
 }
 
 /// Learns from a message `keys`' account received (its raw bytes, the headers are

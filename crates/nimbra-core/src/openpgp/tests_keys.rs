@@ -4,13 +4,13 @@
 
 use super::super::engine_keys::{
     self, certified_by, generate_at, now_secs, parse_public, parse_secret, revoked, shape,
-    user_signature_count,
+    user_signature_count, with_user_id,
 };
 use super::super::{
     ImportError, KeyOrigin, MissingKeys, Trust, autocrypt, book, export_backup, export_public,
     generate, import, info, remove, wkd,
 };
-use super::forget_loaded;
+use super::{forget_loaded, hold_refused, refresh};
 use crate::fetching::serve::{Reply, Server};
 use crate::protection::{Keys, Protection, Scheme};
 
@@ -730,4 +730,91 @@ fn the_key_server_is_asked_by_address() {
         vec!["keys.openpgp.org/vks/v1/by-email/carol%40example.org"]
     );
     assert_eq!(wkd::search_keyserver("nobody@example.org").unwrap(), None);
+}
+
+// --- Review fixes: key substitution, quiet Autocrypt, the keychain refusing.
+
+/// An `Autocrypt` header value carrying all of `key` (every User ID), as a forger sends it.
+fn full_header(key: &engine_keys::SecretKey, address: &str) -> String {
+    use base64::Engine as _;
+    let keydata = engine_keys::to_binary(&key.public()).unwrap();
+    format!(
+        "addr={address}; keydata={}",
+        base64::engine::general_purpose::STANDARD.encode(keydata)
+    )
+}
+
+#[test]
+fn a_key_learned_for_one_address_is_never_filed_under_another() {
+    let mallory = with_user_id(&key_for("mallory@evil.test", 1), "Boss <boss@corp.test>").unwrap();
+    assert_eq!(engine_keys::secret_info(&mallory).addresses.len(), 2);
+    // Autocrypt from mallory (From matches addr): filed under mallory alone.
+    autocrypt::learn(
+        "mallory@evil.test",
+        &full_header(&mallory, "mallory@evil.test"),
+        1_000,
+    );
+    let known = book::get("mallory@evil.test").unwrap();
+    assert_eq!(known.info.fingerprint, mallory.fingerprint());
+    assert_eq!(known.info.addresses, vec!["mallory@evil.test"]);
+    assert!(book::get("boss@corp.test").is_none());
+    assert!(book::keys_of("boss@corp.test").is_empty());
+    assert_eq!(
+        book::missing_keys(&["boss@corp.test".into()]),
+        vec!["boss@corp.test"]
+    );
+    // Nor when the same key comes again from WKD or a key server for mallory.
+    let bytes = engine_keys::to_binary(&mallory.public()).unwrap();
+    book::add_for(&bytes, KeyOrigin::Wkd, "mallory@evil.test").unwrap();
+    assert!(book::keys_of("boss@corp.test").is_empty());
+    // A header for boss's address from mallory's mail is not taken at all.
+    autocrypt::learn(
+        "mallory@evil.test",
+        &full_header(&mallory, "boss@corp.test"),
+        2_000,
+    );
+    assert!(book::get("boss@corp.test").is_none());
+
+    // A key the user imports is filed under every address it has.
+    let both = with_user_id(&key_for("ana@two.test", 1), "Ana <ana@other.test>").unwrap();
+    book::add(&armored(&both), KeyOrigin::Imported).unwrap();
+    assert_eq!(
+        book::get("ana@other.test").unwrap().info.fingerprint,
+        both.fingerprint()
+    );
+    assert_eq!(book::get("ana@two.test").unwrap().info.addresses.len(), 2);
+}
+
+#[test]
+fn the_same_autocrypt_header_again_writes_nothing() {
+    let address = "repeat@autocrypt.test";
+    let key = key_for(address, 1);
+    let value = header(&key, address);
+    autocrypt::learn(address, &value, 1_000);
+    let first = book::last_seen_ms(&key.fingerprint()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    for _ in 0..3 {
+        autocrypt::learn(address, &value, 1_000);
+        autocrypt::learn(address, &value, 1_000 + 60_000);
+    }
+    assert_eq!(book::last_seen_ms(&key.fingerprint()), Some(first));
+    // Another `prefer-encrypt` is a change, and is written.
+    autocrypt::learn(address, &format!("{value}; prefer-encrypt=mutual"), 1_000);
+    assert!(book::last_seen_ms(&key.fingerprint()).unwrap() > first);
+}
+
+#[test]
+fn a_keychain_that_refused_is_not_asked_again_until_told() {
+    let account = "openpgp-refused";
+    hold_refused(account);
+    assert!(info(account).is_err());
+    assert_eq!(autocrypt::header_for(account), None);
+    // Told to try again: the (in-memory) keychain answers, with no key.
+    refresh(account);
+    assert_eq!(info(account).unwrap(), None);
+    // An import replaces a refusal at once.
+    hold_refused(account);
+    import(account, &["alice@example.org"], ALICE_SECRET, None).unwrap();
+    assert!(info(account).unwrap().is_some());
+    remove(account);
 }
