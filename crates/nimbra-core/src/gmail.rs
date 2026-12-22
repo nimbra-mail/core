@@ -4597,6 +4597,7 @@ fn message_of(m: &RawMessage) -> Message {
             .filter(|bytes| bytes.len() <= crate::mail::MAX_HTML_BYTES)
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
         security: crate::smime::Security::default(),
+        protected_subject: None,
     }
 }
 

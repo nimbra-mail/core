@@ -106,8 +106,29 @@ pub fn message(
         timestamp_ms: timestamp_ms(&parsed),
         blocks,
         html,
+        protected_subject: protected_subject(raw, &opened, &parsed),
         security: opened.security,
     })
+}
+
+/// The Subject an OpenPGP layer gave in place of the outer one (`openpgp::open` takes
+/// protected headers' Subject from inside the encryption or signature), if it did.
+fn protected_subject(
+    raw: &[u8],
+    opened: &crate::protection::Opened,
+    parsed: &Parsed,
+) -> Option<String> {
+    if opened.security.scheme != crate::protection::Scheme::OpenPgp
+        || matches!(opened.raw, std::borrow::Cow::Borrowed(_))
+    {
+        return None;
+    }
+    let inner = parsed.subject().map(clean_header)?;
+    let outer = MessageParser::default()
+        .parse_headers(raw)
+        .and_then(|head| head.subject().map(clean_header))
+        .unwrap_or_default();
+    (!inner.is_empty() && inner != outer).then_some(inner)
 }
 
 /// The decoded bytes of one attachment, by the id `message` gave it (read with the same

@@ -2424,8 +2424,13 @@ fn index(tx: &Transaction, rowid: i64) -> Result<()> {
     )?;
     let mut people = people;
     let mut body = snippet;
+    let mut subject = subject;
     if let Some(content) = data.and_then(|d| serde_json::from_slice::<Content>(&d).ok()) {
         content.text_into(&mut people, &mut body, html.as_deref());
+        // Found by the Subject its encryption hid, as it is listed.
+        if let Some(protected) = content.protected_subject() {
+            subject = protected.to_string();
+        }
     }
     tx.execute("DELETE FROM search WHERE rowid = ?1", params![rowid])?;
     tx.execute(
@@ -2550,6 +2555,14 @@ impl Content {
         row.latest_sender = self.latest_sender;
         row.latest_snippet = self.latest_snippet;
         row.loaded = true;
+        row.protect_subject();
+    }
+
+    /// The Subject its messages' encryption hid, newest first (`Row::protect_subject`).
+    fn protected_subject(&self) -> Option<&str> {
+        std::iter::once(&self.header)
+            .chain(self.earlier.iter().map(|m| &m.header))
+            .find_map(|header| header.protected_subject.as_deref())
     }
 
     /// Whether its messages are in Trash and Spam as the row's labels have them now: a

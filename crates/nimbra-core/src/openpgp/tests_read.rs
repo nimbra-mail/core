@@ -692,3 +692,110 @@ fn only_openpgp_shapes_pass_the_prefilter() {
         assert!(may_be_openpgp(raw));
     }
 }
+
+// The Subject protected headers hid, in the list and in search.
+
+#[test]
+fn a_protected_subject_is_listed_and_found() {
+    use crate::mail::View;
+    use crate::mailstore::{MailStore, page};
+    use crate::testing::Fake;
+
+    for (raw, protected, word) in [
+        (
+            fixture!("messages/pgpmime-encrypted-protected-headers.eml"),
+            "Acquisition talks with Initech",
+            "Initech",
+        ),
+        (
+            fixture!("messages/pgpmime-encrypted-rfc9788.eml"),
+            "Board meeting moved to the 30th",
+            "board",
+        ),
+    ] {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let db = MailStore::temp();
+        let fake = Fake::new("bob@example.net");
+        let mut summary = Fake::thread("t", &["INBOX"], now - 60_000);
+        // As the server lists it: the outer Subject.
+        summary.subject = subject(raw, &Keys::none());
+        fake.add(summary);
+        page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+        let search = |text: &str| {
+            let query = crate::query::Query::parse(text).unwrap();
+            db.search(&query, 10, |_| None)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.subject)
+                .collect::<Vec<_>>()
+        };
+        assert!(search(word).is_empty(), "{word}: found before it was read");
+
+        let message = crate::mime::message(raw, "m", &Receiver::Nobody, &bob()).unwrap();
+        assert_eq!(message.protected_subject.as_deref(), Some(protected));
+        assert!(db.keep_thread("t", vec![message]).unwrap());
+
+        let listed = db.page(View::Inbox, None, None, 10).unwrap().rows;
+        assert_eq!(listed[0].subject, protected);
+        assert!(
+            listed[0].preview().contains("Hi Bob"),
+            "{}",
+            listed[0].preview()
+        );
+        // The list's snippet stays the server's: it is how a changed thread is told.
+        assert_eq!(listed[0].snippet, "Snippet t");
+        assert_eq!(search(word), [protected]);
+        assert_eq!(search(&format!("subject:{word}")), [protected]);
+
+        // Listed again by the server, unchanged: still shown and found so.
+        page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+        crate::mailstore::sync(&*fake, &db, &[]).unwrap();
+        assert_eq!(
+            db.page(View::Inbox, None, None, 10).unwrap().rows[0].subject,
+            protected
+        );
+        assert_eq!(search(word), [protected]);
+        // And an app's own list, merged with the server's again.
+        let fresh = vec![crate::listing::Row::from_summary(
+            fake.threads.lock().unwrap()[0].clone(),
+        )];
+        let merged = crate::listing::merge(&listed, fresh);
+        assert_eq!(merged[0].subject, protected);
+        db.close();
+        if let Some(dir) = db.path().parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[test]
+fn a_message_without_protected_headers_has_no_protected_subject() {
+    for (raw, keys) in [
+        (fixture!("messages/pgpmime-encrypted.eml"), bob()),
+        (
+            fixture!("messages/pgpmime-encrypted-protected-headers.eml"),
+            Keys::none(),
+        ),
+        (fixture!("messages/pgpmime-signed.eml"), Keys::none()),
+    ] {
+        let message = crate::mime::message(raw, "m", &Receiver::Nobody, &keys).unwrap();
+        assert!(message.protected_subject.is_none());
+    }
+}
+
+#[test]
+fn a_header_without_a_protected_subject_is_kept_as_before() {
+    let plain = crate::listing::Header::default();
+    let json = serde_json::to_string(&plain).unwrap();
+    assert!(!json.contains("protected_subject"), "{json}");
+    let protected = crate::listing::Header {
+        protected_subject: Some("Hidden".into()),
+        ..Default::default()
+    };
+    let again: crate::listing::Header =
+        serde_json::from_str(&serde_json::to_string(&protected).unwrap()).unwrap();
+    assert_eq!(again.protected_subject.as_deref(), Some("Hidden"));
+}
