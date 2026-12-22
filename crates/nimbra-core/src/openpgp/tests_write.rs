@@ -564,9 +564,9 @@ fn normalized(raw: &[u8]) -> String {
     let raw = regex::Regex::new(r"[0-9a-f]{24}")
         .unwrap()
         .replace_all(&raw, "B");
-    regex::Regex::new(r"(?m)^Date: .*\r$")
+    regex::Regex::new(r"(?m)^(HP-Outer: )?Date: .*\r$")
         .unwrap()
-        .replace_all(&raw, "Date: D\r")
+        .replace_all(&raw, "${1}Date: D\r")
         .into_owned()
 }
 
@@ -622,4 +622,164 @@ fn unprotected_and_signed_mail_is_written_as_before() {
         let (_, found) = split(entity.as_bytes());
         assert_eq!(text(&found[0]), GOLDEN_ENTITY, "{scheme:?}");
     }
+}
+
+/// The payload of an encrypted message `raw` (whole, with its headers), opened by Bob.
+fn payload(raw: &[u8]) -> String {
+    let (_, found) = split(raw);
+    let armored = text(body_of(&found[1]));
+    text(&testing::decrypt(&armored, &bob(), Some(&alice().public())).1)
+}
+
+/// A part's text, base64 decoded.
+fn decoded(part: &[u8]) -> String {
+    use base64::Engine;
+    let body: Vec<u8> = body_of(part)
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    text(
+        &base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .unwrap(),
+    )
+}
+
+#[test]
+fn encrypted_mail_hides_its_subject_inside_as_rfc_9788_has_it() {
+    test_book::hold(&[
+        (BOB, bob().public()),
+        (CAROL, carol().public()),
+        (
+            "hidden@example.net",
+            testing::generated("hidden@example.net", false).public(),
+        ),
+    ]);
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let raw = sent(&rich(BOTH), &keys, false).unwrap();
+    let whole = text(&raw);
+    let (head, _) = head_and_entity(&whole);
+    // Outside: the same headers, Subject obscured (hcp_baseline).
+    assert_eq!(
+        normalized(head.as_bytes()),
+        GOLDEN_SMTP.replace("Subject: =?UTF-8?B?UGxhbnM=?=", "Subject: [...]")
+    );
+    assert!(!whole.contains("Plans") && !whole.contains("UGxhbnM"));
+
+    let inner = payload(&raw);
+    let (inner_head, rest) = inner.split_at(inner.find("Content-Type:").unwrap());
+    // Inside: every header but Bcc as written, then an HP-Outer for each one outside.
+    let expected = "From: Alice <alice@example.org>\r\nDate: D\r\nMessage-ID: <plans@example.org>\r\nTo: bob@example.net\r\nCc: carol@example.org\r\nSubject: =?UTF-8?B?UGxhbnM=?=\r\nIn-Reply-To: <first@example.org>\r\nReferences: <zero@example.org>\r\n <first@example.org>\r\nHP-Outer: From: Alice <alice@example.org>\r\nHP-Outer: Date: D\r\nHP-Outer: Message-ID: <plans@example.org>\r\nHP-Outer: To: bob@example.net\r\nHP-Outer: Cc: carol@example.org\r\nHP-Outer: Subject: [...]\r\nHP-Outer: In-Reply-To: <first@example.org>\r\nHP-Outer: References: <zero@example.org>\r\n <first@example.org>\r\n";
+    assert_eq!(normalized(inner_head.as_bytes()), expected);
+    assert!(!inner.to_ascii_lowercase().contains("hidden@"), "never Bcc");
+    assert!(rest.starts_with("Content-Type: multipart/mixed; boundary=\""));
+    assert!(
+        rest.split("\r\n")
+            .next()
+            .unwrap()
+            .ends_with("; hp=\"cipher\"")
+    );
+
+    // The main text and HTML parts show the Subject to programs that know none of this.
+    let (_, mixed) = split(rest.as_bytes());
+    let (_, alternative) = split(&mixed[0]);
+    assert!(
+        text(&alternative[0])
+            .starts_with("Content-Type: text/plain; charset=UTF-8; hp-legacy-display=\"1\"\r\n")
+    );
+    assert_eq!(
+        decoded(&alternative[0]),
+        "Subject: Plans\r\n\r\nMeet at noon.\r\nBring the map."
+    );
+    assert!(
+        text(&alternative[1])
+            .starts_with("Content-Type: text/html; charset=UTF-8; hp-legacy-display=\"1\"\r\n")
+    );
+    assert_eq!(
+        decoded(&alternative[1]),
+        "<html><body><div class=\"header-protection-legacy-display\"><pre>Subject: Plans</pre></div><p>Meet at noon.</p></body></html>"
+    );
+    // A file is not a main body part.
+    assert!(text(&mixed[1]).starts_with("Content-Type: text/plain; name*="));
+    assert_eq!(decoded(&mixed[1]), "notes");
+
+    // As Gmail takes it: Bcc stays outside for Gmail to deliver, never inside.
+    let gmail = rich(BOTH).to_rfc822(false, &[], &keys).unwrap();
+    let gmail_text = text(&gmail);
+    assert!(gmail_text.contains("Bcc: hidden@example.net\r\nSubject: [...]\r\n"));
+    let inner = payload(&gmail);
+    assert!(!inner.to_ascii_lowercase().contains("hidden@"));
+    assert!(inner.contains("HP-Outer: Subject: [...]\r\n"));
+}
+
+#[test]
+fn a_plain_text_message_gets_the_element_on_its_only_part() {
+    book();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let raw = sent(&outgoing(ENCRYPT), &keys, false).unwrap();
+    let inner = payload(&raw);
+    let at = inner.find("Content-Type:").unwrap();
+    assert!(inner[at..].starts_with(
+        "Content-Type: text/plain; charset=UTF-8; hp-legacy-display=\"1\"; hp=\"cipher\"\r\n"
+    ));
+    assert_eq!(
+        decoded(&inner.as_bytes()[at..]),
+        "Subject: Plans\r\n\r\nMeet at noon.\r\nBring the map."
+    );
+}
+
+#[test]
+fn drafts_signed_mail_and_s_mime_keep_their_subject_outside() {
+    book();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let draft = text(&sent(&rich(BOTH), &keys, true).unwrap());
+    assert!(draft.contains("Subject: =?UTF-8?B?UGxhbnM=?=\r\n"));
+    assert!(!draft.contains("[...]"));
+    let signed = text(&sent(&rich(SIGN), &keys, false).unwrap());
+    assert!(!signed.contains("[...]") && !signed.contains("hp-legacy-display"));
+
+    crate::smime::tests::imported("hp-smime", ALICE);
+    let ben = crate::smime::tests::correspondent("ben-hp@example.net");
+    let smime = Protection {
+        scheme: Scheme::Smime,
+        ..BOTH
+    };
+    let mail = Outgoing {
+        to: "ben-hp@example.net".into(),
+        ..outgoing(smime)
+    };
+    let raw = sent(&mail, &Keys::of("hp-smime", ALICE), false).unwrap();
+    assert_eq!(crate::mime::headers(&raw).unwrap().subject, "Plans");
+    let message = crate::mime::message(&raw, "k", &crate::mail::Receiver::Nobody, &ben).unwrap();
+    assert_eq!(
+        crate::mime::blocks_text(&message.blocks),
+        "Meet at noon.\nBring the map."
+    );
+}
+
+#[test]
+fn the_legacy_display_element_goes_at_the_start_of_the_body() {
+    use crate::mail::header_protection as hp;
+    assert_eq!(
+        hp::legacy_html("a < b & \"c\"", "<p>Hi</p>"),
+        "<div class=\"header-protection-legacy-display\"><pre>Subject: a &lt; b &amp; &quot;c&quot;</pre></div><p>Hi</p>"
+    );
+    assert_eq!(
+        hp::legacy_html("S", "<HTML><BODY class=\"x\">Hi</BODY></HTML>"),
+        "<HTML><BODY class=\"x\"><div class=\"header-protection-legacy-display\"><pre>Subject: S</pre></div>Hi</BODY></HTML>"
+    );
+    // The payload's headers, for either standard: folded ones whole, Bcc only outside.
+    let (outer, inner) = hp::protect(
+        "To: a@x.test\r\nBcc: b@x.test\r\nSubject: =?UTF-8?B?UGxhbnM=?=\r\nReferences: <1@x>\r\n <2@x>\r\n",
+        "Content-Type: application/pkcs7-mime\r\n\r\nbody",
+    );
+    assert_eq!(
+        outer,
+        "To: a@x.test\r\nBcc: b@x.test\r\nSubject: [...]\r\nReferences: <1@x>\r\n <2@x>\r\n"
+    );
+    assert_eq!(
+        inner,
+        "To: a@x.test\r\nSubject: =?UTF-8?B?UGxhbnM=?=\r\nReferences: <1@x>\r\n <2@x>\r\nHP-Outer: To: a@x.test\r\nHP-Outer: Subject: [...]\r\nHP-Outer: References: <1@x>\r\n <2@x>\r\nContent-Type: application/pkcs7-mime; hp=\"cipher\"\r\n\r\nbody"
+    );
 }
