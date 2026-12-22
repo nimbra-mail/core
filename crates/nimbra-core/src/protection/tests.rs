@@ -83,6 +83,7 @@ fn nothing_asked_is_the_entity_byte_for_byte_in_either_standard() {
             &Keys::none(),
             "a@x.test",
             &[],
+            &[],
             false,
         );
         assert_eq!(sealed.unwrap(), entity);
@@ -92,7 +93,15 @@ fn nothing_asked_is_the_entity_byte_for_byte_in_either_standard() {
             scheme,
             ..Protection::default()
         };
-        let draft = seal(entity.clone(), sign, &Keys::none(), "a@x.test", &[], true);
+        let draft = seal(
+            entity.clone(),
+            sign,
+            &Keys::none(),
+            "a@x.test",
+            &[],
+            &[],
+            true,
+        );
         assert_eq!(draft.unwrap(), entity);
     }
 }

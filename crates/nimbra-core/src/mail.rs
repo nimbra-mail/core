@@ -1268,7 +1268,7 @@ impl Outgoing {
             }
             entity.push_str(&format!("--{boundary}--\r\n"));
         }
-        let recipients: Vec<String> = to.into_iter().chain(cc).chain(bcc).collect();
+        let recipients: Vec<String> = to.into_iter().chain(cc).collect();
         let (mut message, entity) = if protect_headers {
             header_protection::protect(&message, &entity)
         } else {
@@ -1288,6 +1288,7 @@ impl Outgoing {
             keys,
             sender,
             &recipients,
+            &bcc,
             draft,
         )?;
         let mut message = message.into_bytes();

@@ -267,22 +267,27 @@ pub(crate) fn open<'a>(raw: &'a [u8], keys: &Keys) -> Opened<'a> {
 
 /// The entity as it goes out: as it is when nothing is asked; else signed and/or
 /// encrypted by the standard `protection.scheme` names (`smime::seal`, `openpgp::seal`,
-/// which say how and what they fail with).
+/// which say how and what they fail with), to `recipients` (To and Cc) and `bcc`. OpenPGP
+/// encrypts to Bcc recipients anonymously; S/MIME to them as to the others, as before.
 pub(crate) fn seal(
     entity: Vec<u8>,
     protection: Protection,
     keys: &Keys,
     sender: &str,
     recipients: &[String],
+    bcc: &[String],
     draft: bool,
 ) -> Result<Vec<u8>> {
     if !protection.any() {
         return Ok(entity);
     }
     match protection.scheme {
-        Scheme::Smime => crate::smime::seal(entity, protection, keys, sender, recipients, draft),
+        Scheme::Smime => {
+            let everyone = [recipients, bcc].concat();
+            crate::smime::seal(entity, protection, keys, sender, &everyone, draft)
+        }
         Scheme::OpenPgp => {
-            crate::openpgp::seal(entity, protection, keys, sender, recipients, draft)
+            crate::openpgp::seal(entity, protection, keys, sender, recipients, bcc, draft)
         }
     }
 }

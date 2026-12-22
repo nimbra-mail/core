@@ -7,7 +7,8 @@
 //!   the way have nothing to rewrite.
 //! - Encrypted: `multipart/encrypted; protocol="application/pgp-encrypted"`, a `Version: 1`
 //!   part and `encrypted.asc` (inline, as Thunderbird writes it), to every recipient and
-//!   the sender, so the Sent copy stays readable. Signed inside the encryption (one
+//!   the sender, so the Sent copy stays readable. Bcc recipients are encrypted to
+//!   anonymously (a wildcard key ID), so the message names none of them. Signed inside the encryption (one
 //!   OpenPGP message, RFC 3156 §6.2), never signed in the clear as well.
 //! - A draft is only ever read by its writer: an encrypted one is encrypted to the sender
 //!   alone, and none is signed (`protection::PROTECTION_HEADER` notes what it asks for, so
@@ -30,6 +31,7 @@ pub(crate) fn seal(
     keys: &Keys,
     sender: &str,
     recipients: &[String],
+    bcc: &[String],
     draft: bool,
 ) -> Result<Vec<u8>> {
     if !protection.any() || (draft && !protection.encrypt) {
@@ -40,7 +42,12 @@ pub(crate) fn seal(
         if !engine_write::can_encrypt_to(&secret) {
             return Err(NoKey::Expired.into());
         }
-        return encrypted(&engine_write::encrypt(&entity, &[secret.public()], None)?);
+        return encrypted(&engine_write::encrypt(
+            &entity,
+            &[secret.public()],
+            &[],
+            None,
+        )?);
     }
     match engine_write::check_own(&secret, sender, protection.sign, protection.encrypt) {
         Ok(()) => {}
@@ -53,11 +60,26 @@ pub(crate) fn seal(
             let address = address.trim().to_lowercase();
             address == sender.trim().to_lowercase() || address == keys.address()
         };
+        let seen = |list: &[String], address: &String| {
+            let address = address.trim().to_lowercase();
+            list.iter().any(|a| a.trim().to_lowercase() == address)
+        };
         let others: Vec<String> = recipients.iter().filter(|a| !own(a)).cloned().collect();
-        let mut to = recipient_keys(&others)?;
+        // Bcc recipients are encrypted to anonymously (a wildcard key ID), so no other
+        // recipient learns from the message who else could read it. One also in To or Cc
+        // is not hidden from anyone.
+        let mut hidden: Vec<String> = Vec::new();
+        for address in bcc {
+            if !own(address) && !seen(&others, address) && !seen(&hidden, address) {
+                hidden.push(address.clone());
+            }
+        }
+        let wanted = [others.as_slice(), hidden.as_slice()].concat();
+        let mut to = recipient_keys(&wanted)?;
+        let hidden_keys = to.split_off(others.len());
         to.push(secret.public());
         let signer = protection.sign.then_some(&*secret);
-        return encrypted(&engine_write::encrypt(&entity, &to, signer)?);
+        return encrypted(&engine_write::encrypt(&entity, &to, &hidden_keys, signer)?);
     }
     let signature = engine_write::sign_detached(&entity, &secret)?;
     signed(&entity, &signature)

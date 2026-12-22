@@ -68,18 +68,24 @@ pub(crate) fn sign_detached(data: &[u8], secret: &SecretKey) -> Result<Detached>
 }
 
 /// Encrypts `data` to every one of `recipients`' encryption keys (the sender's own
-/// included by the caller), signed inside by `signer` when given: SEIPDv1 (AES-256) unless
-/// every recipient key advertises SEIPDv2. Armored.
+/// included by the caller) and, anonymously (a wildcard key ID in their PKESK, as GnuPG's
+/// `--hidden-recipient` writes), to `hidden`'s, signed inside by `signer` when given:
+/// SEIPDv1 (AES-256) unless every key advertises SEIPDv2. Armored.
 pub(crate) fn encrypt(
     data: &[u8],
     recipients: &[PublicKey],
+    hidden: &[PublicKey],
     signer: Option<&SecretKey>,
 ) -> Result<String> {
-    if recipients.is_empty() {
+    if recipients.is_empty() && hidden.is_empty() {
         bail!("No OpenPGP key to encrypt to.");
     }
     let mut targets = Vec::new();
-    for recipient in recipients {
+    for (recipient, anonymous) in recipients
+        .iter()
+        .map(|key| (key, false))
+        .chain(hidden.iter().map(|key| (key, true)))
+    {
         let keys = encryption_keys(&recipient.0);
         if keys.is_empty() {
             bail!(
@@ -87,7 +93,7 @@ pub(crate) fn encrypt(
                 recipient.fingerprint()
             );
         }
-        targets.extend(keys);
+        targets.extend(keys.into_iter().map(|key| (key, anonymous)));
     }
     let signing = match signer {
         Some(secret) => Some(signing_part(&secret.0).context("The OpenPGP key cannot sign.")?),
@@ -95,15 +101,19 @@ pub(crate) fn encrypt(
     };
     let mut rng = rand::rng();
     let builder = MessageBuilder::from_bytes("", data.to_vec());
-    let armored = if recipients.iter().all(|key| advertises_seipd_v2(&key.0)) {
+    let armored = if recipients
+        .iter()
+        .chain(hidden)
+        .all(|key| advertises_seipd_v2(&key.0))
+    {
         let mut builder = builder.seipd_v2(
             &mut rng,
             SymmetricKeyAlgorithm::AES256,
             AeadAlgorithm::Ocb,
             ChunkSize::default(),
         );
-        for target in &targets {
-            target.encrypt_v2(&mut builder)?;
+        for (target, anonymous) in &targets {
+            target.encrypt_v2(&mut builder, *anonymous)?;
         }
         if let Some(signing) = &signing {
             let hash = hash_for(signing.key, signing.preferred);
@@ -112,8 +122,8 @@ pub(crate) fn encrypt(
         builder.to_armored_string(&mut rng, ArmorOptions::default())
     } else {
         let mut builder = builder.seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
-        for target in &targets {
-            target.encrypt_v1(&mut builder)?;
+        for (target, anonymous) in &targets {
+            target.encrypt_v1(&mut builder, *anonymous)?;
         }
         if let Some(signing) = &signing {
             let hash = hash_for(signing.key, signing.preferred);
@@ -242,11 +252,14 @@ impl Target<'_> {
     fn encrypt_v1<R: std::io::Read>(
         &self,
         builder: &mut pgp::composed::MessageBuilder<'_, R, pgp::composed::EncryptionSeipdV1>,
+        anonymous: bool,
     ) -> Result<()> {
         let mut rng = rand::rng();
-        match self {
-            Target::Primary(key) => builder.encrypt_to_key(&mut rng, *key),
-            Target::Subkey(key) => builder.encrypt_to_key(&mut rng, *key),
+        match (self, anonymous) {
+            (Target::Primary(key), false) => builder.encrypt_to_key(&mut rng, *key),
+            (Target::Subkey(key), false) => builder.encrypt_to_key(&mut rng, *key),
+            (Target::Primary(key), true) => builder.encrypt_to_key_anonymous(&mut rng, *key),
+            (Target::Subkey(key), true) => builder.encrypt_to_key_anonymous(&mut rng, *key),
         }
         .map(|_| ())
         .context("Could not encrypt to an OpenPGP key.")
@@ -255,11 +268,14 @@ impl Target<'_> {
     fn encrypt_v2<R: std::io::Read>(
         &self,
         builder: &mut pgp::composed::MessageBuilder<'_, R, pgp::composed::EncryptionSeipdV2>,
+        anonymous: bool,
     ) -> Result<()> {
         let mut rng = rand::rng();
-        match self {
-            Target::Primary(key) => builder.encrypt_to_key(&mut rng, *key),
-            Target::Subkey(key) => builder.encrypt_to_key(&mut rng, *key),
+        match (self, anonymous) {
+            (Target::Primary(key), false) => builder.encrypt_to_key(&mut rng, *key),
+            (Target::Subkey(key), false) => builder.encrypt_to_key(&mut rng, *key),
+            (Target::Primary(key), true) => builder.encrypt_to_key_anonymous(&mut rng, *key),
+            (Target::Subkey(key), true) => builder.encrypt_to_key_anonymous(&mut rng, *key),
         }
         .map(|_| ())
         .context("Could not encrypt to an OpenPGP key.")
@@ -476,6 +492,44 @@ pub(crate) mod testing {
         let data = message.as_data_vec().unwrap();
         let verified = signer.is_some_and(|signer| message.verify(&signer.0.primary_key).is_ok());
         (version, data, verified)
+    }
+
+    /// Whom each PKESK of what `encrypt` wrote names: its key ID (v3) or fingerprint (v6)
+    /// in hex, `None` for an anonymous recipient.
+    pub(crate) fn named_recipients(armored: &str) -> Vec<Option<String>> {
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+        let (message, _) = Message::from_armor(armored.as_bytes()).unwrap();
+        let Message::Encrypted { esk, .. } = &message else {
+            panic!("not encrypted")
+        };
+        esk.iter()
+            .filter_map(|esk| match esk {
+                pgp::composed::Esk::PublicKeyEncryptedSessionKey(pkesk) => Some(pkesk),
+                _ => None,
+            })
+            .map(|pkesk| match pkesk.id() {
+                Ok(id) => (!id.is_wildcard()).then(|| hex(id.as_ref())),
+                Err(_) => pkesk
+                    .fingerprint()
+                    .ok()
+                    .flatten()
+                    .map(|fp| hex(fp.as_bytes())),
+            })
+            .collect()
+    }
+
+    /// Every key ID and fingerprint of a key and its subkeys, in hex.
+    pub(crate) fn identifiers(key: &PublicKey) -> Vec<String> {
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+        let mut out = vec![
+            hex(key.0.primary_key.legacy_key_id().as_ref()),
+            hex(key.0.primary_key.fingerprint().as_bytes()),
+        ];
+        for sub in &key.0.public_subkeys {
+            out.push(hex(sub.key.legacy_key_id().as_ref()));
+            out.push(hex(sub.key.fingerprint().as_bytes()));
+        }
+        out
     }
 
     /// Whether `secret` cannot open what `encrypt` wrote.
