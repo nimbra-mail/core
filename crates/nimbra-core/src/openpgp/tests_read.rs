@@ -984,3 +984,98 @@ fn a_signed_message_reads_the_book_once() {
     );
     assert_eq!(super::SNAPSHOTS.with(std::cell::Cell::get), before);
 }
+
+// Nimbra's own encrypted mail, read back.
+
+#[test]
+fn nimbras_own_encrypted_mail_reads_back_without_its_legacy_display() {
+    use crate::mail::{Outgoing, OutgoingFile, Person};
+    use crate::protection::Protection;
+
+    let alice = alice_secret();
+    super::super::seal::test_book::hold(&[("bob@example.net", bob_secret().public())]);
+    let keys = Keys::holding_openpgp(alice.clone(), "alice@example.org");
+    let both = Protection {
+        sign: true,
+        encrypt: true,
+        scheme: Scheme::OpenPgp,
+    };
+    let plain = Outgoing {
+        to: "bob@example.net".into(),
+        subject: "Plans for Thursday".into(),
+        body: "Meet at noon.\nBring the map.".into(),
+        from: Some(Person {
+            name: "Alice".into(),
+            address: "alice@example.org".into(),
+        }),
+        protection: both,
+        ..Outgoing::default()
+    };
+    let rich = Outgoing {
+        html: Some("<html><body><p>Meet at <b>noon</b>.</p></body></html>".into()),
+        files: vec![OutgoingFile {
+            name: "map.txt".into(),
+            mime: "text/plain".into(),
+            bytes: b"North, then left.".to_vec(),
+        }],
+        ..plain.clone()
+    };
+    for (name, mail) in [("text", plain), ("html and a file", rich)] {
+        let from = mail.from.clone().unwrap();
+        let raw = mail
+            .to_rfc822_from(&from, "<plans@example.org>", false, &[], &keys)
+            .unwrap();
+        assert!(
+            !String::from_utf8_lossy(&raw).contains("Plans for Thursday"),
+            "{name}: the Subject is outside"
+        );
+        // Read by bob, and by alice from her Sent copy.
+        for reader in [bob(), keys.clone()] {
+            let read = read(&raw, &reader);
+            assert_eq!(read.security.encryption, Encryption::Decrypted, "{name}");
+            assert_eq!(
+                read.protected_subject.as_deref(),
+                Some("Plans for Thursday"),
+                "{name}"
+            );
+            let text = text(&read);
+            assert!(!text.contains("Subject:"), "{name}: {text}");
+            assert!(text.contains("noon"), "{name}: {text}");
+            assert!(
+                !read.snippet.contains("Subject:"),
+                "{name}: {}",
+                read.snippet
+            );
+            assert_eq!(read.html.is_some(), name != "text", "{name}");
+            if let Some(html) = &read.html {
+                assert!(!html.contains("Subject:"), "{name}: {html}");
+                assert!(!html.contains("header-protection-legacy-display"), "{name}");
+                assert!(html.contains("noon"), "{name}: {html}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_legacy_display_is_taken_only_from_marked_parts_of_marked_mail() {
+    // Marked, quoted-printable, inside a multipart: taken off.
+    let entity = b"Content-Type: multipart/alternative; boundary=b; hp=\"cipher\"\r\n\r\n\
+--b\r\nContent-Type: text/plain; charset=utf-8; hp-legacy-display=\"1\"\r\n\
+Content-Transfer-Encoding: quoted-printable\r\n\r\nSubject: Caf=C3=A9\r\n\r\nHello.\r\n\
+--b\r\nContent-Type: text/html; charset=utf-8; hp-legacy-display=\"1\"\r\n\r\n\
+<body><div class=\"header-protection-legacy-display\"><pre>Subject: Caf\xc3\xa9</pre></div><p>Hello.</p></body>\r\n\
+--b--\r\n";
+    let stripped = String::from_utf8(without_legacy_displays(entity, 0).unwrap()).unwrap();
+    assert!(!stripped.contains("Subject:"), "{stripped}");
+    assert!(stripped.contains("Hello."));
+    assert!(
+        stripped.contains("<body><p>Hello.</p></body>"),
+        "{stripped}"
+    );
+    // Unmarked parts keep a first line that looks like a header.
+    let unmarked = b"Content-Type: text/plain\r\n\r\nSubject: kept\r\n\r\nHello.\r\n";
+    assert!(without_legacy_displays(unmarked, 0).is_none());
+    // A marked part whose first line is no header keeps it.
+    let prose = b"Content-Type: text/plain; hp-legacy-display=\"1\"\r\n\r\nHello there.\r\n";
+    assert!(without_legacy_displays(prose, 0).is_none());
+}

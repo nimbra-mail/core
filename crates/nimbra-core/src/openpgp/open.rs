@@ -21,8 +21,9 @@
 //! What is left keeps the outer message's headers and takes the inner entity's `Content-*`
 //! ones; an inner entity marked as carrying protected headers (Memory Hole's
 //! `protected-headers="v1"`, RFC 9788's `hp="cipher"` or `hp="clear"`) also gives its own
-//! Subject, To, Cc, Reply-To and Date in place of the outer ones, and RFC 9788's legacy
-//! display lines (`hp-legacy-display="1"`) are taken off its text. From stays the outer
+//! Subject, To, Cc, Reply-To and Date in place of the outer ones, and RFC 9788's Legacy
+//! Display Element is taken out of every text or HTML part marked `hp-legacy-display="1"`,
+//! at any depth and in any transfer encoding. From stays the outer
 //! one: it is what the provider's authentication results speak for.
 //!
 //! The one verdict, for the outermost signature found, maps onto `Verdict` so:
@@ -533,12 +534,6 @@ fn decoded(part: &[u8]) -> Option<Vec<u8>> {
         .map(|parsed| parsed.root_part().decoded().into_owned())
 }
 
-/// A `Content-Transfer-Encoding`, lowercase.
-fn transfer_encoding(head: &mail_parser::Message) -> Option<String> {
-    let value = head.headers().get("Content-Transfer-Encoding")?.raw_value();
-    Some(String::from_utf8_lossy(value).trim().to_ascii_lowercase())
-}
-
 /// A plain text entity holding `text` in `charset`.
 fn text_entity(text: &[u8], charset: &str) -> Vec<u8> {
     let charset: String = charset
@@ -565,6 +560,12 @@ fn splice(raw: &[u8], body: usize, entity: &[u8]) -> Vec<u8> {
     let Some(protection) = protected(entity) else {
         return spliced(raw, body, entity);
     };
+    // RFC 9788: the Legacy Display Element of each part marked with one goes.
+    let stripped = match protection {
+        Protected::Rfc9788 => without_legacy_displays(entity, 0),
+        Protected::MemoryHole => None,
+    };
+    let entity = stripped.as_deref().unwrap_or(entity);
     let Some(entity_body) = body_offset(entity) else {
         return spliced(raw, body, entity);
     };
@@ -591,52 +592,156 @@ fn splice(raw: &[u8], body: usize, entity: &[u8]) -> Vec<u8> {
         }
     }
     out.extend_from_slice(b"\r\n");
-    let text = &entity[entity_body..];
-    match protection {
-        Protected::LegacyDisplay => out.extend_from_slice(without_legacy_display(text)),
-        Protected::Headers => out.extend_from_slice(text),
-    }
+    out.extend_from_slice(&entity[entity_body..]);
     out
 }
 
+/// Which protected headers an entity carries.
 enum Protected {
-    Headers,
-    /// RFC 9788, with its legacy display lines at the top of a text body.
-    LegacyDisplay,
+    /// Memory Hole (`protected-headers="v1"`), as Thunderbird writes it.
+    MemoryHole,
+    /// RFC 9788 (`hp="cipher"` or `hp="clear"`), with Legacy Display Elements in the parts
+    /// marked `hp-legacy-display="1"`.
+    Rfc9788,
 }
 
 /// Whether `entity` carries protected headers, by its `Content-Type`.
 fn protected(entity: &[u8]) -> Option<Protected> {
     let head = MessageParser::default().parse_headers(entity)?;
     let kind = head.content_type()?;
-    let memory_hole = kind
-        .attribute("protected-headers")
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("v1"));
     let rfc9788 = kind.attribute("hp").is_some_and(|value| {
         matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "cipher" | "clear"
         )
     });
-    if !memory_hole && !rfc9788 {
+    let memory_hole = kind
+        .attribute("protected-headers")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("v1"));
+    if rfc9788 {
+        Some(Protected::Rfc9788)
+    } else if memory_hole {
+        Some(Protected::MemoryHole)
+    } else {
+        None
+    }
+}
+
+/// The deepest multipart nesting looked into for Legacy Display Elements.
+const MAX_DISPLAY_DEPTH: usize = 8;
+
+/// `entity` with the Legacy Display Element taken out of every `text/plain` or `text/html`
+/// part marked `hp-legacy-display="1"` (RFC 9788 §4.5), at any depth of multiparts: the
+/// part's text decoded (base64, quoted-printable), the element taken off, and the part
+/// written again as 8bit. `None` when nothing was taken out.
+fn without_legacy_displays(entity: &[u8], depth: usize) -> Option<Vec<u8>> {
+    if depth > MAX_DISPLAY_DEPTH {
         return None;
     }
-    let plain_text = kind.ctype().eq_ignore_ascii_case("text")
-        && kind
-            .subtype()
-            .is_some_and(|subtype| subtype.eq_ignore_ascii_case("plain"));
-    let legacy = rfc9788
-        && plain_text
-        && kind
-            .attribute("hp-legacy-display")
-            .is_some_and(|value| value.trim() == "1")
-        && transfer_encoding(&head)
-            .is_none_or(|encoding| matches!(encoding.as_str(), "7bit" | "8bit" | "binary"));
-    Some(if legacy {
-        Protected::LegacyDisplay
-    } else {
-        Protected::Headers
-    })
+    let body = body_offset(entity)?;
+    let head = MessageParser::default().parse_headers(entity)?;
+    let kind = head.content_type()?;
+    let ctype = kind.ctype().to_ascii_lowercase();
+    let subtype = kind.subtype().unwrap_or_default().to_ascii_lowercase();
+    if ctype == "multipart" {
+        let boundary = kind.attribute("boundary")?.to_string();
+        let parts = parts(&entity[body..], &boundary);
+        let mut changed = false;
+        let parts: Vec<Cow<[u8]>> = parts
+            .into_iter()
+            .map(|part| match without_legacy_displays(part, depth + 1) {
+                Some(stripped) => {
+                    changed = true;
+                    Cow::Owned(stripped)
+                }
+                None => Cow::Borrowed(part),
+            })
+            .collect();
+        if !changed {
+            return None;
+        }
+        let mut out = entity[..body].to_vec();
+        for part in &parts {
+            out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            out.extend_from_slice(part);
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        return Some(out);
+    }
+    let marked = kind
+        .attribute("hp-legacy-display")
+        .is_some_and(|value| value.trim() == "1");
+    if ctype != "text" || !marked {
+        return None;
+    }
+    let decoded = decoded(entity)?;
+    let text = match subtype.as_str() {
+        "plain" => without_legacy_display(&decoded).to_vec(),
+        "html" => without_legacy_display_html(&decoded)?,
+        _ => return None,
+    };
+    if text.len() == decoded.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body + text.len());
+    for field in fields(&entity[..body]) {
+        if name_of(field) != b"content-transfer-encoding" {
+            out.extend_from_slice(field);
+        }
+    }
+    out.extend_from_slice(b"Content-Transfer-Encoding: 8bit\r\n\r\n");
+    out.extend_from_slice(&text);
+    Some(out)
+}
+
+/// An HTML body without its Legacy Display Element: the first `div` of class
+/// `header-protection-legacy-display`, with all it holds. `None` when it has none.
+fn without_legacy_display_html(html: &[u8]) -> Option<Vec<u8>> {
+    const CLASS: &[u8] = b"header-protection-legacy-display";
+    let lower = html.to_ascii_lowercase();
+    let class_at = find(&lower, CLASS, 0)?;
+    let start = rfind(&lower[..class_at], b"<div")?;
+    // Its own tag must hold the class (no `>` between).
+    if lower[start..class_at].contains(&b'>') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut at = start;
+    loop {
+        let open = find(&lower, b"<div", at);
+        let close = find(&lower, b"</div", at)?;
+        match open {
+            Some(open) if open < close => {
+                depth += 1;
+                at = open + 4;
+            }
+            _ => {
+                depth = depth.checked_sub(1)?;
+                let end = lower[close..].iter().position(|&b| b == b'>')? + close + 1;
+                if depth == 0 {
+                    let mut out = html[..start].to_vec();
+                    out.extend_from_slice(&html[end..]);
+                    return Some(out);
+                }
+                at = end;
+            }
+        }
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    haystack
+        .get(from..)?
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|at| at + from)
+}
+
+fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .rposition(|window| window == needle)
 }
 
 /// A text body without RFC 9788's legacy display element: its first lines, when each is
