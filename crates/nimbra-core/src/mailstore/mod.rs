@@ -2177,7 +2177,7 @@ fn read_row(
         && snippet == kept.summary.snippet
         && count as usize == kept.summary.message_count
         && let Ok(content) = serde_json::from_slice::<Content>(&data)
-        && content.binned_as(&kept.summary.message_labels)
+        && content.filed_as(&kept.summary.message_labels)
     {
         let listed_in = listed.listed_in;
         content.fill(&mut listed);
@@ -2565,21 +2565,24 @@ impl Content {
             .find_map(|header| header.protected_subject.as_deref())
     }
 
-    /// Whether its messages are in Trash and Spam as the row's labels have them now: a
-    /// message moved in or out since they were kept (a reply trashed after the rest) would
-    /// be set aside where it is not. True when the labels do not say (`message_labels`).
-    fn binned_as(&self, message_labels: &[Vec<String>]) -> bool {
-        let key = |bin: Option<mail::Bin>| bin.map_or(0, |bin| bin as u8 + 1);
-        let mut kept: Vec<u8> = self
+    /// Whether its messages are in Trash and Spam, and drafts, as the row's labels have them
+    /// now: a message moved in or out since they were kept (a reply trashed after the rest)
+    /// would be set aside where it is not, and a draft sent since (or kept before
+    /// `Header::draft`) would show as what it is not. True when the labels do not say
+    /// (`message_labels`).
+    fn filed_as(&self, message_labels: &[Vec<String>]) -> bool {
+        let key = |bin: Option<mail::Bin>, draft: bool| (bin.map_or(0, |bin| bin as u8 + 1), draft);
+        let mut kept: Vec<(u8, bool)> = self
             .earlier
             .iter()
             .chain(&self.aside)
-            .map(|m| key(m.header.bin))
-            .chain([key(self.header.bin)])
+            .map(|m| &m.header)
+            .chain([&self.header])
+            .map(|header| key(header.bin, header.draft))
             .collect();
-        let mut now: Vec<u8> = message_labels
+        let mut now: Vec<(u8, bool)> = message_labels
             .iter()
-            .map(|labels| key(mail::Bin::of_labels(labels)))
+            .map(|labels| key(mail::Bin::of_labels(labels), mail::is_unsent(labels)))
             .collect();
         kept.sort_unstable();
         now.sort_unstable();

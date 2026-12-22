@@ -1717,6 +1717,29 @@ fn drafts_deleted_here_reach_the_feed_with_their_threads() {
 }
 
 #[test]
+fn a_reply_only_written_is_a_draft_in_its_conversation_and_one_sent_is_not() {
+    let fake = Fake::start();
+    let original = message("q1@x.test", "ana@x.test", ME, "Plan", "", "Shall we?");
+    fake.deliver(&original, "inbox", &[], 1_000);
+    let reply = |id: &str, text: &str| {
+        let answers = "In-Reply-To: <q1@x.test>\r\nReferences: <q1@x.test>\r\n";
+        message(id, ME, "ana@x.test", "Re: Plan", answers, text)
+    };
+    fake.deliver(&reply("s1@x.test", "Sent"), "sent", &["$seen"], 2_000);
+    fake.deliver(
+        &reply("d1@x.test", "Written"),
+        "drafts",
+        &["$seen", "$draft"],
+        3_000,
+    );
+    let client = fake.client();
+    let (rows, _) = client.threads_page(View::Inbox, None, 10, None).unwrap();
+    let messages = client.thread(&rows[0].id).unwrap();
+    let said: Vec<(bool, bool)> = messages.iter().map(|m| (m.own_copy, m.draft)).collect();
+    assert_eq!(said, [(false, false), (true, false), (true, true)]);
+}
+
+#[test]
 fn mail_sent_to_oneself_is_one_message_with_the_labels_of_both_copies() {
     let fake = Fake::start();
     let client = fake.client();

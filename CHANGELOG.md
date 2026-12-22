@@ -19,6 +19,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 - Autocrypt: OpenPGP-signed or encrypted mail carries the account's key, and accounts with a key learn other people's keys from their mail. Accounts without a key send and learn nothing.
 - Settings remember which standard (S/MIME or OpenPGP) an account with both chose (`Settings::scheme`, `scheme_of`, `set_scheme_of`), even while neither asks for anything; `protection_of` follows that choice.
 - Key discovery: the recipient's own domain (WKD) when an account with a key writes to someone without one (`openpgp::wkd::discover`), and keys.openpgp.org only when asked (`openpgp::wkd::search_keyserver`).
+- `sending::Job::recover` says when the scan for messages left waiting to send could not read all of them (`Recovery::incomplete`), so an app can tell the user to check Sent and Drafts; the jobs it could read are picked up as before, and `left_behind` logs a warning. Thanks, [MDrueke](https://github.com/MDrueke).
+- Email addresses, `www.` addresses and bare domains with a common ending (`google.com`) written as text in mail become links (`rich::from_text`, the HTML blocks and the email's own view), as `mailto:` and `https://`. Endings that are also file types (`.zip`, `.md`) and look-alikes (`node.js`, `v1.2.3`, `e.g.`) stay text. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- `mail::Message::draft` and `listing::Header::draft`: the message was written but not sent, whoever saved it (the app, an assistant, another mail app), so an app can say so in a conversation. `own_copy` is true for a draft and a sent message alike, and nothing told them apart. Read from the labels a message has already (`DRAFT` without `SENT`: Gmail's, the IMAP folders its copies are in, the JMAP mailboxes), which `mail::is_unsent` checks for a row's `Summary::message_labels` too. A conversation kept with a draft that did not say so, or that was sent since, is read again when opened. A draft in a shared mailbox is not marked, as `own_copy` is not. Thanks, [corentinclichy](https://github.com/corentinclichy).
 
 ### Changed
 - OpenPGP mail without integrity protection is refused (shown locked) rather than shown.
@@ -27,6 +30,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Breaking
 - `Security` and `Protection` have a new field, `scheme`: code that builds them field by field adds `scheme` or `..Default::default()`.
 - `mail::Message` and `listing::Header` have a new field, `protected_subject` (the Subject an encrypted message's protected headers hid): code that builds one field by field adds it (`None` when there is none; for `Header`, `..Default::default()` also works).
+- `mail::Message` and `listing::Header` have a new public field, `draft`, so code that builds one with a struct literal must add it (`false`). The Swift API is unchanged.
 
 ## [0.1.112] - 2026-12-22
 

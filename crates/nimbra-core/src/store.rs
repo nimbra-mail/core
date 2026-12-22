@@ -791,17 +791,29 @@ impl Store {
 
     /// The records whose name starts with `prefix`.
     pub fn names(&self, prefix: &str) -> Vec<String> {
+        self.scan_names(prefix).0
+    }
+
+    /// Keep usable entries even if some of the directory could not be read.
+    pub(crate) fn scan_names(&self, prefix: &str) -> (Vec<String>, bool) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return Vec::new();
+            return (Vec::new(), true);
         };
-        entries
-            .flatten()
-            .filter_map(|entry| {
-                let file = entry.file_name();
-                let name = file.to_str()?.strip_suffix(".bin")?;
-                name.starts_with(prefix).then(|| name.to_string())
-            })
-            .collect()
+        let mut incomplete = false;
+        let mut names = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                incomplete = true;
+                continue;
+            };
+            let file = entry.file_name();
+            if let Some(name) = file.to_str().and_then(|s| s.strip_suffix(".bin"))
+                && name.starts_with(prefix)
+            {
+                names.push(name.to_string());
+            }
+        }
+        (names, incomplete)
     }
 
     /// How many bytes the account takes on disk: its records and its mail database, with
@@ -863,14 +875,22 @@ impl Store {
     /// Claims a record for this process for as long as the file returned is open. `None`
     /// while someone has it.
     pub fn claim(&self, name: &str) -> Option<std::fs::File> {
-        let path = self.path(name).ok()?.with_extension("lock");
+        self.try_claim(name).ok().flatten()
+    }
+
+    /// A busy claim belongs to another sender. A filesystem error needs attention.
+    pub(crate) fn try_claim(&self, name: &str) -> Result<Option<std::fs::File>> {
+        let path = self.path(name)?.with_extension("lock");
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(false);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options.open(path).ok()?;
-        file.try_lock().ok()?;
-        Some(file)
+        let file = options.open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 
     /// Deletes a record and its claim.

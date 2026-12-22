@@ -342,6 +342,7 @@ impl Fake {
             html: None,
             authenticity: Default::default(),
             own_copy: summary.labels.iter().any(|l| l == "SENT" || l == "DRAFT"),
+            draft: crate::mail::is_unsent(&summary.labels),
             unread: false,
             bin: crate::mail::Bin::of_labels(&summary.labels),
             delivered_to: Vec::new(),

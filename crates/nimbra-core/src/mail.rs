@@ -2285,6 +2285,10 @@ pub struct Message {
     /// to self as received, and anything not known is false, so the account's picture shows
     /// on it only as `accounts::Held::Received` allows.
     pub own_copy: bool,
+    /// Written but not sent, whoever wrote it (Nimbra, an assistant, another mail app): its
+    /// labels say so (`is_unsent`). An app says it on the message, which otherwise looks just
+    /// like one that was sent (`own_copy` is true for both).
+    pub draft: bool,
     /// Not read yet: no copy of it that arrived is (the account's own Sent or Drafts copy never counts).
     /// Set by the backend; a thread opens on these (`listing::Earlier::expanded`).
     pub unread: bool,
@@ -2333,6 +2337,14 @@ impl Bin {
             _ => None,
         }
     }
+}
+
+/// Whether a message's labels (`Summary::message_labels`) say it was written but not sent:
+/// it is in Drafts, and not in Sent too (some apps leave the draft behind once it is sent,
+/// with the Message-ID of the copy in Sent).
+pub fn is_unsent(labels: &[String]) -> bool {
+    let has = |label: &str| labels.iter().any(|l| l == label);
+    has("DRAFT") && !has("SENT")
 }
 
 /// `"Mira Kovač" <mira@example.com>` becomes `Mira Kovač`; a bare address stays as is.

@@ -80,6 +80,7 @@ pub fn message(
         authenticity,
         // The backend says: Gmail by its labels, IMAP by the mailbox it is in.
         own_copy: false,
+        draft: false,
         unread: false,
         bin: None,
         sender: sender_of(&from),

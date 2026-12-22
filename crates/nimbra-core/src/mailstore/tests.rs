@@ -503,6 +503,25 @@ fn a_draft_saved_again_with_the_same_snippet_and_count_is_read_again() {
 }
 
 #[test]
+fn a_draft_kept_before_it_said_so_or_sent_since_is_read_again() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("d", &["INBOX", "DRAFT"], 1_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    // As an earlier version kept it: nothing says it is a draft.
+    let mut before = fake.thread("d").unwrap();
+    before[0].draft = false;
+    db.keep_thread("d", before).unwrap();
+    assert!(!db.thread("d").unwrap().unwrap().loaded);
+    db.keep_thread("d", fake.thread("d").unwrap()).unwrap();
+    let kept = db.thread("d").unwrap().unwrap();
+    assert!(kept.loaded && kept.header.draft);
+    // Sent as it was: its date, snippet and count stay, and only its labels change.
+    db.relabel("d", &["SENT"], &["DRAFT"]).unwrap();
+    assert!(!db.thread("d").unwrap().unwrap().loaded);
+    remove_db(&db);
+}
+
+#[test]
 fn a_kept_conversation_shows_in_each_mailbox_what_that_mailbox_shows() {
     let db = MailStore::temp();
     let fake = fake_with(&[("a", &["INBOX", "TRASH"], 1_000)]);

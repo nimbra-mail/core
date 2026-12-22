@@ -4602,6 +4602,14 @@ impl Client {
                 *read.entry(entry.message_id.clone()).or_default() |= entry.seen;
             }
         }
+        // Each message's labels, as its row has them (`summary`), to tell a draft.
+        let mut labels: HashMap<String, Vec<String>> = HashMap::new();
+        for (folder, _, entry) in &copies {
+            labels
+                .entry(entry.message_id.clone())
+                .or_default()
+                .extend(copy_labels(folder, entry));
+        }
         // Where each message is set aside: Trash when every copy of it is there, Spam when
         // each is in Trash or Junk with Junk among them (`mail::Message::bin`).
         let mut bins: HashMap<String, Vec<Role>> = HashMap::new();
@@ -4641,6 +4649,9 @@ impl Client {
                     message.timestamp_ms = entry.timestamp_ms;
                 }
                 message.own_copy = own.contains(&entry.message_id);
+                message.draft = labels
+                    .get(&entry.message_id)
+                    .is_some_and(|labels| crate::mail::is_unsent(labels));
                 message.unread = read.get(&entry.message_id) == Some(&false);
                 message.bin = bin_of(&entry.message_id);
                 messages.push(message);
@@ -9470,31 +9481,33 @@ fn tagged(mut row: Summary, tags: bool) -> Summary {
     row
 }
 
+/// The labels a message has from one of its copies: its folder's, and on Gmail's servers
+/// every label it has (All Mail is none); a shared mailbox's, `SHARED` too; and its tags
+/// (`Entry::keywords`), in the account's own folders alone.
+fn copy_labels(folder: &Folder, entry: &Entry) -> impl Iterator<Item = String> {
+    let own = (folder.role != Role::All).then(|| folder.label());
+    let shared = folder
+        .shared
+        .is_some()
+        .then(|| crate::mail::SHARED.to_string());
+    let tags = entry
+        .keywords
+        .iter()
+        .filter(|_| folder.shared.is_none())
+        .map(|key| tag_id(key));
+    own.into_iter()
+        .chain(shared)
+        .chain(entry.labels.iter().flatten().cloned())
+        .chain(tags)
+}
+
 /// A list row from a thread's copies.
 fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
     let mut messages: Vec<&Entry> = Vec::new();
     let mut labels_of: HashMap<&str, Vec<String>> = HashMap::new();
     for (folder, entry) in copies {
         let labels = labels_of.entry(&entry.message_id).or_default();
-        // Its folder's label, and on Gmail's servers every label it has (All Mail is none);
-        // a shared mailbox's, `SHARED` too.
-        let own = (folder.role != Role::All).then(|| folder.label());
-        let shared = folder
-            .shared
-            .is_some()
-            .then(|| crate::mail::SHARED.to_string());
-        // Its tags (`Entry::keywords`), in the account's own folders alone.
-        let tags = entry
-            .keywords
-            .iter()
-            .filter(|_| folder.shared.is_none())
-            .map(|key| tag_id(key));
-        for label in own
-            .into_iter()
-            .chain(shared)
-            .chain(entry.labels.iter().flatten().cloned())
-            .chain(tags)
-        {
+        for label in copy_labels(folder, entry) {
             if !labels.contains(&label) {
                 labels.push(label);
             }
@@ -15722,6 +15735,65 @@ mod tests {
                 .is_err_and(|e| crate::mail::is_gone(&e))
         );
         assert!(client.message(&thread).is_err());
+    }
+
+    #[test]
+    fn a_message_only_in_drafts_is_a_draft_whoever_saved_it() {
+        let client = offline_client();
+        let (mut folders, thread) = two_messages(&client);
+        folders.push(Folder::own("Drafts", Role::Drafts));
+        *client.folders.lock().unwrap() = Some(folders.clone());
+        // `<b@x>` was sent, its draft left behind; `<c@x>` was only written.
+        client.state.lock().unwrap().folders.insert(
+            "Drafts".into(),
+            Indexed {
+                uid_validity: 7,
+                uid_next: 10,
+                oldest: 1,
+                complete: true,
+                messages: [
+                    (4, entry("<b@x>", &thread, 2_000, true)),
+                    (5, entry("<c@x>", &thread, 3_000, true)),
+                ]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+        );
+        let copies = client.copies_in(&folders, &thread);
+        let mut fetched = HashMap::new();
+        for (folder, uid, entry) in &copies {
+            let raw = format!(
+                "Message-ID: {}\r\nFrom: Me <me@example.com>\r\nSubject: Trip\r\n\r\nHello.\r\n",
+                entry.message_id
+            );
+            fetched.insert(
+                message_key(&folder.name, 7, *uid),
+                Arc::new(raw.into_bytes()),
+            );
+        }
+        let mut messages = client.read_copies_from(copies, &mut fetched).unwrap();
+        messages.sort_by(|a, b| a.message_id.cmp(&b.message_id));
+        let said: Vec<(&str, bool, bool)> = messages
+            .iter()
+            .map(|m| (m.message_id.as_str(), m.own_copy, m.draft))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("<a@x>", false, false),
+                ("<b@x>", true, false),
+                ("<c@x>", true, true)
+            ]
+        );
+        // As its row's labels say.
+        let row = &every_row(&client, &folders, false)[0];
+        let unsent: Vec<bool> = row
+            .message_labels
+            .iter()
+            .map(|labels| crate::mail::is_unsent(labels))
+            .collect();
+        assert_eq!(unsent, [false, false, true]);
     }
 
     #[test]

@@ -375,6 +375,17 @@ impl Mailboxes {
         labels
     }
 
+    /// A message's labels from all its copies (`by_message`), each once.
+    pub(crate) fn labels_of_copies(&self, copies: &[&Email]) -> Vec<String> {
+        let mut labels: Vec<String> = Vec::new();
+        for label in copies.iter().flat_map(|copy| self.labels_of(copy)) {
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+        labels
+    }
+
     /// The counts of `label_ids` the sidebar shows: unread threads, or every thread for
     /// Drafts (a shared account's too, `Label::counts_total`), as the other providers
     /// count them.

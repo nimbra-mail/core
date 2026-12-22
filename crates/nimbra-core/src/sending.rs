@@ -98,6 +98,14 @@ pub struct Job {
     writing: Mutex<()>,
 }
 
+/// Jobs ready for the usual recovery decisions, and whether any could not be checked.
+/// An incomplete scan says nothing about whether a particular message was delivered.
+#[derive(Default)]
+pub struct Recovery {
+    pub jobs: Vec<Arc<Job>>,
+    pub incomplete: bool,
+}
+
 impl Job {
     /// `store` is the account's when that is open; otherwise `keep` opens it.
     pub fn new(
@@ -156,17 +164,35 @@ impl Job {
         client: &Arc<mail::Client>,
         store: &Arc<Store>,
     ) -> Vec<Arc<Self>> {
-        let mut found = Vec::new();
-        for name in store.names(RECORD) {
-            let Some(claim) = store.claim(&name) else {
-                continue; // being looked after
+        let recovery = Self::recover(account, client, store);
+        if recovery.incomplete {
+            eprintln!("nimbra: could not check all pending messages");
+        }
+        recovery.jobs
+    }
+
+    /// Like `left_behind`, reporting an incomplete scan to the caller. Blocking.
+    /// No message is sent or removed by the scan.
+    pub fn recover(account: &str, client: &Arc<mail::Client>, store: &Arc<Store>) -> Recovery {
+        let (names, mut incomplete) = store.scan_names(RECORD);
+        let mut jobs = Vec::new();
+        for name in names {
+            let claim = match store.try_claim(&name) {
+                Ok(Some(claim)) => claim,
+                Ok(None) => continue, // being looked after
+                Err(_) => {
+                    incomplete = true;
+                    continue;
+                }
             };
             let Some(record) = store.load::<Record>(&name) else {
+                // A sender may have finished between the listing and the claim.
+                incomplete |= store.has_record(&name).unwrap_or(true);
                 continue;
             };
             let mut state = State::new(record.stage, record.mail, Some(store.clone()));
             state.claim = Some(claim);
-            found.push(Arc::new(Self {
+            jobs.push(Arc::new(Self {
                 account: account.to_string(),
                 composer: None,
                 client: client.clone(),
@@ -177,7 +203,7 @@ impl Job {
                 writing: Mutex::new(()),
             }));
         }
-        found
+        Recovery { jobs, incomplete }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -472,6 +498,46 @@ mod tests {
         assert!(!writing.join().unwrap());
         assert!(store.load::<serde_json::Value>(&job.name).is_none());
         assert!(job.send().is_none(), "taken back: never sent");
+    }
+
+    #[test]
+    fn recovery_distinguishes_a_busy_claim_from_a_failed_claim() {
+        let store = Arc::new(Store::temp());
+        let client = client();
+        store.save("sending-test", &42_u32).unwrap();
+        let claim = store.claim("sending-test").unwrap();
+        assert!(!Job::recover("", &client, &store).incomplete);
+        drop(claim);
+        let lock = store.dir().join("sending-test.lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert!(Job::recover("", &client, &store).incomplete);
+        std::fs::remove_dir_all(store.dir()).unwrap();
+        assert!(Job::recover("", &client, &store).incomplete);
+    }
+
+    #[test]
+    fn recovery_reports_unreadable_mail_and_keeps_good_jobs() {
+        let store = Arc::new(Store::temp());
+        let client = client();
+        let job = Job::new(
+            String::new(),
+            1,
+            client.clone(),
+            Some(store.clone()),
+            with_file(vec![1]),
+        )
+        .unwrap();
+        assert!(job.keep());
+        // A live job belongs to its sender and is not a recovery failure.
+        assert!(!Job::recover("", &client, &store).incomplete);
+        drop(job);
+        store.save("sending-bad", &42_u32).unwrap();
+        let recovered = Job::recover("", &client, &store);
+        assert!(recovered.incomplete);
+        assert_eq!(recovered.jobs.len(), 1);
+        assert_eq!(recovered.jobs[0].stage(), Stage::Held);
+        assert_eq!(store.load::<u32>("sending-bad"), Some(42));
     }
 
     #[test]

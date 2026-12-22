@@ -170,6 +170,10 @@ pub struct Header {
     /// it was read, until its thread is read again.
     #[serde(default)]
     pub own_copy: bool,
+    /// Written but not sent (`mail::Message::draft`). False for a message kept before it was
+    /// read; its thread is read again when opened.
+    #[serde(default)]
+    pub draft: bool,
     /// The addresses it was delivered to (`mail::Message::delivered_to`), for the alias a
     /// reply is sent from (`composing::sent_to`). Empty for a message kept before it was
     /// read.
@@ -204,6 +208,7 @@ impl Header {
             references: message.references.clone(),
             authenticity: message.authenticity,
             own_copy: message.own_copy,
+            draft: message.draft,
             delivered_to: message.delivered_to.clone(),
             bin: message.bin,
             security: message.security.clone(),
@@ -569,6 +574,12 @@ impl Row {
         }
     }
 
+    /// How many of its messages are written but not sent, as their labels say
+    /// (`mail::is_unsent`).
+    fn unsent(&self) -> usize {
+        unsent(&self.message_labels)
+    }
+
     /// Drops its messages (kept for older threads, or with a snooze): they are downloaded
     /// again when it is opened.
     pub fn without_content(&self) -> Row {
@@ -601,6 +612,14 @@ impl AsMut<Row> for Row {
     }
 }
 
+/// How many messages these labels (`Row::message_labels`) say are written but not sent.
+pub(crate) fn unsent(message_labels: &[Vec<String>]) -> usize {
+    message_labels
+        .iter()
+        .filter(|labels| mail::is_unsent(labels))
+        .count()
+}
+
 /// Combines a freshly fetched listing with what is already in memory, so thread contents
 /// that were already downloaded are not fetched again.
 ///
@@ -620,12 +639,13 @@ pub fn merge<T: Listed>(cached: &[T], fresh: Vec<T>) -> Vec<T> {
             let mail = fresh.as_mut();
             let key = mail.id.as_deref().map(|id| (id, mail.account.as_deref()));
             // A draft saved again (or sent) keeps its count and often its snippet: its
-            // date moved.
+            // date moved, or, sent as it was, only its labels changed.
             let draft = |row: &Row| row.labels.iter().any(|l| l == "DRAFT");
             if let Some(old) = key.and_then(|key| loaded.get(&key))
                 && old.snippet == mail.snippet
                 && old.thread == mail.thread
                 && (old.timestamp_ms == mail.timestamp_ms || !(draft(old) || draft(mail)))
+                && old.unsent() == mail.unsent()
             {
                 mail.body = old.body.clone();
                 mail.earlier = old.earlier.clone();
@@ -1737,6 +1757,16 @@ mod tests {
             "sent since"
         );
         assert!(merge(&cached, vec![row(1_000, &["DRAFT"])])[0].loaded);
+        // Sent as it was, at the same date: only its labels tell.
+        let labelled = |labels: &[&str]| {
+            let mut row = row(1_000, labels);
+            row.message_labels = vec![row.labels.clone()];
+            row
+        };
+        let mut kept = labelled(&["DRAFT"]);
+        kept.loaded = true;
+        assert!(merge(&[kept.clone()], vec![labelled(&["DRAFT"])])[0].loaded);
+        assert!(!merge(&[kept], vec![labelled(&["SENT"])])[0].loaded);
         // Not a draft: the date alone changes nothing.
         let mut other = row(1_000, &["INBOX"]);
         other.loaded = true;
@@ -1891,12 +1921,14 @@ mod tests {
         )
         .unwrap();
         assert!(!old.own_copy);
+        assert!(!old.draft);
         let own = Header {
             own_copy: true,
+            draft: true,
             ..Header::default()
         };
         let again: Header = serde_json::from_str(&serde_json::to_string(&own).unwrap()).unwrap();
-        assert!(again.own_copy);
+        assert!(again.own_copy && again.draft);
     }
 
     #[test]
@@ -1921,6 +1953,7 @@ mod tests {
             html: html.map(str::to_string),
             authenticity: Default::default(),
             own_copy: false,
+            draft: false,
             unread: sender == "Ben",
             bin: None,
             delivered_to: Vec::new(),
@@ -1971,6 +2004,7 @@ mod tests {
             html: None,
             authenticity: Default::default(),
             own_copy: false,
+            draft: false,
             unread: false,
             bin,
             delivered_to: Vec::new(),

@@ -2180,6 +2180,7 @@ impl Client {
         match opened.flatten() {
             Some(message) => Message {
                 own_copy: is_own_copy(&m.label_ids),
+                draft: crate::mail::is_unsent(&m.label_ids),
                 unread: m.label_ids.iter().any(|l| l == "UNREAD"),
                 bin: crate::mail::Bin::of_labels(&m.label_ids),
                 timestamp_ms: m.timestamp_ms(),
@@ -4568,6 +4569,7 @@ fn message_of(m: &RawMessage) -> Message {
             &crate::mail::Receiver::Gmail,
         ),
         own_copy: is_own_copy(&m.label_ids),
+        draft: crate::mail::is_unsent(&m.label_ids),
         unread: m.label_ids.iter().any(|l| l == "UNREAD"),
         bin: crate::mail::Bin::of_labels(&m.label_ids),
         delivered_to: crate::mail::delivered_to(
@@ -6016,6 +6018,12 @@ mod tests {
         assert!(message(&["INBOX", "SENT", "UNREAD"]).unread);
         assert!(!message(&["INBOX"]).unread);
         assert!(!message(&["SENT"]).unread);
+        // Only what has not gone out is a draft.
+        assert!(message(&["DRAFT"]).draft);
+        assert!(message(&["DRAFT", "Label_7"]).draft);
+        assert!(!message(&["DRAFT", "SENT"]).draft);
+        assert!(!message(&["SENT"]).draft);
+        assert!(!message(&["INBOX"]).draft);
     }
 
     #[test]
