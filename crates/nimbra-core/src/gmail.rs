@@ -5214,9 +5214,17 @@ mod tests {
                 "{content_type}"
             );
         }
-        // Without its protocol, or of another, a signed message is read as Gmail gives it.
-        assert!(!message("multipart/signed", Some("multipart/signed; boundary=a")).is_protected());
-        assert!(!message("multipart/signed", None).is_protected());
+        // Without its protocol, a signed message is S/MIME as it always was, read raw; of
+        // another protocol, it is read as Gmail gives it.
+        assert!(message("multipart/signed", Some("multipart/signed; boundary=a")).is_protected());
+        assert!(message("multipart/signed", None).is_protected());
+        assert!(
+            !message(
+                "multipart/signed",
+                Some("multipart/signed; protocol=\"application/x-unknown\"; boundary=a")
+            )
+            .is_protected()
+        );
         assert!(message("application/pkcs7-mime", None).is_protected());
         assert!(!message("multipart/mixed", Some("multipart/mixed; boundary=m")).is_protected());
     }
