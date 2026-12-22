@@ -880,3 +880,45 @@ fn a_signature_dated_ahead_is_untrusted_past_a_clocks_skew() {
     assert_eq!(verdict_at(&ana, &ana, now + 60), Verdict::Trusted);
     assert_eq!(verdict_at(&ana, &ana, now + DAY_SECS), Verdict::Untrusted);
 }
+
+// Which keys can sign.
+
+#[test]
+fn only_a_subkey_bound_to_sign_with_its_back_signature_signs() {
+    let data = b"signed by a subkey";
+    let (ana, signature) = keys::signed_by_subkey("Ana <ana@example.com>", data);
+    let good = |key: super::super::PublicKey| {
+        matches!(
+            engine_read::verify_detached(data, signature.as_bytes(), &[key])
+                .first()
+                .map(|check| &check.outcome),
+            Some(Outcome::Good(_))
+        )
+    };
+    // As made, and as the book reads it: its subkey signs.
+    assert!(good(ana.public()));
+    assert!(good(keys::rebound(&ana, true, true)));
+    // Bound as encrypt-only (no back signature needed for that): no signer.
+    assert!(!good(keys::rebound(&ana, false, false)));
+    assert!(!good(keys::rebound(&ana, false, true)));
+    // Bound to sign, but without the subkey's back signature: no signer either.
+    assert!(!good(keys::rebound(&ana, true, false)));
+}
+
+#[test]
+fn a_primary_key_bound_not_to_sign_is_no_signer() {
+    let me = keys::generate("Me <me@example.com>");
+    let data = b"data";
+    let signature = keys::sign(&me, data, "sha256");
+    assert!(matches!(
+        engine_read::verify_detached(data, signature.as_bytes(), &[me.public()])[0].outcome,
+        Outcome::Good(_)
+    ));
+    let certify_only = keys::certify_only("Cert <cert@example.com>");
+    let signature = keys::sign(&certify_only, data, "sha256");
+    assert_eq!(
+        engine_read::verify_detached(data, signature.as_bytes(), &[certify_only.public()])[0]
+            .outcome,
+        Outcome::UnknownKey
+    );
+}

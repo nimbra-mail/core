@@ -758,6 +758,35 @@ pub(crate) fn standing(
     Standing::Valid
 }
 
+/// Whether `key`'s primary key (`subkey` `None`) or `subkey` may make data signatures, as
+/// its self-signatures say at `made`: the primary key by its self-signature's flags (or,
+/// without any, its algorithm); a subkey only by its newest binding's sign flag with a back
+/// signature that holds, so that nobody can claim another's signing subkey as their own.
+pub(crate) fn may_sign(
+    key: &SignedPublicKey,
+    subkey: Option<&SignedPublicSubKey>,
+    made: u32,
+) -> bool {
+    let Some(sub) = subkey else {
+        return judge(key, made).primary_signs;
+    };
+    let bindings: Vec<Signature> = sub
+        .signatures
+        .iter()
+        .filter(|sig| sig.typ() == Some(SignatureType::SubkeyBinding))
+        .cloned()
+        .collect();
+    newest(&bindings).is_some_and(|binding| {
+        has_key_flags(binding)
+            && binding.key_flags().sign()
+            && signs(sub.key.algorithm())
+            && binding.embedded_signature().is_some_and(|back| {
+                back.verify_primary_key_binding(&sub.key, &key.primary_key)
+                    .is_ok()
+            })
+    })
+}
+
 /// Whether a revocation among `signatures` counts against a signature made at `made`.
 fn revoked_at(signatures: &[Signature], made: u32) -> bool {
     signatures

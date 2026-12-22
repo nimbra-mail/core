@@ -256,6 +256,18 @@ impl Component<'_> {
         }
     }
 
+    /// Whether its key's self-signatures let it make `signature` (`engine_keys::may_sign`).
+    fn may_sign(&self, key: &SignedPublicKey, signature: &packet::Signature) -> bool {
+        let made = signature
+            .created()
+            .map_or_else(engine_keys::now_secs, |at| at.as_secs());
+        let subkey = match self {
+            Component::Subkey(subkey) => Some(*subkey),
+            Component::Primary(_) => None,
+        };
+        engine_keys::may_sign(key, subkey, made)
+    }
+
     /// Whether `signature` holds over `data` for this key.
     fn holds_over(&self, signature: &packet::Signature, data: &[u8]) -> bool {
         match self {
@@ -316,7 +328,10 @@ fn check(
                     .iter()
                     .any(|fingerprint| **fingerprint == component.fingerprint())
                 || key_ids.iter().any(|id| **id == component.key_id());
-            if !is_issuer {
+            // A key (or subkey) its own self-signature does not let sign is no signer, even
+            // when the signature holds for it: a subkey bound as encrypt-only to another's
+            // key, without its back signature, says nothing of who signed.
+            if !is_issuer || !component.may_sign(&key.0, signature) {
                 continue;
             }
             named = true;
@@ -458,6 +473,89 @@ pub(super) mod testing {
         .expect("a signature")
         .to_armored_string(ArmorOptions::default())
         .expect("armor")
+    }
+
+    /// A new v4 Ed25519 key for `user_id` whose signing is done by an Ed25519 subkey
+    /// (bound with its back signature), and a signature by that subkey over `data`.
+    pub(in super::super) fn signed_by_subkey(user_id: &str, data: &[u8]) -> (SecretKey, String) {
+        let mut rng = rand::rng();
+        let subkey = SubkeyParamsBuilder::default()
+            .key_type(KeyType::Ed25519Legacy)
+            .can_sign(true)
+            .build()
+            .expect("subkey params");
+        let key = SecretKeyParamsBuilder::default()
+            .key_type(KeyType::Ed25519Legacy)
+            .can_certify(true)
+            .can_sign(true)
+            .primary_user_id(user_id.into())
+            .subkeys(vec![subkey])
+            .build()
+            .expect("key params")
+            .generate(&mut rng)
+            .expect("a key");
+        let signature = pgp::composed::DetachedSignature::sign_binary_data(
+            &mut rng,
+            &key.secret_subkeys[0].key,
+            &Password::empty(),
+            HashAlgorithm::Sha256,
+            data,
+        )
+        .expect("a signature")
+        .to_armored_string(ArmorOptions::default())
+        .expect("armor");
+        (SecretKey(key), signature)
+    }
+
+    /// `secret`'s public key with its first subkey bound again: with the sign flag only
+    /// when `sign`, and its back signature only when `back` (uncleaned, as an attacker
+    /// would hand it over).
+    pub(in super::super) fn rebound(secret: &SecretKey, sign: bool, back: bool) -> PublicKey {
+        use pgp::packet::{KeyFlags, Subpacket, SubpacketData};
+        let key = &secret.0;
+        let mut public = key.to_public_key();
+        let binding = &public.public_subkeys[0].signatures[0];
+        let mut config = binding.config().expect("a binding").clone();
+        config.hashed_subpackets.retain(|p| {
+            !matches!(p.data, SubpacketData::KeyFlags(_))
+                && (back || !matches!(p.data, SubpacketData::EmbeddedSignature(_)))
+        });
+        config
+            .unhashed_subpackets
+            .retain(|p| back || !matches!(p.data, SubpacketData::EmbeddedSignature(_)));
+        let mut flags = KeyFlags::default();
+        if sign {
+            flags.set_sign(true);
+        } else {
+            flags.set_encrypt_comms(true);
+        }
+        config
+            .hashed_subpackets
+            .push(Subpacket::regular(SubpacketData::KeyFlags(flags)).expect("flags"));
+        let signed = config
+            .sign_subkey_binding(
+                &key.primary_key,
+                key.primary_key.public_key(),
+                &Password::empty(),
+                &public.public_subkeys[0].key,
+            )
+            .expect("a binding");
+        public.public_subkeys[0].signatures = vec![signed];
+        PublicKey(public)
+    }
+
+    /// A new v4 Ed25519 key whose self-signature lets it certify but not sign.
+    pub(in super::super) fn certify_only(user_id: &str) -> SecretKey {
+        let key = SecretKeyParamsBuilder::default()
+            .key_type(KeyType::Ed25519Legacy)
+            .can_certify(true)
+            .can_sign(false)
+            .primary_user_id(user_id.into())
+            .build()
+            .expect("key params")
+            .generate(&mut rand::rng())
+            .expect("a key");
+        SecretKey(key)
     }
 
     /// A public key, armored.
