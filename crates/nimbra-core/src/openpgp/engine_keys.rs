@@ -30,10 +30,6 @@ use pgp::types::{
 
 use super::{Fingerprint, ImportError, KeyInfo, MAX_KEY_BYTES};
 
-/// How long a key made here lasts: three years, as GnuPG's default. Renewing it is not
-/// offered yet; a key past it is made again.
-pub(crate) const LIFETIME_SECS: u32 = 3 * 365 * 24 * 60 * 60;
-
 /// SHA-1 self-signatures made from this day on are not trusted (2023-02-01, as Sequoia's
 /// standard policy): older keys keep working, a forged new binding does not.
 const SHA1_CUTOFF_SECS: u32 = 1_675_209_600;
@@ -189,14 +185,15 @@ fn blocks(bytes: &[u8]) -> Vec<&[u8]> {
 }
 
 /// Makes a new v4 key for `name <address>`: Ed25519 to sign (primary, certify and sign),
-/// a Cv25519 subkey to encrypt, advertising SEIPDv1, no passphrase, lasting
-/// `LIFETIME_SECS`.
+/// a Cv25519 subkey to encrypt, advertising SEIPDv1, no passphrase, never expiring: no
+/// renewal is offered, and a key that ran out would stop working without the user being
+/// asked anything.
 pub(crate) fn generate(name: &str, address: &str) -> Result<SecretKey> {
-    generate_at(name, address, now_secs(), Some(LIFETIME_SECS))
+    generate_at(name, address, now_secs(), None)
 }
 
 /// `generate`, made at `created` (seconds since the epoch) and lasting `lifetime` seconds
-/// (`None`: never expiring).
+/// (`None`: never expiring; an expiry is only made for tests).
 pub(crate) fn generate_at(
     name: &str,
     address: &str,

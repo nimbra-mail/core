@@ -284,8 +284,8 @@ fn a_key_made_here_exports_and_imports_again() {
     assert_eq!(made.user_ids, vec!["Ana Lima <ana-gen@example.test>"]);
     assert_eq!(made.algorithm, "Ed25519");
     assert!(made.can_sign && made.can_encrypt && made.has_secret);
-    let lifetime = made.expires_ms.unwrap() - made.created_ms;
-    assert_eq!(lifetime, i64::from(engine_keys::LIFETIME_SECS) * 1000);
+    // It never expires: nothing renews it.
+    assert_eq!(made.expires_ms, None);
 
     let public = export_public(account).unwrap().unwrap();
     let read = &parse_public(public.as_bytes()).unwrap()[0];
