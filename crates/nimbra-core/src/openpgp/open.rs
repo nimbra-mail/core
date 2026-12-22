@@ -167,6 +167,8 @@ struct Reader<'k> {
     attached: Vec<PublicKey>,
     /// The account's secret key: `None` until asked, `Some(None)` when it has none.
     secret: Option<Option<std::sync::Arc<super::SecretKey>>>,
+    /// The key book, read once when a signature is first checked (`snapshot`).
+    book: Option<super::book::Snapshot>,
 }
 
 impl<'k> Reader<'k> {
@@ -177,7 +179,12 @@ impl<'k> Reader<'k> {
             from: None,
             attached: Vec::new(),
             secret: None,
+            book: None,
         }
+    }
+
+    fn book(&mut self) -> &super::book::Snapshot {
+        self.book.get_or_insert_with(snapshot)
     }
 
     /// The sender's address, read once (only mail with a signature needs it).
@@ -202,7 +209,7 @@ impl<'k> Reader<'k> {
     /// account's own when it is from the account, and those the message carries.
     fn verifying_keys(&mut self) -> Vec<PublicKey> {
         let from = self.from();
-        let mut keys = book_keys(&from);
+        let mut keys = self.book().keys_of(&from);
         if !from.is_empty()
             && from == self.keys.address()
             && let Some(secret) = self.secret()
@@ -216,12 +223,13 @@ impl<'k> Reader<'k> {
     /// Keys of the book for signers checked as unknown, by the issuer they name: a
     /// signature by someone known under another address is then a `Mismatch`, not an
     /// unknown signer.
-    fn issuer_keys(&self, checked: &[Checked]) -> Vec<PublicKey> {
+    fn issuer_keys(&mut self, checked: &[Checked]) -> Vec<PublicKey> {
+        let book = self.book();
         checked
             .iter()
             .filter(|check| check.outcome == Outcome::UnknownKey)
             .filter_map(|check| check.issuer.as_ref())
-            .flat_map(book_issuer_keys)
+            .flat_map(|issuer| book.issuer_keys(issuer))
             .collect()
     }
 
@@ -268,7 +276,7 @@ impl<'k> Reader<'k> {
             // Dated ahead: what the key vouches for is not when it says.
             Verdict::Untrusted
         } else if self.is_own(&info.fingerprint)
-            || book_trust(&info.fingerprint) == Some(Trust::Verified)
+            || self.book().trust(&info.fingerprint) == Some(Trust::Verified)
         {
             Verdict::Trusted
         } else {
@@ -684,75 +692,21 @@ fn count(haystack: &[u8], needle: &[u8]) -> usize {
         .count()
 }
 
-// The book, as reading asks it. Tests hold their own (`testing`), so they never reach the
-// app's store.
-
-#[cfg(not(test))]
-fn book_keys(address: &str) -> Vec<PublicKey> {
-    if address.is_empty() {
-        return Vec::new();
-    }
-    super::book::keys_of(address)
-}
-
-#[cfg(not(test))]
-fn book_trust(fingerprint: &Fingerprint) -> Option<Trust> {
-    super::book::list()
-        .into_iter()
-        .find(|known| known.info.fingerprint == *fingerprint)
-        .map(|known| known.trust)
-}
-
-/// The book's keys whose fingerprint (or key id, its last eight bytes) is `issuer`.
-#[cfg(not(test))]
-fn book_issuer_keys(issuer: &Fingerprint) -> Vec<PublicKey> {
-    let known = super::book::list()
-        .into_iter()
-        .find(|known| is_issuer(&known.info.fingerprint, issuer));
-    known
-        .into_iter()
-        .flat_map(|known| known.info.addresses)
-        .flat_map(|address| super::book::keys_of(&address))
-        .filter(|key| is_issuer(&key.fingerprint(), issuer))
-        .collect()
-}
-
-fn is_issuer(fingerprint: &Fingerprint, issuer: &Fingerprint) -> bool {
-    let (fingerprint, issuer) = (fingerprint.as_bytes(), issuer.as_bytes());
-    !issuer.is_empty()
-        && (fingerprint == issuer || (issuer.len() == 8 && fingerprint.ends_with(issuer)))
-}
-
 #[cfg(test)]
-fn book_keys(address: &str) -> Vec<PublicKey> {
-    testing::BOOK.with(|book| {
-        book.borrow()
-            .iter()
-            .filter(|(key, _)| super::engine_keys::public_info(key).is_for(address))
-            .map(|(key, _)| key.clone())
-            .collect()
-    })
+thread_local! {
+    /// How many times this thread read the book (tests).
+    static SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
-fn book_trust(fingerprint: &Fingerprint) -> Option<Trust> {
-    testing::BOOK.with(|book| {
-        book.borrow()
-            .iter()
-            .find(|(key, _)| key.fingerprint() == *fingerprint)
-            .map(|(_, trust)| *trust)
-    })
-}
-
-#[cfg(test)]
-fn book_issuer_keys(issuer: &Fingerprint) -> Vec<PublicKey> {
-    testing::BOOK.with(|book| {
-        book.borrow()
-            .iter()
-            .filter(|(key, _)| is_issuer(&key.fingerprint(), issuer))
-            .map(|(key, _)| key.clone())
-            .collect()
-    })
+/// The book, read once for the message (`book::snapshot`, which never makes it). Tests
+/// read their own (`testing::know`), never the app's.
+fn snapshot() -> super::book::Snapshot {
+    #[cfg(test)]
+    SNAPSHOTS.with(|count| count.set(count.get() + 1));
+    #[cfg(test)]
+    return testing::BOOK.with(|book| super::book::Snapshot::holding(&book.borrow()));
+    #[cfg(not(test))]
+    super::book::snapshot()
 }
 
 #[cfg(test)]

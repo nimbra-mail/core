@@ -297,6 +297,18 @@ impl Store {
         Self::open_at(dir, &key)
     }
 
+    /// `open_shared`, only for a store made before: `None`, with nothing made (no folder, no
+    /// keychain item), when its folder or its key is missing. The folder is looked at first,
+    /// so a store never made costs no keychain read. For what only reads (the OpenPGP key
+    /// book, when a signed message is read). Blocking: may wait on the keychain.
+    pub fn open_shared_if_made(name: &str) -> Result<Option<Self>> {
+        let dir = shared_store_dir(name)?;
+        if !made(&dir, &shared_key_user(name))? {
+            return Ok(None);
+        }
+        Self::open_shared(name).map(Some)
+    }
+
     /// An app-wide store as another process of the app reads it (the iOS notification
     /// extension, beside the app that keeps it): only one kept in the shared folder
     /// (senders' pictures), only once the app has made it and its key, and only to read. Nothing is made, cleared or written, so the app's own writes are
@@ -1033,6 +1045,17 @@ fn shared_store_dir(name: &str) -> Result<PathBuf> {
         _ => base_dir()?,
     };
     Ok(base.join(format!("shared-{name}")))
+}
+
+/// Whether a store was made at `dir` with its key kept as `user`: its folder, then its key.
+/// Nothing is made.
+pub(crate) fn made(dir: &Path, user: &str) -> Result<bool> {
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    let entry = crate::secret_store::entry(KEYCHAIN_SERVICE, user)
+        .context("opening the system keychain")?;
+    Ok(key_in(entry.get_password())?.is_some())
 }
 
 fn shared_key_user(name: &str) -> String {

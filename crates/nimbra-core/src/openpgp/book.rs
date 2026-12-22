@@ -110,9 +110,11 @@ impl Entry {
     }
 }
 
-/// The app-wide store the book is kept in, opened once a run.
+/// The app-wide store the book is kept in, opened once a run (`store`, `read_store`).
+static STORE: OnceLock<Option<Store>> = OnceLock::new();
+
+/// The store, made if it was not: for writing.
 fn store() -> Option<&'static Store> {
-    static STORE: OnceLock<Option<Store>> = OnceLock::new();
     STORE
         .get_or_init(|| {
             #[cfg(test)]
@@ -121,6 +123,21 @@ fn store() -> Option<&'static Store> {
             Store::open_shared("openpgp").ok()
         })
         .as_ref()
+}
+
+/// The store, only if it was made: reading never makes it (no folder, no keychain item for
+/// someone who never had a key), and until it is made each read costs a look at its folder.
+fn read_store() -> Option<&'static Store> {
+    if let Some(opened) = STORE.get() {
+        return opened.as_ref();
+    }
+    #[cfg(test)]
+    return None;
+    #[cfg(not(test))]
+    {
+        let made = Store::open_shared_if_made("openpgp").ok().flatten()?;
+        STORE.get_or_init(|| Some(made)).as_ref()
+    }
 }
 
 fn load() -> Book {
@@ -376,13 +393,80 @@ pub(crate) fn keys_for(addresses: &[String]) -> Result<Vec<PublicKey>, MissingKe
     Ok(chosen_keys.into_iter().map(|(key, _)| key).collect())
 }
 
-/// Every key the book has for `address`, to check its signatures with (`open`).
-pub(crate) fn keys_of(address: &str) -> Vec<PublicKey> {
-    let address = address.trim().to_lowercase();
-    load()
-        .keys
-        .values()
-        .filter(|entry| entry.addresses.contains(&address))
-        .filter_map(Entry::key)
-        .collect()
+/// The book as reading a message sees it: read once (`snapshot`), asked many times, its keys
+/// parsed only when asked for.
+pub(crate) struct Snapshot(Book);
+
+/// The book as it is now, without making it (`read_store`): no book is an empty one.
+/// Blocking (disk, and the keychain the first time).
+pub(crate) fn snapshot() -> Snapshot {
+    Snapshot(
+        read_store()
+            .and_then(|store| store.load(RECORD))
+            .unwrap_or_default(),
+    )
+}
+
+impl Snapshot {
+    /// Every key it has for `address`, to check its signatures with (`open`).
+    pub(crate) fn keys_of(&self, address: &str) -> Vec<PublicKey> {
+        let address = address.trim().to_lowercase();
+        if address.is_empty() {
+            return Vec::new();
+        }
+        self.0
+            .keys
+            .values()
+            .filter(|entry| entry.addresses.contains(&address))
+            .filter_map(Entry::key)
+            .collect()
+    }
+
+    /// How far the key with this fingerprint is trusted, if it has it.
+    pub(crate) fn trust(&self, fingerprint: &Fingerprint) -> Option<Trust> {
+        self.0.keys.get(&fingerprint.hex()).map(|entry| entry.trust)
+    }
+
+    /// Its keys whose fingerprint is `issuer`, or ends with it when it is a key id (eight
+    /// bytes): a signer it has under another address than the sender's.
+    pub(crate) fn issuer_keys(&self, issuer: &Fingerprint) -> Vec<PublicKey> {
+        let issuer = issuer.hex();
+        if issuer.is_empty() {
+            return Vec::new();
+        }
+        self.0
+            .keys
+            .iter()
+            .filter(|(fingerprint, _)| {
+                **fingerprint == issuer || (issuer.len() == 16 && fingerprint.ends_with(&issuer))
+            })
+            .filter_map(|(_, entry)| entry.key())
+            .collect()
+    }
+
+    /// A book holding these keys, as trusted (tests).
+    #[cfg(test)]
+    pub(crate) fn holding(keys: &[(PublicKey, Trust)]) -> Self {
+        let mut book = Book::default();
+        for (key, trust) in keys {
+            let Ok(bytes) = engine_keys::to_binary(key) else {
+                continue;
+            };
+            book.keys.insert(
+                key.fingerprint().hex(),
+                Entry {
+                    key: STANDARD.encode(bytes),
+                    addresses: engine_keys::public_info(key).addresses,
+                    origin: KeyOrigin::Imported,
+                    trust: *trust,
+                    first_seen_ms: 0,
+                    last_seen_ms: 0,
+                    autocrypt_ms: None,
+                    verified_ms: None,
+                    encrypted_to: false,
+                },
+            );
+        }
+        Snapshot(book)
+    }
 }

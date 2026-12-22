@@ -364,7 +364,7 @@ fn the_first_key_seen_is_used_and_a_newer_autocrypt_key_replaces_it() {
     assert_eq!(keys[0].fingerprint(), second.fingerprint());
     assert!(book::missing_keys(&[address.to_string()]).is_empty());
     // Every key still checks signatures.
-    assert_eq!(book::keys_of(address).len(), 3);
+    assert_eq!(book::snapshot().keys_of(address).len(), 3);
     // Autocrypt never overrides it either, however new the header.
     let later = key_for(address, 0);
     autocrypt::learn(address, &header(&later, address), i64::MAX);

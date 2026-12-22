@@ -922,3 +922,65 @@ fn a_primary_key_bound_not_to_sign_is_no_signer() {
         Outcome::UnknownKey
     );
 }
+
+// Rule zero: reading signed mail makes nothing for someone without a key.
+
+#[test]
+fn reading_never_makes_the_key_book_or_its_keychain_item() {
+    crate::testing::keychain_in_memory();
+    let dir = std::env::temp_dir().join(format!(
+        "nimbra-openpgp-read-{}",
+        crate::mail::random_hex(8).unwrap()
+    ));
+    let user = format!(
+        "store-key-shared-read-{}",
+        crate::mail::random_hex(4).unwrap()
+    );
+    let in_keychain = || {
+        crate::secret_store::entry("nimbra", &user)
+            .unwrap()
+            .get_password()
+            .is_ok()
+    };
+    // A profile that never had the book: not made, and nothing made by asking.
+    assert!(!crate::store::made(&dir, &user).unwrap());
+    assert!(!dir.exists());
+    assert!(!in_keychain());
+    // Its folder alone (a key never kept): not made either, and still no key.
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(!crate::store::made(&dir, &user).unwrap());
+    assert!(!in_keychain());
+    // Both: made.
+    crate::secret_store::entry("nimbra", &user)
+        .unwrap()
+        .set_password(&base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            [7u8; 32],
+        ))
+        .unwrap();
+    assert!(crate::store::made(&dir, &user).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = crate::secret_store::entry("nimbra", &user)
+        .unwrap()
+        .delete_credential();
+}
+
+#[test]
+fn a_signed_message_reads_the_book_once() {
+    know(keys::public(ALICE), Trust::Verified);
+    know(keys::public(MALLORY), Trust::Unverified);
+    let before = super::SNAPSHOTS.with(std::cell::Cell::get);
+    let read = read(
+        fixture!("messages/pgpmime-signed-mismatch.eml"),
+        &Keys::none(),
+    );
+    assert_eq!(read.security.signature.unwrap().verdict, Verdict::Mismatch);
+    assert_eq!(super::SNAPSHOTS.with(std::cell::Cell::get) - before, 1);
+    // Plain mail never reads it.
+    let before = super::SNAPSHOTS.with(std::cell::Cell::get);
+    let _ = open(
+        b"From: <a@example.com>\r\nContent-Type: text/plain\r\n\r\nHi\r\n",
+        &bob(),
+    );
+    assert_eq!(super::SNAPSHOTS.with(std::cell::Cell::get), before);
+}
