@@ -150,6 +150,11 @@ pub(crate) mod test_book {
         });
     }
 
+    /// Goes back to the store's book on this thread.
+    pub(crate) fn clear() {
+        BOOK.with(|book| *book.borrow_mut() = None);
+    }
+
     pub(super) fn keys_for(addresses: &[String]) -> Option<Result<Vec<PublicKey>, MissingKeys>> {
         BOOK.with(|book| {
             let book = book.borrow();

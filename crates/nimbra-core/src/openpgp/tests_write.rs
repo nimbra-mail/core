@@ -600,24 +600,51 @@ fn head_and_entity(raw: &str) -> (&str, &str) {
     raw.split_at(at)
 }
 
+/// A header block without its `Autocrypt` fields (each with its folded lines), and how
+/// many there were.
+fn without_autocrypt(head: &str) -> (String, usize) {
+    let mut kept = String::with_capacity(head.len());
+    let mut found = 0;
+    let mut skipping = false;
+    for line in head.split_inclusive("\r\n") {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if !skipping {
+                kept.push_str(line);
+            }
+            continue;
+        }
+        skipping = line.to_ascii_lowercase().starts_with("autocrypt:");
+        if skipping {
+            found += 1;
+        } else {
+            kept.push_str(line);
+        }
+    }
+    (kept, found)
+}
+
 #[test]
 fn unprotected_and_signed_mail_is_written_as_before() {
     let plain = normalized(&sent(&rich(Protection::default()), &Keys::none(), false).unwrap());
     assert_eq!(plain, format!("{GOLDEN_SMTP}{GOLDEN_ENTITY}"));
+    assert!(!plain.contains("Autocrypt:"));
     let gmail = rich(Protection::default())
         .to_rfc822(false, &[], &Keys::none())
         .unwrap();
     assert_eq!(normalized(&gmail), format!("{GOLDEN_GMAIL}{GOLDEN_ENTITY}"));
 
-    // Signed, with either standard: the same headers, and the same entity signed as it is.
+    // Signed, with either standard: the same headers (and one Autocrypt header for
+    // OpenPGP, none for S/MIME), and the same entity signed as it is.
     crate::smime::tests::imported("golden-smime", ALICE);
-    for (keys, scheme) in [
-        (Keys::holding_openpgp(alice(), ALICE), Scheme::OpenPgp),
-        (Keys::of("golden-smime", ALICE), Scheme::Smime),
+    for (keys, scheme, autocrypt) in [
+        (Keys::holding_openpgp(alice(), ALICE), Scheme::OpenPgp, 1),
+        (Keys::of("golden-smime", ALICE), Scheme::Smime, 0),
     ] {
         let sign = Protection { scheme, ..SIGN };
         let signed = normalized(&sent(&rich(sign), &keys, false).unwrap());
         let (head, entity) = head_and_entity(&signed);
+        let (head, found) = without_autocrypt(head);
+        assert_eq!(found, autocrypt, "{scheme:?}");
         assert_eq!(head, GOLDEN_SMTP, "{scheme:?}");
         let (_, found) = split(entity.as_bytes());
         assert_eq!(text(&found[0]), GOLDEN_ENTITY, "{scheme:?}");
@@ -660,7 +687,10 @@ fn encrypted_mail_hides_its_subject_inside_as_rfc_9788_has_it() {
     let raw = sent(&rich(BOTH), &keys, false).unwrap();
     let whole = text(&raw);
     let (head, _) = head_and_entity(&whole);
-    // Outside: the same headers, Subject obscured (hcp_baseline).
+    // Outside: the same headers, Subject obscured (hcp_baseline), and the sender's
+    // Autocrypt header, outside only.
+    let (head, autocrypt) = without_autocrypt(head);
+    assert_eq!(autocrypt, 1);
     assert_eq!(
         normalized(head.as_bytes()),
         GOLDEN_SMTP.replace("Subject: =?UTF-8?B?UGxhbnM=?=", "Subject: [...]")
@@ -673,6 +703,10 @@ fn encrypted_mail_hides_its_subject_inside_as_rfc_9788_has_it() {
     let expected = "From: Alice <alice@example.org>\r\nDate: D\r\nMessage-ID: <plans@example.org>\r\nTo: bob@example.net\r\nCc: carol@example.org\r\nSubject: =?UTF-8?B?UGxhbnM=?=\r\nIn-Reply-To: <first@example.org>\r\nReferences: <zero@example.org>\r\n <first@example.org>\r\nHP-Outer: From: Alice <alice@example.org>\r\nHP-Outer: Date: D\r\nHP-Outer: Message-ID: <plans@example.org>\r\nHP-Outer: To: bob@example.net\r\nHP-Outer: Cc: carol@example.org\r\nHP-Outer: Subject: [...]\r\nHP-Outer: In-Reply-To: <first@example.org>\r\nHP-Outer: References: <zero@example.org>\r\n <first@example.org>\r\n";
     assert_eq!(normalized(inner_head.as_bytes()), expected);
     assert!(!inner.to_ascii_lowercase().contains("hidden@"), "never Bcc");
+    assert!(
+        !inner.to_ascii_lowercase().contains("autocrypt"),
+        "outside only"
+    );
     assert!(rest.starts_with("Content-Type: multipart/mixed; boundary=\""));
     assert!(
         rest.split("\r\n")
@@ -832,4 +866,65 @@ fn gnupg_reads_a_whole_header_protected_message() {
     let inner = text(&done.stdout);
     assert!(inner.contains("HP-Outer: Subject: [...]\r\n"));
     assert!(inner.contains("hp-legacy-display=\"1\"; hp=\"cipher\""));
+}
+
+#[test]
+fn drafts_and_s_mime_carry_no_autocrypt_header() {
+    book();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    for protection in [SIGN, ENCRYPT, BOTH] {
+        let draft = text(&sent(&rich(protection), &keys, true).unwrap());
+        assert!(!draft.contains("Autocrypt:"), "{protection:?}");
+    }
+    crate::smime::tests::imported("autocrypt-smime", ALICE);
+    let smime = Protection {
+        scheme: Scheme::Smime,
+        ..SIGN
+    };
+    let raw = text(&sent(&rich(smime), &Keys::of("autocrypt-smime", ALICE), false).unwrap());
+    assert!(!raw.contains("Autocrypt:"));
+}
+
+/// The book's own `keys_for` (not the test's) gives `seal` the same answer: the key for
+/// each address in any case, or every address without one.
+#[test]
+fn the_real_book_answers_seal_as_the_test_book_does() {
+    test_book::clear();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    super::super::book::add(
+        &fixture("carol.public.asc"),
+        crate::openpgp::KeyOrigin::Imported,
+    )
+    .unwrap();
+    let sealed = seal(
+        ENTITY.to_vec(),
+        ENCRYPT,
+        &keys,
+        ALICE,
+        &["Carol@Example.org".into()],
+        false,
+    )
+    .unwrap();
+    let armored = text(body_of(&split(&sealed).1[1]));
+    assert_eq!(testing::decrypt(&armored, &carol(), None).1, ENTITY);
+    let error = seal(
+        ENTITY.to_vec(),
+        ENCRYPT,
+        &keys,
+        ALICE,
+        &[
+            "carol@example.org".into(),
+            "Nobody-Real@Example.net".into(),
+            "dave-real@example.net".into(),
+        ],
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<MissingKeys>(),
+        Some(&MissingKeys(vec![
+            "nobody-real@example.net".into(),
+            "dave-real@example.net".into()
+        ]))
+    );
 }
