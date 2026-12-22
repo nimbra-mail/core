@@ -1,0 +1,559 @@
+//! Writing PGP/MIME: signed and encrypted messages read back with rPGP (and, in the
+//! ignored `gnupg_*` tests, with GnuPG 2.4), the keys each needs, and drafts.
+
+use mail_parser::MessageParser;
+
+use super::engine_write::testing;
+use super::test_book;
+use super::*;
+use crate::mail::{Outgoing, Person};
+use crate::openpgp::{MissingKeys, NoKey, SecretKey};
+use crate::protection::layers::{body_offset, parts};
+use crate::protection::{Keys, Protection, Scheme};
+
+const KEYS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/openpgp/keys");
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{KEYS}/{name}")).unwrap()
+}
+
+fn alice() -> SecretKey {
+    testing::secret(&fixture("alice.secret.TEST-ONLY.asc"), None)
+}
+
+fn bob() -> SecretKey {
+    testing::secret(
+        &fixture("bob.secret.TEST-ONLY.asc"),
+        Some("test-passphrase-bob"),
+    )
+}
+
+fn carol() -> SecretKey {
+    testing::secret(&fixture("carol.secret.TEST-ONLY.asc"), None)
+}
+
+const ALICE: &str = "alice@example.org";
+const BOB: &str = "bob@example.net";
+const CAROL: &str = "carol@example.org";
+
+const SIGN: Protection = Protection {
+    sign: true,
+    encrypt: false,
+    scheme: Scheme::OpenPgp,
+};
+const ENCRYPT: Protection = Protection {
+    sign: false,
+    encrypt: true,
+    scheme: Scheme::OpenPgp,
+};
+const BOTH: Protection = Protection {
+    sign: true,
+    encrypt: true,
+    scheme: Scheme::OpenPgp,
+};
+
+const ENTITY: &[u8] = b"Content-Type: text/plain; charset=UTF-8\r\n\
+Content-Transfer-Encoding: base64\r\n\r\nTWVldCBhdCBub29uLg0KQnJpbmcgdGhlIG1hcC4=\r\n";
+
+/// The book: bob's and carol's public keys.
+fn book() {
+    test_book::hold(&[(BOB, bob().public()), (CAROL, carol().public())]);
+}
+
+/// A sealed entity's boundary and parts, by its own Content-Type.
+fn split(sealed: &[u8]) -> (String, Vec<Vec<u8>>) {
+    let head = MessageParser::default().parse_headers(sealed).unwrap();
+    let kind = head.content_type().unwrap();
+    let full = format!("{}/{}", kind.ctype(), kind.subtype().unwrap_or_default());
+    let boundary = kind.attribute("boundary").unwrap();
+    let body = body_offset(sealed).unwrap();
+    let found = parts(&sealed[body..], boundary)
+        .into_iter()
+        .map(<[u8]>::to_vec)
+        .collect();
+    (full, found)
+}
+
+/// The body of a part, after its blank line.
+fn body_of(part: &[u8]) -> &[u8] {
+    &part[body_offset(part).unwrap()..]
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[test]
+fn nothing_asked_or_a_draft_asking_only_to_sign_goes_byte_for_byte() {
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let none = Protection {
+        scheme: Scheme::OpenPgp,
+        ..Protection::default()
+    };
+    assert_eq!(
+        seal(ENTITY.to_vec(), none, &keys, ALICE, &[], false).unwrap(),
+        ENTITY
+    );
+    assert_eq!(
+        seal(ENTITY.to_vec(), SIGN, &Keys::none(), ALICE, &[], true).unwrap(),
+        ENTITY
+    );
+}
+
+#[test]
+fn a_signed_message_is_rfc_3156_with_the_entity_byte_for_byte() {
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let sealed = seal(ENTITY.to_vec(), SIGN, &keys, ALICE, &[], false).unwrap();
+    let head = text(&sealed[..body_offset(&sealed).unwrap()]);
+    assert!(
+        head.contains("protocol=\"application/pgp-signature\""),
+        "{head}"
+    );
+    // Alice's key prefers SHA-512, as GnuPG made it.
+    assert!(head.contains("micalg=pgp-sha512"), "{head}");
+    let (kind, found) = split(&sealed);
+    assert_eq!(kind, "multipart/signed");
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0], ENTITY, "what was signed is the entity itself");
+    let signature = text(&found[1]);
+    assert!(signature.contains("Content-Type: application/pgp-signature; name=\"signature.asc\""));
+    let armored = text(body_of(&found[1]));
+    assert!(armored.starts_with("-----BEGIN PGP SIGNATURE-----\r\n"));
+    assert!(
+        !armored.replace("\r\n", "").contains('\n'),
+        "CRLF throughout"
+    );
+    assert!(sealed.iter().all(u8::is_ascii), "7-bit");
+    assert!(testing::verify_detached(
+        &armored,
+        ENTITY,
+        &alice().public()
+    ));
+    assert!(!testing::verify_detached(
+        &armored,
+        b"something else",
+        &alice().public()
+    ));
+    assert_eq!(
+        testing::detached_hash(&armored),
+        Some(pgp::crypto::hash::HashAlgorithm::Sha512)
+    );
+}
+
+#[test]
+fn a_key_with_no_hash_preference_signs_with_sha_256() {
+    let key = testing::generated("gen-sign@example.org", false);
+    let signed = engine_write::sign_detached(ENTITY, &key).unwrap();
+    assert_eq!(signed.micalg, "pgp-sha256");
+    assert!(testing::verify_detached(
+        &signed.armored,
+        ENTITY,
+        &key.public()
+    ));
+}
+
+#[test]
+fn an_rsa_key_signs_too() {
+    let keys = Keys::holding_openpgp(carol(), CAROL);
+    let sealed = seal(ENTITY.to_vec(), SIGN, &keys, CAROL, &[], false).unwrap();
+    let (_, found) = split(&sealed);
+    assert!(testing::verify_detached(
+        &text(body_of(&found[1])),
+        ENTITY,
+        &carol().public()
+    ));
+}
+
+#[test]
+fn an_encrypted_message_reaches_every_recipient_and_the_sender() {
+    book();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let recipients = [BOB.to_string(), CAROL.to_string()];
+    let sealed = seal(ENTITY.to_vec(), ENCRYPT, &keys, ALICE, &recipients, false).unwrap();
+    let (kind, found) = split(&sealed);
+    assert_eq!(kind, "multipart/encrypted");
+    let head = text(&sealed[..body_offset(&sealed).unwrap()]);
+    assert!(head.contains("protocol=\"application/pgp-encrypted\""));
+    assert_eq!(found.len(), 2);
+    assert!(text(&found[0]).starts_with("Content-Type: application/pgp-encrypted\r\n"));
+    assert_eq!(body_of(&found[0]), b"Version: 1\r\n");
+    let part = text(&found[1]);
+    assert!(part.contains("Content-Type: application/octet-stream; name=\"encrypted.asc\""));
+    assert!(part.contains("Content-Disposition: inline; filename=\"encrypted.asc\""));
+    let armored = text(body_of(&found[1]));
+    assert!(armored.starts_with("-----BEGIN PGP MESSAGE-----"));
+    assert!(
+        !sealed.windows(9).any(|w| w == b"Meet at n"),
+        "nothing in the clear"
+    );
+    for reader in [alice(), bob(), carol()] {
+        let (version, plain, signed) = testing::decrypt(&armored, &reader, Some(&alice().public()));
+        // GnuPG's keys advertise SEIPDv1 alone.
+        assert_eq!(version, 1);
+        assert_eq!(plain, ENTITY);
+        assert!(!signed, "not asked to sign");
+    }
+}
+
+#[test]
+fn signed_and_encrypted_is_one_openpgp_message_signed_inside() {
+    book();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let sealed = seal(ENTITY.to_vec(), BOTH, &keys, ALICE, &[BOB.into()], false).unwrap();
+    let (kind, found) = split(&sealed);
+    assert_eq!(
+        kind, "multipart/encrypted",
+        "not signed in the clear as well"
+    );
+    let armored = text(body_of(&found[1]));
+    let (_, plain, signed) = testing::decrypt(&armored, &bob(), Some(&alice().public()));
+    assert_eq!(plain, ENTITY);
+    assert!(signed);
+    let (_, _, by_bob) = testing::decrypt(&armored, &bob(), Some(&bob().public()));
+    assert!(!by_bob);
+}
+
+#[test]
+fn seipd_v2_only_when_every_key_advertises_it() {
+    let me = testing::generated("v2-me@example.org", true);
+    let modern = testing::generated("v2-them@example.org", true);
+    let keys = Keys::holding_openpgp(me.clone(), "v2-me@example.org");
+    test_book::hold(&[
+        ("v2-them@example.org", modern.public()),
+        (BOB, bob().public()),
+    ]);
+    let all_v2 = seal(
+        ENTITY.to_vec(),
+        BOTH,
+        &keys,
+        "v2-me@example.org",
+        &["v2-them@example.org".into()],
+        false,
+    )
+    .unwrap();
+    let armored = text(body_of(&split(&all_v2).1[1]));
+    let (version, plain, signed) = testing::decrypt(&armored, &modern, Some(&me.public()));
+    assert_eq!((version, plain.as_slice(), signed), (2, ENTITY, true));
+
+    let mixed = seal(
+        ENTITY.to_vec(),
+        ENCRYPT,
+        &keys,
+        "v2-me@example.org",
+        &["v2-them@example.org".into(), BOB.into()],
+        false,
+    )
+    .unwrap();
+    let armored = text(body_of(&split(&mixed).1[1]));
+    assert_eq!(testing::decrypt(&armored, &bob(), None).0, 1);
+    assert_eq!(testing::decrypt(&armored, &modern, None).0, 1);
+    assert_eq!(testing::decrypt(&armored, &me, None).1, ENTITY);
+}
+
+#[test]
+fn a_recipient_without_a_key_stops_the_message() {
+    book();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let recipients = [
+        BOB.to_string(),
+        "Nobody@Example.net".to_string(),
+        "dave@example.net".to_string(),
+    ];
+    let error = seal(ENTITY.to_vec(), BOTH, &keys, ALICE, &recipients, false).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<MissingKeys>(),
+        Some(&MissingKeys(vec![
+            "nobody@example.net".into(),
+            "dave@example.net".into()
+        ]))
+    );
+    // Signing alone needs no one's key.
+    assert!(seal(ENTITY.to_vec(), SIGN, &keys, ALICE, &recipients, false).is_ok());
+}
+
+#[test]
+fn the_sender_among_the_recipients_needs_no_key_in_the_book() {
+    test_book::hold(&[(BOB, bob().public())]);
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let recipients = [BOB.to_string(), "Alice@Example.org".to_string()];
+    let sealed = seal(ENTITY.to_vec(), ENCRYPT, &keys, ALICE, &recipients, false).unwrap();
+    let armored = text(body_of(&split(&sealed).1[1]));
+    assert_eq!(testing::decrypt(&armored, &alice(), None).1, ENTITY);
+}
+
+#[test]
+fn without_a_usable_key_for_the_sender_nothing_is_written() {
+    book();
+    let no_key = seal(ENTITY.to_vec(), SIGN, &Keys::none(), ALICE, &[], false).unwrap_err();
+    assert_eq!(no_key.downcast_ref::<NoKey>(), Some(&NoKey::Missing));
+    let draft = seal(ENTITY.to_vec(), ENCRYPT, &Keys::none(), ALICE, &[], true).unwrap_err();
+    assert_eq!(draft.downcast_ref::<NoKey>(), Some(&NoKey::Missing));
+
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    for protection in [SIGN, ENCRYPT, BOTH] {
+        let alias = seal(
+            ENTITY.to_vec(),
+            protection,
+            &keys,
+            "alias@example.org",
+            &[BOB.into()],
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            alias.downcast_ref::<NoKey>(),
+            Some(&NoKey::NotFor("alias@example.org".into()))
+        );
+    }
+    // Any case of the address is the key's.
+    assert!(
+        seal(
+            ENTITY.to_vec(),
+            SIGN,
+            &keys,
+            "Alice@EXAMPLE.org",
+            &[],
+            false
+        )
+        .is_ok()
+    );
+
+    let revoked = Keys::holding_openpgp(testing::revoked(alice()), ALICE);
+    for protection in [SIGN, ENCRYPT, BOTH] {
+        let error = seal(
+            ENTITY.to_vec(),
+            protection,
+            &revoked,
+            ALICE,
+            &[BOB.into()],
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error.downcast_ref::<NoKey>(), Some(&NoKey::Expired));
+    }
+    let draft = seal(ENTITY.to_vec(), ENCRYPT, &revoked, ALICE, &[], true).unwrap_err();
+    assert_eq!(draft.downcast_ref::<NoKey>(), Some(&NoKey::Expired));
+}
+
+#[test]
+fn a_revoked_recipient_key_is_not_encrypted_to() {
+    test_book::hold(&[(BOB, testing::revoked(bob()).public())]);
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    assert!(seal(ENTITY.to_vec(), ENCRYPT, &keys, ALICE, &[BOB.into()], false).is_err());
+}
+
+#[test]
+fn a_draft_is_encrypted_to_its_writer_alone_and_never_signed() {
+    // No key for the recipient: a draft is saved all the same.
+    test_book::hold(&[]);
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let sealed = seal(
+        ENTITY.to_vec(),
+        BOTH,
+        &keys,
+        ALICE,
+        &["nobody@example.net".into()],
+        true,
+    )
+    .unwrap();
+    let armored = text(body_of(&split(&sealed).1[1]));
+    let (_, plain, signed) = testing::decrypt(&armored, &alice(), Some(&alice().public()));
+    assert_eq!(plain, ENTITY);
+    assert!(!signed);
+    assert!(testing::decrypt_fails(&armored, &bob()));
+}
+
+fn outgoing(protection: Protection) -> Outgoing {
+    Outgoing {
+        to: BOB.to_string(),
+        subject: "Plans".to_string(),
+        body: "Meet at noon.\nBring the map.".to_string(),
+        from: Some(Person {
+            name: "Alice".into(),
+            address: ALICE.into(),
+        }),
+        protection,
+        ..Outgoing::default()
+    }
+}
+
+fn sent(mail: &Outgoing, keys: &Keys, draft: bool) -> anyhow::Result<Vec<u8>> {
+    let from = mail.from.clone().unwrap();
+    mail.to_rfc822_from(&from, "<plans@example.org>", draft, &[], keys)
+}
+
+#[test]
+fn a_draft_notes_what_it_asks_and_is_sealed_for_real_when_rebuilt() {
+    book();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    // Signing alone: the draft is plain, with the note, and reads back as asking for it.
+    let draft = sent(&outgoing(SIGN), &keys, true).unwrap();
+    let raw = text(&draft);
+    assert!(
+        raw.contains("X-Nimbra-Protection: openpgp, sign\r\n"),
+        "{raw}"
+    );
+    assert!(!raw.contains("multipart/signed"));
+    let read = crate::mime::draft(&draft, "d", "d", "", &keys).unwrap();
+    assert_eq!(read.protection, SIGN);
+    let again = sent(&Outgoing::from(&read), &keys, false).unwrap();
+    let again_text = text(&again);
+    assert!(!again_text.contains("X-Nimbra-Protection"));
+    assert!(again_text.contains("multipart/signed; protocol=\"application/pgp-signature\""));
+
+    // Encrypting: the draft is encrypted to Alice alone, with the note outside.
+    let draft = sent(&outgoing(BOTH), &keys, true).unwrap();
+    let raw = text(&draft);
+    assert!(raw.contains("X-Nimbra-Protection: openpgp, sign, encrypt\r\n"));
+    assert!(raw.contains("multipart/encrypted"));
+}
+
+/// The whole rebuild of an encrypted OpenPGP draft: opened with the writer's key, turned
+/// back into an `Outgoing`, sealed for its recipients. Needs agent R's `openpgp::open`
+/// (until then an encrypted PGP draft reads as `Locked`, so `mime::draft` is `None`).
+#[test]
+#[ignore = "needs agent R's openpgp::open to decrypt the draft"]
+fn an_encrypted_draft_is_opened_and_sealed_for_its_recipients_when_sent() {
+    book();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let draft = sent(&outgoing(BOTH), &keys, true).unwrap();
+    let read = crate::mime::draft(&draft, "d", "d", "", &keys).expect("R opens the draft");
+    assert_eq!(read.protection, BOTH);
+    assert_eq!(read.body, "Meet at noon.\nBring the map.");
+    let again = sent(&Outgoing::from(&read), &keys, false).unwrap();
+    assert!(!text(&again).contains("X-Nimbra-Protection"));
+    let bob_keys = Keys::holding_openpgp(bob(), BOB);
+    let opened = crate::protection::open(&again, &bob_keys);
+    assert_eq!(
+        opened.security.encryption,
+        crate::protection::Encryption::Decrypted
+    );
+}
+
+/// GnuPG 2.4 reads what Nimbra writes: run with `cargo test -- --ignored gnupg`, with `gpg`
+/// on PATH. Its home is a fresh directory under the system temp folder, never `~/.gnupg`.
+mod gnupg {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    use super::*;
+
+    struct Home(PathBuf);
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = Command::new("gpgconf")
+                .env("GNUPGHOME", &self.0)
+                .args(["--kill", "all"])
+                .output();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn home(keys: &[&str]) -> Home {
+        let dir = std::env::temp_dir().join(format!(
+            "nimbra-gnupg-{}",
+            crate::mail::random_hex(8).unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let home = Home(dir);
+        for key in keys {
+            let done = gpg(&home.0, &["--import", &format!("{KEYS}/{key}")]);
+            assert!(done.status.success(), "{}", text(&done.stderr));
+        }
+        home
+    }
+
+    fn gpg(home: &Path, args: &[&str]) -> Output {
+        Command::new("gpg")
+            .env("GNUPGHOME", home)
+            .args([
+                "--batch",
+                "--no-tty",
+                "--pinentry-mode",
+                "loopback",
+                "--passphrase",
+                "test-passphrase-bob",
+                "--trust-model",
+                "always",
+                "--status-fd",
+                "2",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn write(home: &Path, name: &str, bytes: &[u8]) -> String {
+        let path = home.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    #[ignore = "runs GnuPG"]
+    fn gnupg_verifies_a_signed_message() {
+        let home = home(&["alice.public.asc"]);
+        let keys = Keys::holding_openpgp(alice(), ALICE);
+        let sealed = sent(&outgoing(SIGN), &keys, false).unwrap();
+        let (kind, found) = split(&sealed);
+        assert_eq!(kind, "multipart/signed");
+        let content = write(&home.0, "content", &found[0]);
+        let signature = write(&home.0, "signature.asc", body_of(&found[1]));
+        let done = gpg(&home.0, &["--verify", &signature, &content]);
+        let status = text(&done.stderr);
+        assert!(done.status.success(), "{status}");
+        assert!(status.contains("[GNUPG:] GOODSIG"), "{status}");
+        assert!(status.contains("[GNUPG:] VALIDSIG"), "{status}");
+        assert!(
+            status.contains("Alice Example <alice@example.org>"),
+            "{status}"
+        );
+    }
+
+    #[test]
+    #[ignore = "runs GnuPG"]
+    fn gnupg_decrypts_and_verifies_a_signed_encrypted_message() {
+        book();
+        let home = home(&["alice.public.asc", "bob.secret.TEST-ONLY.asc"]);
+        let keys = Keys::holding_openpgp(alice(), ALICE);
+        let entity = ENTITY.to_vec();
+        let sealed = seal(entity.clone(), BOTH, &keys, ALICE, &[BOB.into()], false).unwrap();
+        let (_, found) = split(&sealed);
+        let message = write(&home.0, "encrypted.asc", body_of(&found[1]));
+        let done = gpg(&home.0, &["--decrypt", &message]);
+        let status = text(&done.stderr);
+        assert!(done.status.success(), "{status}");
+        assert_eq!(done.stdout, entity);
+        assert!(status.contains("[GNUPG:] DECRYPTION_OKAY"), "{status}");
+        assert!(status.contains("[GNUPG:] GOODSIG"), "{status}");
+        assert!(!status.contains("DECRYPTION_FAILED"), "{status}");
+    }
+
+    #[test]
+    #[ignore = "runs GnuPG"]
+    fn gnupg_decrypts_for_an_rsa_recipient() {
+        book();
+        let home = home(&["carol.secret.TEST-ONLY.asc"]);
+        let keys = Keys::holding_openpgp(alice(), ALICE);
+        let sealed = seal(
+            ENTITY.to_vec(),
+            ENCRYPT,
+            &keys,
+            ALICE,
+            &[CAROL.into()],
+            false,
+        )
+        .unwrap();
+        let (_, found) = split(&sealed);
+        let message = write(&home.0, "encrypted.asc", body_of(&found[1]));
+        let done = gpg(&home.0, &["--decrypt", &message]);
+        assert!(done.status.success(), "{}", text(&done.stderr));
+        assert_eq!(done.stdout, ENTITY);
+    }
+}
