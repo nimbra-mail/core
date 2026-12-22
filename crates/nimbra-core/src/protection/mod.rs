@@ -258,9 +258,10 @@ pub(crate) fn open<'a>(raw: &'a [u8], keys: &Keys) -> Opened<'a> {
             )
         });
     match scheme {
-        Some(Scheme::OpenPgp) => crate::openpgp::open(raw, keys),
-        // S/MIME, or nothing: `smime::open` hands ordinary mail back after its headers.
-        _ => crate::smime::open(raw, keys),
+        Some(Scheme::Smime) => crate::smime::open(raw, keys),
+        // OpenPGP, or nothing: inline PGP and Exchange's rewritten PGP/MIME have no type of
+        // their own; `openpgp::open` hands any other mail back as it is.
+        Some(Scheme::OpenPgp) | None => crate::openpgp::open(raw, keys),
     }
 }
 

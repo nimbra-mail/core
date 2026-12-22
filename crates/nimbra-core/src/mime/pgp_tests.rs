@@ -84,17 +84,19 @@ fn read(raw: &[u8]) -> Message {
 }
 
 #[test]
-fn a_pgp_signed_message_reads_as_ordinary_mail_with_no_verdict_and_no_signature_file() {
+fn a_pgp_signed_message_reads_as_ordinary_mail_with_no_s_mime_verdict_and_no_signature_file() {
     for content_type in [
         "multipart/signed; micalg=pgp-sha256; protocol=\"application/pgp-signature\"; boundary=\"sig\"",
         // Unquoted and in any case, as some clients write it.
         "multipart/signed; protocol=Application/PGP-Signature; micalg=PGP-SHA512; boundary=sig",
     ] {
         let read = read(&pgp_signed(content_type));
-        assert!(
-            read.security.is_none(),
-            "{content_type}: {:?}",
-            read.security
+        // Its made-up signature does not read: an OpenPGP `Invalid`, never S/MIME's.
+        assert_eq!(read.security.scheme, Scheme::OpenPgp, "{content_type}");
+        assert_eq!(
+            read.security.signature.as_ref().map(|s| s.verdict),
+            Some(crate::smime::Verdict::Invalid),
+            "{content_type}"
         );
         assert!(
             read.attachments.is_empty(),

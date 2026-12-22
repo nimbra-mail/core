@@ -1,56 +1,768 @@
-//! A PGP/MIME message read (owned by agent R): its layers taken off, outermost first,
-//! until what is left is the message itself, which `mime` reads as it reads any.
+//! An OpenPGP message read (owned by agent R): its layers taken off, outermost first, until
+//! what is left is the message itself, which `mime` reads as it reads any.
 //!
-//! - `multipart/signed` (`application/pgp-signature`): the first part is what was signed,
-//!   byte for byte between the boundaries; the second its detached signature.
+//! What is opened, only ever at the root of the message (or of what a layer held), never in
+//! a part of a plain message ("Johnny, You Are Fired"; "Re: What's Up Johnny?"):
+//!
+//! - `multipart/signed` (`application/pgp-signature`, RFC 3156): the first part is what was
+//!   signed, byte for byte between the boundaries (CRLF, as signed: nothing re-encoded);
+//!   the second its detached signature.
 //! - `multipart/encrypted` (`application/pgp-encrypted`): a `Version: 1` part, then the
-//!   encrypted message, decrypted with the account's key.
+//!   encrypted message, decrypted with the account's key; a signature inside it (signed and
+//!   encrypted at once, RFC 3156 §6.2) is checked as it is read.
+//! - Exchange's "mixed-up" PGP/MIME: a `multipart/mixed` of an empty text part (or none),
+//!   the `application/pgp-encrypted` part and the encrypted message as a file, read as the
+//!   `multipart/encrypted` it was (as Thunderbird and GpgOL repair it). Top level only.
+//! - Inline PGP: a `text/plain` body that is, but for blank space around it, one whole
+//!   cleartext-signed message (checked, shown without its armor) or one armored
+//!   `PGP MESSAGE` (decrypted). A body with anything else around the block is plain text.
 //!
-//! What is left keeps the outer message's headers and takes the inner entity's
-//! `Content-*` ones (`protection::layers::spliced`). Anything that cannot be opened is left
-//! as it is, so a message is always shown.
+//! At most `MAX_LAYERS` are taken off (signed and encrypted, and signed again inside).
+//! What is left keeps the outer message's headers and takes the inner entity's `Content-*`
+//! ones; an inner entity marked as carrying protected headers (Memory Hole's
+//! `protected-headers="v1"`, RFC 9788's `hp="cipher"` or `hp="clear"`) also gives its own
+//! Subject, To, Cc, Reply-To and Date in place of the outer ones, and RFC 9788's legacy
+//! display lines (`hp-legacy-display="1"`) are taken off its text. From stays the outer
+//! one: it is what the provider's authentication results speak for.
 //!
-//! Until signatures are checked and messages decrypted here, a signed message reads as
-//! ordinary mail (its first part, no verdict, no `signature.asc` file) and an encrypted
-//! one is `Locked`, its `encrypted.asc` a file to open elsewhere.
+//! The one verdict, for the outermost signature found, maps onto `Verdict` so:
+//!
+//! | Signature | Verdict | Signer |
+//! | --- | --- | --- |
+//! | Holds, by a key with a User ID for From that the user verified (or the account's own) | `Trusted` | the key |
+//! | Holds, by a key with a User ID for From the book has unverified (TOFU), as changed, or that came attached to the message | `Untrusted` | the key |
+//! | Holds, by a key with no User ID for From | `Mismatch` | the key |
+//! | Made by a key neither the book nor the message has | `Untrusted` | none |
+//! | Does not hold (changed since, forged), SHA-1, MD5 or RIPEMD-160, or no signature that can be read | `Invalid` | none |
+//!
+//! With several signatures, any that does not hold (or is weak) makes the message
+//! `Invalid`; else the first that holds speaks.
+//!
+//! Encryption: `Decrypted` when a layer was decrypted (only ever with a valid MDC or AEAD
+//! tag, `engine_read`); `Locked` when it could not be (no key on this device, not encrypted
+//! to it, no integrity protection, damaged), the message left as it came so its
+//! `encrypted.asc` can be saved and opened elsewhere. Every `Security` said here is
+//! `Scheme::OpenPgp`. A message that is none of the above is handed back as it is.
+//!
+//! Keys that come with a message (`application/pgp-keys`) are used to check its own
+//! signature, never added to the book here; Autocrypt headers are not read here either.
 
 use std::borrow::Cow;
 
 use mail_parser::MessageParser;
 
-use crate::protection::layers::{body_offset, parts, spliced};
-use crate::protection::{Encryption, Keys, Opened, Scheme, scheme_of};
+use super::engine_read::{self, Checked, NotDecrypted, Outcome};
+use super::{Fingerprint, PublicKey, Trust};
+use crate::protection::layers::{body_offset, canonical, fields, parts, spliced};
+use crate::protection::{
+    Encryption, Keys, Opened, Scheme, Security, Signature, Verdict, scheme_of,
+};
 
-/// Takes `raw`'s PGP/MIME layers off.
+/// The most layers taken off one message: signed and encrypted, and signed again inside.
+const MAX_LAYERS: usize = 3;
+
+/// The most keys taken from the parts of one message.
+const MAX_ATTACHED_KEYS: usize = 8;
+
+/// Inner headers a protected-headers entity speaks for, lowercase.
+const PROTECTED: [&[u8]; 5] = [b"subject", b"to", b"cc", b"reply-to", b"date"];
+
+/// Takes `raw`'s OpenPGP layers off. Anything else is handed back as it is.
 pub(crate) fn open<'a>(raw: &'a [u8], keys: &Keys) -> Opened<'a> {
-    let _ = keys;
     let mut opened = Opened::plain(raw);
-    let Some(head) = MessageParser::default().parse_headers(raw) else {
-        return opened;
-    };
-    let Some(kind) = head.content_type() else {
-        return opened;
-    };
-    let type_and_subtype =
-        format!("{}/{}", kind.ctype(), kind.subtype().unwrap_or_default()).to_ascii_lowercase();
-    if scheme_of(&type_and_subtype, kind.attribute("protocol")) != Some(Scheme::OpenPgp) {
+    if !may_be_openpgp(raw) {
+        // Ordinary mail (`protection::open` sends all of it here): as it came, unparsed.
         return opened;
     }
-    match type_and_subtype.as_str() {
-        "multipart/signed" => {
-            let content = kind.attribute("boundary").and_then(|boundary| {
-                let body = body_offset(raw)?;
-                let content = *parts(&raw[body..], boundary).first()?;
-                Some(spliced(raw, body, content))
-            });
-            if let Some(content) = content {
-                opened.raw = Cow::Owned(content);
+    let mut reader = Reader::new(raw, keys);
+    for layer in 0..MAX_LAYERS {
+        match peel(&opened.raw, &mut reader, layer == 0) {
+            Peeled::Plain => break,
+            Peeled::Locked => {
+                opened.security.encryption = Encryption::Locked;
+                opened.security.scheme = Scheme::OpenPgp;
+                break;
+            }
+            Peeled::Layer {
+                inner,
+                checked,
+                decrypted,
+            } => {
+                if decrypted {
+                    opened.security.encryption = Encryption::Decrypted;
+                    opened.security.scheme = Scheme::OpenPgp;
+                }
+                if let Some(checked) = checked
+                    && opened.security.signature.is_none()
+                {
+                    // The outermost signature speaks for the message; one inside it signs
+                    // nothing more.
+                    opened.security.signature = Some(reader.signature(&checked));
+                    opened.security.scheme = Scheme::OpenPgp;
+                }
+                opened.raw = Cow::Owned(inner);
             }
         }
-        _ => {
-            opened.security.encryption = Encryption::Locked;
-            opened.security.scheme = Scheme::OpenPgp;
-        }
+    }
+    if opened.security.is_none() {
+        // A signed message without its signature part reads as ordinary mail.
+        opened.security = Security::default();
     }
     opened
 }
+
+/// Whether `raw` can be OpenPGP at all, by its bytes alone (no parsing, no copy): a header
+/// naming a `pgp-` protocol (PGP/MIME), a `text/plain` body that starts (after blank space)
+/// with `-----BEGIN PGP` (inline), or a `multipart/mixed` body with an
+/// `application/pgp-encrypted` part (Exchange). It costs a look at the header block, and a
+/// scan of the body only for `multipart/mixed` mail.
+pub(super) fn may_be_openpgp(raw: &[u8]) -> bool {
+    let Some(body) = body_offset(raw) else {
+        return false;
+    };
+    let (head, rest) = raw.split_at(body);
+    contains_any_case(head, b"pgp-")
+        || (contains_any_case(head, b"text/plain")
+            && rest.trim_ascii_start().starts_with(b"-----BEGIN PGP "))
+        || (contains_any_case(head, b"multipart/mixed")
+            && contains_any_case(rest, b"application/pgp-encrypted"))
+}
+
+fn contains_any_case(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+enum Peeled {
+    /// Not OpenPGP (any more): nothing to take off.
+    Plain,
+    /// Encrypted, and not to be opened here.
+    Locked,
+    /// One layer taken off: the message inside, its signatures when it was signed (none
+    /// read is an empty list), and whether it was decrypted.
+    Layer {
+        inner: Vec<u8>,
+        checked: Option<Vec<Checked>>,
+        decrypted: bool,
+    },
+}
+
+/// What reading one message needs, looked up once and only when needed.
+struct Reader<'k> {
+    keys: &'k Keys,
+    /// The message, for its From.
+    raw: &'k [u8],
+    /// The sender's address (From), lowercase: `None` until asked.
+    from: Option<String>,
+    /// Keys the message carried (`application/pgp-keys`), to check its signature with.
+    attached: Vec<PublicKey>,
+    /// The account's secret key: `None` until asked, `Some(None)` when it has none.
+    secret: Option<Option<std::sync::Arc<super::SecretKey>>>,
+}
+
+impl<'k> Reader<'k> {
+    fn new(raw: &'k [u8], keys: &'k Keys) -> Self {
+        Self {
+            keys,
+            raw,
+            from: None,
+            attached: Vec::new(),
+            secret: None,
+        }
+    }
+
+    /// The sender's address, read once (only mail with a signature needs it).
+    fn from(&mut self) -> String {
+        let raw = self.raw;
+        self.from
+            .get_or_insert_with(|| {
+                crate::mime::headers(raw)
+                    .map(|headers| headers.from.address.trim().to_lowercase())
+                    .unwrap_or_default()
+            })
+            .clone()
+    }
+
+    fn secret(&mut self) -> Option<std::sync::Arc<super::SecretKey>> {
+        self.secret
+            .get_or_insert_with(|| self.keys.openpgp().ok().flatten())
+            .clone()
+    }
+
+    /// The keys a signature in this message is checked against: the book's for From, the
+    /// account's own when it is from the account, and those the message carries.
+    fn verifying_keys(&mut self) -> Vec<PublicKey> {
+        let from = self.from();
+        let mut keys = book_keys(&from);
+        if !from.is_empty()
+            && from == self.keys.address()
+            && let Some(secret) = self.secret()
+        {
+            keys.push(secret.public());
+        }
+        keys.extend(self.attached.iter().cloned());
+        keys
+    }
+
+    /// Keys of the book for signers checked as unknown, by the issuer they name: a
+    /// signature by someone known under another address is then a `Mismatch`, not an
+    /// unknown signer.
+    fn issuer_keys(&self, checked: &[Checked]) -> Vec<PublicKey> {
+        checked
+            .iter()
+            .filter(|check| check.outcome == Outcome::UnknownKey)
+            .filter_map(|check| check.issuer.as_ref())
+            .flat_map(book_issuer_keys)
+            .collect()
+    }
+
+    /// Signatures checked with `verify` against the verifying keys, and once more with the
+    /// book's keys for any issuer not among them.
+    fn checked(&mut self, mut verify: impl FnMut(&[PublicKey]) -> Vec<Checked>) -> Vec<Checked> {
+        let keys = self.verifying_keys();
+        let checked = verify(&keys);
+        let more = self.issuer_keys(&checked);
+        if more.is_empty() {
+            return checked;
+        }
+        let keys: Vec<PublicKey> = keys.into_iter().chain(more).collect();
+        verify(&keys)
+    }
+
+    /// The signature as the user is shown it (the module's table).
+    fn signature(&mut self, checked: &[Checked]) -> Signature {
+        let invalid = Signature {
+            verdict: Verdict::Invalid,
+            signer: None,
+        };
+        if checked.is_empty()
+            || checked
+                .iter()
+                .any(|check| matches!(check.outcome, Outcome::Bad | Outcome::Weak))
+        {
+            return invalid;
+        }
+        let Some(info) = checked.iter().find_map(|check| match &check.outcome {
+            Outcome::Good(info) => Some(info.clone()),
+            _ => None,
+        }) else {
+            return Signature {
+                verdict: Verdict::Untrusted,
+                signer: None,
+            };
+        };
+        let from = self.from();
+        let verdict = if from.is_empty() || !info.is_for(&from) {
+            Verdict::Mismatch
+        } else if self.is_own(&info.fingerprint)
+            || book_trust(&info.fingerprint) == Some(Trust::Verified)
+        {
+            Verdict::Trusted
+        } else {
+            Verdict::Untrusted
+        };
+        Signature {
+            verdict,
+            signer: Some(info.certificate()),
+        }
+    }
+
+    fn is_own(&mut self, fingerprint: &Fingerprint) -> bool {
+        self.from() == self.keys.address()
+            && self
+                .secret()
+                .is_some_and(|secret| secret.fingerprint() == *fingerprint)
+    }
+
+    /// Notes the keys `entity` carries as parts of its own.
+    fn note_attached(&mut self, entity: &[u8]) {
+        if self.attached.len() >= MAX_ATTACHED_KEYS {
+            return;
+        }
+        let Some(parsed) = MessageParser::default().parse(entity) else {
+            return;
+        };
+        for part in parsed.parts() {
+            if part.is_content_type("application", "pgp-keys") {
+                let found = engine_read::attached_keys(&part.decoded());
+                let room = MAX_ATTACHED_KEYS.saturating_sub(self.attached.len());
+                self.attached.extend(found.into_iter().take(room));
+            }
+        }
+    }
+}
+
+fn peel(raw: &[u8], reader: &mut Reader, top: bool) -> Peeled {
+    let Some(head) = MessageParser::default().parse_headers(raw) else {
+        return Peeled::Plain;
+    };
+    let Some(kind) = head.content_type() else {
+        return Peeled::Plain;
+    };
+    let type_and_subtype =
+        format!("{}/{}", kind.ctype(), kind.subtype().unwrap_or_default()).to_ascii_lowercase();
+    let boundary = kind.attribute("boundary").map(str::to_string);
+    let charset = kind.attribute("charset").map(str::to_string);
+    let openpgp = scheme_of(&type_and_subtype, kind.attribute("protocol")) == Some(Scheme::OpenPgp);
+    let Some(body) = body_offset(raw) else {
+        return Peeled::Plain;
+    };
+    match type_and_subtype.as_str() {
+        "multipart/signed" if openpgp => match boundary {
+            Some(boundary) => detached(raw, body, &boundary, reader),
+            None => Peeled::Plain,
+        },
+        "multipart/encrypted" if openpgp => {
+            let Some(boundary) = boundary else {
+                return Peeled::Locked;
+            };
+            let encrypted = parts(&raw[body..], &boundary)
+                .get(1)
+                .and_then(|part| decoded(part));
+            match encrypted {
+                Some(ciphertext) => decrypted(raw, body, &ciphertext, reader, None),
+                None => Peeled::Locked,
+            }
+        }
+        "multipart/mixed" if top => match boundary.and_then(|b| mixed_up(&raw[body..], &b)) {
+            Some(ciphertext) => decrypted(raw, body, &ciphertext, reader, None),
+            None => Peeled::Plain,
+        },
+        "text/plain" => inline(raw, body, charset.as_deref(), reader),
+        _ => Peeled::Plain,
+    }
+}
+
+/// `multipart/signed`: its first part checked against the signature in its second.
+fn detached(raw: &[u8], body: usize, boundary: &str, reader: &mut Reader) -> Peeled {
+    let parts = parts(&raw[body..], boundary);
+    let Some(content) = parts.first() else {
+        return Peeled::Plain;
+    };
+    let content = canonical(content);
+    let inner = splice(raw, body, &content);
+    let Some(signature) = parts.get(1) else {
+        // No signature at all: what was meant to be signed, read as ordinary mail.
+        return Peeled::Layer {
+            inner,
+            checked: None,
+            decrypted: false,
+        };
+    };
+    let signature = decoded(signature).unwrap_or_default();
+    reader.note_attached(&content);
+    let checked = reader.checked(|keys| engine_read::verify_detached(&content, &signature, keys));
+    Peeled::Layer {
+        inner,
+        checked: Some(checked),
+        decrypted: false,
+    }
+}
+
+/// An encrypted message (`ciphertext`, armored or binary) decrypted with the account's
+/// key: the entity it holds put under `raw`'s headers (or `text`, for inline PGP, as a
+/// text body in that charset).
+fn decrypted(
+    raw: &[u8],
+    body: usize,
+    ciphertext: &[u8],
+    reader: &mut Reader,
+    text: Option<&str>,
+) -> Peeled {
+    let Some(secret) = reader.secret() else {
+        return Peeled::Locked;
+    };
+    let keys = reader.verifying_keys();
+    let first = engine_read::decrypt(ciphertext, &secret, &keys);
+    let opened = match first {
+        Ok(opened) => {
+            let more = reader.issuer_keys(&opened.signatures);
+            if more.is_empty() {
+                Ok(opened)
+            } else {
+                let keys: Vec<PublicKey> = keys.into_iter().chain(more).collect();
+                engine_read::decrypt(ciphertext, &secret, &keys)
+            }
+        }
+        Err(error) => Err(error),
+    };
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(NotDecrypted::NotForKey | NotDecrypted::Integrity | NotDecrypted::Malformed) => {
+            return Peeled::Locked;
+        }
+    };
+    let entity = match text {
+        Some(charset) => text_entity(&opened.plaintext, charset),
+        None => opened.plaintext,
+    };
+    // A key carried inside counts for a signature inside: note it, and check again.
+    let checked = if opened.signatures.is_empty() {
+        None
+    } else if opened
+        .signatures
+        .iter()
+        .any(|check| check.outcome == Outcome::UnknownKey)
+        && text.is_none()
+    {
+        reader.note_attached(&entity);
+        let keys = reader.verifying_keys();
+        let again = engine_read::decrypt(ciphertext, &secret, &keys)
+            .map(|again| again.signatures)
+            .unwrap_or(opened.signatures);
+        Some(again)
+    } else {
+        Some(opened.signatures)
+    };
+    Peeled::Layer {
+        inner: splice(raw, body, &entity),
+        checked,
+        decrypted: true,
+    }
+}
+
+/// Inline PGP: a text body that is one whole armored block.
+fn inline(raw: &[u8], body: usize, charset: Option<&str>, reader: &mut Reader) -> Peeled {
+    // Only a body that is the armored block, as written: not one encoded (base64) or with
+    // anything before it.
+    if !raw[body..]
+        .trim_ascii_start()
+        .starts_with(b"-----BEGIN PGP ")
+    {
+        return Peeled::Plain;
+    }
+    // Its transfer encoding undone, its charset not: the bytes as they were signed.
+    let Some(text) = decoded(raw) else {
+        return Peeled::Plain;
+    };
+    let text = text.trim_ascii();
+    const SIGNED: &[u8] = b"-----BEGIN PGP SIGNED MESSAGE-----";
+    const SIGNATURE_END: &[u8] = b"-----END PGP SIGNATURE-----";
+    const MESSAGE: &[u8] = b"-----BEGIN PGP MESSAGE-----";
+    const MESSAGE_END: &[u8] = b"-----END PGP MESSAGE-----";
+    let charset = charset.unwrap_or("utf-8");
+    if text.starts_with(SIGNED)
+        && text.ends_with(SIGNATURE_END)
+        && count(text, b"-----BEGIN PGP ") == 2
+        && count(text, b"-----END PGP ") == 1
+    {
+        let mut signed_text = None;
+        let checked = reader.checked(|keys| match engine_read::verify_cleartext(text, keys) {
+            Ok((verified, checked)) => {
+                signed_text.get_or_insert(verified);
+                checked
+            }
+            Err(_) => Vec::new(),
+        });
+        let Some(signed_text) = signed_text else {
+            return Peeled::Plain;
+        };
+        return Peeled::Layer {
+            inner: splice(raw, body, &text_entity(signed_text.as_bytes(), "utf-8")),
+            checked: Some(checked),
+            decrypted: false,
+        };
+    }
+    if text.starts_with(MESSAGE)
+        && text.ends_with(MESSAGE_END)
+        && count(text, b"-----BEGIN PGP ") == 1
+        && count(text, b"-----END PGP ") == 1
+    {
+        return decrypted(raw, body, text, reader, Some(charset));
+    }
+    Peeled::Plain
+}
+
+/// Exchange's rewrite of PGP/MIME: the encrypted message it carries, when `body` (of a
+/// `multipart/mixed`) is no more than an empty text part, the `application/pgp-encrypted`
+/// part saying `Version: 1`, and the encrypted message.
+fn mixed_up(body: &[u8], boundary: &str) -> Option<Vec<u8>> {
+    let mut rest = parts(body, boundary).into_iter().filter_map(|part| {
+        let parsed = MessageParser::default().parse(part)?;
+        let root = parsed.root_part();
+        let is_text = root.is_content_type("text", "plain") || root.content_type().is_none();
+        if is_text && root.decoded().trim_ascii().is_empty() {
+            return None;
+        }
+        Some(part)
+    });
+    let (control, message) = (rest.next()?, rest.next()?);
+    if rest.next().is_some() {
+        return None;
+    }
+    let control_part = MessageParser::default().parse(control)?;
+    if !control_part
+        .root_part()
+        .is_content_type("application", "pgp-encrypted")
+        || !contains(&control_part.root_part().decoded(), b"Version: 1")
+    {
+        return None;
+    }
+    let ciphertext = decoded(message)?;
+    let armored = ciphertext.trim_ascii();
+    (armored.starts_with(b"-----BEGIN PGP MESSAGE-----")
+        && armored.ends_with(b"-----END PGP MESSAGE-----"))
+    .then_some(ciphertext)
+}
+
+/// A part's content, its transfer encoding undone.
+fn decoded(part: &[u8]) -> Option<Vec<u8>> {
+    MessageParser::default()
+        .parse(part)
+        .map(|parsed| parsed.root_part().decoded().into_owned())
+}
+
+/// A `Content-Transfer-Encoding`, lowercase.
+fn transfer_encoding(head: &mail_parser::Message) -> Option<String> {
+    let value = head.headers().get("Content-Transfer-Encoding")?.raw_value();
+    Some(String::from_utf8_lossy(value).trim().to_ascii_lowercase())
+}
+
+/// A plain text entity holding `text` in `charset`.
+fn text_entity(text: &[u8], charset: &str) -> Vec<u8> {
+    let charset: String = charset
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        .take(40)
+        .collect();
+    let charset = if charset.is_empty() {
+        "utf-8".into()
+    } else {
+        charset
+    };
+    let mut entity = format!(
+        "Content-Type: text/plain; charset=\"{charset}\"\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
+    )
+    .into_bytes();
+    entity.extend_from_slice(text);
+    entity
+}
+
+/// The message inside: `spliced` (the outer headers but their `Content-*` ones, then
+/// `entity`), save that an entity carrying protected headers gives its own.
+fn splice(raw: &[u8], body: usize, entity: &[u8]) -> Vec<u8> {
+    let Some(protection) = protected(entity) else {
+        return spliced(raw, body, entity);
+    };
+    let Some(entity_body) = body_offset(entity) else {
+        return spliced(raw, body, entity);
+    };
+    let inner_fields = fields(&entity[..entity_body]);
+    let given: Vec<Vec<u8>> = inner_fields
+        .iter()
+        .map(|field| name_of(field))
+        .filter(|name| PROTECTED.contains(&name.as_slice()))
+        .collect();
+    let mut out = Vec::with_capacity(raw.len().min(body) + entity.len());
+    for field in fields(&raw[..body.min(raw.len())]) {
+        let name = name_of(field);
+        if !name.starts_with(b"content-") && !given.contains(&name) {
+            out.extend_from_slice(field);
+        }
+    }
+    for field in &inner_fields {
+        let name = name_of(field);
+        if name.starts_with(b"content-") || PROTECTED.contains(&name.as_slice()) {
+            out.extend_from_slice(field);
+            if !field.ends_with(b"\n") {
+                out.extend_from_slice(b"\r\n");
+            }
+        }
+    }
+    out.extend_from_slice(b"\r\n");
+    let text = &entity[entity_body..];
+    match protection {
+        Protected::LegacyDisplay => out.extend_from_slice(without_legacy_display(text)),
+        Protected::Headers => out.extend_from_slice(text),
+    }
+    out
+}
+
+enum Protected {
+    Headers,
+    /// RFC 9788, with its legacy display lines at the top of a text body.
+    LegacyDisplay,
+}
+
+/// Whether `entity` carries protected headers, by its `Content-Type`.
+fn protected(entity: &[u8]) -> Option<Protected> {
+    let head = MessageParser::default().parse_headers(entity)?;
+    let kind = head.content_type()?;
+    let memory_hole = kind
+        .attribute("protected-headers")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("v1"));
+    let rfc9788 = kind.attribute("hp").is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "cipher" | "clear"
+        )
+    });
+    if !memory_hole && !rfc9788 {
+        return None;
+    }
+    let plain_text = kind.ctype().eq_ignore_ascii_case("text")
+        && kind
+            .subtype()
+            .is_some_and(|subtype| subtype.eq_ignore_ascii_case("plain"));
+    let legacy = rfc9788
+        && plain_text
+        && kind
+            .attribute("hp-legacy-display")
+            .is_some_and(|value| value.trim() == "1")
+        && transfer_encoding(&head)
+            .is_none_or(|encoding| matches!(encoding.as_str(), "7bit" | "8bit" | "binary"));
+    Some(if legacy {
+        Protected::LegacyDisplay
+    } else {
+        Protected::Headers
+    })
+}
+
+/// A text body without RFC 9788's legacy display element: its first lines, when each is
+/// a `Name: value` header line, up to and with the blank line after them.
+fn without_legacy_display(text: &[u8]) -> &[u8] {
+    let mut at = 0;
+    let mut seen = false;
+    while at < text.len() {
+        let end = text[at..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(text.len(), |end| at + end + 1);
+        let line = text[at..end].trim_ascii();
+        if line.is_empty() {
+            return if seen { &text[end..] } else { text };
+        }
+        let header = line.iter().position(|&b| b == b':').is_some_and(|colon| {
+            colon > 0
+                && line[..colon]
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        });
+        if !header {
+            return text;
+        }
+        seen = true;
+        at = end;
+    }
+    text
+}
+
+/// A header field's name, lowercase, trimmed.
+fn name_of(field: &[u8]) -> Vec<u8> {
+    field
+        .split(|&b| b == b':')
+        .next()
+        .unwrap_or_default()
+        .trim_ascii()
+        .to_ascii_lowercase()
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    count(haystack, needle) > 0
+}
+
+fn count(haystack: &[u8], needle: &[u8]) -> usize {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return 0;
+    }
+    haystack
+        .windows(needle.len())
+        .filter(|w| *w == needle)
+        .count()
+}
+
+// The book, as reading asks it. Tests hold their own (`testing`), so they never reach the
+// app's store.
+
+#[cfg(not(test))]
+fn book_keys(address: &str) -> Vec<PublicKey> {
+    if address.is_empty() {
+        return Vec::new();
+    }
+    super::book::keys_of(address)
+}
+
+#[cfg(not(test))]
+fn book_trust(fingerprint: &Fingerprint) -> Option<Trust> {
+    super::book::list()
+        .into_iter()
+        .find(|known| known.info.fingerprint == *fingerprint)
+        .map(|known| known.trust)
+}
+
+/// The book's keys whose fingerprint (or key id, its last eight bytes) is `issuer`.
+#[cfg(not(test))]
+fn book_issuer_keys(issuer: &Fingerprint) -> Vec<PublicKey> {
+    let known = super::book::list()
+        .into_iter()
+        .find(|known| is_issuer(&known.info.fingerprint, issuer));
+    known
+        .into_iter()
+        .flat_map(|known| known.info.addresses)
+        .flat_map(|address| super::book::keys_of(&address))
+        .filter(|key| is_issuer(&key.fingerprint(), issuer))
+        .collect()
+}
+
+fn is_issuer(fingerprint: &Fingerprint, issuer: &Fingerprint) -> bool {
+    let (fingerprint, issuer) = (fingerprint.as_bytes(), issuer.as_bytes());
+    !issuer.is_empty()
+        && (fingerprint == issuer || (issuer.len() == 8 && fingerprint.ends_with(issuer)))
+}
+
+#[cfg(test)]
+fn book_keys(address: &str) -> Vec<PublicKey> {
+    testing::BOOK.with(|book| {
+        book.borrow()
+            .iter()
+            .filter(|(key, _)| engine_read::key_info(key).is_for(address))
+            .map(|(key, _)| key.clone())
+            .collect()
+    })
+}
+
+#[cfg(test)]
+fn book_trust(fingerprint: &Fingerprint) -> Option<Trust> {
+    testing::BOOK.with(|book| {
+        book.borrow()
+            .iter()
+            .find(|(key, _)| key.fingerprint() == *fingerprint)
+            .map(|(_, trust)| *trust)
+    })
+}
+
+#[cfg(test)]
+fn book_issuer_keys(issuer: &Fingerprint) -> Vec<PublicKey> {
+    testing::BOOK.with(|book| {
+        book.borrow()
+            .iter()
+            .filter(|(key, _)| is_issuer(&key.fingerprint(), issuer))
+            .map(|(key, _)| key.clone())
+            .collect()
+    })
+}
+
+#[cfg(test)]
+pub(super) mod testing {
+    use std::cell::RefCell;
+
+    use super::super::{PublicKey, Trust};
+
+    thread_local! {
+        /// The book a test reads with (each test runs on its own thread).
+        pub(in super::super) static BOOK: RefCell<Vec<(PublicKey, Trust)>> =
+            const { RefCell::new(Vec::new()) };
+    }
+
+    /// Puts `key` in this test's book, trusted as `trust`.
+    pub(in super::super) fn know(key: PublicKey, trust: Trust) {
+        BOOK.with(|book| book.borrow_mut().push((key, trust)));
+    }
+}
+
+#[cfg(test)]
+#[path = "tests_read.rs"]
+mod tests_read;

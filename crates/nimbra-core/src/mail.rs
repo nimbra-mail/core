@@ -2293,6 +2293,9 @@ pub struct Message {
     pub bin: Option<Bin>,
     /// Its S/MIME signature and encryption, as checked when it was read.
     pub security: crate::smime::Security,
+    /// The Subject its encryption hid, when it carries protected headers (OpenPGP's Memory
+    /// Hole or RFC 9788): shown in place of the outer one (`listing::Row::fill`).
+    pub protected_subject: Option<String>,
 }
 
 /// The most an empty of Trash or Spam deletes at once (`Provider::empty_bin`): what is past
