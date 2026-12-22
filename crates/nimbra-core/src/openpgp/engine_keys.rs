@@ -954,3 +954,30 @@ pub(crate) fn certified_by(key: &PublicKey, certifier: &SecretKey) -> Result<Pub
     user.signatures.push(signature);
     Ok(PublicKey(key))
 }
+
+/// `key` with another User ID, self-signed (tests).
+#[cfg(test)]
+pub(crate) fn with_user_id(key: &SecretKey, user_id: &str) -> Result<SecretKey> {
+    use pgp::packet::{SignatureConfig, UserId};
+    let mut key = key.0.clone();
+    let mut rng = rand::rng();
+    let id = UserId::from_str(Default::default(), user_id)?;
+    let mut config =
+        SignatureConfig::from_key(&mut rng, &key.primary_key, SignatureType::CertPositive)?;
+    config.hashed_subpackets = vec![
+        Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now()))?,
+        Subpacket::regular(SubpacketData::IssuerFingerprint(key.fingerprint()))?,
+    ];
+    let signature = config.sign_certification(
+        &key.primary_key,
+        key.primary_key.public_key(),
+        &Password::empty(),
+        Tag::UserId,
+        &id,
+    )?;
+    key.details.users.push(SignedUser {
+        id,
+        signatures: vec![signature],
+    });
+    Ok(SecretKey(key))
+}

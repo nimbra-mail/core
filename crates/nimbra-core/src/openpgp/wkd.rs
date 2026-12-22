@@ -104,7 +104,7 @@ pub fn search_keyserver(address: &str) -> Result<Option<KeyInfo>> {
 }
 
 fn keep(bytes: &[u8], address: &str, origin: KeyOrigin) -> Result<Option<KeyInfo>> {
-    match super::book::add(bytes, origin) {
+    match super::book::add_for(bytes, origin, address) {
         Ok(added) => Ok(added.into_iter().find(|info| info.is_for(address))),
         Err(super::ImportError::Keychain) => bail!("The key book is not available."),
         Err(_) => Ok(None),
