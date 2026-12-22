@@ -409,10 +409,8 @@ fn a_draft_notes_what_it_asks_and_is_sealed_for_real_when_rebuilt() {
 }
 
 /// The whole rebuild of an encrypted OpenPGP draft: opened with the writer's key, turned
-/// back into an `Outgoing`, sealed for its recipients. Needs agent R's `openpgp::open`
-/// (until then an encrypted PGP draft reads as `Locked`, so `mime::draft` is `None`).
+/// back into an `Outgoing`, sealed for its recipients.
 #[test]
-#[ignore = "needs agent R's openpgp::open to decrypt the draft"]
 fn an_encrypted_draft_is_opened_and_sealed_for_its_recipients_when_sent() {
     book();
     let keys = Keys::holding_openpgp(alice(), ALICE);
