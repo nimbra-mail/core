@@ -1136,6 +1136,12 @@ impl Outgoing {
                 self.protection.header_value()
             ));
         }
+        // The account's public key, on mail it signs or encrypts with OpenPGP only.
+        if let Some(autocrypt) =
+            crate::openpgp::autocrypt::outgoing(self.protection, keys, sender, draft)
+        {
+            message.push_str(&format!("Autocrypt: {autocrypt}\r\n"));
+        }
         message.push_str("MIME-Version: 1.0\r\n");
         // The body, with its own Content-* headers: what S/MIME or OpenPGP signs and
         // encrypts.

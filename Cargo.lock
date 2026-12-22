@@ -2381,6 +2381,7 @@ dependencies = [
  "openssl",
  "pgp",
  "psl",
+ "rand",
  "regex",
  "resvg",
  "roxmltree",

@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
+use super::engine_keys;
 use super::{ImportError, KeyInfo, SecretKey};
 
 const KEYCHAIN_SERVICE: &str = "nimbra";
@@ -23,39 +24,65 @@ pub fn import(
     bytes: &[u8],
     passphrase: Option<&str>,
 ) -> Result<KeyInfo, ImportError> {
-    let _ = (account, addresses, bytes, passphrase);
-    todo!("agent K: engine_keys::parse_secret, checks, keychain, book")
+    let key = engine_keys::parse_secret(bytes, passphrase)?;
+    let info = engine_keys::secret_info(&key);
+    if !addresses.iter().any(|address| info.is_for(address)) {
+        return Err(ImportError::NotForAddress);
+    }
+    if !info.can_sign && !info.can_encrypt {
+        return Err(ImportError::Unusable);
+    }
+    keep(account, key).map_err(|_| ImportError::Keychain)?;
+    Ok(info)
 }
 
 /// Makes a new key for `name <address>` as `account`'s (`engine_keys::generate`), in place
 /// of any it had. Blocking (keychain).
 pub fn generate(account: &str, name: &str, address: &str) -> Result<KeyInfo> {
-    let _ = (account, name, address);
-    todo!("agent K: engine_keys::generate, keychain, book")
+    let key = engine_keys::generate(name, address)?;
+    let info = engine_keys::secret_info(&key);
+    keep(account, key)?;
+    Ok(info)
+}
+
+/// Puts `key` in the keychain as `account`'s, its public half in the book, and holds it for
+/// the rest of the run.
+fn keep(account: &str, key: SecretKey) -> Result<()> {
+    let armored = engine_keys::to_keychain(&key)?;
+    #[cfg(test)]
+    crate::testing::keychain_in_memory();
+    crate::secret_store::save(KEYCHAIN_SERVICE, &user(account), &armored)
+        .context("saving the OpenPGP key")?;
+    super::book::learn_own(&key.public());
+    loaded_keys().insert(account.to_string(), Some(Arc::new(key)));
+    Ok(())
 }
 
 /// `account`'s key, as the user is shown it, if it has one on this device. Blocking: may
 /// wait on the keychain the first time.
 pub fn info(account: &str) -> Result<Option<KeyInfo>> {
-    let _ = account;
-    todo!("agent K: loaded, engine_keys::secret_info")
+    Ok(loaded(account)?.map(|key| engine_keys::secret_info(&key)))
 }
 
 /// `account`'s public key, armored, to hand out; `None` without one. Blocking (keychain).
 pub fn export_public(account: &str) -> Result<Option<String>> {
-    let _ = account;
-    todo!("agent K: loaded, engine_keys::export_public")
+    loaded(account)?
+        .map(|key| engine_keys::export_public(&key.public()))
+        .transpose()
 }
 
 /// `account`'s secret key, armored, for a backup, locked with `passphrase` when given;
 /// `None` without one. Blocking (keychain).
 pub fn export_backup(account: &str, passphrase: Option<&str>) -> Result<Option<String>> {
-    let _ = (account, passphrase);
-    todo!("agent K: loaded, engine_keys::export_secret")
+    loaded(account)?
+        .map(|key| engine_keys::export_secret(&key, passphrase))
+        .transpose()
 }
 
 /// Forgets `account`'s key. Blocking (keychain).
 pub fn remove(account: &str) {
+    #[cfg(test)]
+    crate::testing::keychain_in_memory();
     crate::secret_store::forget(KEYCHAIN_SERVICE, &user(account));
     loaded_keys().insert(account.to_string(), None);
 }
@@ -65,7 +92,18 @@ pub(super) fn loaded(account: &str) -> Result<Option<Arc<SecretKey>>> {
     if let Some(held) = loaded_keys().get(account) {
         return Ok(held.clone());
     }
-    todo!("agent K: secret_store::load, engine_keys::from_keychain, cache")
+    // No test ever reaches the system's keychain through here.
+    #[cfg(test)]
+    crate::testing::keychain_in_memory();
+    let key = match crate::secret_store::load(KEYCHAIN_SERVICE, &user(account)) {
+        Ok(armored) => Some(Arc::new(
+            engine_keys::from_keychain(&armored).context("reading the OpenPGP key")?,
+        )),
+        Err(keyring_core::Error::NoEntry) => None,
+        Err(error) => return Err(error).context("reading the OpenPGP key"),
+    };
+    loaded_keys().insert(account.to_string(), key.clone());
+    Ok(key)
 }
 
 /// Each account's key as read this run (`None`: it has none).
@@ -76,6 +114,16 @@ fn loaded_keys() -> std::sync::MutexGuard<'static, Loaded> {
     LOADED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Lets go of what was read of `account`, as a new run would start.
+#[cfg(test)]
+pub(super) fn forget_loaded(account: &str) {
+    loaded_keys().remove(account);
+}
+
 fn user(account: &str) -> String {
     format!("openpgp-{account}")
 }
+
+#[cfg(test)]
+#[path = "tests_keys.rs"]
+mod tests_keys;

@@ -56,6 +56,8 @@ pub fn message(
     receiver: &mail::Receiver,
     keys: &smime::Keys,
 ) -> Option<Message> {
+    // Autocrypt, for accounts with an OpenPGP key only (`openpgp::autocrypt`).
+    crate::openpgp::autocrypt::learn_from(raw, keys);
     let opened = crate::protection::open(raw, keys);
     let parsed = parse(&opened.raw)?;
     let from = from_of(&parsed);
