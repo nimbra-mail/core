@@ -198,7 +198,7 @@ pub fn sign_out(id: &str) {
 }
 
 /// Deletes what the device keeps of an account: its sign-ins, password, API token, push
-/// key and S/MIME certificate in the Keychain, and its encrypted store. Nothing at the
+/// key, S/MIME certificate and OpenPGP key in the Keychain, and its encrypted store. Nothing at the
 /// provider changes. Blocking (Keychain, disk).
 pub fn forget_secrets_and_mail(id: &str) {
     gmail::forget_refresh_token(id);
@@ -207,6 +207,7 @@ pub fn forget_secrets_and_mail(id: &str) {
     jmap::forget_token(id);
     crate::push::forget_secrets(id);
     crate::smime::remove(id);
+    crate::openpgp::remove(id);
     store::wipe(id);
 }
 
@@ -439,6 +440,7 @@ pub fn remove(settings: &mut Settings, id: &str) {
     settings.forget_label_colors(id);
     settings.keep_mail_for.remove(id);
     settings.smime.remove(id);
+    settings.openpgp.remove(id);
     if settings.default_account.as_deref() == Some(id) {
         settings.default_account = None;
     }

@@ -7,6 +7,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Fixed
 - Mail signed with OpenPGP (PGP/MIME, as Thunderbird, Proton, Mailvelope and GnuPG send it) no longer shows a red "Invalid" S/MIME signature, and its `signature.asc` is no longer listed as a file or given a paperclip: it reads as ordinary mail. Mail encrypted with OpenPGP is now marked encrypted and locked (`Security { encryption: Locked, scheme: OpenPgp }`), with `encrypted.asc` kept as a file to open elsewhere and its `Version: 1` part hidden. A `multipart/signed` message is read as S/MIME only when its `protocol` says `application/pkcs7-signature` (`mime::is_smime_type`; `mime::is_openpgp_type` and `mime::is_protected_type` are new), and Gmail reads PGP/MIME mail from its original bytes as it does S/MIME. Threads kept with such mail before are read again once. `Security` gains `scheme` (`Scheme::Smime` or `Scheme::OpenPgp`); it is not written for S/MIME, so kept rows read as before.
 
+### Added
+- `protection`: what S/MIME and OpenPGP share (`Protection`, `Security`, `Scheme`, `Signature`, `Verdict`, `Encryption`, `Certificate`, `Keys`, still reachable as `smime::…`), with `protection::scheme_of` telling a content type's standard by its `protocol`. `Protection` gains `scheme` (serde default `Smime`, not written for S/MIME), and a draft asking for OpenPGP is marked `X-Nimbra-Protection: openpgp, sign, encrypt` (S/MIME's stays `sign, encrypt`). `Settings::openpgp` holds each account's OpenPGP defaults beside `smime` (`openpgp_of`, `set_openpgp_of`, and `protection_of`, which prefers OpenPGP's when on), removed with the account. The `openpgp` module (rPGP, pinned to 0.23.0) has its types; signing, encrypting, reading and keys follow.
+
+### Breaking
+- `Security` and `Protection` have a new field, `scheme`: code that builds them field by field adds `scheme` or `..Default::default()`.
+
 ## [0.1.112] - 2026-12-22
 
 ### Fixed

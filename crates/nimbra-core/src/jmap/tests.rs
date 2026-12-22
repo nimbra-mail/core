@@ -1645,6 +1645,7 @@ fn a_saved_draft_asking_for_smime_is_sealed_for_its_recipients_when_sent() {
     message.protection = Protection {
         sign: true,
         encrypt: true,
+        ..Protection::default()
     };
     let saved = client.save_draft(None, &message).unwrap();
     let read =

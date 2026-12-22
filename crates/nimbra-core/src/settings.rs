@@ -165,6 +165,10 @@ pub struct Settings {
     /// S/MIME certificate: by account id, only those that chose it. Read and change it
     /// through `smime_of` and `set_smime_of`.
     pub smime: std::collections::HashMap<String, crate::smime::Protection>,
+    /// The same with its OpenPGP key: by account id, only those that chose it. Read and
+    /// change it through `openpgp_of` and `set_openpgp_of`. An account with both uses
+    /// OpenPGP's when it asks for anything (`protection_of`).
+    pub openpgp: std::collections::HashMap<String, crate::protection::Protection>,
     /// Where sender pictures come from, in the order they are asked (`avatars::Source`), each
     /// on or off. Always whole (`avatars::normalize`): read it as is, change it through
     /// `set_avatar_sources`.
@@ -1282,6 +1286,7 @@ impl Default for Settings {
             keep_mail: crate::mailstore::Window::default(),
             keep_mail_for: Default::default(),
             smime: Default::default(),
+            openpgp: Default::default(),
             avatar_sources: crate::avatars::normalize(&[]),
             notification_pictures: true,
             notification_actions: vec![NotificationAction::Archive, NotificationAction::MarkRead],
@@ -2038,6 +2043,46 @@ impl Settings {
         before != protection
     }
 
+    /// What new mail from `account` asks for by default with OpenPGP (`openpgp`): nothing
+    /// unless chosen. Its `scheme` is always OpenPGP.
+    pub fn openpgp_of(&self, account: &str) -> crate::protection::Protection {
+        crate::protection::Protection {
+            scheme: crate::protection::Scheme::OpenPgp,
+            ..self.openpgp.get(account).copied().unwrap_or_default()
+        }
+    }
+
+    /// Chooses what new mail from `account` asks for with OpenPGP. Returns whether it
+    /// changed.
+    pub fn set_openpgp_of(
+        &mut self,
+        account: &str,
+        protection: crate::protection::Protection,
+    ) -> bool {
+        let before = self.openpgp_of(account);
+        let protection = crate::protection::Protection {
+            scheme: crate::protection::Scheme::OpenPgp,
+            ..protection
+        };
+        if protection.any() {
+            self.openpgp.insert(account.to_string(), protection);
+        } else {
+            self.openpgp.remove(account);
+        }
+        before != protection
+    }
+
+    /// What new mail from `account` asks for by default, in whichever standard: OpenPGP's
+    /// when it asks for anything, else S/MIME's.
+    pub fn protection_of(&self, account: &str) -> crate::protection::Protection {
+        let openpgp = self.openpgp_of(account);
+        if openpgp.any() {
+            openpgp
+        } else {
+            self.smime_of(account)
+        }
+    }
+
     /// Forgets the label colours of an account that was removed.
     pub fn forget_label_colors(&mut self, account: &str) {
         self.label_colors.remove(account);
@@ -2375,6 +2420,41 @@ mod tests {
 
     fn ids<'a>(accounts: impl Iterator<Item = &'a AccountRef>) -> Vec<&'a str> {
         accounts.map(|a| a.id.as_str()).collect()
+    }
+
+    #[test]
+    fn openpgp_defaults_are_kept_apart_from_s_mime_and_win_when_on() {
+        use crate::protection::{Protection, Scheme};
+        let mut settings = three();
+        let sign = Protection {
+            sign: true,
+            ..Protection::default()
+        };
+        assert!(!settings.openpgp_of("a").any());
+        assert_eq!(settings.openpgp_of("a").scheme, Scheme::OpenPgp);
+        assert!(settings.set_smime_of("a", sign));
+        assert_eq!(settings.protection_of("a"), sign);
+        // Chosen without its scheme: stored as OpenPGP's all the same.
+        assert!(settings.set_openpgp_of("a", sign));
+        let openpgp = Protection {
+            scheme: Scheme::OpenPgp,
+            ..sign
+        };
+        assert_eq!(settings.openpgp_of("a"), openpgp);
+        assert_eq!(settings.openpgp["a"], openpgp);
+        assert_eq!(settings.protection_of("a"), openpgp);
+        assert_eq!(settings.smime_of("a"), sign);
+        assert!(!settings.set_openpgp_of("a", openpgp));
+        // Nothing asked: the entry goes.
+        assert!(settings.set_openpgp_of("a", Protection::default()));
+        assert!(settings.openpgp.is_empty());
+        assert_eq!(settings.protection_of("a"), sign);
+        // Settings kept before read with none.
+        let json = serde_json::to_value(three()).unwrap();
+        let mut older = json.as_object().unwrap().clone();
+        older.remove("openpgp");
+        let read: Settings = serde_json::from_value(older.into()).unwrap();
+        assert!(read.openpgp.is_empty());
     }
 
     #[test]

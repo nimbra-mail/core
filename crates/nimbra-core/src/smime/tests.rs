@@ -159,14 +159,17 @@ fn outgoing(from: &str, to: &str, protection: Protection) -> Outgoing {
 const SIGN: Protection = Protection {
     sign: true,
     encrypt: false,
+    scheme: Scheme::Smime,
 };
 const ENCRYPT: Protection = Protection {
     sign: false,
     encrypt: true,
+    scheme: Scheme::Smime,
 };
 const BOTH: Protection = Protection {
     sign: true,
     encrypt: true,
+    scheme: Scheme::Smime,
 };
 
 /// `mail` as sent from `from` with `keys`.

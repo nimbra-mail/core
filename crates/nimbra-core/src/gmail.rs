@@ -2587,8 +2587,8 @@ impl Client {
                 ),
                 message_id: in_reply_to,
             }),
-            protection: crate::smime::protection_of(
-                message.header(crate::smime::PROTECTION_HEADER),
+            protection: crate::protection::protection_of(
+                message.header(crate::protection::PROTECTION_HEADER),
             ),
         })
     }

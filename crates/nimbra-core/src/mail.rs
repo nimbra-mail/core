@@ -600,7 +600,7 @@ pub struct Draft {
     /// The draft's HTML, when it was written with formatting.
     pub html: Option<String>,
     pub reply: Option<ReplyTo>,
-    /// The S/MIME protection it was saved asking for.
+    /// The protection it was saved asking for (S/MIME or OpenPGP).
     pub protection: crate::smime::Protection,
 }
 
@@ -694,7 +694,7 @@ pub struct Outgoing {
     /// Reply-To.
     #[serde(default)]
     pub reply_to: Option<Person>,
-    /// Signed and/or encrypted with S/MIME (`smime::seal`).
+    /// Signed and/or encrypted, with S/MIME or OpenPGP (`protection::seal`).
     #[serde(default)]
     pub protection: crate::smime::Protection,
 }
@@ -1132,12 +1132,13 @@ impl Outgoing {
         if draft && self.protection.any() {
             message.push_str(&format!(
                 "{}: {}\r\n",
-                crate::smime::PROTECTION_HEADER,
+                crate::protection::PROTECTION_HEADER,
                 self.protection.header_value()
             ));
         }
         message.push_str("MIME-Version: 1.0\r\n");
-        // The body, with its own Content-* headers: what S/MIME signs and encrypts.
+        // The body, with its own Content-* headers: what S/MIME or OpenPGP signs and
+        // encrypts.
         let mut entity = String::new();
         let text = self.body.replace("\r\n", "\n").replace('\n', "\r\n");
         let body_part = |message: &mut String| -> Result<()> {
@@ -1240,7 +1241,7 @@ impl Outgoing {
             entity.push_str(&format!("--{boundary}--\r\n"));
         }
         let recipients: Vec<String> = to.into_iter().chain(cc).chain(bcc).collect();
-        let entity = crate::smime::seal(
+        let entity = crate::protection::seal(
             entity.into_bytes(),
             self.protection,
             keys,

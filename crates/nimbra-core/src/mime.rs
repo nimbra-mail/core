@@ -48,14 +48,15 @@ pub struct Headers {
 
 /// One whole message. `message_key` is the backend's id for it, carried by its attachments.
 /// Its sender is vouched for only by results `receiver` added (`mail::Receiver`). An S/MIME
-/// message is read inside its signature and encryption, with `keys` (`smime::open`).
+/// message is read inside its signature and encryption, S/MIME or OpenPGP, with `keys`
+/// (`protection::open`).
 pub fn message(
     raw: &[u8],
     message_key: &str,
     receiver: &mail::Receiver,
     keys: &smime::Keys,
 ) -> Option<Message> {
-    let opened = smime::open(raw, keys);
+    let opened = crate::protection::open(raw, keys);
     let parsed = parse(&opened.raw)?;
     let from = from_of(&parsed);
     let to = people_of(parsed.all_to());
@@ -116,7 +117,7 @@ pub fn attachment(raw: &[u8], attachment_id: &str, keys: &smime::Keys) -> Option
         return None;
     }
     let index: usize = attachment_id.parse().ok()?;
-    let opened = smime::open(raw, keys);
+    let opened = crate::protection::open(raw, keys);
     let parsed = parse(&opened.raw)?;
     let part = own_parts(&parsed).nth(index)?;
     is_attachment(&parsed, &part).then(|| part.decoded().into_owned())
@@ -131,33 +132,26 @@ pub fn is_part_index(id: &str) -> bool {
 /// signed (`multipart/signed` whose `protocol` is `application/(x-)pkcs7-signature`) or
 /// signed or encrypted inside (`application/(x-)pkcs7-mime`).
 pub fn is_smime_type(content_type: &str) -> bool {
-    let (kind, protocol) = kind_and_protocol(content_type);
-    match kind.as_str() {
-        "application/pkcs7-mime" | "application/x-pkcs7-mime" => true,
-        "multipart/signed" => matches!(
-            protocol.as_deref(),
-            Some("application/pkcs7-signature" | "application/x-pkcs7-signature")
-        ),
-        _ => false,
-    }
+    scheme_of_type(content_type) == Some(crate::protection::Scheme::Smime)
 }
 
 /// Whether a message of this content type (with its parameters) is PGP/MIME as a whole
 /// (RFC 3156): `multipart/signed` with `protocol="application/pgp-signature"`, or
 /// `multipart/encrypted` with `protocol="application/pgp-encrypted"`.
 pub fn is_openpgp_type(content_type: &str) -> bool {
-    let (kind, protocol) = kind_and_protocol(content_type);
-    matches!(
-        (kind.as_str(), protocol.as_deref()),
-        ("multipart/signed", Some("application/pgp-signature"))
-            | ("multipart/encrypted", Some("application/pgp-encrypted"))
-    )
+    scheme_of_type(content_type) == Some(crate::protection::Scheme::OpenPgp)
 }
 
 /// Whether a message of this content type is signed or encrypted as a whole, with S/MIME
 /// or OpenPGP: read from its original bytes, the only ones a signature holds for.
 pub fn is_protected_type(content_type: &str) -> bool {
-    is_smime_type(content_type) || is_openpgp_type(content_type)
+    scheme_of_type(content_type).is_some()
+}
+
+/// The standard a whole message of this content type is in (`protection::scheme_of`).
+fn scheme_of_type(content_type: &str) -> Option<crate::protection::Scheme> {
+    let (kind, protocol) = kind_and_protocol(content_type);
+    crate::protection::scheme_of(&kind, protocol.as_deref())
 }
 
 /// A `Content-Type` value's `type/subtype` and its `protocol` parameter, both lowercase.
@@ -195,7 +189,7 @@ fn kind_and_protocol(content_type: &str) -> (String, Option<String>) {
 }
 
 /// A saved draft, ready for editing: an encrypted one decrypted with `keys`, and the
-/// protection it asks for read back (`smime::PROTECTION_HEADER`). `None` for one encrypted
+/// protection it asks for read back (`protection::PROTECTION_HEADER`). `None` for one encrypted
 /// to a certificate this device does not have: opened empty, a save would replace it.
 pub fn draft(
     raw: &[u8],
@@ -204,13 +198,13 @@ pub fn draft(
     thread_id: &str,
     keys: &smime::Keys,
 ) -> Option<Draft> {
-    let opened = smime::open(raw, keys);
+    let opened = crate::protection::open(raw, keys);
     if opened.security.encryption == smime::Encryption::Locked {
         return None;
     }
     let parsed = parse(&opened.raw)?;
-    let protection = header_raw(&parsed, smime::PROTECTION_HEADER)
-        .map(smime::protection_of)
+    let protection = header_raw(&parsed, crate::protection::PROTECTION_HEADER)
+        .map(crate::protection::protection_of)
         .unwrap_or_default();
     let (body, quoted) = split_quote(&body_text(&parsed));
     let in_reply_to = ids(parsed.headers().value("In-Reply-To"))
