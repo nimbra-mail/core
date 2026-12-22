@@ -63,8 +63,11 @@ file of the folder while a database may be open. Clearing kept mail
 - Everything is inside the encrypted file: rows, bodies, HTML, the full-text index, page
   tokens and sync points. `PRAGMA temp_store = MEMORY` keeps temporary tables off disk.
 - Files are created with mode 0600 in a 0700 folder.
-- If opening the database fails, the caller gets the error and the files stay in place
-  for a later attempt. Clearing kept mail is an explicit operation.
+- A database that does not open with its key (tampered with, or a key that changed) is
+  removed and started fresh: it is a copy of the server, never the only one. Any other
+  error opening it (busy, locked, a full disk, no access) leaves the files in place for
+  the next try, and a file another connection holds is waited for (5 s) before the first
+  read.
 
 ## Threads and connections
 

@@ -93,7 +93,8 @@ fn the_database_is_encrypted_with_the_systems_crypto() {
 
 /// A database written by an older SQLCipher (4.20.0, rusqlite 0.43, with the test key
 /// and our raw-key PRAGMA, 301 rows over several pages) still opens with the one
-/// bundled now. Check the original rows as well as the open.
+/// bundled now. One that did not open would be removed and made afresh, so the table
+/// being there proves the file was read, not replaced.
 #[test]
 fn a_database_from_an_older_sqlcipher_still_opens() {
     let dir = std::env::temp_dir().join(format!("nimbra-db-test-{}", mail::random_hex(8).unwrap()));
@@ -187,17 +188,38 @@ fn an_open_error_leaves_the_sidecars_alone() {
 }
 
 #[test]
-fn a_failed_open_preserves_the_database() {
+fn a_database_with_another_key_starts_afresh() {
     let db = MailStore::temp();
     let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
     page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
     let path = db.path().to_path_buf();
     db.close();
     drop(db);
-    assert!(MailStore::open_at(&path, DbKey::from_bytes([4; 32])).is_err());
-    let original = MailStore::open_at(&path, DbKey::from_bytes([3; 32])).unwrap();
-    assert_eq!(original.counts().unwrap().0, 1);
-    remove_db(&original);
+    let other = MailStore::open_at(&path, DbKey::from_bytes([4; 32])).unwrap();
+    assert_eq!(other.counts().unwrap(), (0, 0));
+    remove_db(&other);
+}
+
+#[test]
+fn only_a_database_that_is_not_this_keys_or_damaged_is_made_afresh() {
+    use rusqlite::ffi;
+    let failed = |code| {
+        anyhow::Error::new(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None))
+            .context("reading the mail database")
+    };
+    assert!(unreadable(&failed(ffi::SQLITE_NOTADB)));
+    assert!(unreadable(&failed(ffi::SQLITE_CORRUPT)));
+    for passing in [
+        ffi::SQLITE_BUSY,
+        ffi::SQLITE_LOCKED,
+        ffi::SQLITE_IOERR,
+        ffi::SQLITE_FULL,
+        ffi::SQLITE_CANTOPEN,
+        ffi::SQLITE_PERM,
+    ] {
+        assert!(!unreadable(&failed(passing)), "{passing}");
+    }
+    assert!(!unreadable(&anyhow::anyhow!("no folder")));
 }
 
 #[test]

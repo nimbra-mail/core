@@ -193,14 +193,22 @@ impl MailStore {
         Ok(db)
     }
 
-    /// Opens or creates the database at `path`. An open error leaves recovery to the caller.
+    /// Opens (or makes) the database at `path`. One that is not this key's, or is damaged
+    /// (`unreadable`), is removed and made afresh: it only ever holds what the server has.
+    /// Any other error (busy, locked, out of space, no access) may pass, so the files stay
+    /// for the next try and the error goes to the caller.
     fn open_at(path: &Path, key: DbKey) -> Result<Self> {
         let folder = path.parent().context("the mail database has no folder")?;
         std::fs::create_dir_all(folder).context("creating the mail database folder")?;
         restrict(folder, 0o700);
-        // An open error can be temporary. Leave the database and its WAL for
-        // a later attempt or an explicit clear by the user.
-        let mut connection = connect(path, &key, true)?;
+        let mut connection = match connect(path, &key, true) {
+            Ok(connection) => connection,
+            Err(error) if unreadable(&error) => {
+                remove_files(path);
+                connect(path, &key, true)?
+            }
+            Err(error) => return Err(error),
+        };
         migrate(&mut connection)?;
         index_quotes(&mut connection)?;
         refetch_html_cut_by_old_limits(&mut connection)?;
@@ -1006,6 +1014,9 @@ fn connect(path: &Path, key: &DbKey, writer: bool) -> Result<Connection> {
     openssl::init();
     let connection =
         Connection::open_with_flags(path, flags).context("opening the mail database")?;
+    // Before the first read: a file another connection holds for a moment is waited for,
+    // not taken for one that does not open.
+    connection.busy_timeout(Duration::from_secs(5))?;
     let hex: String = key.bytes().iter().map(|b| format!("{b:02x}")).collect();
     // A raw key: hex digits only, so nothing can be spliced in.
     connection
@@ -1018,7 +1029,6 @@ fn connect(path: &Path, key: &DbKey, writer: bool) -> Result<Connection> {
             r.get::<_, i64>(0)
         })
         .context("reading the mail database")?;
-    connection.busy_timeout(Duration::from_secs(5))?;
     connection.execute_batch(
         "PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA synchronous = NORMAL;",
     )?;
@@ -1055,6 +1065,22 @@ fn files_of(path: &Path) -> Vec<PathBuf> {
         files.push(PathBuf::from(name));
     }
     files
+}
+
+/// Whether opening failed because the file is not this key's database, or is damaged:
+/// what SQLCipher says (`NotADatabase`) when the key is wrong, and SQLite for a file
+/// that is not a database or is corrupt. Never for a busy or locked file, or a disk error.
+fn unreadable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(failure, _))
+                if matches!(
+                    failure.code,
+                    rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt
+                )
+        )
+    })
 }
 
 fn remove_files(path: &Path) {
