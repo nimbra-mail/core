@@ -557,3 +557,69 @@ mod gnupg {
         assert_eq!(done.stdout, ENTITY);
     }
 }
+
+/// What `Outgoing` writes, its random boundaries and date made fixed.
+fn normalized(raw: &[u8]) -> String {
+    let raw = text(raw);
+    let raw = regex::Regex::new(r"[0-9a-f]{24}")
+        .unwrap()
+        .replace_all(&raw, "B");
+    regex::Regex::new(r"(?m)^Date: .*\r$")
+        .unwrap()
+        .replace_all(&raw, "Date: D\r")
+        .into_owned()
+}
+
+fn rich(protection: Protection) -> Outgoing {
+    Outgoing {
+        cc: CAROL.to_string(),
+        bcc: "hidden@example.net".to_string(),
+        html: Some("<html><body><p>Meet at noon.</p></body></html>".into()),
+        reply: Some(crate::mail::ReplyTo {
+            thread_id: "t".into(),
+            message_id: "<first@example.org>".into(),
+            references: vec!["<zero@example.org>".into(), "<first@example.org>".into()],
+        }),
+        files: vec![crate::mail::OutgoingFile {
+            name: "notes.txt".into(),
+            mime: "text/plain".into(),
+            bytes: b"notes".to_vec(),
+        }],
+        ..outgoing(protection)
+    }
+}
+
+/// Before header protection, as sent over SMTP (no Bcc) and as Gmail takes it.
+const GOLDEN_SMTP: &str = "From: Alice <alice@example.org>\r\nDate: D\r\nMessage-ID: <plans@example.org>\r\nTo: bob@example.net\r\nCc: carol@example.org\r\nSubject: =?UTF-8?B?UGxhbnM=?=\r\nIn-Reply-To: <first@example.org>\r\nReferences: <zero@example.org>\r\n <first@example.org>\r\nMIME-Version: 1.0\r\n";
+const GOLDEN_GMAIL: &str = "From: Alice <alice@example.org>\r\nTo: bob@example.net\r\nCc: carol@example.org\r\nBcc: hidden@example.net\r\nSubject: =?UTF-8?B?UGxhbnM=?=\r\nIn-Reply-To: <first@example.org>\r\nReferences: <zero@example.org>\r\n <first@example.org>\r\nMIME-Version: 1.0\r\n";
+const GOLDEN_ENTITY: &str = "Content-Type: multipart/mixed; boundary=\"mixed-B\"\r\n\r\n--mixed-B\r\nContent-Type: multipart/alternative; boundary=\"alt-B\"\r\n\r\n--alt-B\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\nTWVldCBhdCBub29uLg0KQnJpbmcgdGhlIG1hcC4=\r\n--alt-B\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\nPGh0bWw+PGJvZHk+PHA+TWVldCBhdCBub29uLjwvcD48L2JvZHk+PC9odG1sPg==\r\n--alt-B--\r\n--mixed-B\r\nContent-Type: text/plain; name*=UTF-8''notes.txt\r\nContent-Disposition: attachment; filename*=UTF-8''notes.txt\r\nContent-Transfer-Encoding: base64\r\n\r\nbm90ZXM=\r\n--mixed-B--\r\n";
+
+/// The message's own headers (up to `MIME-Version`) and its entity.
+fn head_and_entity(raw: &str) -> (&str, &str) {
+    let at = raw.find("MIME-Version: 1.0\r\n").unwrap() + "MIME-Version: 1.0\r\n".len();
+    raw.split_at(at)
+}
+
+#[test]
+fn unprotected_and_signed_mail_is_written_as_before() {
+    let plain = normalized(&sent(&rich(Protection::default()), &Keys::none(), false).unwrap());
+    assert_eq!(plain, format!("{GOLDEN_SMTP}{GOLDEN_ENTITY}"));
+    let gmail = rich(Protection::default())
+        .to_rfc822(false, &[], &Keys::none())
+        .unwrap();
+    assert_eq!(normalized(&gmail), format!("{GOLDEN_GMAIL}{GOLDEN_ENTITY}"));
+
+    // Signed, with either standard: the same headers, and the same entity signed as it is.
+    crate::smime::tests::imported("golden-smime", ALICE);
+    for (keys, scheme) in [
+        (Keys::holding_openpgp(alice(), ALICE), Scheme::OpenPgp),
+        (Keys::of("golden-smime", ALICE), Scheme::Smime),
+    ] {
+        let sign = Protection { scheme, ..SIGN };
+        let signed = normalized(&sent(&rich(sign), &keys, false).unwrap());
+        let (head, entity) = head_and_entity(&signed);
+        assert_eq!(head, GOLDEN_SMTP, "{scheme:?}");
+        let (_, found) = split(entity.as_bytes());
+        assert_eq!(text(&found[0]), GOLDEN_ENTITY, "{scheme:?}");
+    }
+}
