@@ -634,9 +634,9 @@ fn rich(protection: Protection) -> Outgoing {
 }
 
 /// Before header protection, as sent over SMTP (no Bcc) and as Gmail takes it.
-const GOLDEN_SMTP: &str = "From: Alice <alice@example.org>\r\nDate: D\r\nMessage-ID: <plans@example.org>\r\nTo: bob@example.net\r\nCc: carol@example.org\r\nSubject: =?UTF-8?B?UGxhbnM=?=\r\nIn-Reply-To: <first@example.org>\r\nReferences: <zero@example.org>\r\n <first@example.org>\r\nMIME-Version: 1.0\r\n";
-const GOLDEN_GMAIL: &str = "From: Alice <alice@example.org>\r\nTo: bob@example.net\r\nCc: carol@example.org\r\nBcc: hidden@example.net\r\nSubject: =?UTF-8?B?UGxhbnM=?=\r\nIn-Reply-To: <first@example.org>\r\nReferences: <zero@example.org>\r\n <first@example.org>\r\nMIME-Version: 1.0\r\n";
-const GOLDEN_ENTITY: &str = "Content-Type: multipart/mixed; boundary=\"mixed-B\"\r\n\r\n--mixed-B\r\nContent-Type: multipart/alternative; boundary=\"alt-B\"\r\n\r\n--alt-B\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\nTWVldCBhdCBub29uLg0KQnJpbmcgdGhlIG1hcC4=\r\n--alt-B\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\nPGh0bWw+PGJvZHk+PHA+TWVldCBhdCBub29uLjwvcD48L2JvZHk+PC9odG1sPg==\r\n--alt-B--\r\n--mixed-B\r\nContent-Type: text/plain; name*=UTF-8''notes.txt\r\nContent-Disposition: attachment; filename*=UTF-8''notes.txt\r\nContent-Transfer-Encoding: base64\r\n\r\nbm90ZXM=\r\n--mixed-B--\r\n";
+const GOLDEN_SMTP: &str = "From: Alice <alice@example.org>\r\nDate: D\r\nMessage-ID: <plans@example.org>\r\nTo: bob@example.net\r\nCc: carol@example.org\r\nSubject: Plans\r\nIn-Reply-To: <first@example.org>\r\nReferences: <zero@example.org>\r\n <first@example.org>\r\nMIME-Version: 1.0\r\n";
+const GOLDEN_GMAIL: &str = "From: Alice <alice@example.org>\r\nTo: bob@example.net\r\nCc: carol@example.org\r\nBcc: hidden@example.net\r\nSubject: Plans\r\nIn-Reply-To: <first@example.org>\r\nReferences: <zero@example.org>\r\n <first@example.org>\r\nMIME-Version: 1.0\r\n";
+const GOLDEN_ENTITY: &str = "Content-Type: multipart/mixed; boundary=\"mixed-B\"\r\n\r\n--mixed-B\r\nContent-Type: multipart/alternative; boundary=\"alt-B\"\r\n\r\n--alt-B\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nMeet at noon.\r\nBring the map.\r\n--alt-B\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<html><body><p>Meet at noon.</p></body></html>\r\n--alt-B--\r\n--mixed-B\r\nContent-Type: text/plain; name=\"notes.txt\"\r\nContent-Disposition: attachment; filename=\"notes.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\nbm90ZXM=\r\n--mixed-B--\r\n";
 
 /// The message's own headers (up to `MIME-Version`) and its entity.
 fn head_and_entity(raw: &str) -> (&str, &str) {
@@ -702,9 +702,25 @@ fn payload(raw: &[u8]) -> String {
     text(&testing::decrypt(&armored, &bob(), Some(&alice().public())).1)
 }
 
-/// A part's text, base64 decoded.
+/// A part's text, decoded from its quoted-printable or base64.
 fn decoded(part: &[u8]) -> String {
     use base64::Engine;
+    if text(part).contains("Content-Transfer-Encoding: quoted-printable\r\n") {
+        let body = text(body_of(part)).replace("=\r\n", "");
+        let mut bytes = Vec::new();
+        let mut rest = body.as_bytes();
+        while let Some((&byte, tail)) = rest.split_first() {
+            if byte == b'=' && tail.len() >= 2 {
+                let hex = std::str::from_utf8(&tail[..2]).unwrap();
+                bytes.push(u8::from_str_radix(hex, 16).unwrap());
+                rest = &tail[2..];
+            } else {
+                bytes.push(byte);
+                rest = tail;
+            }
+        }
+        return text(&bytes).trim_end_matches("\r\n").to_string();
+    }
     let body: Vec<u8> = body_of(part)
         .iter()
         .copied()
@@ -737,14 +753,14 @@ fn encrypted_mail_hides_its_subject_inside_as_rfc_9788_has_it() {
     assert_eq!(autocrypt, 1);
     assert_eq!(
         normalized(head.as_bytes()),
-        GOLDEN_SMTP.replace("Subject: =?UTF-8?B?UGxhbnM=?=", "Subject: [...]")
+        GOLDEN_SMTP.replace("Subject: Plans", "Subject: [...]")
     );
     assert!(!whole.contains("Plans") && !whole.contains("UGxhbnM"));
 
     let inner = payload(&raw);
     let (inner_head, rest) = inner.split_at(inner.find("Content-Type:").unwrap());
     // Inside: every header but Bcc as written, then an HP-Outer for each one outside.
-    let expected = "From: Alice <alice@example.org>\r\nDate: D\r\nMessage-ID: <plans@example.org>\r\nTo: bob@example.net\r\nCc: carol@example.org\r\nSubject: =?UTF-8?B?UGxhbnM=?=\r\nIn-Reply-To: <first@example.org>\r\nReferences: <zero@example.org>\r\n <first@example.org>\r\nHP-Outer: From: Alice <alice@example.org>\r\nHP-Outer: Date: D\r\nHP-Outer: Message-ID: <plans@example.org>\r\nHP-Outer: To: bob@example.net\r\nHP-Outer: Cc: carol@example.org\r\nHP-Outer: Subject: [...]\r\nHP-Outer: In-Reply-To: <first@example.org>\r\nHP-Outer: References: <zero@example.org>\r\n <first@example.org>\r\n";
+    let expected = "From: Alice <alice@example.org>\r\nDate: D\r\nMessage-ID: <plans@example.org>\r\nTo: bob@example.net\r\nCc: carol@example.org\r\nSubject: Plans\r\nIn-Reply-To: <first@example.org>\r\nReferences: <zero@example.org>\r\n <first@example.org>\r\nHP-Outer: From: Alice <alice@example.org>\r\nHP-Outer: Date: D\r\nHP-Outer: Message-ID: <plans@example.org>\r\nHP-Outer: To: bob@example.net\r\nHP-Outer: Cc: carol@example.org\r\nHP-Outer: Subject: [...]\r\nHP-Outer: In-Reply-To: <first@example.org>\r\nHP-Outer: References: <zero@example.org>\r\n <first@example.org>\r\n";
     assert_eq!(normalized(inner_head.as_bytes()), expected);
     assert!(!inner.to_ascii_lowercase().contains("hidden@"), "never Bcc");
     assert!(
@@ -779,7 +795,7 @@ fn encrypted_mail_hides_its_subject_inside_as_rfc_9788_has_it() {
         "<html><body><div class=\"header-protection-legacy-display\"><pre>Subject: Plans</pre></div><p>Meet at noon.</p></body></html>"
     );
     // A file is not a main body part.
-    assert!(text(&mixed[1]).starts_with("Content-Type: text/plain; name*="));
+    assert!(text(&mixed[1]).starts_with("Content-Type: text/plain; name="));
     assert_eq!(decoded(&mixed[1]), "notes");
 
     // As Gmail takes it: Bcc stays outside for Gmail to deliver, never inside.
@@ -812,7 +828,7 @@ fn drafts_signed_mail_and_s_mime_keep_their_subject_outside() {
     book();
     let keys = Keys::holding_openpgp(alice(), ALICE);
     let draft = text(&sent(&rich(BOTH), &keys, true).unwrap());
-    assert!(draft.contains("Subject: =?UTF-8?B?UGxhbnM=?=\r\n"));
+    assert!(draft.contains("Subject: Plans\r\n"));
     assert!(!draft.contains("[...]"));
     let signed = text(&sent(&rich(SIGN), &keys, false).unwrap());
     assert!(!signed.contains("[...]") && !signed.contains("hp-legacy-display"));

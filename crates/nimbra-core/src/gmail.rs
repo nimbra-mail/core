@@ -6361,10 +6361,10 @@ mod tests {
         .unwrap();
         assert!(text.contains("Bcc: hidden@example.com\r\n"));
         assert!(text.contains("Content-Type: multipart/mixed; boundary=\"mixed-"));
-        // The odd content type is replaced and the file name is percent-encoded.
+        // The odd content type is replaced and the file name is quoted.
         assert!(
             text.contains(
-                "Content-Type: application/octet-stream; name*=UTF-8''Plan%20%22Q4%22.pdf"
+                "Content-Type: application/octet-stream; name=\"Plan \\\"Q4\\\".pdf\"\r\n"
             )
         );
         assert!(!text.contains("X-Evil"));
@@ -6439,7 +6439,7 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert!(!text.contains("To:") && text.contains("Subject: =?UTF-8?B?"));
+        assert!(!text.contains("To:") && text.contains("Subject: "));
     }
 
     #[test]
@@ -6541,10 +6541,8 @@ mod tests {
         );
         assert!(headers.contains("To: ana@example.com\r\n"));
         assert!(headers.contains("In-Reply-To: <abc@mail.example.com>"));
-        assert!(headers.contains("Subject: =?UTF-8?B?"));
-        use base64::engine::general_purpose::STANDARD;
-        let decoded = STANDARD.decode(body.replace("\r\n", "")).unwrap();
-        assert_eq!(String::from_utf8(decoded).unwrap(), "Hello\r\nthere");
+        assert!(headers.contains("Subject: Hi Bcc: evil@example.com\r\n"));
+        assert_eq!(body, "Hello\r\nthere\r\n");
 
         mail.reply.as_mut().unwrap().message_id = "<a>\r\nBcc: evil@x.co".into();
         let text = String::from_utf8(
@@ -6552,7 +6550,12 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert!(!text.contains("In-Reply-To") && !text.to_lowercase().contains("bcc"));
+        assert!(!text.contains("In-Reply-To") && !text.contains("evil@x.co"));
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.to_lowercase().starts_with("bcc:"))
+        );
     }
 
     #[test]

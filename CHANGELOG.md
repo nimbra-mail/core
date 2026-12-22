@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- Sent mail is written the way mail programs write it, so strict outgoing spam filters (Rackspace's) no longer refuse it as spam when it has a file attached ([desktop#1115](https://github.com/nimbra-mail/desktop/issues/1115)). The text and HTML go as quoted-printable instead of base64, a plain ASCII Subject goes as typed (folded at its spaces) instead of as an encoded word, and an ASCII file name goes as a quoted `name="…"` and `filename="…"`; other file names keep RFC 2231's `filename*=UTF-8''…`. Every message is still 7-bit, and S/MIME and OpenPGP sign and seal it as before.
+
 ## [0.1.113] - 2026-12-22
 
 ### Fixed

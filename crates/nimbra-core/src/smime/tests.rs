@@ -253,10 +253,9 @@ fn a_signature_changed_on_the_way_is_invalid_but_the_message_still_shows() {
         &keys(&ana, address),
     )
     .unwrap();
-    // The text part is base64: change what it says.
+    // Change what the text part says.
     let original = String::from_utf8(raw).unwrap();
-    let body = base64_of("Meet at noon.\r\nBring the map.");
-    let changed = original.replace(&body, &base64_of("Meet at three.\r\nBring the map."));
+    let changed = original.replace("Meet at noon.", "Meet at three.");
     assert_ne!(changed, original);
     let message = read(changed.as_bytes(), &Keys::none());
     assert_eq!(verdict(&message), Some(Verdict::Invalid));

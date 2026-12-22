@@ -947,6 +947,88 @@ fn message_as_is(bytes: &[u8], boundary: &str) -> Option<(&'static str, String)>
     Some((encoding, out))
 }
 
+/// Text as a quoted-printable body (RFC 2045), each line ending CRLF: how mail programs
+/// send text, where base64 text is what spam filters score as disguised. Lines end at
+/// `\n` (with or without its `\r`); a stray `\r` and every byte that is not printable
+/// ASCII is escaped, as are a line's trailing blank and the "F" of a "From " starting
+/// one, so that nothing on the way changes it (or breaks a signature over it).
+pub(crate) fn push_quoted_printable(out: &mut String, text: &str) {
+    // At most 76 characters a line, a soft break's "=" included.
+    const WIDTH: usize = 76;
+    let mut lines = text.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        if line.is_empty() && lines.peek().is_none() {
+            break;
+        }
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let bytes = line.as_bytes();
+        let mut width = 0;
+        for (at, &byte) in bytes.iter().enumerate() {
+            let last = at + 1 == bytes.len();
+            let plain = match byte {
+                b' ' | b'\t' => !last,
+                b'F' => !(at == 0 && line.starts_with("From ")),
+                b'=' => false,
+                33..=126 => true,
+                _ => false,
+            };
+            let size = if plain { 1 } else { 3 };
+            // Only the line's last character may end it without room for a soft break.
+            let room = if last { WIDTH } else { WIDTH - 1 };
+            if width + size > room {
+                out.push_str("=\r\n");
+                width = 0;
+            }
+            if plain {
+                out.push(byte as char);
+            } else {
+                out.push_str(&format!("={byte:02X}"));
+            }
+            width += size;
+        }
+        out.push_str("\r\n");
+    }
+}
+
+/// The Subject header, CRLF included: as typed when that is plain ASCII, as mail programs
+/// send it (an encoded one that needs no encoding is a spam sign), else as encoded words;
+/// folded at its spaces so that its lines stay short.
+pub(crate) fn subject_header(subject: &str) -> String {
+    let plain = subject.chars().all(|c| c == ' ' || c.is_ascii_graphic())
+        && !subject.contains("=?")
+        && subject.split(' ').all(|word| word.len() < 900);
+    let words = if plain {
+        subject.to_string()
+    } else {
+        encoded_words(subject)
+    };
+    let mut header = String::from("Subject:");
+    let mut width = header.len();
+    for (index, word) in words.split(' ').enumerate() {
+        if index > 0 && width + 1 + word.len() > 78 {
+            header.push_str("\r\n");
+            width = 0;
+        }
+        header.push(' ');
+        header.push_str(word);
+        width += 1 + word.len();
+    }
+    header.push_str("\r\n");
+    header
+}
+
+/// A file name parameter (`name` or `filename`): quoted when the name is plain ASCII, as
+/// mail programs write it (filters can take a file with no plain name for a disguised
+/// one), else in RFC 2231's percent-encoded `*=UTF-8''` form.
+fn file_name_parameter(key: &str, name: &str) -> String {
+    if name.chars().all(|c| c == ' ' || c.is_ascii_graphic()) {
+        let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("{key}=\"{quoted}\"")
+    } else {
+        format!("{key}*=UTF-8''{}", encode_filename(name))
+    }
+}
+
 /// RFC 2231 file name parameter value: percent-encoded UTF-8.
 pub(crate) fn encode_filename(name: &str) -> String {
     name.bytes()
@@ -1079,7 +1161,6 @@ impl Outgoing {
         extra: &[OutgoingFile],
         keys: &crate::smime::Keys,
     ) -> Result<Vec<u8>> {
-        use base64::engine::general_purpose::STANDARD;
         let (to, cc, bcc) = match self.recipients() {
             Ok(lists) => lists,
             Err(_) if draft => {
@@ -1132,11 +1213,7 @@ impl Outgoing {
                 message.push_str(&format!("{name}: {}\r\n", list.join(", ")));
             }
         }
-        // Encoded-word form keeps the header ASCII and free of line breaks whatever was typed.
-        message.push_str(&format!(
-            "Subject: =?UTF-8?B?{}?=\r\n",
-            STANDARD.encode(&subject)
-        ));
+        message.push_str(&subject_header(&subject));
         if let Some(reply) = &self.reply
             && is_message_id(&reply.message_id)
         {
@@ -1174,8 +1251,8 @@ impl Outgoing {
                     message.push_str(&format!(
                         "Content-Type: text/plain; charset=UTF-8{legacy}\r\n"
                     ));
-                    message.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
-                    push_base64(message, text.as_bytes());
+                    message.push_str("Content-Transfer-Encoding: quoted-printable\r\n\r\n");
+                    push_quoted_printable(message, &text);
                     message.push_str(&format!("--{boundary}\r\n"));
                     // With pictures: the HTML and its pictures together (multipart/related).
                     let related = if pictures.is_empty() {
@@ -1192,8 +1269,8 @@ impl Outgoing {
                     message.push_str(&format!(
                         "Content-Type: text/html; charset=UTF-8{legacy}\r\n"
                     ));
-                    message.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
-                    push_base64(message, html.as_bytes());
+                    message.push_str("Content-Transfer-Encoding: quoted-printable\r\n\r\n");
+                    push_quoted_printable(message, html);
                     if let Some(related) = &related {
                         for picture in &pictures {
                             message.push_str(&format!("--{related}\r\n"));
@@ -1211,8 +1288,8 @@ impl Outgoing {
                     message.push_str(&format!(
                         "Content-Type: text/plain; charset=UTF-8{legacy}\r\n"
                     ));
-                    message.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
-                    push_base64(message, text.as_bytes());
+                    message.push_str("Content-Transfer-Encoding: quoted-printable\r\n\r\n");
+                    push_quoted_printable(message, &text);
                 }
             }
             Ok(())
@@ -1249,11 +1326,14 @@ impl Outgoing {
                     None if mime == "message/rfc822" => "application/octet-stream",
                     _ => mime,
                 };
-                let encoded = encode_filename(&name);
                 entity.push_str(&format!("--{boundary}\r\n"));
-                entity.push_str(&format!("Content-Type: {mime}; name*=UTF-8''{encoded}\r\n"));
                 entity.push_str(&format!(
-                    "Content-Disposition: attachment; filename*=UTF-8''{encoded}\r\n"
+                    "Content-Type: {mime}; {}\r\n",
+                    file_name_parameter("name", &name)
+                ));
+                entity.push_str(&format!(
+                    "Content-Disposition: attachment; {}\r\n",
+                    file_name_parameter("filename", &name)
                 ));
                 match whole {
                     Some((encoding, text)) => {
@@ -3428,8 +3508,8 @@ mod tests {
                      Message-ID: <inner@example.com>\nContent-Type: text/plain\n\nHello there.\n";
         let (text, raw) = forward_with(inner.as_bytes());
         assert!(text.contains(
-            "Content-Type: message/rfc822; name*=UTF-8''Inner.eml\r\n\
-             Content-Disposition: attachment; filename*=UTF-8''Inner.eml\r\n\
+            "Content-Type: message/rfc822; name=\"Inner.eml\"\r\n\
+             Content-Disposition: attachment; filename=\"Inner.eml\"\r\n\
              Content-Transfer-Encoding: 7bit\r\n\r\n"
         ));
         // As it was, its line ends CRLF.
@@ -3485,8 +3565,8 @@ mod tests {
             let (text, raw) = forward_with(&inner);
             assert!(!text.contains("message/rfc822"), "{text}");
             assert!(text.contains(
-                "Content-Type: application/octet-stream; name*=UTF-8''Inner.eml\r\n\
-                 Content-Disposition: attachment; filename*=UTF-8''Inner.eml\r\n\
+                "Content-Type: application/octet-stream; name=\"Inner.eml\"\r\n\
+                 Content-Disposition: attachment; filename=\"Inner.eml\"\r\n\
                  Content-Transfer-Encoding: base64\r\n"
             ));
             // The whole message is 7-bit, and the file reads back byte for byte.
@@ -4351,5 +4431,97 @@ mod tests {
             vec![person("Ana", "ana@x.test"), person("Ben", "ben@x.test")]
         );
         assert!(Cast::of(&[]).is_empty());
+    }
+
+    /// What a spam filter reads (issue 1115): an ASCII subject, text and file name go as
+    /// they are, without base64; and every part reads back as it was written.
+    #[test]
+    fn plain_mail_with_a_file_is_written_as_mail_programs_write_it() {
+        let mail = Outgoing {
+            to: "ana@example.com".into(),
+            subject: "test message".into(),
+            body: "Hi Ana,\nthe file.".into(),
+            html: Some("<p>Hi Ana,<br>the file.</p>".into()),
+            files: vec![OutgoingFile {
+                name: "notes.txt".into(),
+                mime: "text/plain".into(),
+                bytes: b"notes".to_vec(),
+            }],
+            ..Outgoing::default()
+        };
+        let raw = mail
+            .to_rfc822(false, &[], &crate::smime::Keys::none())
+            .unwrap();
+        let text = String::from_utf8(raw.clone()).unwrap();
+        assert!(text.contains("\r\nSubject: test message\r\n"), "{text}");
+        assert!(text.contains("Content-Type: text/plain; name=\"notes.txt\"\r\n"));
+        assert!(text.contains("Content-Disposition: attachment; filename=\"notes.txt\"\r\n"));
+        assert!(text.contains("\r\n\r\nHi Ana,\r\nthe file.\r\n--alt-"));
+        assert!(text.contains("\r\n\r\n<p>Hi Ana,<br>the file.</p>\r\n--alt-"));
+        assert_eq!(text.matches("quoted-printable").count(), 2);
+        let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(parsed.subject(), Some("test message"));
+        assert_eq!(parsed.body_text(0).unwrap(), "Hi Ana,\r\nthe file.");
+        let file = parsed.attachments().next().unwrap();
+        assert_eq!(file.attachment_name(), Some("notes.txt"));
+        assert_eq!(file.decoded().as_ref(), b"notes");
+    }
+
+    #[test]
+    fn text_that_is_not_plain_ascii_reads_back_byte_for_byte() {
+        let long = "word ".repeat(40);
+        let body = format!(
+            "Grüße aus Wien = 100%\nFrom here on\ntrailing \n\ttab\t\n{long}\n.\n\nend\r\nlone\rcr"
+        );
+        let mail = Outgoing {
+            to: "ana@example.com".into(),
+            subject: "Grüße".into(),
+            body: body.clone(),
+            files: vec![OutgoingFile {
+                name: "Résumé \"final\".pdf".into(),
+                mime: "application/pdf".into(),
+                bytes: vec![0, 1, 2, 255],
+            }],
+            ..Outgoing::default()
+        };
+        let raw = mail
+            .to_rfc822(false, &[], &crate::smime::Keys::none())
+            .unwrap();
+        // All 7-bit, the text's lines within 76 characters.
+        assert!(raw.is_ascii());
+        let text = String::from_utf8(raw.clone()).unwrap();
+        let (_, part) = text.split_once("quoted-printable\r\n\r\n").unwrap();
+        let (part, _) = part.split_once("\r\n--mixed-").unwrap();
+        assert!(part.split("\r\n").all(|line| line.len() <= 76), "{text}");
+        assert!(text.contains("\r\n=46rom here on\r\n"));
+        assert!(text.contains("\r\ntrailing=20\r\n"));
+        assert!(text.contains("filename*=UTF-8''R%C3%A9sum%C3%A9%20%22final%22.pdf\r\n"));
+        let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(parsed.subject(), Some("Grüße"));
+        let expected = body.replace("\r\n", "\n").replace('\n', "\r\n");
+        assert_eq!(parsed.body_text(0).unwrap(), expected);
+        let file = parsed.attachments().next().unwrap();
+        assert_eq!(file.attachment_name(), Some("Résumé \"final\".pdf"));
+        assert_eq!(file.decoded().as_ref(), [0, 1, 2, 255]);
+    }
+
+    #[test]
+    fn a_subject_is_folded_and_encoded_only_when_it_must_be() {
+        assert_eq!(subject_header("Plans"), "Subject: Plans\r\n");
+        assert_eq!(subject_header(""), "Subject: \r\n");
+        // Text that looks like an encoded word would be read as one.
+        assert!(subject_header("=?UTF-8?B?SGk=?=").starts_with("Subject: =?UTF-8?B?"));
+        for subject in ["a few words ".repeat(30), "Grüße aus Wien ".repeat(12)] {
+            let subject = clean_header(&subject);
+            let header = subject_header(&subject);
+            assert!(header.ends_with("\r\n") && header.lines().count() > 1);
+            // Each line within 78 characters, or "Subject: " and one encoded word.
+            assert!(header.trim_end().split("\r\n").all(|line| line.len() <= 84));
+            let raw = format!("{header}\r\nbody");
+            let parsed = mail_parser::MessageParser::default()
+                .parse(raw.as_bytes())
+                .unwrap();
+            assert_eq!(parsed.subject(), Some(subject.as_str()));
+        }
     }
 }
