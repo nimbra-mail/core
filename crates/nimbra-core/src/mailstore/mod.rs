@@ -205,6 +205,7 @@ impl MailStore {
         index_quotes(&mut connection)?;
         refetch_html_cut_by_old_limits(&mut connection)?;
         refetch_smime(&mut connection)?;
+        refetch_openpgp_misread(&mut connection)?;
         tidy(&mut connection)?;
         for file in files_of(path) {
             restrict(&file, 0o600);
@@ -1377,6 +1378,23 @@ fn refetch_smime(connection: &mut Connection) -> Result<()> {
     )
 }
 
+/// Set once the threads kept with PGP/MIME mail read before OpenPGP was told from S/MIME
+/// are let go: a signed one was kept with an S/MIME "Invalid" verdict and its
+/// `signature.asc` as a file, an encrypted one as not encrypted. They are read again
+/// (`mime::is_openpgp_type`).
+const OPENPGP_MISREAD: &str = "refetch_openpgp_misread";
+
+fn refetch_openpgp_misread(connection: &mut Connection) -> Result<()> {
+    once(
+        connection,
+        OPENPGP_MISREAD,
+        "DELETE FROM contents
+         WHERE CAST(data AS TEXT) LIKE '%pgp-signature%'
+            OR CAST(data AS TEXT) LIKE '%pgp-encrypted%'
+            OR CAST(data AS TEXT) LIKE '%encrypted.asc%'",
+    )
+}
+
 /// Runs `sql` the first time a database is opened after `mark` came in, then never again.
 fn once(connection: &mut Connection, mark: &str, sql: &str) -> Result<()> {
     let tx = connection.transaction()?;
@@ -2400,8 +2418,13 @@ fn index(tx: &Transaction, rowid: i64) -> Result<()> {
     )?;
     let mut people = people;
     let mut body = snippet;
+    let mut subject = subject;
     if let Some(content) = data.and_then(|d| serde_json::from_slice::<Content>(&d).ok()) {
         content.text_into(&mut people, &mut body, html.as_deref());
+        // Found by the Subject its encryption hid, as it is listed.
+        if let Some(protected) = content.protected_subject() {
+            subject = protected.to_string();
+        }
     }
     tx.execute("DELETE FROM search WHERE rowid = ?1", params![rowid])?;
     tx.execute(
@@ -2526,6 +2549,14 @@ impl Content {
         row.latest_sender = self.latest_sender;
         row.latest_snippet = self.latest_snippet;
         row.loaded = true;
+        row.protect_subject();
+    }
+
+    /// The Subject its messages' encryption hid, newest first (`Row::protect_subject`).
+    fn protected_subject(&self) -> Option<&str> {
+        std::iter::once(&self.header)
+            .chain(self.earlier.iter().map(|m| &m.header))
+            .find_map(|header| header.protected_subject.as_deref())
     }
 
     /// Whether its messages are in Trash and Spam as the row's labels have them now: a

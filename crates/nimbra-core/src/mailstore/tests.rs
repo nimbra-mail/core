@@ -651,6 +651,62 @@ fn messages_kept_under_the_old_html_limits_are_fetched_again_once() {
     remove_db(&db);
 }
 
+#[test]
+fn pgp_mail_kept_before_it_was_told_from_s_mime_is_fetched_again_once() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("plain", &["INBOX"], 1_000),
+        ("signed", &["INBOX"], 2_000),
+        ("encrypted", &["INBOX"], 3_000),
+    ]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let keep_with_file = |db: &MailStore, id: &str, name: &str, mime: &str| {
+        let mut messages = fake.thread(id).unwrap();
+        for m in &mut messages {
+            m.attachments = vec![crate::mail::Attachment {
+                message_id: m.key.clone(),
+                attachment_id: "2".into(),
+                name: name.into(),
+                mime: mime.into(),
+                size: 300,
+                rfc_message_id: None,
+            }];
+        }
+        assert!(db.keep_thread(id, messages).unwrap());
+    };
+    db.keep_thread("plain", fake.thread("plain").unwrap())
+        .unwrap();
+    keep_with_file(&db, "signed", "signature.asc", "application/pgp-signature");
+    keep_with_file(
+        &db,
+        "encrypted",
+        "encrypted.asc",
+        "application/octet-stream",
+    );
+    // Kept before the mark.
+    db.write(|tx| {
+        tx.execute("DELETE FROM state WHERE key = ?1", params![OPENPGP_MISREAD])?;
+        Ok(())
+    })
+    .unwrap();
+    let path = db.path().to_path_buf();
+    db.close();
+    drop(db);
+    let reopen = || MailStore::open_at(&path, DbKey::from_bytes([3; 32])).unwrap();
+    let db = reopen();
+    let loaded = |db: &MailStore, id: &str| db.thread(id).unwrap().unwrap().loaded;
+    assert!(loaded(&db, "plain"));
+    assert!(!loaded(&db, "signed"));
+    assert!(!loaded(&db, "encrypted"));
+    // Once only.
+    keep_with_file(&db, "signed", "signature.asc", "application/pgp-signature");
+    db.close();
+    drop(db);
+    let db = reopen();
+    assert!(loaded(&db, "signed"));
+    remove_db(&db);
+}
+
 /// Keeps a fake thread's messages, each with this HTML.
 fn keep_with(db: &MailStore, fake: &Fake, id: &str, html: Option<&str>) {
     let mut messages = fake.thread(id).unwrap();

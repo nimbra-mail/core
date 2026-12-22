@@ -198,7 +198,7 @@ pub fn sign_out(id: &str) {
 }
 
 /// Deletes what the device keeps of an account: its sign-ins, password, API token, push
-/// key and S/MIME certificate in the Keychain, and its encrypted store. Nothing at the
+/// key, S/MIME certificate and OpenPGP key in the Keychain, and its encrypted store. Nothing at the
 /// provider changes. Blocking (Keychain, disk).
 pub fn forget_secrets_and_mail(id: &str) {
     gmail::forget_refresh_token(id);
@@ -207,6 +207,7 @@ pub fn forget_secrets_and_mail(id: &str) {
     jmap::forget_token(id);
     crate::push::forget_secrets(id);
     crate::smime::remove(id);
+    crate::openpgp::remove(id);
     store::wipe(id);
 }
 
@@ -428,8 +429,8 @@ pub fn clear_kept_mail(store: &Arc<store::Store>, client: &mail::Client) {
 }
 
 /// Takes an account out of the settings: its entry, its signatures, its label colours, its
-/// own "Keep mail on this Mac for", its S/MIME defaults, and its place as the default
-/// account. The last account on going, the first one turned off comes on.
+/// own "Keep mail on this Mac for", its S/MIME and OpenPGP defaults and chosen standard,
+/// and its place as the default account. The last account on going, the first one turned off comes on.
 pub fn remove(settings: &mut Settings, id: &str) {
     settings.accounts.retain(|a| a.id != id);
     settings.off_accounts.remove(id);
@@ -439,6 +440,8 @@ pub fn remove(settings: &mut Settings, id: &str) {
     settings.forget_label_colors(id);
     settings.keep_mail_for.remove(id);
     settings.smime.remove(id);
+    settings.openpgp.remove(id);
+    settings.scheme.remove(id);
     if settings.default_account.as_deref() == Some(id) {
         settings.default_account = None;
     }
@@ -548,12 +551,19 @@ mod tests {
             ..Settings::default()
         };
         let id = settings.add_signature("c1").unwrap();
+        settings.set_scheme_of("c1", Some(crate::protection::Scheme::OpenPgp));
+        settings.set_scheme_of("b1", Some(crate::protection::Scheme::Smime));
         assert!(turn_off(&mut settings, "b1"));
         assert!(turn_off(&mut settings, "c1"));
         // Removed while off, it goes for good.
         remove(&mut settings, "c1");
         assert!(!settings.is_off("c1"));
         assert!(settings.signature(&id).is_none());
+        assert_eq!(settings.scheme_of("c1"), None);
+        assert_eq!(
+            settings.scheme_of("b1"),
+            Some(crate::protection::Scheme::Smime)
+        );
         // The last one on going, the first one off comes on and is shown.
         remove(&mut settings, "a1");
         assert_eq!(settings.accounts, [account("b1", "b@example.com")]);

@@ -20,6 +20,8 @@ use crate::mail::{
 use crate::smime;
 
 mod mislabelled;
+#[cfg(test)]
+mod pgp_tests;
 
 type Parsed<'a> = mail_parser::Message<'a>;
 
@@ -46,14 +48,17 @@ pub struct Headers {
 
 /// One whole message. `message_key` is the backend's id for it, carried by its attachments.
 /// Its sender is vouched for only by results `receiver` added (`mail::Receiver`). An S/MIME
-/// message is read inside its signature and encryption, with `keys` (`smime::open`).
+/// message is read inside its signature and encryption, S/MIME or OpenPGP, with `keys`
+/// (`protection::open`).
 pub fn message(
     raw: &[u8],
     message_key: &str,
     receiver: &mail::Receiver,
     keys: &smime::Keys,
 ) -> Option<Message> {
-    let opened = smime::open(raw, keys);
+    // Autocrypt, for accounts with an OpenPGP key only (`openpgp::autocrypt`).
+    crate::openpgp::autocrypt::learn_from(raw, keys);
+    let opened = crate::protection::open(raw, keys);
     let parsed = parse(&opened.raw)?;
     let from = from_of(&parsed);
     let to = people_of(parsed.all_to());
@@ -103,8 +108,29 @@ pub fn message(
         timestamp_ms: timestamp_ms(&parsed),
         blocks,
         html,
+        protected_subject: protected_subject(raw, &opened, &parsed),
         security: opened.security,
     })
+}
+
+/// The Subject an OpenPGP layer gave in place of the outer one (`openpgp::open` takes
+/// protected headers' Subject from inside the encryption or signature), if it did.
+fn protected_subject(
+    raw: &[u8],
+    opened: &crate::protection::Opened,
+    parsed: &Parsed,
+) -> Option<String> {
+    if opened.security.scheme != crate::protection::Scheme::OpenPgp
+        || matches!(opened.raw, std::borrow::Cow::Borrowed(_))
+    {
+        return None;
+    }
+    let inner = parsed.subject().map(clean_header)?;
+    let outer = MessageParser::default()
+        .parse_headers(raw)
+        .and_then(|head| head.subject().map(clean_header))
+        .unwrap_or_default();
+    (!inner.is_empty() && inner != outer).then_some(inner)
 }
 
 /// The decoded bytes of one attachment, by the id `message` gave it (read with the same
@@ -114,7 +140,7 @@ pub fn attachment(raw: &[u8], attachment_id: &str, keys: &smime::Keys) -> Option
         return None;
     }
     let index: usize = attachment_id.parse().ok()?;
-    let opened = smime::open(raw, keys);
+    let opened = crate::protection::open(raw, keys);
     let parsed = parse(&opened.raw)?;
     let part = own_parts(&parsed).nth(index)?;
     is_attachment(&parsed, &part).then(|| part.decoded().into_owned())
@@ -125,21 +151,69 @@ pub fn is_part_index(id: &str) -> bool {
     !id.is_empty() && id.len() <= 9 && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Whether a message of this content type is S/MIME as a whole: signed
-/// (`multipart/signed`) or signed or encrypted inside (`application/pkcs7-mime`).
+/// Whether a message of this content type (with its parameters) is S/MIME as a whole:
+/// signed (`multipart/signed` whose `protocol` is `application/(x-)pkcs7-signature`, or
+/// which has none) or
+/// signed or encrypted inside (`application/(x-)pkcs7-mime`).
 pub fn is_smime_type(content_type: &str) -> bool {
-    let kind = content_type.split(';').next().unwrap_or_default().trim();
-    [
-        "multipart/signed",
-        "application/pkcs7-mime",
-        "application/x-pkcs7-mime",
-    ]
-    .iter()
-    .any(|smime| kind.eq_ignore_ascii_case(smime))
+    scheme_of_type(content_type) == Some(crate::protection::Scheme::Smime)
+}
+
+/// Whether a message of this content type (with its parameters) is PGP/MIME as a whole
+/// (RFC 3156): `multipart/signed` with `protocol="application/pgp-signature"`, or
+/// `multipart/encrypted` with `protocol="application/pgp-encrypted"`.
+pub fn is_openpgp_type(content_type: &str) -> bool {
+    scheme_of_type(content_type) == Some(crate::protection::Scheme::OpenPgp)
+}
+
+/// Whether a message of this content type is signed or encrypted as a whole, with S/MIME
+/// or OpenPGP: read from its original bytes, the only ones a signature holds for.
+pub fn is_protected_type(content_type: &str) -> bool {
+    scheme_of_type(content_type).is_some()
+}
+
+/// The standard a whole message of this content type is in (`protection::scheme_of`).
+fn scheme_of_type(content_type: &str) -> Option<crate::protection::Scheme> {
+    let (kind, protocol) = kind_and_protocol(content_type);
+    crate::protection::scheme_of(&kind, protocol.as_deref())
+}
+
+/// A `Content-Type` value's `type/subtype` and its `protocol` parameter, both lowercase.
+/// Parameters are split outside quotes, so a quoted boundary that mentions a protocol is
+/// not one.
+fn kind_and_protocol(content_type: &str) -> (String, Option<String>) {
+    let mut fields = Vec::new();
+    let (mut start, mut quoted, mut escaped) = (0, false, false);
+    for (at, c) in content_type.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                fields.push(&content_type[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    fields.push(&content_type[start..]);
+    let mut fields = fields.into_iter();
+    let kind = fields
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let protocol = fields.find_map(|field| {
+        let (name, value) = field.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("protocol")
+            .then(|| value.trim().trim_matches('"').trim().to_ascii_lowercase())
+    });
+    (kind, protocol)
 }
 
 /// A saved draft, ready for editing: an encrypted one decrypted with `keys`, and the
-/// protection it asks for read back (`smime::PROTECTION_HEADER`). `None` for one encrypted
+/// protection it asks for read back (`protection::PROTECTION_HEADER`). `None` for one encrypted
 /// to a certificate this device does not have: opened empty, a save would replace it.
 pub fn draft(
     raw: &[u8],
@@ -148,13 +222,13 @@ pub fn draft(
     thread_id: &str,
     keys: &smime::Keys,
 ) -> Option<Draft> {
-    let opened = smime::open(raw, keys);
+    let opened = crate::protection::open(raw, keys);
     if opened.security.encryption == smime::Encryption::Locked {
         return None;
     }
     let parsed = parse(&opened.raw)?;
-    let protection = header_raw(&parsed, smime::PROTECTION_HEADER)
-        .map(smime::protection_of)
+    let protection = header_raw(&parsed, crate::protection::PROTECTION_HEADER)
+        .map(crate::protection::protection_of)
         .unwrap_or_default();
     let (body, quoted) = split_quote(&body_text(&parsed));
     let in_reply_to = ids(parsed.headers().value("In-Reply-To"))
@@ -726,7 +800,7 @@ fn preview(text: &str) -> String {
 /// and often gives them none). An invitation's calendar without a name counts too, as
 /// [`INVITE_NAME`] (`nameless_invite`).
 fn is_attachment(parsed: &Parsed, part: &MessagePart) -> bool {
-    if part.is_multipart() {
+    if part.is_multipart() || is_pgp_control(part) {
         return false;
     }
     if !has_name(part) {
@@ -740,6 +814,12 @@ fn is_attachment(parsed: &Parsed, part: &MessagePart) -> bool {
         .is_some_and(|d| d.ctype().eq_ignore_ascii_case("inline"));
     let html = html_parts(parsed);
     !(inline || crate::mail::shown_by_cid(html.iter().map(String::as_str), cid))
+}
+
+/// PGP/MIME's `Version: 1` part (`application/pgp-encrypted`, RFC 3156), which only says
+/// what the encrypted part beside it is, whatever name a client gave it.
+fn is_pgp_control(part: &MessagePart) -> bool {
+    part.is_content_type("application", "pgp-encrypted")
 }
 
 /// What a nameless invitation is listed as (`nameless_invite`).

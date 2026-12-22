@@ -15,9 +15,10 @@
 //!   has Full Access to), each read over IMAP beside its own with the account's sign-in.
 //! - `servers`, `discover`, `dns`: an account's servers, found from its address (`dns` can
 //!   be answered by the app: iOS).
-//! - `mime`, `rich`: raw mail into the model, and HTML or text as styled blocks. `smime`:
-//!   S/MIME, signing and encrypting what the user writes and checking and opening what
-//!   they read, with their certificate (kept in the keychain).
+//! - `mime`, `rich`: raw mail into the model, and HTML or text as styled blocks. `smime`,
+//!   `openpgp`: S/MIME and OpenPGP, signing and encrypting what the user writes and
+//!   checking and opening what they read, with their certificate or key (kept in the
+//!   keychain); `protection`: what both share, and which of them a message goes to.
 //! - `avatars`, `bimi`, `svg`, `fetching`: sender pictures from the sources the user
 //!   orders (brand logos, Gravatar, site icons), SVG drawn into bitmaps, and the hardened
 //!   download they all go through.
@@ -75,9 +76,11 @@ pub mod microsoft;
 pub mod mime;
 pub mod notifying;
 pub mod oauth;
+pub mod openpgp;
 pub mod outbox;
 pub mod paths;
 pub mod private_net;
+pub mod protection;
 pub mod push;
 pub mod query;
 pub mod quota;
