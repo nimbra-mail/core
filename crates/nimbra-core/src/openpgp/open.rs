@@ -33,7 +33,13 @@
 //! | Holds, by a key with a User ID for From the book has unverified (TOFU), as changed, or that came attached to the message | `Untrusted` | the key |
 //! | Holds, by a key with no User ID for From | `Mismatch` | the key |
 //! | Made by a key neither the book nor the message has | `Untrusted` | none |
+//! | Holds, for From, but dated ahead of this device's clock by more than a few minutes | `Untrusted` | the key |
 //! | Does not hold (changed since, forged), SHA-1, MD5 or RIPEMD-160, or no signature that can be read | `Invalid` | none |
+//! | Holds, but made when its key (or signing subkey) was revoked, expired or not made yet | `Invalid` | none |
+//!
+//! A revocation as compromised (or for no reason) takes back every signature of the key; one
+//! as superseded or retired only those made after it. A key that expired after it signed
+//! leaves the signature standing (`engine_keys::standing`).
 //!
 //! With several signatures, any that does not hold (or is weak) makes the message
 //! `Invalid`; else the first that holds speaks.
@@ -245,8 +251,9 @@ impl<'k> Reader<'k> {
         {
             return invalid;
         }
-        let Some(info) = checked.iter().find_map(|check| match &check.outcome {
-            Outcome::Good(info) => Some(info.clone()),
+        let Some((info, future)) = checked.iter().find_map(|check| match &check.outcome {
+            Outcome::Good(info) => Some((info.clone(), false)),
+            Outcome::Future(info) => Some((info.clone(), true)),
             _ => None,
         }) else {
             return Signature {
@@ -257,6 +264,9 @@ impl<'k> Reader<'k> {
         let from = self.from();
         let verdict = if from.is_empty() || !info.is_for(&from) {
             Verdict::Mismatch
+        } else if future {
+            // Dated ahead: what the key vouches for is not when it says.
+            Verdict::Untrusted
         } else if self.is_own(&info.fingerprint)
             || book_trust(&info.fingerprint) == Some(Trust::Verified)
         {
@@ -718,7 +728,7 @@ fn book_keys(address: &str) -> Vec<PublicKey> {
     testing::BOOK.with(|book| {
         book.borrow()
             .iter()
-            .filter(|(key, _)| engine_read::key_info(key).is_for(address))
+            .filter(|(key, _)| super::engine_keys::public_info(key).is_for(address))
             .map(|(key, _)| key.clone())
             .collect()
     })

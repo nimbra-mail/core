@@ -20,7 +20,8 @@ use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::public_key::PublicKeyAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::packet::{
-    PublicKey as PublicKeyPacket, PublicSubkey, Signature, SignatureType, Subpacket, SubpacketData,
+    PublicKey as PublicKeyPacket, PublicSubkey, RevocationCode, Signature, SignatureType,
+    Subpacket, SubpacketData,
 };
 use pgp::ser::Serialize as _;
 use pgp::types::{
@@ -710,6 +711,73 @@ fn subkey_usable(sub: &SignedPublicSubKey, now: u32) -> Option<(bool, bool)> {
     Some(uses(Some(binding), sub.key.algorithm()))
 }
 
+/// How a key stood when it made a signature (`engine_read`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// Valid then (perhaps expired or retired since, which does not undo what it signed).
+    Valid,
+    /// Revoked: compromised, for no reason given, or retired or superseded before it.
+    Revoked,
+    /// Expired already.
+    Expired,
+    /// Not made yet: dated before the key (or its signing subkey) was.
+    Unborn,
+}
+
+/// How `key` stood at `made` (seconds since the epoch) for a signature made with its
+/// primary key or with `subkey`. A revocation for a superseded or retired key leaves
+/// what it signed before it standing; any other revocation, whenever made, does not.
+pub(crate) fn standing(
+    key: &SignedPublicKey,
+    subkey: Option<&SignedPublicSubKey>,
+    made: u32,
+) -> Standing {
+    if made < key.primary_key.created_at().as_secs()
+        || subkey.is_some_and(|sub| made < sub.key.created_at().as_secs())
+    {
+        return Standing::Unborn;
+    }
+    let subkey_signatures = subkey.map_or(&[][..], |sub| &sub.signatures[..]);
+    if revoked_at(&key.details.revocation_signatures, made) || revoked_at(subkey_signatures, made) {
+        return Standing::Revoked;
+    }
+    if judge(key, made).expires.is_some_and(|at| at <= made) {
+        return Standing::Expired;
+    }
+    if let Some(sub) = subkey {
+        let bindings: Vec<Signature> = sub
+            .signatures
+            .iter()
+            .filter(|sig| sig.typ() == Some(SignatureType::SubkeyBinding))
+            .cloned()
+            .collect();
+        if expiry_of(sub.key.created_at(), newest(&bindings)).is_some_and(|at| at <= made) {
+            return Standing::Expired;
+        }
+    }
+    Standing::Valid
+}
+
+/// Whether a revocation among `signatures` counts against a signature made at `made`.
+fn revoked_at(signatures: &[Signature], made: u32) -> bool {
+    signatures
+        .iter()
+        .filter(|sig| {
+            matches!(
+                sig.typ(),
+                Some(SignatureType::KeyRevocation | SignatureType::SubkeyRevocation)
+            )
+        })
+        .any(|sig| {
+            let soft = matches!(
+                sig.revocation_reason_code(),
+                Some(RevocationCode::KeySuperseded | RevocationCode::KeyRetired)
+            );
+            let at = sig.created().map(Timestamp::as_secs).unwrap_or(0);
+            !soft || made >= at
+        })
+}
+
 fn info_of(key: &SignedPublicKey, now: u32) -> KeyInfo {
     let facts = judge(key, now);
     let live = !facts.revoked && !facts.expired;
@@ -806,6 +874,36 @@ pub(crate) fn revoked(key: &SecretKey) -> Result<SecretKey> {
     config.hashed_subpackets = vec![
         Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now()))?,
         Subpacket::regular(SubpacketData::IssuerFingerprint(key.fingerprint()))?,
+    ];
+    let signature = config.sign_key(
+        &key.primary_key,
+        &Password::empty(),
+        key.primary_key.public_key(),
+    )?;
+    key.details.revocation_signatures.push(signature);
+    Ok(SecretKey(key))
+}
+
+/// `key` with a key revocation made at `at` (seconds since the epoch), saying it was
+/// superseded (`superseded`) or compromised (tests).
+#[cfg(test)]
+pub(crate) fn revoked_on(key: &SecretKey, at: u32, superseded: bool) -> Result<SecretKey> {
+    use pgp::packet::SignatureConfig;
+    let mut key = key.0.clone();
+    let mut rng = rand::rng();
+    let mut config =
+        SignatureConfig::from_key(&mut rng, &key.primary_key, SignatureType::KeyRevocation)?;
+    let code = if superseded {
+        RevocationCode::KeySuperseded
+    } else {
+        RevocationCode::KeyCompromised
+    };
+    config.hashed_subpackets = vec![
+        Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::from_secs(
+            at,
+        )))?,
+        Subpacket::regular(SubpacketData::IssuerFingerprint(key.fingerprint()))?,
+        Subpacket::regular(SubpacketData::RevocationReason(code, "test".into()))?,
     ];
     let signature = config.sign_key(
         &key.primary_key,

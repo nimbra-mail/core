@@ -33,6 +33,7 @@ use pgp::crypto::hash::HashAlgorithm;
 use pgp::packet::{self, SignatureType};
 use pgp::types::{KeyDetails, Password};
 
+use super::engine_keys::{self, Standing};
 use super::{Fingerprint, KeyInfo, MAX_KEY_BYTES, PublicKey, SecretKey};
 
 /// The most bytes a decrypted message may have: larger than any mail a provider takes.
@@ -40,6 +41,9 @@ pub(crate) const MAX_PLAINTEXT_BYTES: usize = 64 * 1024 * 1024;
 
 /// The most bytes of ciphertext read: the plaintext's cap and room for its packets.
 pub(crate) const MAX_CIPHERTEXT_BYTES: usize = MAX_PLAINTEXT_BYTES + 1024 * 1024;
+
+/// How far ahead of this device's clock a signature may be dated: other clocks are off.
+const MAX_CLOCK_SKEW_SECS: u32 = 5 * 60;
 
 /// The most signatures looked at in one detached signature or cleartext message.
 const MAX_SIGNATURES: usize = 16;
@@ -59,9 +63,13 @@ pub(crate) enum Outcome {
     Good(KeyInfo),
     /// It does not hold for what it signs: changed since, or forged.
     Bad,
+    /// It holds, made by this key, but is dated ahead of now (more than a clock's skew):
+    /// not to be trusted for when it says it was made.
+    Future(KeyInfo),
     /// None of the keys given made it.
     UnknownKey,
-    /// Made with a hash no longer trusted for data (SHA-1, MD5) or an unusable key.
+    /// Made with a hash no longer trusted for data (SHA-1, MD5), with no date, or by a key
+    /// that was revoked, expired or not made yet when it was made.
     Weak,
 }
 
@@ -315,7 +323,7 @@ fn check(
             if holds(&component) {
                 return Checked {
                     issuer,
-                    outcome: Outcome::Good(info_of(&key.0)),
+                    outcome: standing(signature, key, &component),
                 };
             }
         }
@@ -330,74 +338,36 @@ fn check(
     }
 }
 
-/// Every public key in `bytes` (armored or binary, one or many, at most `MAX_KEY_BYTES`)
-/// whose binding signatures hold: the keys a message carries (`application/pgp-keys`),
-/// to check its own signature with. Never added to the book here.
-pub(crate) fn attached_keys(bytes: &[u8]) -> Vec<PublicKey> {
-    if bytes.len() > MAX_KEY_BYTES {
-        return Vec::new();
-    }
-    let Ok((keys, _)) = SignedPublicKey::from_reader_many(bytes) else {
-        return Vec::new();
+/// What a signature that holds says, by how its key stood when it was made: `Weak` for a
+/// key revoked, expired or not made yet then, or a signature with no date; `Future` for one
+/// dated ahead of now by more than `MAX_CLOCK_SKEW_SECS`; else `Good`.
+fn standing(signature: &packet::Signature, key: &PublicKey, component: &Component<'_>) -> Outcome {
+    let Some(made) = signature.created().map(|at| at.as_secs()) else {
+        return Outcome::Weak;
     };
-    keys.take(MAX_SIGNATURES)
-        .filter_map(|key| key.ok())
-        .filter(|key| key.verify_bindings().is_ok())
-        .map(PublicKey)
-        .collect()
-}
-
-/// What reading shows of `key` (`info_of`).
-pub(crate) fn key_info(key: &PublicKey) -> KeyInfo {
-    info_of(&key.0)
-}
-
-/// What the user is shown of a key that made a signature. Agent K's
-/// `engine_keys::public_info` says more (expiry, capabilities); this is what reading needs,
-/// and the two are merged when both are in.
-pub(crate) fn info_of(key: &SignedPublicKey) -> KeyInfo {
-    let user_ids: Vec<String> = key
-        .details
-        .users
-        .iter()
-        .map(|user| String::from_utf8_lossy(user.id.id()).trim().to_string())
-        .collect();
-    let mut addresses: Vec<String> = Vec::new();
-    for address in user_ids.iter().filter_map(|id| address_of(id)) {
-        if !addresses.contains(&address) {
-            addresses.push(address);
-        }
+    let subkey = match component {
+        Component::Subkey(subkey) => Some(*subkey),
+        Component::Primary(_) => None,
+    };
+    if engine_keys::standing(&key.0, subkey, made) != Standing::Valid {
+        return Outcome::Weak;
     }
-    let created_ms = std::time::SystemTime::from(key.primary_key.created_at())
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0);
-    KeyInfo {
-        fingerprint: Fingerprint::from_bytes(key.fingerprint().as_bytes()),
-        user_ids,
-        addresses,
-        created_ms,
-        expires_ms: None,
-        algorithm: format!("{:?}", key.primary_key.algorithm()),
-        can_sign: true,
-        can_encrypt: !key.public_subkeys.is_empty(),
-        has_secret: false,
+    let info = engine_keys::public_info(key);
+    if made > engine_keys::now_secs().saturating_add(MAX_CLOCK_SKEW_SECS) {
+        Outcome::Future(info)
+    } else {
+        Outcome::Good(info)
     }
 }
 
-/// The address in a User ID ("Ana <ana@example.com>", or a bare address), lowercase.
-fn address_of(user_id: &str) -> Option<String> {
-    let address = match (user_id.rfind('<'), user_id.rfind('>')) {
-        (Some(open), Some(close)) if open < close => &user_id[open + 1..close],
-        _ => user_id,
-    }
-    .trim();
-    let (local, domain) = address.split_once('@')?;
-    (!local.is_empty()
-        && !domain.is_empty()
-        && !address.contains(char::is_whitespace)
-        && !domain.contains('@'))
-    .then(|| address.to_lowercase())
+/// Every public key in `bytes` (armored or binary, one or many, at most `MAX_KEY_BYTES`),
+/// read and cleaned as the book reads keys (`engine_keys::parse_public`): the keys a message
+/// carries (`application/pgp-keys`), to check its own signature with. Never added to the
+/// book here.
+pub(crate) fn attached_keys(bytes: &[u8]) -> Vec<PublicKey> {
+    let mut keys = engine_keys::parse_public(bytes).unwrap_or_default();
+    keys.truncate(MAX_SIGNATURES);
+    keys
 }
 
 /// Keys read straight from the fixtures (tests), without agent K's import.
@@ -405,7 +375,7 @@ fn address_of(user_id: &str) -> Option<String> {
 pub(super) mod testing {
     use pgp::composed::{
         ArmorOptions, Deserializable, EncryptionCaps, KeyType, MessageBuilder,
-        SecretKeyParamsBuilder, SignedPublicKey, SignedSecretKey, SubkeyParamsBuilder,
+        SecretKeyParamsBuilder, SignedSecretKey, SubkeyParamsBuilder,
     };
     use pgp::crypto::ecc_curve::ECCCurve;
     use pgp::crypto::hash::HashAlgorithm;
@@ -414,10 +384,11 @@ pub(super) mod testing {
 
     use super::super::{PublicKey, SecretKey};
 
+    /// A key read as the book reads it.
     pub(in super::super) fn public(bytes: &[u8]) -> PublicKey {
-        let (key, _) = SignedPublicKey::from_reader_single(bytes).expect("a public key");
-        key.verify_bindings().expect("its bindings");
-        PublicKey(key)
+        super::engine_keys::parse_public(bytes)
+            .expect("a public key")
+            .remove(0)
     }
 
     pub(in super::super) fn secret(bytes: &[u8], passphrase: Option<&str>) -> SecretKey {
@@ -457,6 +428,36 @@ pub(super) mod testing {
             .generate(&mut rng)
             .expect("a key");
         SecretKey(key)
+    }
+
+    /// A detached signature by `secret`'s primary key over `data`, dated `at` (seconds
+    /// since the epoch), armored.
+    pub(in super::super) fn sign_at(secret: &SecretKey, data: &[u8], at: u32) -> String {
+        use pgp::composed::SubpacketConfig;
+        use pgp::packet::{Subpacket, SubpacketData};
+        use pgp::types::{KeyDetails, Timestamp};
+        let subpackets = SubpacketConfig::UserDefined {
+            hashed: vec![
+                Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::from_secs(
+                    at,
+                )))
+                .expect("a creation time"),
+                Subpacket::regular(SubpacketData::IssuerFingerprint(secret.0.fingerprint()))
+                    .expect("an issuer"),
+            ],
+            unhashed: Vec::new(),
+        };
+        pgp::composed::DetachedSignature::sign_binary_data_with_subpackets(
+            &mut rand::rng(),
+            &secret.0.primary_key,
+            &Password::empty(),
+            HashAlgorithm::Sha256,
+            data,
+            subpackets,
+        )
+        .expect("a signature")
+        .to_armored_string(ArmorOptions::default())
+        .expect("armor")
     }
 
     /// A public key, armored.

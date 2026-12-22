@@ -799,3 +799,84 @@ fn a_header_without_a_protected_subject_is_kept_as_before() {
         serde_json::from_str(&serde_json::to_string(&protected).unwrap()).unwrap();
     assert_eq!(again.protected_subject.as_deref(), Some("Hidden"));
 }
+
+// How the signer's key stood when it signed.
+
+const DAY_SECS: u32 = 24 * 60 * 60;
+
+/// The verdict on a message from ana signed by `key` at `at`, with `public` in the book
+/// as verified.
+fn verdict_at(key: &SecretKey, public: &SecretKey, at: u32) -> Verdict {
+    super::testing::BOOK.with(|book| book.borrow_mut().clear());
+    know(public.public(), Trust::Verified);
+    let entity = b"Content-Type: text/plain\r\n\r\nSigned then.\r\n";
+    let raw = signed_message("ana@example.com", entity, &keys::sign_at(key, entity, at));
+    read(&raw, &Keys::none())
+        .security
+        .signature
+        .expect("a signature")
+        .verdict
+}
+
+fn ana_at(created: u32, lifetime: Option<u32>) -> SecretKey {
+    super::super::engine_keys::generate_at("Ana", "ana@example.com", created, lifetime).unwrap()
+}
+
+#[test]
+fn a_key_revoked_as_compromised_takes_back_every_signature() {
+    let now = super::super::engine_keys::now_secs();
+    let ana = ana_at(now - 10 * DAY_SECS, None);
+    assert_eq!(verdict_at(&ana, &ana, now - 9 * DAY_SECS), Verdict::Trusted);
+    let revoked = super::super::engine_keys::revoked_on(&ana, now - 5 * DAY_SECS, false).unwrap();
+    assert_eq!(
+        verdict_at(&ana, &revoked, now - 9 * DAY_SECS),
+        Verdict::Invalid
+    );
+    // As with no reason given at all.
+    let revoked = super::super::engine_keys::revoked(&ana).unwrap();
+    assert_eq!(
+        verdict_at(&ana, &revoked, now - 9 * DAY_SECS),
+        Verdict::Invalid
+    );
+}
+
+#[test]
+fn a_superseded_key_keeps_what_it_signed_before() {
+    let now = super::super::engine_keys::now_secs();
+    let ana = ana_at(now - 10 * DAY_SECS, None);
+    let superseded = super::super::engine_keys::revoked_on(&ana, now - 5 * DAY_SECS, true).unwrap();
+    assert_eq!(
+        verdict_at(&ana, &superseded, now - 9 * DAY_SECS),
+        Verdict::Trusted
+    );
+    assert_eq!(
+        verdict_at(&ana, &superseded, now - 4 * DAY_SECS),
+        Verdict::Invalid
+    );
+}
+
+#[test]
+fn a_key_that_expired_since_keeps_what_it_signed_but_signs_nothing_after() {
+    let now = super::super::engine_keys::now_secs();
+    let ana = ana_at(now - 10 * DAY_SECS, Some(3 * DAY_SECS));
+    assert_eq!(verdict_at(&ana, &ana, now - 9 * DAY_SECS), Verdict::Trusted);
+    assert_eq!(verdict_at(&ana, &ana, now - 5 * DAY_SECS), Verdict::Invalid);
+}
+
+#[test]
+fn a_signature_dated_before_its_key_is_invalid() {
+    let now = super::super::engine_keys::now_secs();
+    let ana = ana_at(now - 10 * DAY_SECS, None);
+    assert_eq!(
+        verdict_at(&ana, &ana, now - 11 * DAY_SECS),
+        Verdict::Invalid
+    );
+}
+
+#[test]
+fn a_signature_dated_ahead_is_untrusted_past_a_clocks_skew() {
+    let now = super::super::engine_keys::now_secs();
+    let ana = ana_at(now - 10 * DAY_SECS, None);
+    assert_eq!(verdict_at(&ana, &ana, now + 60), Verdict::Trusted);
+    assert_eq!(verdict_at(&ana, &ana, now + DAY_SECS), Verdict::Untrusted);
+}
