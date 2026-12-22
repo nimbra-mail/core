@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- Mail apps can use `sending::Job::recover` to report incomplete recovery of pending messages while still picking up readable jobs. The existing `left_behind` API logs a generic warning.
+
 ## [0.1.112] - 2026-12-22
 
 ### Fixed
