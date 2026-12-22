@@ -34,8 +34,10 @@ One SQLite database per account, encrypted with SQLCipher:
 
 - Signing out (`store::wipe`) removes the folder, so the database goes with it, and the
   Keychain entry that protects both goes too.
-- A missing key with files already present, or an invalid keychain entry, stops the
-  store opening. The files are kept so the original key can be restored.
+- A new Keychain key (made when there is none, or what is there is no key) never meets
+  files written with the old one: `key_for` sets the folder aside first, as
+  `<folder>.set-aside`, for the old key should it come back (messages waiting to send are
+  among it), and the account starts afresh. Signing out removes the set-aside folder too.
 - `paths::set` (iOS) moves it with the rest. Tests use `Store::temp()`: a temporary
   folder, a fixed key, never the Keychain or `~/Library`.
 
