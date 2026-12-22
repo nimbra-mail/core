@@ -1134,11 +1134,13 @@ fn set_aside_dir(dir: &Path) -> Option<PathBuf> {
 /// any more either), so that a new key starts on an empty folder. Nothing there, nothing
 /// done. When it can't be moved, the error: never a key over files it can't read.
 fn set_aside(dir: &Path) -> Result<()> {
-    match std::fs::read_dir(dir) {
-        Ok(mut entries) if entries.next().is_some() => {}
-        Ok(_) => return Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    let empty = match std::fs::read_dir(dir) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
         Err(error) => return Err(error).context("checking the mail store folder"),
+    };
+    if empty {
+        return Ok(());
     }
     let aside = set_aside_dir(dir).context("the mail store folder has no name")?;
     crate::mailstore::close_in(dir);
