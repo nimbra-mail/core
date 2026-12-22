@@ -11,6 +11,18 @@ use crate::openpgp::{MissingKeys, NoKey, SecretKey};
 use crate::protection::layers::{body_offset, parts};
 use crate::protection::{Keys, Protection, Scheme};
 
+/// `seal` with no Bcc recipients.
+fn seal(
+    entity: Vec<u8>,
+    protection: Protection,
+    keys: &Keys,
+    sender: &str,
+    recipients: &[String],
+    draft: bool,
+) -> anyhow::Result<Vec<u8>> {
+    super::seal(entity, protection, keys, sender, recipients, &[], draft)
+}
+
 const KEYS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/openpgp/keys");
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -535,6 +547,40 @@ mod gnupg {
 
     #[test]
     #[ignore = "runs GnuPG"]
+    fn gnupg_decrypts_as_a_hidden_bcc_recipient() {
+        book();
+        // Bob's secret key only: GnuPG tries it on the anonymous PKESK.
+        for (to, bcc, reader) in [
+            (CAROL, BOB, "bob.secret.TEST-ONLY.asc"),
+            (BOB, CAROL, "carol.secret.TEST-ONLY.asc"),
+        ] {
+            let home = home(&["alice.public.asc", reader]);
+            let keys = Keys::holding_openpgp(alice(), ALICE);
+            let sealed = super::super::seal(
+                ENTITY.to_vec(),
+                BOTH,
+                &keys,
+                ALICE,
+                &[to.into()],
+                &[bcc.into()],
+                false,
+            )
+            .unwrap();
+            let (_, found) = split(&sealed);
+            let message = write(&home.0, "encrypted.asc", body_of(&found[1]));
+            let listed = gpg(&home.0, &["--list-packets", &message]);
+            let packets = text(&listed.stdout);
+            assert!(packets.contains("keyid 0000000000000000"), "{packets}");
+            let done = gpg(&home.0, &["--decrypt", &message]);
+            let status = text(&done.stderr);
+            assert!(done.status.success(), "{bcc}: {status}");
+            assert_eq!(done.stdout, ENTITY);
+            assert!(status.contains("[GNUPG:] GOODSIG"), "{status}");
+        }
+    }
+
+    #[test]
+    #[ignore = "runs GnuPG"]
     fn gnupg_decrypts_for_an_rsa_recipient() {
         book();
         let home = home(&["carol.secret.TEST-ONLY.asc"]);
@@ -924,5 +970,133 @@ fn the_real_book_answers_seal_as_the_test_book_does() {
             "nobody-real@example.net".into(),
             "dave-real@example.net".into()
         ]))
+    );
+}
+
+#[test]
+fn bcc_recipients_are_encrypted_to_anonymously() {
+    book();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let sealed = super::seal(
+        ENTITY.to_vec(),
+        BOTH,
+        &keys,
+        ALICE,
+        &[BOB.into()],
+        &[CAROL.into()],
+        false,
+    )
+    .unwrap();
+    let armored = text(body_of(&split(&sealed).1[1]));
+    let named = testing::named_recipients(&armored);
+    // Bob and Alice by key ID, Carol by none.
+    assert_eq!(named.len(), 3, "{named:?}");
+    assert_eq!(named.iter().filter(|n| n.is_none()).count(), 1, "{named:?}");
+    let carol_ids = testing::identifiers(&carol().public());
+    assert!(
+        named.iter().flatten().all(|id| !carol_ids.contains(id)),
+        "Carol's key is named: {named:?}"
+    );
+    let bob_ids = testing::identifiers(&bob().public());
+    assert!(named.iter().flatten().any(|id| bob_ids.contains(id)));
+    // Everyone still reads it, the hidden recipient too.
+    for reader in [bob(), carol(), alice()] {
+        let (_, plain, signed) = testing::decrypt(&armored, &reader, Some(&alice().public()));
+        assert_eq!(plain, ENTITY);
+        assert!(signed);
+    }
+    // A key for a Bcc recipient is still required; one also in To is named, once.
+    let missing = super::seal(
+        ENTITY.to_vec(),
+        ENCRYPT,
+        &keys,
+        ALICE,
+        &[BOB.into()],
+        &["dave@example.net".into()],
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(
+        missing.downcast_ref::<MissingKeys>(),
+        Some(&MissingKeys(vec!["dave@example.net".into()]))
+    );
+    let both = super::seal(
+        ENTITY.to_vec(),
+        ENCRYPT,
+        &keys,
+        ALICE,
+        &[BOB.into()],
+        &["Bob@Example.net".into(), ALICE.into()],
+        false,
+    )
+    .unwrap();
+    let named = testing::named_recipients(&text(body_of(&split(&both).1[1])));
+    assert_eq!(named.len(), 2, "{named:?}");
+    assert!(named.iter().all(Option::is_some));
+}
+
+#[test]
+fn a_bcc_recipient_of_a_seipd_v2_message_is_anonymous_too() {
+    let me = testing::generated("v2-bcc-me@example.org", true);
+    let them = testing::generated("v2-bcc-them@example.org", true);
+    let hidden = testing::generated("v2-bcc-hidden@example.org", true);
+    test_book::hold(&[
+        ("v2-bcc-them@example.org", them.public()),
+        ("v2-bcc-hidden@example.org", hidden.public()),
+    ]);
+    let keys = Keys::holding_openpgp(me.clone(), "v2-bcc-me@example.org");
+    let sealed = super::seal(
+        ENTITY.to_vec(),
+        ENCRYPT,
+        &keys,
+        "v2-bcc-me@example.org",
+        &["v2-bcc-them@example.org".into()],
+        &["v2-bcc-hidden@example.org".into()],
+        false,
+    )
+    .unwrap();
+    let armored = text(body_of(&split(&sealed).1[1]));
+    let named = testing::named_recipients(&armored);
+    assert_eq!(named.iter().filter(|n| n.is_none()).count(), 1, "{named:?}");
+    let hidden_ids = testing::identifiers(&hidden.public());
+    assert!(named.iter().flatten().all(|id| !hidden_ids.contains(id)));
+    let (version, plain, _) = testing::decrypt(&armored, &hidden, None);
+    assert_eq!((version, plain.as_slice()), (2, ENTITY));
+    assert_eq!(testing::decrypt(&armored, &them, None).1, ENTITY);
+}
+
+#[test]
+fn a_bcc_recipient_stays_out_of_the_payload_and_its_packets() {
+    test_book::hold(&[
+        (BOB, bob().public()),
+        (CAROL, carol().public()),
+        (
+            "hidden@example.net",
+            testing::generated("hidden@example.net", false).public(),
+        ),
+    ]);
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let raw = sent(&rich(ENCRYPT), &keys, false).unwrap();
+    let (_, found) = split(&raw);
+    let named = testing::named_recipients(&text(body_of(&found[1])));
+    // Bob, Carol and Alice named; the Bcc anonymous.
+    assert_eq!(named.len(), 4, "{named:?}");
+    assert_eq!(named.iter().filter(|n| n.is_none()).count(), 1, "{named:?}");
+}
+
+/// Nimbra's own reader opens a message for a Bcc recipient, whose key is not named.
+#[test]
+fn nimbra_opens_a_message_it_was_bcc_on() {
+    book();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let mail = Outgoing {
+        bcc: CAROL.into(),
+        ..outgoing(BOTH)
+    };
+    let raw = sent(&mail, &keys, false).unwrap();
+    let opened = crate::protection::open(&raw, &Keys::holding_openpgp(carol(), CAROL));
+    assert_eq!(
+        opened.security.encryption,
+        crate::protection::Encryption::Decrypted
     );
 }
