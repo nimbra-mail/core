@@ -76,9 +76,6 @@ pub mod microsoft;
 pub mod mime;
 pub mod notifying;
 pub mod oauth;
-// Until reading, writing and keys are built on the stubs the foundation laid (their
-// agents' branches): remove when they are merged.
-#[allow(dead_code)]
 pub mod openpgp;
 pub mod outbox;
 pub mod paths;

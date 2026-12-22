@@ -420,12 +420,6 @@ pub(crate) mod testing {
         SecretKey(key)
     }
 
-    pub(crate) fn public(armored: &[u8]) -> PublicKey {
-        let (key, _) = SignedPublicKey::from_armor_single(armored).unwrap();
-        key.verify_bindings().unwrap();
-        PublicKey(key)
-    }
-
     /// A fresh v4 key (Ed25519 + Cv25519) for `address`, advertising SEIPDv2 when `v2`,
     /// and expiring after a second when `short`.
     pub(crate) fn generated(address: &str, v2: bool) -> SecretKey {
