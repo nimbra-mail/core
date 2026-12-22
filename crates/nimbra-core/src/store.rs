@@ -297,16 +297,25 @@ impl Store {
         Self::open_at(dir, &key)
     }
 
-    /// `open_shared`, only for a store made before: `None`, with nothing made (no folder, no
-    /// keychain item), when its folder or its key is missing. The folder is looked at first,
-    /// so a store never made costs no keychain read. For what only reads (the OpenPGP key
-    /// book, when a signed message is read). Blocking: may wait on the keychain.
-    pub fn open_shared_if_made(name: &str) -> Result<Option<Self>> {
-        let dir = shared_store_dir(name)?;
-        if !made(&dir, &shared_key_user(name))? {
+    /// An app-wide store this process made before, to read: `None` when its folder or its
+    /// key is not there yet. Nothing is made: no folder, no keychain item. The keychain is
+    /// only asked once the folder exists. Blocking: may wait on the keychain.
+    #[cfg_attr(test, allow(dead_code))] // Tests keep their stores in temporary folders.
+    pub(crate) fn open_shared_if_made(name: &str) -> Result<Option<Self>> {
+        Self::open_if_made(shared_store_dir(name)?, &shared_key_user(name))
+    }
+
+    /// `open_shared_if_made` for the store at `dir` with its key kept as `user`.
+    pub(crate) fn open_if_made(dir: PathBuf, user: &str) -> Result<Option<Self>> {
+        if !dir.is_dir() {
             return Ok(None);
         }
-        Self::open_shared(name).map(Some)
+        let entry = crate::secret_store::entry(KEYCHAIN_SERVICE, user)
+            .context("opening the system keychain")?;
+        match key_in(entry.get_password())? {
+            Some(key) => Self::open_at(dir, &key).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// An app-wide store as another process of the app reads it (the iOS notification
@@ -1045,17 +1054,6 @@ fn shared_store_dir(name: &str) -> Result<PathBuf> {
         _ => base_dir()?,
     };
     Ok(base.join(format!("shared-{name}")))
-}
-
-/// Whether a store was made at `dir` with its key kept as `user`: its folder, then its key.
-/// Nothing is made.
-pub(crate) fn made(dir: &Path, user: &str) -> Result<bool> {
-    if !dir.is_dir() {
-        return Ok(false);
-    }
-    let entry = crate::secret_store::entry(KEYCHAIN_SERVICE, user)
-        .context("opening the system keychain")?;
-    Ok(key_in(entry.get_password())?.is_some())
 }
 
 fn shared_key_user(name: &str) -> String {

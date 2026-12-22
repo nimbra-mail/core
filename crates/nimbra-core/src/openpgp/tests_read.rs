@@ -927,6 +927,7 @@ fn a_primary_key_bound_not_to_sign_is_no_signer() {
 
 #[test]
 fn reading_never_makes_the_key_book_or_its_keychain_item() {
+    use crate::store::Store;
     crate::testing::keychain_in_memory();
     let dir = std::env::temp_dir().join(format!(
         "nimbra-openpgp-read-{}",
@@ -942,15 +943,15 @@ fn reading_never_makes_the_key_book_or_its_keychain_item() {
             .get_password()
             .is_ok()
     };
-    // A profile that never had the book: not made, and nothing made by asking.
-    assert!(!crate::store::made(&dir, &user).unwrap());
+    // A profile that never had the book: none, and nothing made by asking.
+    assert!(Store::open_if_made(dir.clone(), &user).unwrap().is_none());
     assert!(!dir.exists());
     assert!(!in_keychain());
-    // Its folder alone (a key never kept): not made either, and still no key.
+    // Its folder alone (a key never kept): none either, and still no key.
     std::fs::create_dir_all(&dir).unwrap();
-    assert!(!crate::store::made(&dir, &user).unwrap());
+    assert!(Store::open_if_made(dir.clone(), &user).unwrap().is_none());
     assert!(!in_keychain());
-    // Both: made.
+    // Both: opened.
     crate::secret_store::entry("nimbra", &user)
         .unwrap()
         .set_password(&base64::Engine::encode(
@@ -958,7 +959,7 @@ fn reading_never_makes_the_key_book_or_its_keychain_item() {
             [7u8; 32],
         ))
         .unwrap();
-    assert!(crate::store::made(&dir, &user).unwrap());
+    assert!(Store::open_if_made(dir.clone(), &user).unwrap().is_some());
     let _ = std::fs::remove_dir_all(&dir);
     let _ = crate::secret_store::entry("nimbra", &user)
         .unwrap()

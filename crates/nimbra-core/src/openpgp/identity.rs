@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 
 use super::engine_keys;
 use super::{ImportError, KeyInfo, SecretKey};
@@ -54,7 +54,7 @@ fn keep(account: &str, key: SecretKey) -> Result<()> {
     crate::secret_store::save(KEYCHAIN_SERVICE, &user(account), &armored)
         .context("saving the OpenPGP key")?;
     super::book::learn_own(&key.public());
-    loaded_keys().insert(account.to_string(), Some(Arc::new(key)));
+    loaded_keys().insert(account.to_string(), Held::Key(Some(Arc::new(key))));
     Ok(())
 }
 
@@ -84,30 +84,60 @@ pub fn remove(account: &str) {
     #[cfg(test)]
     crate::testing::keychain_in_memory();
     crate::secret_store::forget(KEYCHAIN_SERVICE, &user(account));
-    loaded_keys().insert(account.to_string(), None);
+    loaded_keys().insert(account.to_string(), Held::Key(None));
 }
 
-/// `account`'s key, read from the keychain once a run.
+/// `account`'s key, read from the keychain once a run. A keychain that refused (locked,
+/// or access denied) is not asked again this run until the key is imported, made or
+/// removed, or `refresh` is called: macOS would put up its question for every message.
 pub(super) fn loaded(account: &str) -> Result<Option<Arc<SecretKey>>> {
     if let Some(held) = loaded_keys().get(account) {
-        return Ok(held.clone());
+        return held.key();
     }
     // No test ever reaches the system's keychain through here.
     #[cfg(test)]
     crate::testing::keychain_in_memory();
-    let key = match crate::secret_store::load(KEYCHAIN_SERVICE, &user(account)) {
-        Ok(armored) => Some(Arc::new(
-            engine_keys::from_keychain(&armored).context("reading the OpenPGP key")?,
-        )),
-        Err(keyring_core::Error::NoEntry) => None,
-        Err(error) => return Err(error).context("reading the OpenPGP key"),
+    let read = match crate::secret_store::load(KEYCHAIN_SERVICE, &user(account)) {
+        Ok(armored) => match engine_keys::from_keychain(&armored) {
+            Ok(key) => Held::Key(Some(Arc::new(key))),
+            Err(_) => Held::Refused,
+        },
+        Err(keyring_core::Error::NoEntry) => Held::Key(None),
+        Err(_) => Held::Refused,
     };
-    loaded_keys().insert(account.to_string(), key.clone());
-    Ok(key)
+    // An import, a new key or a removal that landed while the keychain was read wins
+    // over what was read before it.
+    loaded_keys()
+        .entry(account.to_string())
+        .or_insert(read)
+        .key()
 }
 
-/// Each account's key as read this run (`None`: it has none).
-type Loaded = HashMap<String, Option<Arc<SecretKey>>>;
+/// Asks the keychain for `account`'s key again on next use (after the user unlocked it,
+/// say). Blocking: no.
+pub fn refresh(account: &str) {
+    loaded_keys().remove(account);
+}
+
+/// What was read of an account's key this run.
+#[derive(Clone)]
+enum Held {
+    /// Its key, or `None`: it has none.
+    Key(Option<Arc<SecretKey>>),
+    /// The keychain refused, or what it gave could not be read.
+    Refused,
+}
+
+impl Held {
+    fn key(&self) -> Result<Option<Arc<SecretKey>>> {
+        match self {
+            Held::Key(key) => Ok(key.clone()),
+            Held::Refused => Err(anyhow!("The keychain did not give the OpenPGP key.")),
+        }
+    }
+}
+
+type Loaded = HashMap<String, Held>;
 
 fn loaded_keys() -> std::sync::MutexGuard<'static, Loaded> {
     static LOADED: LazyLock<Mutex<Loaded>> = LazyLock::new(Mutex::default);
@@ -117,7 +147,13 @@ fn loaded_keys() -> std::sync::MutexGuard<'static, Loaded> {
 /// Lets go of what was read of `account`, as a new run would start.
 #[cfg(test)]
 pub(super) fn forget_loaded(account: &str) {
-    loaded_keys().remove(account);
+    refresh(account);
+}
+
+/// What was read of `account` is a refusal (tests).
+#[cfg(test)]
+pub(super) fn hold_refused(account: &str) {
+    loaded_keys().insert(account.to_string(), Held::Refused);
 }
 
 fn user(account: &str) -> String {

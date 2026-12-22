@@ -168,8 +168,8 @@ struct Reader<'k> {
     attached: Vec<PublicKey>,
     /// The account's secret key: `None` until asked, `Some(None)` when it has none.
     secret: Option<Option<std::sync::Arc<super::SecretKey>>>,
-    /// The key book, read once when a signature is first checked (`snapshot`).
-    book: Option<super::book::Snapshot>,
+    /// The key book, taken once when a signature is first checked (`snapshot`).
+    book: Option<std::sync::Arc<super::book::Snapshot>>,
 }
 
 impl<'k> Reader<'k> {
@@ -230,7 +230,12 @@ impl<'k> Reader<'k> {
             .iter()
             .filter(|check| check.outcome == Outcome::UnknownKey)
             .filter_map(|check| check.issuer.as_ref())
-            .flat_map(|issuer| book.issuer_keys(issuer))
+            .flat_map(|issuer| {
+                book.keys()
+                    .filter(|(key, ..)| is_issuer(&key.fingerprint(), issuer))
+                    .map(|(key, ..)| key.clone())
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 
@@ -803,15 +808,25 @@ thread_local! {
     static SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The book, read once for the message (`book::snapshot`, which never makes it). Tests
+/// The book, taken once for the message (`book::snapshot`, which never makes it). Tests
 /// read their own (`testing::know`), never the app's.
-fn snapshot() -> super::book::Snapshot {
+fn snapshot() -> std::sync::Arc<super::book::Snapshot> {
     #[cfg(test)]
     SNAPSHOTS.with(|count| count.set(count.get() + 1));
     #[cfg(test)]
-    return testing::BOOK.with(|book| super::book::Snapshot::holding(&book.borrow()));
+    return std::sync::Arc::new(
+        testing::BOOK.with(|book| super::book::Snapshot::holding(&book.borrow())),
+    );
     #[cfg(not(test))]
     super::book::snapshot()
+}
+
+/// Whether a key of this fingerprint is `issuer`: the same, or ending with it when it is a
+/// key id (eight bytes).
+fn is_issuer(fingerprint: &Fingerprint, issuer: &Fingerprint) -> bool {
+    let (fingerprint, issuer) = (fingerprint.as_bytes(), issuer.as_bytes());
+    !issuer.is_empty()
+        && (fingerprint == issuer || (issuer.len() == 8 && fingerprint.ends_with(issuer)))
 }
 
 #[cfg(test)]

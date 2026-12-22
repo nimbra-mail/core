@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 
 pub use book::{KnownKey, missing_keys};
 pub(crate) use engine_keys::{PublicKey, SecretKey};
-pub use identity::{export_backup, export_public, generate, import, info, remove};
+pub use identity::{export_backup, export_public, generate, import, info, refresh, remove};
 pub(crate) use open::open;
 pub(crate) use seal::seal;
 
