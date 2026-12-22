@@ -297,6 +297,27 @@ impl Store {
         Self::open_at(dir, &key)
     }
 
+    /// An app-wide store this process made before, to read: `None` when its folder or its
+    /// key is not there yet. Nothing is made: no folder, no keychain item. The keychain is
+    /// only asked once the folder exists. Blocking: may wait on the keychain.
+    #[cfg_attr(test, allow(dead_code))] // Tests keep their stores in temporary folders.
+    pub(crate) fn open_shared_if_made(name: &str) -> Result<Option<Self>> {
+        Self::open_if_made(shared_store_dir(name)?, &shared_key_user(name))
+    }
+
+    /// `open_shared_if_made` for the store at `dir` with its key kept as `user`.
+    pub(crate) fn open_if_made(dir: PathBuf, user: &str) -> Result<Option<Self>> {
+        if !dir.is_dir() {
+            return Ok(None);
+        }
+        let entry = crate::secret_store::entry(KEYCHAIN_SERVICE, user)
+            .context("opening the system keychain")?;
+        match key_in(entry.get_password())? {
+            Some(key) => Self::open_at(dir, &key).map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// An app-wide store as another process of the app reads it (the iOS notification
     /// extension, beside the app that keeps it): only one kept in the shared folder
     /// (senders' pictures), only once the app has made it and its key, and only to read. Nothing is made, cleared or written, so the app's own writes are

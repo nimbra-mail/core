@@ -346,6 +346,7 @@ impl Fake {
             bin: crate::mail::Bin::of_labels(&summary.labels),
             delivered_to: Vec::new(),
             security: Default::default(),
+            protected_subject: None,
         }
     }
 }

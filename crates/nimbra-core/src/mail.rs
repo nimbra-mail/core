@@ -600,7 +600,7 @@ pub struct Draft {
     /// The draft's HTML, when it was written with formatting.
     pub html: Option<String>,
     pub reply: Option<ReplyTo>,
-    /// The S/MIME protection it was saved asking for.
+    /// The protection it was saved asking for (S/MIME or OpenPGP).
     pub protection: crate::smime::Protection,
 }
 
@@ -694,7 +694,7 @@ pub struct Outgoing {
     /// Reply-To.
     #[serde(default)]
     pub reply_to: Option<Person>,
-    /// Signed and/or encrypted with S/MIME (`smime::seal`).
+    /// Signed and/or encrypted, with S/MIME or OpenPGP (`protection::seal`).
     #[serde(default)]
     pub protection: crate::smime::Protection,
 }
@@ -707,6 +707,8 @@ pub struct OutgoingFile {
     #[serde(with = "file_bytes")]
     pub bytes: Vec<u8>,
 }
+
+pub(crate) mod header_protection;
 
 /// A file's bytes as base64 text: as a list of numbers, the JSON a message being sent is
 /// kept as was 3.5 times their size. Reads that list too, from what was kept before.
@@ -1062,12 +1064,15 @@ impl Outgoing {
             .from
             .as_ref()
             .map_or(keys.address(), |from| from.address.as_str());
-        self.build(self.from.as_ref(), sender, draft, extra, keys)
+        self.build("", self.from.as_ref(), sender, draft, extra, keys)
     }
 
-    /// The message, with a From header for `from` when given; sealed as from `sender`.
+    /// The message: `prelude` (headers that come first), a From header for `from` when
+    /// given, the rest; sealed as from `sender`, with its headers protected when it is
+    /// encrypted (`header_protection`).
     fn build(
         &self,
+        prelude: &str,
         from: Option<&Person>,
         sender: &str,
         draft: bool,
@@ -1097,12 +1102,25 @@ impl Outgoing {
             }
             None => (None, Vec::new()),
         };
+        // Encrypted: the main text and HTML show the hidden Subject to programs that know
+        // nothing of header protection (its Legacy Display Element).
+        let protect_headers = header_protection::applies(self.protection, draft);
+        let subject = clean_header(&self.subject);
+        let html = match html {
+            Some(html) if protect_headers => Some(header_protection::legacy_html(&subject, &html)),
+            html => html,
+        };
+        let legacy = if protect_headers {
+            header_protection::LEGACY_DISPLAY
+        } else {
+            ""
+        };
         let size: u64 = files.iter().map(|f| f.bytes.len() as u64).sum::<u64>()
             + pictures.iter().map(|p| p.bytes.len() as u64).sum::<u64>();
         if size > ATTACHMENT_LIMIT {
             bail!("Attachments are over Gmail’s 25 MB limit.");
         }
-        let mut message = String::new();
+        let mut message = prelude.to_string();
         if let Some(from) = from {
             message.push_str(&format!("From: {}\r\n", from_header(from)?));
         }
@@ -1117,7 +1135,7 @@ impl Outgoing {
         // Encoded-word form keeps the header ASCII and free of line breaks whatever was typed.
         message.push_str(&format!(
             "Subject: =?UTF-8?B?{}?=\r\n",
-            STANDARD.encode(clean_header(&self.subject))
+            STANDARD.encode(&subject)
         ));
         if let Some(reply) = &self.reply
             && is_message_id(&reply.message_id)
@@ -1132,14 +1150,19 @@ impl Outgoing {
         if draft && self.protection.any() {
             message.push_str(&format!(
                 "{}: {}\r\n",
-                crate::smime::PROTECTION_HEADER,
+                crate::protection::PROTECTION_HEADER,
                 self.protection.header_value()
             ));
         }
-        message.push_str("MIME-Version: 1.0\r\n");
-        // The body, with its own Content-* headers: what S/MIME signs and encrypts.
+        // The body, with its own Content-* headers: what S/MIME or OpenPGP signs and
+        // encrypts.
         let mut entity = String::new();
         let text = self.body.replace("\r\n", "\n").replace('\n', "\r\n");
+        let text = if protect_headers {
+            header_protection::legacy_text(&subject, &text)
+        } else {
+            text
+        };
         let body_part = |message: &mut String| -> Result<()> {
             match &html {
                 Some(html) => {
@@ -1148,7 +1171,9 @@ impl Outgoing {
                         "Content-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n"
                     ));
                     message.push_str(&format!("--{boundary}\r\n"));
-                    message.push_str("Content-Type: text/plain; charset=UTF-8\r\n");
+                    message.push_str(&format!(
+                        "Content-Type: text/plain; charset=UTF-8{legacy}\r\n"
+                    ));
                     message.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
                     push_base64(message, text.as_bytes());
                     message.push_str(&format!("--{boundary}\r\n"));
@@ -1164,7 +1189,9 @@ impl Outgoing {
                         ));
                         message.push_str(&format!("--{related}\r\n"));
                     }
-                    message.push_str("Content-Type: text/html; charset=UTF-8\r\n");
+                    message.push_str(&format!(
+                        "Content-Type: text/html; charset=UTF-8{legacy}\r\n"
+                    ));
                     message.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
                     push_base64(message, html.as_bytes());
                     if let Some(related) = &related {
@@ -1181,7 +1208,9 @@ impl Outgoing {
                     message.push_str(&format!("--{boundary}--\r\n"));
                 }
                 None => {
-                    message.push_str("Content-Type: text/plain; charset=UTF-8\r\n");
+                    message.push_str(&format!(
+                        "Content-Type: text/plain; charset=UTF-8{legacy}\r\n"
+                    ));
                     message.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
                     push_base64(message, text.as_bytes());
                 }
@@ -1239,13 +1268,27 @@ impl Outgoing {
             }
             entity.push_str(&format!("--{boundary}--\r\n"));
         }
-        let recipients: Vec<String> = to.into_iter().chain(cc).chain(bcc).collect();
-        let entity = crate::smime::seal(
+        let recipients: Vec<String> = to.into_iter().chain(cc).collect();
+        let (mut message, entity) = if protect_headers {
+            header_protection::protect(&message, &entity)
+        } else {
+            (message, entity)
+        };
+        // The account's public key, on mail it signs or encrypts with OpenPGP only. Outer
+        // headers only: Autocrypt is read from the message as it travels.
+        if let Some(autocrypt) =
+            crate::openpgp::autocrypt::outgoing(self.protection, keys, sender, draft)
+        {
+            message.push_str(&format!("Autocrypt: {autocrypt}\r\n"));
+        }
+        message.push_str("MIME-Version: 1.0\r\n");
+        let entity = crate::protection::seal(
             entity.into_bytes(),
             self.protection,
             keys,
             sender,
             &recipients,
+            &bcc,
             draft,
         )?;
         let mut message = message.into_bytes();
@@ -1290,14 +1333,11 @@ impl Outgoing {
         }
         let sender = from.address.clone();
         let from = from_header(from)?;
-        let body = self.build(None, &sender, draft, extra, keys)?;
-        let mut message = format!(
+        let prelude = format!(
             "From: {from}\r\nDate: {}\r\nMessage-ID: {message_id}\r\n",
             chrono::Local::now().to_rfc2822()
-        )
-        .into_bytes();
-        message.extend_from_slice(&body);
-        Ok(message)
+        );
+        self.build(&prelude, None, &sender, draft, extra, keys)
     }
 }
 
@@ -2254,6 +2294,9 @@ pub struct Message {
     pub bin: Option<Bin>,
     /// Its S/MIME signature and encryption, as checked when it was read.
     pub security: crate::smime::Security,
+    /// The Subject its encryption hid, when it carries protected headers (OpenPGP's Memory
+    /// Hole or RFC 9788): shown in place of the outer one (`listing::Row::fill`).
+    pub protected_subject: Option<String>,
 }
 
 /// The most an empty of Trash or Spam deletes at once (`Provider::empty_bin`): what is past

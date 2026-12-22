@@ -165,6 +165,15 @@ pub struct Settings {
     /// S/MIME certificate: by account id, only those that chose it. Read and change it
     /// through `smime_of` and `set_smime_of`.
     pub smime: std::collections::HashMap<String, crate::smime::Protection>,
+    /// The same with its OpenPGP key: by account id, only those that chose it. Read and
+    /// change it through `openpgp_of` and `set_openpgp_of`. An account with both uses
+    /// OpenPGP's when it asks for anything (`protection_of`).
+    pub openpgp: std::collections::HashMap<String, crate::protection::Protection>,
+    /// Which standard an account with both an S/MIME certificate and an OpenPGP key chose,
+    /// kept even while neither asks for anything: by account id, only those that chose.
+    /// Read and change it through `scheme_of` and `set_scheme_of`.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub scheme: std::collections::HashMap<String, crate::protection::Scheme>,
     /// Where sender pictures come from, in the order they are asked (`avatars::Source`), each
     /// on or off. Always whole (`avatars::normalize`): read it as is, change it through
     /// `set_avatar_sources`.
@@ -1282,6 +1291,8 @@ impl Default for Settings {
             keep_mail: crate::mailstore::Window::default(),
             keep_mail_for: Default::default(),
             smime: Default::default(),
+            openpgp: Default::default(),
+            scheme: Default::default(),
             avatar_sources: crate::avatars::normalize(&[]),
             notification_pictures: true,
             notification_actions: vec![NotificationAction::Archive, NotificationAction::MarkRead],
@@ -2038,6 +2049,73 @@ impl Settings {
         before != protection
     }
 
+    /// What new mail from `account` asks for by default with OpenPGP (`openpgp`): nothing
+    /// unless chosen. Its `scheme` is always OpenPGP.
+    pub fn openpgp_of(&self, account: &str) -> crate::protection::Protection {
+        crate::protection::Protection {
+            scheme: crate::protection::Scheme::OpenPgp,
+            ..self.openpgp.get(account).copied().unwrap_or_default()
+        }
+    }
+
+    /// Chooses what new mail from `account` asks for with OpenPGP. Returns whether it
+    /// changed.
+    pub fn set_openpgp_of(
+        &mut self,
+        account: &str,
+        protection: crate::protection::Protection,
+    ) -> bool {
+        let before = self.openpgp_of(account);
+        let protection = crate::protection::Protection {
+            scheme: crate::protection::Scheme::OpenPgp,
+            ..protection
+        };
+        if protection.any() {
+            self.openpgp.insert(account.to_string(), protection);
+        } else {
+            self.openpgp.remove(account);
+        }
+        before != protection
+    }
+
+    /// The standard `account` chose (`scheme`), if it chose one.
+    pub fn scheme_of(&self, account: &str) -> Option<crate::protection::Scheme> {
+        self.scheme.get(account).copied()
+    }
+
+    /// Chooses the standard `account` uses (`None`: no choice, the entry goes). Returns
+    /// whether it changed.
+    pub fn set_scheme_of(
+        &mut self,
+        account: &str,
+        scheme: Option<crate::protection::Scheme>,
+    ) -> bool {
+        let before = self.scheme_of(account);
+        match scheme {
+            Some(scheme) => self.scheme.insert(account.to_string(), scheme),
+            None => self.scheme.remove(account),
+        };
+        before != scheme
+    }
+
+    /// What new mail from `account` asks for by default: in the standard it chose
+    /// (`scheme_of`), even when that asks for nothing; without a choice, OpenPGP's when it
+    /// asks for anything, else S/MIME's.
+    pub fn protection_of(&self, account: &str) -> crate::protection::Protection {
+        match self.scheme_of(account) {
+            Some(crate::protection::Scheme::OpenPgp) => self.openpgp_of(account),
+            Some(crate::protection::Scheme::Smime) => self.smime_of(account),
+            None => {
+                let openpgp = self.openpgp_of(account);
+                if openpgp.any() {
+                    openpgp
+                } else {
+                    self.smime_of(account)
+                }
+            }
+        }
+    }
+
     /// Forgets the label colours of an account that was removed.
     pub fn forget_label_colors(&mut self, account: &str) {
         self.label_colors.remove(account);
@@ -2375,6 +2453,92 @@ mod tests {
 
     fn ids<'a>(accounts: impl Iterator<Item = &'a AccountRef>) -> Vec<&'a str> {
         accounts.map(|a| a.id.as_str()).collect()
+    }
+
+    #[test]
+    fn openpgp_defaults_are_kept_apart_from_s_mime_and_win_when_on() {
+        use crate::protection::{Protection, Scheme};
+        let mut settings = three();
+        let sign = Protection {
+            sign: true,
+            ..Protection::default()
+        };
+        assert!(!settings.openpgp_of("a").any());
+        assert_eq!(settings.openpgp_of("a").scheme, Scheme::OpenPgp);
+        assert!(settings.set_smime_of("a", sign));
+        assert_eq!(settings.protection_of("a"), sign);
+        // Chosen without its scheme: stored as OpenPGP's all the same.
+        assert!(settings.set_openpgp_of("a", sign));
+        let openpgp = Protection {
+            scheme: Scheme::OpenPgp,
+            ..sign
+        };
+        assert_eq!(settings.openpgp_of("a"), openpgp);
+        assert_eq!(settings.openpgp["a"], openpgp);
+        assert_eq!(settings.protection_of("a"), openpgp);
+        assert_eq!(settings.smime_of("a"), sign);
+        assert!(!settings.set_openpgp_of("a", openpgp));
+        // Nothing asked: the entry goes.
+        assert!(settings.set_openpgp_of("a", Protection::default()));
+        assert!(settings.openpgp.is_empty());
+        assert_eq!(settings.protection_of("a"), sign);
+        // Settings kept before read with none.
+        let json = serde_json::to_value(three()).unwrap();
+        let mut older = json.as_object().unwrap().clone();
+        older.remove("openpgp");
+        let read: Settings = serde_json::from_value(older.into()).unwrap();
+        assert!(read.openpgp.is_empty());
+    }
+
+    #[test]
+    fn a_chosen_scheme_is_kept_and_wins_over_openpgp_being_on() {
+        use crate::protection::{Protection, Scheme};
+        let mut settings = three();
+        let sign = Protection {
+            sign: true,
+            ..Protection::default()
+        };
+        assert_eq!(settings.scheme_of("a"), None);
+        assert!(!settings.set_scheme_of("a", None));
+        settings.set_smime_of("a", sign);
+        settings.set_openpgp_of("a", sign);
+        // No choice: OpenPGP's when it asks for anything.
+        assert_eq!(settings.protection_of("a").scheme, Scheme::OpenPgp);
+        // S/MIME chosen: its defaults, though OpenPGP's ask for something.
+        assert!(settings.set_scheme_of("a", Some(Scheme::Smime)));
+        assert!(!settings.set_scheme_of("a", Some(Scheme::Smime)));
+        assert_eq!(settings.protection_of("a"), sign);
+        // OpenPGP chosen, asking for nothing: still OpenPGP's.
+        settings.set_openpgp_of("a", Protection::default());
+        assert!(settings.set_scheme_of("a", Some(Scheme::OpenPgp)));
+        assert_eq!(
+            settings.protection_of("a"),
+            Protection {
+                scheme: Scheme::OpenPgp,
+                ..Protection::default()
+            }
+        );
+        // Kept as it was chosen.
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["scheme"]["a"], "openpgp");
+        let read: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(read.scheme_of("a"), Some(Scheme::OpenPgp));
+        // No choice: the entry goes, and the field is not written at all.
+        assert!(settings.set_scheme_of("a", None));
+        assert!(settings.scheme.is_empty());
+        assert_eq!(settings.protection_of("a"), sign);
+        assert!(
+            serde_json::to_value(&settings)
+                .unwrap()
+                .get("scheme")
+                .is_none()
+        );
+        // Settings kept before read with none.
+        let json = serde_json::to_value(three()).unwrap();
+        let mut older = json.as_object().unwrap().clone();
+        older.remove("scheme");
+        let read: Settings = serde_json::from_value(older.into()).unwrap();
+        assert!(read.scheme.is_empty());
     }
 
     #[test]
