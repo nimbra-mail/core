@@ -70,6 +70,10 @@ const PROTECTED: [&[u8]; 5] = [b"subject", b"to", b"cc", b"reply-to", b"date"];
 /// Takes `raw`'s OpenPGP layers off. Anything else is handed back as it is.
 pub(crate) fn open<'a>(raw: &'a [u8], keys: &Keys) -> Opened<'a> {
     let mut opened = Opened::plain(raw);
+    if !may_be_openpgp(raw) {
+        // Ordinary mail (`protection::open` sends all of it here): as it came, unparsed.
+        return opened;
+    }
     let mut reader = Reader::new(raw, keys);
     for layer in 0..MAX_LAYERS {
         match peel(&opened.raw, &mut reader, layer == 0) {
@@ -105,6 +109,31 @@ pub(crate) fn open<'a>(raw: &'a [u8], keys: &Keys) -> Opened<'a> {
         opened.security = Security::default();
     }
     opened
+}
+
+/// Whether `raw` can be OpenPGP at all, by its bytes alone (no parsing, no copy): a header
+/// naming a `pgp-` protocol (PGP/MIME), a `text/plain` body that starts (after blank space)
+/// with `-----BEGIN PGP` (inline), or a `multipart/mixed` body with an
+/// `application/pgp-encrypted` part (Exchange). It costs a look at the header block, and a
+/// scan of the body only for `multipart/mixed` mail.
+pub(super) fn may_be_openpgp(raw: &[u8]) -> bool {
+    let Some(body) = body_offset(raw) else {
+        return false;
+    };
+    let (head, rest) = raw.split_at(body);
+    contains_any_case(head, b"pgp-")
+        || (contains_any_case(head, b"text/plain")
+            && rest.trim_ascii_start().starts_with(b"-----BEGIN PGP "))
+        || (contains_any_case(head, b"multipart/mixed")
+            && contains_any_case(rest, b"application/pgp-encrypted"))
+}
+
+fn contains_any_case(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 enum Peeled {
@@ -302,7 +331,7 @@ fn peel(raw: &[u8], reader: &mut Reader, top: bool) -> Peeled {
             Some(ciphertext) => decrypted(raw, body, &ciphertext, reader, None),
             None => Peeled::Plain,
         },
-        "text/plain" => inline(raw, body, &head, charset.as_deref(), reader),
+        "text/plain" => inline(raw, body, charset.as_deref(), reader),
         _ => Peeled::Plain,
     }
 }
@@ -396,15 +425,13 @@ fn decrypted(
 }
 
 /// Inline PGP: a text body that is one whole armored block.
-fn inline(
-    raw: &[u8],
-    body: usize,
-    head: &mail_parser::Message,
-    charset: Option<&str>,
-    reader: &mut Reader,
-) -> Peeled {
-    let encoded = transfer_encoding(head).is_some_and(|encoding| encoding == "base64");
-    if !encoded && !contains(&raw[body..], b"-----BEGIN PGP ") {
+fn inline(raw: &[u8], body: usize, charset: Option<&str>, reader: &mut Reader) -> Peeled {
+    // Only a body that is the armored block, as written: not one encoded (base64) or with
+    // anything before it.
+    if !raw[body..]
+        .trim_ascii_start()
+        .starts_with(b"-----BEGIN PGP ")
+    {
         return Peeled::Plain;
     }
     // Its transfer encoding undone, its charset not: the bytes as they were signed.

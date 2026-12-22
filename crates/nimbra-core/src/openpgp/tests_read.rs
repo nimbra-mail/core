@@ -594,3 +594,101 @@ fn alices_own_key_decrypts_mail_to_her_too() {
     let read = read(fixture!("messages/pgpmime-encrypted.eml"), &keys);
     assert_eq!(read.security.encryption, Encryption::Decrypted);
 }
+
+// Ordinary mail, which `protection::open` now sends here too: untouched, unparsed.
+
+/// Ordinary messages of every common shape, one of them quoting a PGP block mid-text.
+fn ordinary_mail() -> Vec<(&'static str, Vec<u8>)> {
+    let head = "From: Ana <ana@example.com>\r\nTo: <bob@example.net>\r\nSubject: Hi\r\n\
+                Date: Tue, 22 Dec 2026 10:00:00 +0000\r\nMIME-Version: 1.0\r\n";
+    let armored = String::from_utf8(armored_block(
+        fixture!("messages/inline-encrypted.eml"),
+        "MESSAGE",
+    ))
+    .unwrap();
+    vec![
+        (
+            "plain",
+            format!("{head}Content-Type: text/plain; charset=utf-8\r\n\r\nHello, Bob.\r\n"),
+        ),
+        ("no content type", format!("{head}\r\nHello, Bob.\r\n")),
+        (
+            "html",
+            format!(
+                "{head}Content-Type: text/html; charset=utf-8\r\n\r\n<p>Hello, <b>Bob</b>.</p>\r\n"
+            ),
+        ),
+        (
+            "alternative",
+            format!(
+                "{head}Content-Type: multipart/alternative; boundary=alt\r\n\r\n\
+                 --alt\r\nContent-Type: text/plain\r\n\r\nHello, Bob.\r\n\
+                 --alt\r\nContent-Type: text/html\r\n\r\n<p>Hello, Bob.</p>\r\n--alt--\r\n"
+            ),
+        ),
+        (
+            "attachment",
+            format!(
+                "{head}Content-Type: multipart/mixed; boundary=mix\r\n\r\n\
+                 --mix\r\nContent-Type: text/plain\r\n\r\nThe file.\r\n\
+                 --mix\r\nContent-Type: application/pdf; name=a.pdf\r\n\
+                 Content-Disposition: attachment; filename=a.pdf\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--mix--\r\n"
+            ),
+        ),
+        (
+            "quotes a PGP block",
+            format!(
+                "{head}Content-Type: text/plain; charset=utf-8\r\n\r\n\
+                 Can you read this?\r\n\r\n{armored}\r\n\r\nThanks.\r\n"
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, raw)| (name, raw.into_bytes()))
+    .collect()
+}
+
+#[test]
+fn ordinary_mail_comes_back_byte_for_byte_with_nothing_said() {
+    let keys = bob();
+    for (name, raw) in ordinary_mail() {
+        assert!(!may_be_openpgp(&raw), "{name}: would be parsed");
+        for opened in [open(&raw, &keys), crate::protection::open(&raw, &keys)] {
+            assert!(
+                matches!(&opened.raw, std::borrow::Cow::Borrowed(bytes) if *bytes == raw.as_slice()),
+                "{name}: changed"
+            );
+            assert!(opened.security.is_none(), "{name}: {:?}", opened.security);
+            assert_eq!(opened.security.scheme, Scheme::Smime, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_message_quoting_a_pgp_block_reads_as_written() {
+    let (_, raw) = ordinary_mail()
+        .into_iter()
+        .find(|(name, _)| *name == "quotes a PGP block")
+        .unwrap();
+    let read = read(&raw, &bob());
+    assert!(read.security.is_none());
+    let text = text(&read);
+    assert!(text.starts_with("Can you read this?"), "{text}");
+    assert!(text.contains("BEGIN PGP MESSAGE"), "{text}");
+    assert!(text.ends_with("Thanks."), "{text}");
+    assert!(!text.contains("4711"), "{text}");
+}
+
+#[test]
+fn only_openpgp_shapes_pass_the_prefilter() {
+    for raw in [
+        fixture!("messages/pgpmime-signed.eml"),
+        fixture!("messages/pgpmime-encrypted.eml"),
+        fixture!("messages/inline-cleartext-signed.eml"),
+        fixture!("messages/inline-encrypted.eml"),
+        fixture!("messages/exchange-mixed-up.eml"),
+    ] {
+        assert!(may_be_openpgp(raw));
+    }
+}
