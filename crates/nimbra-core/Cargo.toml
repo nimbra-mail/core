@@ -73,6 +73,9 @@ openssl = "0.10.82"
 # a reviewed change of its own (its advisories, `openpgp/engine_*.rs`, the interop tests).
 # Only `openpgp/engine_*.rs` may use it.
 pgp = "=0.23.0"
+# The randomness rPGP takes (a `rand_core` 0.10 `CryptoRng`): `rand::rng()`, the OS-seeded
+# thread generator, for making keys, locking a backup and signing and encrypting.
+rand = { version = "0.10", default-features = false, features = ["thread_rng"] }
 
 # No system OpenSSL to link on Apple targets, Windows or Android: S/MIME's is built in. It
 # never reaches SQLCipher, which keeps CommonCrypto on Apple targets.
