@@ -4,9 +4,9 @@
 //!
 //! - Reading: `open` looks at the message's own `Content-Type` and its `protocol`
 //!   (RFC 1847) and hands it to `smime::open` or `openpgp::open`, which take their layers
-//!   off; anything else goes through untouched (`smime::open` reads its headers alone).
+//!   off; anything else goes through untouched (`openpgp::open` looks at its bytes alone).
 //!   `application/(x-)pkcs7-*` and `multipart/signed` with `protocol` `application/(x-)
-//!   pkcs7-signature` are S/MIME; `multipart/signed` with `application/pgp-signature` and
+//!   pkcs7-signature`, or with none, are S/MIME; `multipart/signed` with `application/pgp-signature` and
 //!   `multipart/encrypted` with `application/pgp-encrypted` are OpenPGP (RFC 3156). One
 //!   standard's layer nested inside the other's is not opened.
 //! - Writing: `seal` hands the built entity to `smime::seal` or `openpgp::seal` by
@@ -235,9 +235,11 @@ pub fn scheme_of(kind: &str, protocol: Option<&str>) -> Option<Scheme> {
     let protocol = protocol.map(|protocol| protocol.trim().to_ascii_lowercase());
     match (kind.as_str(), protocol.as_deref()) {
         ("application/pkcs7-mime" | "application/x-pkcs7-mime", _) => Some(Scheme::Smime),
+        // With no `protocol` at all, as old or broken S/MIME senders write it: S/MIME, as it
+        // always was read. Only an OpenPGP protocol says otherwise.
         (
             "multipart/signed",
-            Some("application/pkcs7-signature" | "application/x-pkcs7-signature"),
+            Some("application/pkcs7-signature" | "application/x-pkcs7-signature") | None,
         ) => Some(Scheme::Smime),
         ("multipart/signed", Some("application/pgp-signature"))
         | ("multipart/encrypted", Some("application/pgp-encrypted")) => Some(Scheme::OpenPgp),

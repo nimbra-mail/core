@@ -184,13 +184,8 @@ fn a_signed_message_is_read_as_s_mime_only_when_its_protocol_says_so() {
         );
         assert_eq!(read.security.scheme, Scheme::Smime);
     }
-    // Any other protocol, or none, is not S/MIME: no verdict.
-    for content_type in [
-        "multipart/signed; protocol=\"application/x-unknown\"; boundary=sig",
-        "multipart/signed; boundary=sig",
-        // A boundary that only mentions the protocol is no protocol.
-        "multipart/signed; boundary=\"x;protocol=application/pkcs7-signature\"",
-    ] {
+    // Any other protocol is not S/MIME: no verdict.
+    for content_type in ["multipart/signed; protocol=\"application/x-unknown\"; boundary=sig"] {
         let raw = pgp_signed(content_type);
         let read = read(&raw);
         assert!(
@@ -199,6 +194,31 @@ fn a_signed_message_is_read_as_s_mime_only_when_its_protocol_says_so() {
             read.security
         );
     }
+}
+
+#[test]
+fn an_s_mime_message_signed_without_a_protocol_is_still_checked_as_s_mime() {
+    let raw = format!(
+        "{}--s\r\n\
+         Content-Type: text/plain\r\n\r\n\
+         Hi\r\n\
+         --s\r\n\
+         Content-Type: application/pkcs7-signature; name=smime.p7s\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         Content-Disposition: attachment; filename=smime.p7s\r\n\r\n\
+         bm90IGEgc2lnbmF0dXJl\r\n\
+         --s--\r\n",
+        head(
+            "Signed with S/MIME",
+            "multipart/signed; micalg=sha-256; boundary=s"
+        )
+    );
+    let read = read(raw.as_bytes());
+    let signature = read.security.signature.expect("an S/MIME verdict");
+    assert_eq!(signature.verdict, crate::smime::Verdict::Invalid);
+    assert_eq!(read.security.scheme, Scheme::Smime);
+    // Its signature is no file.
+    assert!(read.attachments.is_empty(), "{:?}", read.attachments.len());
 }
 
 #[test]
@@ -224,10 +244,17 @@ fn content_types_are_routed_by_their_protocol() {
         assert!(is_openpgp_type(pgp), "{pgp}");
         assert!(is_protected_type(pgp), "{pgp}");
     }
-    for neither in [
+    // No protocol at all is S/MIME, as it always was read; a boundary that only mentions
+    // one is no protocol.
+    for smime in [
         "multipart/signed",
         "multipart/signed; boundary=a",
         "multipart/signed; boundary=\"protocol=application/pgp-signature\"",
+    ] {
+        assert!(is_smime_type(smime), "{smime}");
+        assert!(!is_openpgp_type(smime), "{smime}");
+    }
+    for neither in [
         "multipart/encrypted; protocol=\"application/pkcs7-mime\"",
         "multipart/mixed; protocol=\"application/pgp-signature\"",
         "text/plain",

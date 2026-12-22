@@ -152,7 +152,8 @@ pub fn is_part_index(id: &str) -> bool {
 }
 
 /// Whether a message of this content type (with its parameters) is S/MIME as a whole:
-/// signed (`multipart/signed` whose `protocol` is `application/(x-)pkcs7-signature`) or
+/// signed (`multipart/signed` whose `protocol` is `application/(x-)pkcs7-signature`, or
+/// which has none) or
 /// signed or encrypted inside (`application/(x-)pkcs7-mime`).
 pub fn is_smime_type(content_type: &str) -> bool {
     scheme_of_type(content_type) == Some(crate::protection::Scheme::Smime)

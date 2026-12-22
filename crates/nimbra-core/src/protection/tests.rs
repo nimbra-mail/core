@@ -20,7 +20,7 @@ fn content_types_go_to_their_standard_by_protocol() {
         ),
         ("multipart/signed", Some("application/pgp-signature"), p),
         ("MULTIPART/ENCRYPTED", Some("application/PGP-encrypted"), p),
-        ("multipart/signed", None, None),
+        ("multipart/signed", None, s),
         ("multipart/signed", Some("application/x-unknown"), None),
         ("multipart/encrypted", None, None),
         ("multipart/encrypted", Some("application/pkcs7-mime"), None),
