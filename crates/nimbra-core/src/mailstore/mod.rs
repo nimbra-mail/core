@@ -211,6 +211,7 @@ impl MailStore {
         index_quotes(&mut connection)?;
         refetch_html_cut_by_old_limits(&mut connection)?;
         refetch_smime(&mut connection)?;
+        refetch_openpgp_misread(&mut connection)?;
         tidy(&mut connection)?;
         for file in files_of(path) {
             restrict(&file, 0o600);
@@ -1380,6 +1381,23 @@ fn refetch_smime(connection: &mut Connection) -> Result<()> {
         connection,
         SMIME_READ,
         "DELETE FROM contents WHERE CAST(data AS TEXT) LIKE '%pkcs7%'",
+    )
+}
+
+/// Set once the threads kept with PGP/MIME mail read before OpenPGP was told from S/MIME
+/// are let go: a signed one was kept with an S/MIME "Invalid" verdict and its
+/// `signature.asc` as a file, an encrypted one as not encrypted. They are read again
+/// (`mime::is_openpgp_type`).
+const OPENPGP_MISREAD: &str = "refetch_openpgp_misread";
+
+fn refetch_openpgp_misread(connection: &mut Connection) -> Result<()> {
+    once(
+        connection,
+        OPENPGP_MISREAD,
+        "DELETE FROM contents
+         WHERE CAST(data AS TEXT) LIKE '%pgp-signature%'
+            OR CAST(data AS TEXT) LIKE '%pgp-encrypted%'
+            OR CAST(data AS TEXT) LIKE '%encrypted.asc%'",
     )
 }
 

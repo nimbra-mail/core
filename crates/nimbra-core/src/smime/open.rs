@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use mail_parser::MessageParser;
 
 use super::cms::{self, Kind};
-use super::{Certificate, Encryption, Keys, Security, Signature, Verdict};
+use super::{Certificate, Encryption, Keys, Scheme, Security, Signature, Verdict};
 
 /// The most layers taken off one message: signed and encrypted, and signed again inside.
 const MAX_LAYERS: usize = 3;
@@ -38,10 +38,12 @@ pub(crate) fn open<'a>(raw: &'a [u8], keys: &Keys) -> Opened<'a> {
     for _ in 0..MAX_LAYERS {
         match peel(&opened.raw, keys) {
             Peeled::Plain => break,
-            Peeled::Locked => {
+            Peeled::Locked(scheme) => {
                 opened.security.encryption = Encryption::Locked;
+                opened.security.scheme = scheme;
                 break;
             }
+            Peeled::Unchecked(inner) => opened.raw = Cow::Owned(inner),
             Peeled::Unopened(signature) => {
                 opened.security.signature = opened.security.signature.or(Some(signature));
                 break;
@@ -64,8 +66,11 @@ pub(crate) fn open<'a>(raw: &'a [u8], keys: &Keys) -> Opened<'a> {
 enum Peeled {
     /// Not S/MIME (any more): nothing to take off.
     Plain,
-    /// Encrypted to a key this device does not have.
-    Locked,
+    /// Encrypted to a key this device does not have (or, for OpenPGP, cannot read yet).
+    Locked(Scheme),
+    /// A PGP/MIME signature taken off unchecked: what it signs, with no verdict. OpenPGP
+    /// is not read yet; its `signature.asc` is not a file the sender attached.
+    Unchecked(Vec<u8>),
     /// Signed with what it signs inside the signature, which does not hold: what it says
     /// cannot be taken out, so the message stays as it came (its `smime.p7m` a file).
     Unopened(Signature),
@@ -84,12 +89,33 @@ fn peel(raw: &[u8], keys: &Keys) -> Peeled {
         return Peeled::Plain;
     };
     let subtype = kind.subtype().unwrap_or_default().to_ascii_lowercase();
-    match (kind.ctype().to_ascii_lowercase().as_str(), subtype.as_str()) {
-        ("multipart", "signed") => match kind.attribute("boundary") {
+    // `multipart/signed` and `multipart/encrypted` say what they are in their `protocol`
+    // (RFC 1847): S/MIME's and OpenPGP's are told apart by it, and any other is left as
+    // ordinary mail.
+    let protocol = kind
+        .attribute("protocol")
+        .map(|protocol| protocol.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let boundary = kind.attribute("boundary");
+    match (
+        kind.ctype().to_ascii_lowercase().as_str(),
+        subtype.as_str(),
+        protocol.as_str(),
+    ) {
+        (
+            "multipart",
+            "signed",
+            "application/pkcs7-signature" | "application/x-pkcs7-signature",
+        ) => match boundary {
             Some(boundary) => detached(raw, boundary),
             None => Peeled::Plain,
         },
-        ("application", "pkcs7-mime" | "x-pkcs7-mime") => opaque(raw, keys),
+        ("multipart", "signed", "application/pgp-signature") => match boundary {
+            Some(boundary) => unchecked(raw, boundary),
+            None => Peeled::Plain,
+        },
+        ("multipart", "encrypted", "application/pgp-encrypted") => Peeled::Locked(Scheme::OpenPgp),
+        ("application", "pkcs7-mime" | "x-pkcs7-mime", _) => opaque(raw, keys),
         _ => Peeled::Plain,
     }
 }
@@ -114,6 +140,18 @@ fn detached(raw: &[u8], boundary: &str) -> Peeled {
     Peeled::Layer {
         inner: spliced(raw, body, &content),
         signature: Some(signature_of(raw, checked.verdict, checked.signer)),
+    }
+}
+
+/// PGP/MIME `multipart/signed`: its first part, as ordinary mail, until OpenPGP
+/// signatures are checked.
+fn unchecked(raw: &[u8], boundary: &str) -> Peeled {
+    let Some(body) = body_offset(raw) else {
+        return Peeled::Plain;
+    };
+    match parts(&raw[body..], boundary).first() {
+        Some(content) => Peeled::Unchecked(spliced(raw, body, content)),
+        None => Peeled::Plain,
     }
 }
 
@@ -147,7 +185,7 @@ fn opaque(raw: &[u8], keys: &Keys) -> Peeled {
                     inner: spliced(raw, body, &entity),
                     signature: None,
                 },
-                None => Peeled::Locked,
+                None => Peeled::Locked(Scheme::Smime),
             }
         }
         Kind::Other => Peeled::Plain,

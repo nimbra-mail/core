@@ -1093,12 +1093,18 @@ fn has_attachment(structure: &imap_proto::BodyStructure) -> bool {
     any_attached(structure, false)
 }
 
-/// An S/MIME signature (`smime.p7s`): what signs the message, not a file sent with it.
+/// An S/MIME or OpenPGP signature (`smime.p7s`, `signature.asc`), or PGP/MIME's
+/// `Version: 1` part: what signs or describes the message, not a file sent with it.
 fn is_signature(ty: &imap_proto::ContentType) -> bool {
     ty.ty.eq_ignore_ascii_case("application")
-        && ["pkcs7-signature", "x-pkcs7-signature"]
-            .iter()
-            .any(|subtype| ty.subtype.eq_ignore_ascii_case(subtype))
+        && [
+            "pkcs7-signature",
+            "x-pkcs7-signature",
+            "pgp-signature",
+            "pgp-encrypted",
+        ]
+        .iter()
+        .any(|subtype| ty.subtype.eq_ignore_ascii_case(subtype))
 }
 
 /// `has_attachment` for one part, `related` when it sits in a multipart/related: there
@@ -8569,7 +8575,9 @@ impl Slim {
             | BodyStructure::Multipart { common, .. } => common,
         };
         let kind = format!("{}/{}", common.ty.ty, common.ty.subtype).to_ascii_lowercase();
-        if crate::mime::is_smime_type(&kind) || kind == "multipart/encrypted" {
+        if matches!(kind.as_str(), "multipart/signed" | "multipart/encrypted")
+            || crate::mime::is_smime_type(&kind)
+        {
             return None;
         }
         let mut bytes = 0;
@@ -16775,6 +16783,31 @@ mod tests {
                 _ => None,
             })
             .expect("a BODYSTRUCTURE")
+    }
+
+    // A signature, S/MIME's or OpenPGP's, and PGP/MIME's version part are no paperclip;
+    // what is encrypted is a file, to open where its key is.
+    #[test]
+    fn signatures_and_the_pgp_version_part_are_no_paperclip() {
+        let text =
+            "(\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"7bit\" 30 2 NIL NIL NIL NIL)";
+        for (subtype, name) in [
+            ("pkcs7-signature", "smime.p7s"),
+            ("pgp-signature", "signature.asc"),
+        ] {
+            let signed = format!(
+                "({text}(\"application\" \"{subtype}\" (\"name\" \"{name}\") NIL NIL \"7bit\" 300 NIL (\"attachment\" (\"filename\" \"{name}\")) NIL NIL) \"signed\" (\"boundary\" \"s\") NIL NIL NIL)"
+            );
+            assert!(!attached(&signed), "{name}");
+        }
+        let version = "(\"application\" \"pgp-encrypted\" (\"name\" \"version.txt\") NIL NIL \"7bit\" 12 NIL NIL NIL NIL)";
+        let encrypted = "(\"application\" \"octet-stream\" (\"name\" \"encrypted.asc\") NIL NIL \"7bit\" 900 NIL (\"inline\" (\"filename\" \"encrypted.asc\")) NIL NIL)";
+        assert!(!attached(&format!(
+            "({version} \"encrypted\" (\"boundary\" \"e\") NIL NIL NIL)"
+        )));
+        assert!(attached(&format!(
+            "({version}{encrypted} \"encrypted\" (\"boundary\" \"e\") NIL NIL NIL)"
+        )));
     }
 
     // A file name an older mail program wrote in raw Latin-1, as Dovecot passes it on

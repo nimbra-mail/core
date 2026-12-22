@@ -656,6 +656,7 @@ fn security_is_not_written_for_mail_without_any() {
                 signer: None,
             }),
             encryption: Encryption::None,
+            scheme: Scheme::Smime,
         },
         ..Default::default()
     };

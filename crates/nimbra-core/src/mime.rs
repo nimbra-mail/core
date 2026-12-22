@@ -20,6 +20,8 @@ use crate::mail::{
 use crate::smime;
 
 mod mislabelled;
+#[cfg(test)]
+mod pgp_tests;
 
 type Parsed<'a> = mail_parser::Message<'a>;
 
@@ -125,17 +127,71 @@ pub fn is_part_index(id: &str) -> bool {
     !id.is_empty() && id.len() <= 9 && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Whether a message of this content type is S/MIME as a whole: signed
-/// (`multipart/signed`) or signed or encrypted inside (`application/pkcs7-mime`).
+/// Whether a message of this content type (with its parameters) is S/MIME as a whole:
+/// signed (`multipart/signed` whose `protocol` is `application/(x-)pkcs7-signature`) or
+/// signed or encrypted inside (`application/(x-)pkcs7-mime`).
 pub fn is_smime_type(content_type: &str) -> bool {
-    let kind = content_type.split(';').next().unwrap_or_default().trim();
-    [
-        "multipart/signed",
-        "application/pkcs7-mime",
-        "application/x-pkcs7-mime",
-    ]
-    .iter()
-    .any(|smime| kind.eq_ignore_ascii_case(smime))
+    let (kind, protocol) = kind_and_protocol(content_type);
+    match kind.as_str() {
+        "application/pkcs7-mime" | "application/x-pkcs7-mime" => true,
+        "multipart/signed" => matches!(
+            protocol.as_deref(),
+            Some("application/pkcs7-signature" | "application/x-pkcs7-signature")
+        ),
+        _ => false,
+    }
+}
+
+/// Whether a message of this content type (with its parameters) is PGP/MIME as a whole
+/// (RFC 3156): `multipart/signed` with `protocol="application/pgp-signature"`, or
+/// `multipart/encrypted` with `protocol="application/pgp-encrypted"`.
+pub fn is_openpgp_type(content_type: &str) -> bool {
+    let (kind, protocol) = kind_and_protocol(content_type);
+    matches!(
+        (kind.as_str(), protocol.as_deref()),
+        ("multipart/signed", Some("application/pgp-signature"))
+            | ("multipart/encrypted", Some("application/pgp-encrypted"))
+    )
+}
+
+/// Whether a message of this content type is signed or encrypted as a whole, with S/MIME
+/// or OpenPGP: read from its original bytes, the only ones a signature holds for.
+pub fn is_protected_type(content_type: &str) -> bool {
+    is_smime_type(content_type) || is_openpgp_type(content_type)
+}
+
+/// A `Content-Type` value's `type/subtype` and its `protocol` parameter, both lowercase.
+/// Parameters are split outside quotes, so a quoted boundary that mentions a protocol is
+/// not one.
+fn kind_and_protocol(content_type: &str) -> (String, Option<String>) {
+    let mut fields = Vec::new();
+    let (mut start, mut quoted, mut escaped) = (0, false, false);
+    for (at, c) in content_type.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                fields.push(&content_type[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    fields.push(&content_type[start..]);
+    let mut fields = fields.into_iter();
+    let kind = fields
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let protocol = fields.find_map(|field| {
+        let (name, value) = field.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("protocol")
+            .then(|| value.trim().trim_matches('"').trim().to_ascii_lowercase())
+    });
+    (kind, protocol)
 }
 
 /// A saved draft, ready for editing: an encrypted one decrypted with `keys`, and the
@@ -726,7 +782,7 @@ fn preview(text: &str) -> String {
 /// and often gives them none). An invitation's calendar without a name counts too, as
 /// [`INVITE_NAME`] (`nameless_invite`).
 fn is_attachment(parsed: &Parsed, part: &MessagePart) -> bool {
-    if part.is_multipart() {
+    if part.is_multipart() || is_pgp_control(part) {
         return false;
     }
     if !has_name(part) {
@@ -740,6 +796,12 @@ fn is_attachment(parsed: &Parsed, part: &MessagePart) -> bool {
         .is_some_and(|d| d.ctype().eq_ignore_ascii_case("inline"));
     let html = html_parts(parsed);
     !(inline || crate::mail::shown_by_cid(html.iter().map(String::as_str), cid))
+}
+
+/// PGP/MIME's `Version: 1` part (`application/pgp-encrypted`, RFC 3156), which only says
+/// what the encrypted part beside it is, whatever name a client gave it.
+fn is_pgp_control(part: &MessagePart) -> bool {
+    part.is_content_type("application", "pgp-encrypted")
 }
 
 /// What a nameless invitation is listed as (`nameless_invite`).

@@ -68,11 +68,33 @@ pub struct Security {
     pub signature: Option<Signature>,
     #[serde(skip_serializing_if = "Encryption::is_none")]
     pub encryption: Encryption,
+    /// Which standard the signature and encryption are in. Not written for S/MIME, so rows
+    /// kept before OpenPGP read as S/MIME, as they are.
+    #[serde(skip_serializing_if = "Scheme::is_smime")]
+    pub scheme: Scheme,
 }
 
 impl Security {
     pub fn is_none(&self) -> bool {
         self.signature.is_none() && self.encryption.is_none()
+    }
+}
+
+/// The standard a message is signed or encrypted with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scheme {
+    /// S/MIME (RFC 8551): certificates from an authority.
+    #[default]
+    Smime,
+    /// OpenPGP (RFC 9580), as PGP/MIME (RFC 3156).
+    #[serde(rename = "openpgp")]
+    OpenPgp,
+}
+
+impl Scheme {
+    pub fn is_smime(&self) -> bool {
+        *self == Scheme::Smime
     }
 }
 

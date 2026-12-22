@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- Mail signed with OpenPGP (PGP/MIME, as Thunderbird, Proton, Mailvelope and GnuPG send it) no longer shows a red "Invalid" S/MIME signature, and its `signature.asc` is no longer listed as a file or given a paperclip: it reads as ordinary mail. Mail encrypted with OpenPGP is now marked encrypted and locked (`Security { encryption: Locked, scheme: OpenPgp }`), with `encrypted.asc` kept as a file to open elsewhere and its `Version: 1` part hidden. A `multipart/signed` message is read as S/MIME only when its `protocol` says `application/pkcs7-signature` (`mime::is_smime_type`; `mime::is_openpgp_type` and `mime::is_protected_type` are new), and Gmail reads PGP/MIME mail from its original bytes as it does S/MIME. Threads kept with such mail before are read again once. `Security` gains `scheme` (`Scheme::Smime` or `Scheme::OpenPgp`); it is not written for S/MIME, so kept rows read as before.
+
 ## [0.1.112] - 2026-12-22
 
 ### Fixed

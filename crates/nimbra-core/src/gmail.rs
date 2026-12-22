@@ -2057,7 +2057,7 @@ impl Client {
         )?;
         let mut message = self.message(&raw);
         if let (Some(html), Some(payload)) = (message.html.as_mut(), raw.payload.as_ref())
-            && !raw.is_smime()
+            && !raw.is_protected()
             && html.contains("cid:")
         {
             self.inline_images(html, payload, &raw.id);
@@ -2122,7 +2122,7 @@ impl Client {
         // so the original view can show them without any network access.
         for (message, raw) in messages.iter_mut().zip(&thread.messages) {
             if let (Some(html), Some(payload)) = (message.html.as_mut(), raw.payload.as_ref())
-                && !raw.is_smime()
+                && !raw.is_protected()
                 && html.contains("cid:")
             {
                 self.inline_images(html, payload, &raw.id);
@@ -2168,11 +2168,12 @@ impl Client {
         }
     }
 
-    /// One message of a thread. An S/MIME one is read from its original bytes, the only
-    /// ones its signature can be checked against and its encryption undone from (with its
-    /// labels from `m`); else, or when that fails, from Gmail's parts.
+    /// One message of a thread. A signed or encrypted one (S/MIME or OpenPGP) is read from
+    /// its original bytes, the only ones its signature can be checked against and its
+    /// encryption undone from (with its labels from `m`); else, or when that fails, from
+    /// Gmail's parts.
     fn message(&self, m: &RawMessage) -> Message {
-        let opened = m.is_smime().then(|| {
+        let opened = m.is_protected().then(|| {
             let raw = self.download(&m.id, crate::mail::ORIGINAL).ok()?;
             crate::mime::message(&raw, &m.id, &crate::mail::Receiver::Gmail, &self.keys())
         });
@@ -2189,8 +2190,8 @@ impl Client {
     }
 
     /// Downloads one attachment's bytes, or with `mail::ORIGINAL` the whole message as it
-    /// arrived (`format=raw`). An S/MIME message's attachments are its parts' places
-    /// (`mime::attachment`), read from the original.
+    /// arrived (`format=raw`). A signed or encrypted message's attachments are its parts'
+    /// places (`mime::attachment`), read from the original.
     pub fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
         #[derive(Deserialize)]
         struct Body {
@@ -2541,7 +2542,7 @@ impl Client {
             thread_id
         };
         // An encrypted draft is read from its original bytes, decrypted.
-        if message.is_smime() {
+        if message.is_protected() {
             let raw = self.download(&message.id, crate::mail::ORIGINAL)?;
             return crate::mime::draft(&raw, &id, &message.id, thread_id, &self.keys())
                 .context("That draft could not be read.");
@@ -3446,7 +3447,8 @@ fn part_tree(depth: usize) -> String {
 /// Whether a message's parts (`part_tree`) hold a file other than an invitation's calendar
 /// (`is_invite_file`), by the rule IMAP reads its parts with (`imap_mail::has_attachment`):
 /// a part with a file name, but not an image shown in the body (with a Content-ID, inline
-/// or in a multipart/related) nor an S/MIME signature. `related` when it sits in one.
+/// or in a multipart/related), an S/MIME or OpenPGP signature, nor PGP/MIME's `Version: 1`
+/// part. `related` when it sits in one.
 fn other_file(part: &Part, related: bool) -> bool {
     let mime = part.mime_type.to_ascii_lowercase();
     if mime.starts_with("multipart/") {
@@ -3458,8 +3460,13 @@ fn other_file(part: &Part, related: bool) -> bool {
             || part
                 .header("Content-Disposition")
                 .is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("inline")));
-    let signature =
-        mime == "application/pkcs7-signature" || mime == "application/x-pkcs7-signature";
+    let signature = matches!(
+        mime.as_str(),
+        "application/pkcs7-signature"
+            | "application/x-pkcs7-signature"
+            | "application/pgp-signature"
+            | "application/pgp-encrypted"
+    );
     !part.filename.trim().is_empty()
         && !shown
         && !signature
@@ -4601,11 +4608,14 @@ fn is_own_copy(label_ids: &[String]) -> bool {
 }
 
 impl RawMessage {
-    /// Whether it is S/MIME: signed or encrypted as a whole.
-    fn is_smime(&self) -> bool {
-        self.payload
-            .as_ref()
-            .is_some_and(|payload| crate::mime::is_smime_type(&payload.mime_type))
+    /// Whether it is signed or encrypted as a whole, with S/MIME or OpenPGP: told apart by
+    /// its whole `Content-Type` (`protocol`), which `mimeType` leaves out.
+    fn is_protected(&self) -> bool {
+        self.payload.as_ref().is_some_and(|payload| {
+            crate::mime::is_protected_type(
+                payload.header("Content-Type").unwrap_or(&payload.mime_type),
+            )
+        })
     }
 
     /// Every value of a header, in order (topmost first).
@@ -5147,6 +5157,67 @@ mod tests {
         let related = json!({ "mimeType": "multipart/related", "parts": [
             { "mimeType": "text/html", "filename": "" }, logo] });
         assert!(!other_file(&mixed(vec![related, ics]), false));
+        // An OpenPGP signature or PGP/MIME's version part is no file; what is encrypted is.
+        let signature =
+            json!({ "mimeType": "application/pgp-signature", "filename": "signature.asc" });
+        let version = json!({ "mimeType": "application/pgp-encrypted", "filename": "version.txt" });
+        let encrypted =
+            json!({ "mimeType": "application/octet-stream", "filename": "encrypted.asc" });
+        assert!(!other_file(
+            &part(json!({ "mimeType": "multipart/signed", "parts": [text_part(), signature] })),
+            false
+        ));
+        assert!(other_file(
+            &part(json!({ "mimeType": "multipart/encrypted", "parts": [version, encrypted] })),
+            false
+        ));
+    }
+
+    fn text_part() -> serde_json::Value {
+        serde_json::json!({ "mimeType": "text/plain", "filename": "" })
+    }
+
+    #[test]
+    fn signed_or_encrypted_mail_is_read_raw_by_its_whole_content_type() {
+        use serde_json::json;
+        let message = |mime: &str, content_type: Option<&str>| {
+            let headers = content_type
+                .map(|value| json!([{ "name": "Content-Type", "value": value }]))
+                .unwrap_or(json!([]));
+            serde_json::from_value::<RawMessage>(json!({
+                "id": "m", "threadId": "t",
+                "payload": { "mimeType": mime, "filename": "", "headers": headers }
+            }))
+            .unwrap()
+        };
+        for (mime, content_type) in [
+            (
+                "multipart/signed",
+                "multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=a",
+            ),
+            (
+                "multipart/signed",
+                "multipart/signed; protocol=\"application/pgp-signature\"; boundary=a",
+            ),
+            (
+                "multipart/encrypted",
+                "multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=b",
+            ),
+            (
+                "application/pkcs7-mime",
+                "application/pkcs7-mime; smime-type=enveloped-data",
+            ),
+        ] {
+            assert!(
+                message(mime, Some(content_type)).is_protected(),
+                "{content_type}"
+            );
+        }
+        // Without its protocol, or of another, a signed message is read as Gmail gives it.
+        assert!(!message("multipart/signed", Some("multipart/signed; boundary=a")).is_protected());
+        assert!(!message("multipart/signed", None).is_protected());
+        assert!(message("application/pkcs7-mime", None).is_protected());
+        assert!(!message("multipart/mixed", Some("multipart/mixed; boundary=m")).is_protected());
     }
 
     #[test]
