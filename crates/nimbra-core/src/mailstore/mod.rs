@@ -193,20 +193,14 @@ impl MailStore {
         Ok(db)
     }
 
-    /// Opens (or makes) the database at `path`. One that does not open with this key (a
-    /// key made anew, or a damaged file) is removed and made afresh: it only ever holds
-    /// what the server has.
+    /// Opens or creates the database at `path`. An open error leaves recovery to the caller.
     fn open_at(path: &Path, key: DbKey) -> Result<Self> {
         let folder = path.parent().context("the mail database has no folder")?;
         std::fs::create_dir_all(folder).context("creating the mail database folder")?;
         restrict(folder, 0o700);
-        let mut connection = match connect(path, &key, true) {
-            Ok(connection) => connection,
-            Err(_) => {
-                remove_files(path);
-                connect(path, &key, true)?
-            }
-        };
+        // An open error can be temporary. Leave the database and its WAL for
+        // a later attempt or an explicit clear by the user.
+        let mut connection = connect(path, &key, true)?;
         migrate(&mut connection)?;
         index_quotes(&mut connection)?;
         refetch_html_cut_by_old_limits(&mut connection)?;

@@ -93,8 +93,7 @@ fn the_database_is_encrypted_with_the_systems_crypto() {
 
 /// A database written by an older SQLCipher (4.20.0, rusqlite 0.43, with the test key
 /// and our raw-key PRAGMA, 301 rows over several pages) still opens with the one
-/// bundled now. One that did not open would be removed and made afresh, so the table
-/// being there proves the file was read, not replaced.
+/// bundled now. Check the original rows as well as the open.
 #[test]
 fn a_database_from_an_older_sqlcipher_still_opens() {
     let dir = std::env::temp_dir().join(format!("nimbra-db-test-{}", mail::random_hex(8).unwrap()));
@@ -171,16 +170,34 @@ fn a_quiet_database_lets_its_page_cache_go() {
 }
 
 #[test]
-fn a_database_with_another_key_starts_afresh() {
+fn an_open_error_leaves_the_sidecars_alone() {
+    let store = Store::temp();
+    let path = store.dir().join(FOLDER).join(FILE);
+    // A directory in place of the file makes opening it fail even as root.
+    std::fs::create_dir_all(&path).unwrap();
+    let sidecars = &files_of(&path)[1..];
+    for file in sidecars {
+        std::fs::write(file, b"kept").unwrap();
+    }
+    assert!(MailStore::open_at(&path, DbKey::from_bytes([3; 32])).is_err());
+    for file in sidecars {
+        assert_eq!(std::fs::read(file).unwrap(), b"kept");
+    }
+    std::fs::remove_dir_all(store.dir()).unwrap();
+}
+
+#[test]
+fn a_failed_open_preserves_the_database() {
     let db = MailStore::temp();
     let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
     page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
     let path = db.path().to_path_buf();
     db.close();
     drop(db);
-    let other = MailStore::open_at(&path, DbKey::from_bytes([4; 32])).unwrap();
-    assert_eq!(other.counts().unwrap(), (0, 0));
-    remove_db(&other);
+    assert!(MailStore::open_at(&path, DbKey::from_bytes([4; 32])).is_err());
+    let original = MailStore::open_at(&path, DbKey::from_bytes([3; 32])).unwrap();
+    assert_eq!(original.counts().unwrap().0, 1);
+    remove_db(&original);
 }
 
 #[test]

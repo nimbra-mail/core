@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- An error opening the mail database now leaves it and its write-ahead log in place for a later attempt.
+
 ## [0.1.112] - 2026-12-22
 
 ### Fixed
