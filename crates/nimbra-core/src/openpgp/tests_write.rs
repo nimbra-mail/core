@@ -783,3 +783,53 @@ fn the_legacy_display_element_goes_at_the_start_of_the_body() {
         "To: a@x.test\r\nSubject: =?UTF-8?B?UGxhbnM=?=\r\nReferences: <1@x>\r\n <2@x>\r\nHP-Outer: To: a@x.test\r\nHP-Outer: Subject: [...]\r\nHP-Outer: References: <1@x>\r\n <2@x>\r\nContent-Type: application/pkcs7-mime; hp=\"cipher\"\r\n\r\nbody"
     );
 }
+
+#[test]
+#[ignore = "runs GnuPG"]
+fn gnupg_reads_a_whole_header_protected_message() {
+    use std::process::Command;
+    book();
+    let keys = Keys::holding_openpgp(alice(), ALICE);
+    let raw = sent(&outgoing(BOTH), &keys, false).unwrap();
+    let (_, found) = split(&raw);
+    let dir = std::env::temp_dir().join(format!(
+        "nimbra-gnupg-{}",
+        crate::mail::random_hex(8).unwrap()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let gpg = |args: &[&str]| {
+        Command::new("gpg")
+            .env("GNUPGHOME", &dir)
+            .args(["--batch", "--no-tty", "--pinentry-mode", "loopback"])
+            .args(["--passphrase", "test-passphrase-bob", "--status-fd", "2"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for key in ["alice.public.asc", "bob.secret.TEST-ONLY.asc"] {
+        assert!(
+            gpg(&["--import", &format!("{KEYS}/{key}")])
+                .status
+                .success()
+        );
+    }
+    let message = dir.join("encrypted.asc");
+    std::fs::write(&message, body_of(&found[1])).unwrap();
+    let done = gpg(&["--decrypt", &message.to_string_lossy()]);
+    let _ = Command::new("gpgconf")
+        .env("GNUPGHOME", &dir)
+        .args(["--kill", "all"])
+        .output();
+    let _ = std::fs::remove_dir_all(&dir);
+    let status = text(&done.stderr);
+    assert!(done.status.success(), "{status}");
+    assert!(status.contains("[GNUPG:] GOODSIG"), "{status}");
+    let inner = text(&done.stdout);
+    assert!(inner.contains("HP-Outer: Subject: [...]\r\n"));
+    assert!(inner.contains("hp-legacy-display=\"1\"; hp=\"cipher\""));
+}
