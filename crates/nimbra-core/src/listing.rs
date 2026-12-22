@@ -182,6 +182,10 @@ pub struct Header {
     /// mail without any.
     #[serde(default, skip_serializing_if = "crate::smime::Security::is_none")]
     pub security: crate::smime::Security,
+    /// The Subject its encryption hid (`mail::Message::protected_subject`). Not written
+    /// for mail without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_subject: Option<String>,
 }
 
 impl Header {
@@ -203,6 +207,7 @@ impl Header {
             delivered_to: message.delivered_to.clone(),
             bin: message.bin,
             security: message.security.clone(),
+            protected_subject: message.protected_subject.clone(),
         }
     }
 
@@ -532,6 +537,36 @@ impl Row {
         }
         self.earlier = shown.into_iter().rev().collect::<Vec<_>>().into();
         self.aside = aside.into_iter().rev().collect::<Vec<_>>().into();
+        self.protect_subject();
+    }
+
+    /// The Subject its messages' encryption hid (protected headers), newest first, in place
+    /// of the one the list gave (`Message::protected_subject`). `snippet` is left as the
+    /// list gave it: it is how a changed thread is told (`merge`); `preview` shows the
+    /// decrypted text.
+    pub(crate) fn protect_subject(&mut self) {
+        let protected = std::iter::once(&self.header)
+            .chain(self.earlier.iter().map(|m| &m.header))
+            .find_map(|header| header.protected_subject.as_ref());
+        if let Some(subject) = protected {
+            self.subject = subject.clone();
+        }
+    }
+
+    /// The text a list shows under its subject: the latest message's own, once read, when it
+    /// was decrypted from OpenPGP (the list's snippet is of the encrypted message); else the
+    /// list's snippet.
+    pub fn preview(&self) -> &str {
+        let security = &self.header.security;
+        if self.loaded
+            && security.scheme == crate::protection::Scheme::OpenPgp
+            && security.encryption == crate::protection::Encryption::Decrypted
+            && !self.latest_snippet.is_empty()
+        {
+            &self.latest_snippet
+        } else {
+            &self.snippet
+        }
     }
 
     /// Drops its messages (kept for older threads, or with a snooze): they are downloaded
@@ -604,6 +639,7 @@ pub fn merge<T: Listed>(cached: &[T], fresh: Vec<T>) -> Vec<T> {
                 mail.reply_all = old.reply_all.clone();
                 mail.html = old.html.clone();
                 mail.loaded = true;
+                mail.protect_subject();
             }
             fresh
         })
@@ -1889,6 +1925,7 @@ mod tests {
             bin: None,
             delivered_to: Vec::new(),
             security: Default::default(),
+            protected_subject: None,
         };
         let mut row = Row::default();
         row.fill(vec![
@@ -1938,6 +1975,7 @@ mod tests {
             bin,
             delivered_to: Vec::new(),
             security: Default::default(),
+            protected_subject: None,
         }
     }
 
