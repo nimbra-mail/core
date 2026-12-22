@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- `NimbraError::CertificateName` suggests a name (`suggested`) only when it is of the same organisation (registered domain) as the server asked for or the address. Someone on the network could answer for a mail server with a valid certificate for a name of their own, which was then offered, and the apps signed in to it with the password at one tap. Another organisation's names are still in `names`, to show; a hosting company's has to be typed in. `tls::same_organisation` tells which is which. Thanks, [kurrat](https://github.com/kurrat).
+
 ### Breaking
 - `Security` and `Protection` have a new field, `scheme`: code that builds them field by field adds `scheme` or `..Default::default()`.
 - `mail::Message` and `listing::Header` have a new field, `protected_subject` (the Subject an encrypted message's protected headers hid): code that builds one field by field adds it (`None` when there is none; for `Header`, `..Default::default()` also works).

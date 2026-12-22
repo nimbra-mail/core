@@ -1981,7 +1981,9 @@ fn check_password(servers: &servers::Servers, password: &str) -> Result<()> {
 /// offer when its certificate is for other names, as the Mac's `certificate_fix` finds
 /// it: the first of `tls::names_to_try` whose server answers with its certificate checked
 /// (TLS from the start), or whose name is found (STARTTLS, which needs the protocol to
-/// reach). No password goes there. Network (for that error only).
+/// reach). Only a name of the same organisation as the server or the address
+/// (`tls::same_organisation`): anyone on the way can answer with a certificate for a name
+/// of their own, and the apps sign in to the name offered at one tap. No password goes there. Network (for that error only).
 fn certificate_name(
     servers: &servers::Servers,
     error: anyhow::Error,
@@ -2000,6 +2002,7 @@ fn certificate_name(
     };
     let suggested = nimbra_core::tls::names_to_try(names, host, kind)
         .into_iter()
+        .filter(|name| nimbra_core::tls::same_organisation(name, host, &servers.username))
         .find(|name| match server.security {
             servers::Security::Tls => nimbra_core::tls::connect(name, server.port).is_ok(),
             servers::Security::StartTls => (name.as_str(), server.port)
@@ -4395,6 +4398,16 @@ pub(crate) mod tests {
             }
             other => panic!("{other:?}"),
         }
+        // One of someone else's that is found (`localhost` stands in for it) is named, but
+        // never offered: at one tap it would get the password.
+        let foreign = anyhow::Error::new(nimbra_core::tls::CertificateProblem::OtherName {
+            host: "mail.alias.example".into(),
+            names: vec!["localhost".into()],
+        });
+        assert!(matches!(
+            certificate_name(&servers, foreign, true),
+            NimbraError::CertificateName { names, suggested: None, .. } if names == ["localhost"]
+        ));
         let error = certificate_name(&servers, problem(), true);
         assert!(error.to_string().contains("*.hosting.invalid"), "{error}");
         // Anything else is as it was.
