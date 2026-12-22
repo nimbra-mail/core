@@ -185,15 +185,9 @@ fn a_signed_message_is_read_as_s_mime_only_when_its_protocol_says_so() {
         assert_eq!(read.security.scheme, Scheme::Smime);
     }
     // Any other protocol is not S/MIME: no verdict.
-    for content_type in ["multipart/signed; protocol=\"application/x-unknown\"; boundary=sig"] {
-        let raw = pgp_signed(content_type);
-        let read = read(&raw);
-        assert!(
-            read.security.is_none(),
-            "{content_type}: {:?}",
-            read.security
-        );
-    }
+    let content_type = "multipart/signed; protocol=\"application/x-unknown\"; boundary=sig";
+    let read = read(&pgp_signed(content_type));
+    assert!(read.security.is_none(), "{:?}", read.security);
 }
 
 #[test]
