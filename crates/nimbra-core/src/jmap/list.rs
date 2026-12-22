@@ -581,15 +581,7 @@ pub(crate) fn row(
     let latest = messages.last().copied();
     let message_labels: Vec<Vec<String>> = groups
         .iter()
-        .map(|copies| {
-            let mut labels: Vec<String> = Vec::new();
-            for label in copies.iter().flat_map(|copy| mailboxes.labels_of(copy)) {
-                if !labels.contains(&label) {
-                    labels.push(label);
-                }
-            }
-            labels
-        })
+        .map(|copies| mailboxes.labels_of_copies(copies))
         .collect();
     let mut labels: Vec<String> = Vec::new();
     for label in message_labels.iter().flatten() {

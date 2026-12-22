@@ -246,6 +246,7 @@ impl Client {
                         message.timestamp_ms = email.received_ms;
                     }
                     message.own_copy = copies.iter().any(|copy| mailboxes.own_copy(copy));
+                    message.draft = crate::mail::is_unsent(&mailboxes.labels_of_copies(copies));
                     // Unread: it arrived (a copy not the user's own, as mail to oneself has) and
                     // no such copy is seen.
                     let mut arrived = copies.iter().filter(|copy| !mailboxes.own_copy(copy));

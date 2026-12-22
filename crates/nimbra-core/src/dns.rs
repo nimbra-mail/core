@@ -18,6 +18,9 @@
 //!   sandbox), it answers MX queries itself through the system (`set_resolver`): the same
 //!   question goes to the same resolvers, never to a third party. Its answers are checked
 //!   the same way (host names, at most a few, most preferred first).
+//! - Windows has no `/etc/resolv.conf` either: there the system's own resolver answers
+//!   (`system`, through `DnsQuery_W`) unless the app sets one, and its answers are checked
+//!   as an app's are.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -62,6 +65,27 @@ pub trait Resolver: Send + Sync {
 
 static RESOLVER: std::sync::OnceLock<Box<dyn Resolver>> = std::sync::OnceLock::new();
 
+#[cfg(target_os = "windows")]
+mod system;
+
+/// The resolver that answers in place of `/etc/resolv.conf`: the app's (`set_resolver`),
+/// if it set one.
+#[cfg(not(target_os = "windows"))]
+fn resolver() -> Option<&'static dyn Resolver> {
+    RESOLVER.get().map(|resolver| resolver.as_ref())
+}
+
+/// The resolver that answers in place of `/etc/resolv.conf`, which Windows does not have:
+/// the app's (`set_resolver`), else the system's own (`system`).
+#[cfg(target_os = "windows")]
+fn resolver() -> Option<&'static dyn Resolver> {
+    Some(
+        RESOLVER
+            .get()
+            .map_or(&system::System, |resolver| resolver.as_ref()),
+    )
+}
+
 /// From now on, MX queries go to `resolver` instead of the resolvers in `/etc/resolv.conf`.
 /// Once per process; a second one is refused.
 pub fn set_resolver(resolver: Box<dyn Resolver>) -> Result<()> {
@@ -90,7 +114,7 @@ fn from_app(mut found: Vec<(u16, String)>) -> Vec<String> {
 /// The mail servers of `domain`, lowercase, most preferred first. Empty when the domain
 /// has none. Blocks for up to six seconds.
 pub fn mx(domain: &str) -> Result<Vec<String>> {
-    if let Some(resolver) = RESOLVER.get() {
+    if let Some(resolver) = resolver() {
         return Ok(from_app(resolver.mx(domain.trim_end_matches('.'))?));
     }
     Ok(mx_hosts(lookup(domain, TYPE_MX)?))
@@ -127,7 +151,7 @@ pub fn txt(domain: &str) -> Result<Vec<String>> {
     if route.secure_dns {
         return crate::private_net::doh_txt(domain.trim_end_matches('.'));
     }
-    if let Some(resolver) = RESOLVER.get() {
+    if let Some(resolver) = resolver() {
         return resolver.txt(domain.trim_end_matches('.'));
     }
     Ok(lookup(domain, TYPE_TXT)?
@@ -152,7 +176,7 @@ pub struct Service {
 /// domain says the service is not offered (a target of `.`). Blocks for up to six seconds.
 pub fn srv(name: &str) -> Result<Vec<Service>> {
     let name = name.trim_end_matches('.');
-    let found = match RESOLVER.get() {
+    let found = match resolver() {
         Some(resolver) => resolver.srv(name)?,
         None => lookup(name, TYPE_SRV)?
             .into_iter()

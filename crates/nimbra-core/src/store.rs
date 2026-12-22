@@ -791,17 +791,29 @@ impl Store {
 
     /// The records whose name starts with `prefix`.
     pub fn names(&self, prefix: &str) -> Vec<String> {
+        self.scan_names(prefix).0
+    }
+
+    /// Keep usable entries even if some of the directory could not be read.
+    pub(crate) fn scan_names(&self, prefix: &str) -> (Vec<String>, bool) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return Vec::new();
+            return (Vec::new(), true);
         };
-        entries
-            .flatten()
-            .filter_map(|entry| {
-                let file = entry.file_name();
-                let name = file.to_str()?.strip_suffix(".bin")?;
-                name.starts_with(prefix).then(|| name.to_string())
-            })
-            .collect()
+        let mut incomplete = false;
+        let mut names = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                incomplete = true;
+                continue;
+            };
+            let file = entry.file_name();
+            if let Some(name) = file.to_str().and_then(|s| s.strip_suffix(".bin"))
+                && name.starts_with(prefix)
+            {
+                names.push(name.to_string());
+            }
+        }
+        (names, incomplete)
     }
 
     /// How many bytes the account takes on disk: its records and its mail database, with
@@ -863,14 +875,22 @@ impl Store {
     /// Claims a record for this process for as long as the file returned is open. `None`
     /// while someone has it.
     pub fn claim(&self, name: &str) -> Option<std::fs::File> {
-        let path = self.path(name).ok()?.with_extension("lock");
+        self.try_claim(name).ok().flatten()
+    }
+
+    /// A busy claim belongs to another sender. A filesystem error needs attention.
+    pub(crate) fn try_claim(&self, name: &str) -> Result<Option<std::fs::File>> {
+        let path = self.path(name)?.with_extension("lock");
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(false);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options.open(path).ok()?;
-        file.try_lock().ok()?;
-        Some(file)
+        let file = options.open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 
     /// Deletes a record and its claim.
@@ -993,6 +1013,9 @@ fn empty_list_at(dir: &Path, name: &str) -> bool {
 pub fn wipe(account: &str) {
     if let Ok(dir) = default_dir(account) {
         crate::mailstore::close_in(&dir);
+        if let Some(aside) = set_aside_dir(&dir) {
+            let _ = std::fs::remove_dir_all(aside);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
     if let Ok(user) = key_user(account)
@@ -1078,7 +1101,10 @@ fn load_or_create_key(account: &str) -> Result<[u8; 32]> {
 }
 
 /// The key kept in the keychain under `user`, made on first use. A new key cannot read
-/// what an old one wrote, so `dir` (what that key protects) is cleared when one is made.
+/// what an old one wrote, so what `dir` holds then (messages waiting to send among it) is
+/// set aside, never deleted: `<dir>.set-aside` keeps it for the old key, should it come
+/// back (a keychain restored), and signing out (`wipe`) removes it. The account itself
+/// starts afresh and works, as before.
 fn key_for(user: &str, dir: &Path) -> Result<[u8; 32]> {
     let entry = crate::secret_store::entry(KEYCHAIN_SERVICE, user)
         .context("opening the system keychain")?;
@@ -1089,19 +1115,44 @@ fn key_for(user: &str, dir: &Path) -> Result<[u8; 32]> {
     if let Some(key) = key_in(entry.get_password())? {
         return Ok(key); // made meanwhile
     }
+    set_aside(dir)?;
     let mut key = [0u8; 32];
     getrandom::fill(&mut key).map_err(|e| anyhow!("no secure random source: {e}"))?;
     entry
         .set_password(&STANDARD.encode(key))
         .context("saving the mail store key to the keychain")?;
-    // A new key cannot read anything written with the old one.
-    let _ = std::fs::remove_dir_all(dir);
     Ok(key)
 }
 
-/// The key in a keychain's answer. `None` only when there certainly is none: a read that
-/// failed (denied, locked) is an error, as making a key then would delete what the real one
-/// protects.
+/// Where `dir`'s files go when its key is gone: beside it, for that key alone.
+fn set_aside_dir(dir: &Path) -> Option<PathBuf> {
+    let name = dir.file_name()?.to_str()?;
+    Some(dir.with_file_name(format!("{name}.set-aside")))
+}
+
+/// Moves what `dir` holds to `set_aside_dir` (in place of an older one, which no key reads
+/// any more either), so that a new key starts on an empty folder. Nothing there, nothing
+/// done. When it can't be moved, the error: never a key over files it can't read.
+fn set_aside(dir: &Path) -> Result<()> {
+    let empty = match std::fs::read_dir(dir) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => return Err(error).context("checking the mail store folder"),
+    };
+    if empty {
+        return Ok(());
+    }
+    let aside = set_aside_dir(dir).context("the mail store folder has no name")?;
+    crate::mailstore::close_in(dir);
+    let _ = std::fs::remove_dir_all(&aside);
+    std::fs::rename(dir, &aside).context("setting the mail store without a key aside")?;
+    eprintln!("nimbra: the mail store's key was gone; its files were set aside");
+    Ok(())
+}
+
+/// The key in a keychain's answer. `None` only when there certainly is none (or what is
+/// there is no key): a read that failed (denied, locked) is an error, as making a key then
+/// would set aside what the real one protects.
 fn key_in(read: keyring_core::Result<String>) -> Result<Option<[u8; 32]>> {
     match read {
         Ok(saved) => Ok(STANDARD
@@ -1398,6 +1449,51 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_key_sets_the_old_store_aside_and_starts_afresh() {
+        crate::testing::keychain_in_memory();
+        let store = temp_store(6);
+        let user = store.dir.file_name().unwrap().to_str().unwrap().to_string();
+        store.save("sending-test", &42_u32).unwrap();
+        let aside = set_aside_dir(&store.dir).unwrap();
+        // No key in the keychain: a new one, on an empty folder; the old files kept aside.
+        let key = key_for(&user, &store.dir).unwrap();
+        assert_ne!(key, [6; 32]);
+        assert!(!store.dir.exists());
+        let fresh = Store::open_at(store.dir.clone(), &key).unwrap();
+        assert_eq!(fresh.load::<u32>("sending-test"), None);
+        // The old key still reads what was set aside.
+        let old = Store::open_at(aside.clone(), &[6; 32]).unwrap();
+        assert_eq!(old.load::<u32>("sending-test"), Some(42));
+        // What is in the keychain is no key: the same, and the newer files go aside in
+        // place of the older ones.
+        fresh.save("sending-again", &7_u32).unwrap();
+        let entry = crate::secret_store::entry(KEYCHAIN_SERVICE, &user).unwrap();
+        entry.set_password("invalid").unwrap();
+        let other = key_for(&user, &store.dir).unwrap();
+        assert_ne!(other, key);
+        let newer = Store::open_at(aside.clone(), &key).unwrap();
+        assert_eq!(newer.load::<u32>("sending-again"), Some(7));
+        // A key that reads is used as it is, and the folder stays.
+        let kept = Store::open_at(store.dir.clone(), &other).unwrap();
+        kept.save("still-here", &1_u32).unwrap();
+        assert_eq!(key_for(&user, &store.dir).unwrap(), other);
+        assert_eq!(kept.load::<u32>("still-here"), Some(1));
+        std::fs::remove_dir_all(&store.dir).unwrap();
+        std::fs::remove_dir_all(&aside).unwrap();
+    }
+
+    #[test]
+    fn a_new_store_can_make_and_reuse_its_key() {
+        crate::testing::keychain_in_memory();
+        let store = temp_store(6);
+        let user = store.dir.file_name().unwrap().to_str().unwrap();
+        let key = key_for(user, &store.dir).unwrap();
+        assert!(store.dir.is_dir());
+        assert_eq!(key_for(user, &store.dir).unwrap(), key);
+        std::fs::remove_dir_all(&store.dir).unwrap();
+    }
+
+    #[test]
     fn a_key_is_only_made_when_there_is_none() {
         use keyring_core::Error;
         let failed = || Box::new(std::io::Error::other("denied"));
@@ -1405,6 +1501,8 @@ mod tests {
         assert!(key_in(Err(Error::NoStorageAccess(failed()))).is_err());
         assert_eq!(key_in(Err(Error::NoEntry)).unwrap(), None);
         assert_eq!(key_in(Ok("not a key".into())).unwrap(), None);
+        assert_eq!(key_in(Ok(STANDARD.encode([0; 31]))).unwrap(), None);
+        assert_eq!(key_in(Err(Error::BadEncoding(vec![0xff]))).unwrap(), None);
         let saved = STANDARD.encode([4; 32]);
         assert_eq!(key_in(Ok(saved)).unwrap(), Some([4; 32]));
     }
