@@ -15,6 +15,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 - OpenPGP keys: import an account's secret key (armored or binary, its passphrase asked once and taken off), or make one (Ed25519 and Cv25519, no expiry); kept only in the system keychain; export the public key or a backup locked with a passphrase.
 - A book of other people's OpenPGP keys, trusted on first use: a different key for someone already verified or written to is held back as a change until the user decides, and keys learned from mail never replace one the user imported or verified.
 - Autocrypt: OpenPGP-signed or encrypted mail carries the account's key, and accounts with a key learn other people's keys from their mail. Accounts without a key send and learn nothing.
+- Settings remember which standard (S/MIME or OpenPGP) an account with both chose (`Settings::scheme`, `scheme_of`, `set_scheme_of`), even while neither asks for anything; `protection_of` follows that choice.
 - Key discovery: the recipient's own domain (WKD) when an account with a key writes to someone without one (`openpgp::wkd::discover`), and keys.openpgp.org only when asked (`openpgp::wkd::search_keyserver`).
 
 ### Changed
