@@ -19,6 +19,8 @@ use crate::mail::{
 };
 use crate::smime;
 
+mod mislabelled;
+
 type Parsed<'a> = mail_parser::Message<'a>;
 
 const SNIPPET_CHARS: usize = 200;
@@ -190,7 +192,10 @@ pub fn draft(
 
 /// Reads a header block alone (what `BODY.PEEK[HEADER.FIELDS (...)]` returns).
 pub fn headers(raw_header_bytes: &[u8]) -> Option<Headers> {
-    let parsed = MessageParser::default().parse_headers(raw_header_bytes)?;
+    let parsed = match mislabelled::relabelled(raw_header_bytes) {
+        Some(fixed) => MessageParser::default().parse_headers(&fixed)?.into_owned(),
+        None => MessageParser::default().parse_headers(raw_header_bytes)?,
+    };
     if parsed.headers().is_empty() {
         return None;
     }
@@ -547,8 +552,13 @@ fn tag_len(text: &str) -> usize {
 
 // ------------------------------------------------------------------ parsing
 
+/// `raw` parsed, with UTF-8 header text that the sender labelled Latin-1 or ASCII read as
+/// UTF-8 (`mislabelled`).
 fn parse(raw: &[u8]) -> Option<Parsed<'_>> {
-    MessageParser::default().parse(raw)
+    match mislabelled::relabelled(raw) {
+        Some(fixed) => Some(MessageParser::default().parse(&fixed)?.into_owned()),
+        None => MessageParser::default().parse(raw),
+    }
 }
 
 /// The answered message's References, from a saved reply's own: those, less the answered
@@ -1388,6 +1398,32 @@ mod tests {
         assert_eq!(m.sender, "Mira Kovač");
         assert_eq!(m.to[0].name, "José Pérez");
         assert_eq!(headers(&raw).unwrap().subject, "Café ☕");
+    }
+
+    #[test]
+    fn utf8_labelled_latin1_reads_as_utf8() {
+        // As a PHP site sent it (desktop#1103).
+        let raw = crlf(
+            "From: =?iso-8859-1?B?5bCP6bih5qih5ouf5Zmo?= <www@support.xiaoji001.com>\n\
+             To: =?iso-8859-1?Q?Jos=E9?= <jose@example.com>\n\
+             Subject: =?iso-8859-1?B?6YKu566x57uR5a6a6LSm5Y+3LCDlsI/puKHmqKHmi5/lmag=?=\n\
+             \n\
+             x\n",
+        );
+        let m = message(
+            &raw,
+            "1",
+            &crate::mail::Receiver::Nobody,
+            &crate::smime::Keys::none(),
+        )
+        .unwrap();
+        assert_eq!(m.sender, "小鸡模拟器");
+        // Real Latin-1 beside it stays Latin-1.
+        assert_eq!(m.to[0].name, "José");
+        assert_eq!(m.snippet, "x");
+        let listed = headers(&raw).unwrap();
+        assert_eq!(listed.subject, "邮箱绑定账号, 小鸡模拟器");
+        assert_eq!(listed.from.name, "小鸡模拟器");
     }
 
     #[test]

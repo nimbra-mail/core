@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- A subject or name written in UTF-8 but labelled Latin-1, Windows-1252 or ASCII (`=?iso-8859-1?B?...?=`, as PHPMailer writes it unless told otherwise) is read as UTF-8, instead of every Chinese, Japanese, Korean, Cyrillic or Arabic letter turning into two or three Western ones (desktop#1103). Before a header block is parsed (`mime::message`, `mime::headers`, `mime::draft`, `mime::snippet`), each run of encoded words with one of those labels whose bytes are valid UTF-8 beyond ASCII is relabelled UTF-8; real Latin-1 text, which is almost never valid UTF-8 as well, is read as before. Mail kept before keeps the text it was listed with.
+
 ## [0.1.111] - 2026-12-21
 
 ### Fixed
