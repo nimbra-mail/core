@@ -311,5 +311,17 @@ impl Keys {
     }
 }
 
+/// rPGP reads bytes from strangers: mail, the keys it carries, keys found on the web and
+/// files picked to import. Should it panic on any of them, that must not end the app, for
+/// anyone, key or not: each entry point in `engine_read` and `engine_keys` that reads such
+/// bytes runs through here, and a panic becomes `fallback`, its answer for bytes it can't
+/// read (no signature checked, not decrypted, not a key). Nothing of the bytes is logged.
+pub(super) fn guarded<T>(fallback: impl FnOnce() -> T, read: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| {
+        eprintln!("nimbra: OpenPGP could not read a message or key, and left it unread");
+        fallback()
+    })
+}
+
 #[cfg(test)]
 mod tests;

@@ -2,6 +2,7 @@
 //! made here. Outcomes only: never fingerprints or signature bytes, which change whenever
 //! the fixtures are made again.
 
+use super::super::engine_keys;
 use super::super::engine_read::{self, NotDecrypted, Outcome, testing as keys};
 use super::super::{SecretKey, Trust};
 use super::testing::know;
@@ -1079,4 +1080,68 @@ Content-Transfer-Encoding: quoted-printable\r\n\r\nSubject: Caf=C3=A9\r\n\r\nHel
     // A marked part whose first line is no header keeps it.
     let prose = b"Content-Type: text/plain; hp-legacy-display=\"1\"\r\n\r\nHello there.\r\n";
     assert!(without_legacy_displays(prose, 0).is_none());
+}
+
+#[test]
+fn a_panic_inside_the_reader_is_an_unreadable_answer_not_a_crash() {
+    let answer = super::super::guarded(|| "unreadable", || panic!("rPGP fell over"));
+    assert_eq!(answer, "unreadable");
+    // The thread goes on, and a read that doesn't panic keeps its own answer.
+    assert_eq!(super::super::guarded(|| 0, || 42), 42);
+}
+
+/// Bytes from a stranger, many times over: real messages and keys with bytes flipped,
+/// cut short and run together. Every entry point that reads such bytes answers, whatever
+/// they hold; none takes the app down.
+#[test]
+fn damaged_messages_and_keys_never_end_the_app() {
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let messages: [&[u8]; 6] = [
+        fixture!("messages/pgpmime-signed.eml"),
+        fixture!("messages/pgpmime-encrypted.eml"),
+        fixture!("messages/pgpmime-signed-encrypted.eml"),
+        fixture!("messages/inline-cleartext-signed.eml"),
+        fixture!("messages/inline-encrypted.eml"),
+        fixture!("messages/attached-key.eml"),
+    ];
+    let samples: Vec<&[u8]> = messages
+        .iter()
+        .copied()
+        .chain([ALICE, ALICE_BINARY, CAROL])
+        .collect();
+    let alice = alice_secret();
+    let public = engine_keys::parse_public(ALICE).unwrap();
+    let keys = Keys::holding_openpgp(alice.clone(), "alice@example.com");
+    for round in 0..400 {
+        let sample = samples[round % samples.len()];
+        let mut bytes = sample.to_vec();
+        match next() % 3 {
+            0 => {
+                for _ in 0..1 + next() % 8 {
+                    let at = (next() as usize) % bytes.len();
+                    bytes[at] ^= 1 << (next() % 8);
+                }
+            }
+            1 => bytes.truncate((next() as usize) % bytes.len()),
+            _ => {
+                let other = samples[(next() as usize) % samples.len()];
+                let cut = (next() as usize) % other.len();
+                bytes.extend_from_slice(&other[cut..]);
+            }
+        }
+        let _ = engine_read::verify_detached(sample, &bytes, &public);
+        let _ = engine_read::decrypt(&bytes, &alice, &public);
+        let _ = engine_read::verify_cleartext(&bytes, &public);
+        let _ = engine_read::attached_keys(&bytes);
+        let _ = engine_keys::parse_public(&bytes);
+        let _ = engine_keys::parse_secret(&bytes, None);
+        let _ = engine_keys::from_binary(&bytes);
+        let _ = crate::protection::open(&bytes, &keys);
+    }
 }

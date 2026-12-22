@@ -86,6 +86,17 @@ pub(crate) fn parse_secret(
     bytes: &[u8],
     passphrase: Option<&str>,
 ) -> Result<SecretKey, ImportError> {
+    super::guarded(
+        || Err(ImportError::Unreadable),
+        || parse_secret_unguarded(bytes, passphrase),
+    )
+}
+
+/// `parse_secret` without the guard.
+fn parse_secret_unguarded(
+    bytes: &[u8],
+    passphrase: Option<&str>,
+) -> Result<SecretKey, ImportError> {
     if bytes.len() > MAX_KEY_BYTES {
         return Err(ImportError::Unreadable);
     }
@@ -137,6 +148,14 @@ pub(crate) fn parse_secret(
 /// `MAX_KEY_BYTES`; a secret key's public half counts), each with its bindings checked.
 /// Keys that do not read are left out; none at all is `Unreadable`.
 pub(crate) fn parse_public(bytes: &[u8]) -> Result<Vec<PublicKey>, ImportError> {
+    super::guarded(
+        || Err(ImportError::Unreadable),
+        || parse_public_unguarded(bytes),
+    )
+}
+
+/// `parse_public` without the guard.
+fn parse_public_unguarded(bytes: &[u8]) -> Result<Vec<PublicKey>, ImportError> {
     if bytes.len() > MAX_KEY_BYTES {
         return Err(ImportError::Unreadable);
     }
@@ -305,6 +324,11 @@ pub(crate) fn to_binary(key: &PublicKey) -> Result<Vec<u8>> {
 /// A key the book kept (`to_binary`): it was cleaned before it was kept, so it is only
 /// read back.
 pub(crate) fn from_binary(bytes: &[u8]) -> Option<PublicKey> {
+    super::guarded(|| None, || from_binary_unguarded(bytes))
+}
+
+/// `from_binary` without the guard.
+fn from_binary_unguarded(bytes: &[u8]) -> Option<PublicKey> {
     SignedPublicKey::from_bytes(bytes).ok().map(PublicKey)
 }
 
@@ -352,6 +376,11 @@ pub(crate) fn public_info(key: &PublicKey) -> KeyInfo {
 /// `old` and `new` (the same key) as one: every signature either has, so a copy without a
 /// revocation or a new subkey never hides what the other brought.
 pub(crate) fn merge(old: &PublicKey, new: &PublicKey) -> PublicKey {
+    super::guarded(|| old.clone(), || merge_unguarded(old, new))
+}
+
+/// `merge` without the guard.
+fn merge_unguarded(old: &PublicKey, new: &PublicKey) -> PublicKey {
     let mut merged = old.0.clone();
     if merged.primary_key != new.0.primary_key {
         return old.clone();

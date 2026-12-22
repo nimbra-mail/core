@@ -99,6 +99,13 @@ pub(crate) fn verify_detached(
     signature: &[u8],
     keys: &[PublicKey],
 ) -> Vec<Checked> {
+    super::guarded(Vec::new, || {
+        verify_detached_unguarded(content, signature, keys)
+    })
+}
+
+/// `verify_detached` without the guard.
+fn verify_detached_unguarded(content: &[u8], signature: &[u8], keys: &[PublicKey]) -> Vec<Checked> {
     if signature.len() > MAX_KEY_BYTES {
         return Vec::new();
     }
@@ -125,6 +132,18 @@ pub(crate) fn verify_detached(
 /// Decrypts an OpenPGP message (armored or binary) with `secret`, checking any signatures
 /// inside against `keys`. Plaintext only with a valid MDC or AEAD tag.
 pub(crate) fn decrypt(
+    ciphertext: &[u8],
+    secret: &SecretKey,
+    keys: &[PublicKey],
+) -> Result<Decrypted, NotDecrypted> {
+    super::guarded(
+        || Err(NotDecrypted::Malformed),
+        || decrypt_unguarded(ciphertext, secret, keys),
+    )
+}
+
+/// `decrypt` without the guard.
+fn decrypt_unguarded(
     ciphertext: &[u8],
     secret: &SecretKey,
     keys: &[PublicKey],
@@ -204,6 +223,17 @@ pub(crate) fn decrypt(
 /// Checks a cleartext-signed text (`-----BEGIN PGP SIGNED MESSAGE-----`) against `keys`:
 /// the text it signs (dash-escaping undone, CRLF line breaks), and its signatures.
 pub(crate) fn verify_cleartext(
+    armored: &[u8],
+    keys: &[PublicKey],
+) -> Result<(String, Vec<Checked>)> {
+    super::guarded(
+        || Err(anyhow::anyhow!("not a cleartext-signed message")),
+        || verify_cleartext_unguarded(armored, keys),
+    )
+}
+
+/// `verify_cleartext` without the guard.
+fn verify_cleartext_unguarded(
     armored: &[u8],
     keys: &[PublicKey],
 ) -> Result<(String, Vec<Checked>)> {

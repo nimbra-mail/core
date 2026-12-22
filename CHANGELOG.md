@@ -21,6 +21,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Changed
 - OpenPGP mail without integrity protection is refused (shown locked) rather than shown.
+- A panic inside rPGP on a damaged message or key (from mail, the web or an imported file) is caught and answered as bytes that don't read, so it never ends the app, for any user.
 
 ### Breaking
 - `Security` and `Protection` have a new field, `scheme`: code that builds them field by field adds `scheme` or `..Default::default()`.
