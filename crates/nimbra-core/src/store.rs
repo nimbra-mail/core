@@ -1056,8 +1056,8 @@ fn load_or_create_key(account: &str) -> Result<[u8; 32]> {
     key_for(&key_user(account)?, &default_dir(account)?)
 }
 
-/// The key kept in the keychain under `user`, made on first use. A new key cannot read
-/// what an old one wrote, so `dir` (what that key protects) is cleared when one is made.
+/// Only make a key on first use. An existing store may hold unsent mail whose
+/// key could become available again, for example after restoring a keychain.
 fn key_for(user: &str, dir: &Path) -> Result<[u8; 32]> {
     let entry = crate::secret_store::entry(KEYCHAIN_SERVICE, user)
         .context("opening the system keychain")?;
@@ -1068,13 +1068,20 @@ fn key_for(user: &str, dir: &Path) -> Result<[u8; 32]> {
     if let Some(key) = key_in(entry.get_password())? {
         return Ok(key); // made meanwhile
     }
+    match std::fs::read_dir(dir) {
+        Ok(mut entries) => {
+            if entries.next().transpose()?.is_some() {
+                bail!("the existing mail store has no key in the keychain");
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("checking for existing mail"),
+    }
     let mut key = [0u8; 32];
     getrandom::fill(&mut key).map_err(|e| anyhow!("no secure random source: {e}"))?;
     entry
         .set_password(&STANDARD.encode(key))
         .context("saving the mail store key to the keychain")?;
-    // A new key cannot read anything written with the old one.
-    let _ = std::fs::remove_dir_all(dir);
     Ok(key)
 }
 
@@ -1083,11 +1090,14 @@ fn key_for(user: &str, dir: &Path) -> Result<[u8; 32]> {
 /// protects.
 fn key_in(read: keyring_core::Result<String>) -> Result<Option<[u8; 32]>> {
     match read {
-        Ok(saved) => Ok(STANDARD
+        Ok(saved) => STANDARD
             .decode(saved.trim())
             .ok()
-            .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())),
-        Err(keyring_core::Error::NoEntry | keyring_core::Error::BadEncoding(_)) => Ok(None),
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+            .map(Some)
+            .context("invalid mail store key"),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
+        Err(keyring_core::Error::BadEncoding(_)) => bail!("invalid mail store key"),
         Err(error) => Err(error).context("reading the mail store key from the keychain"),
     }
 }
@@ -1377,13 +1387,50 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_key_preserves_pending_mail() {
+        crate::testing::keychain_in_memory();
+        let store = temp_store(6);
+        let user = store.dir.file_name().unwrap().to_str().unwrap();
+        store.save("sending-test", &42_u32).unwrap();
+        assert!(key_for(user, &store.dir).is_err());
+        assert_eq!(store.load::<u32>("sending-test"), Some(42));
+        let entry = crate::secret_store::entry(KEYCHAIN_SERVICE, user).unwrap();
+        assert!(matches!(
+            entry.get_password(),
+            Err(keyring_core::Error::NoEntry)
+        ));
+        entry.set_password("invalid").unwrap();
+        assert!(key_for(user, &store.dir).is_err());
+        assert_eq!(entry.get_password().unwrap(), "invalid");
+        entry.set_password(&STANDARD.encode([6; 32])).unwrap();
+        let recovered =
+            Store::open_at(store.dir.clone(), &key_for(user, &store.dir).unwrap()).unwrap();
+        assert_eq!(recovered.load::<u32>("sending-test"), Some(42));
+        assert_eq!(store.load::<u32>("sending-test"), Some(42));
+        std::fs::remove_dir_all(&store.dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_store_can_make_and_reuse_its_key() {
+        crate::testing::keychain_in_memory();
+        let store = temp_store(6);
+        let user = store.dir.file_name().unwrap().to_str().unwrap();
+        let key = key_for(user, &store.dir).unwrap();
+        assert!(store.dir.is_dir());
+        assert_eq!(key_for(user, &store.dir).unwrap(), key);
+        std::fs::remove_dir_all(&store.dir).unwrap();
+    }
+
+    #[test]
     fn a_key_is_only_made_when_there_is_none() {
         use keyring_core::Error;
         let failed = || Box::new(std::io::Error::other("denied"));
         assert!(key_in(Err(Error::PlatformFailure(failed()))).is_err());
         assert!(key_in(Err(Error::NoStorageAccess(failed()))).is_err());
         assert_eq!(key_in(Err(Error::NoEntry)).unwrap(), None);
-        assert_eq!(key_in(Ok("not a key".into())).unwrap(), None);
+        assert!(key_in(Ok("not a key".into())).is_err());
+        assert!(key_in(Ok(STANDARD.encode([0; 31]))).is_err());
+        assert!(key_in(Err(Error::BadEncoding(vec![0xff]))).is_err());
         let saved = STANDARD.encode([4; 32]);
         assert_eq!(key_in(Ok(saved)).unwrap(), Some([4; 32]));
     }

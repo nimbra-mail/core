@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- Opening a populated mail store with a missing or malformed key now leaves the files and keychain entry alone, so restoring the key can recover pending mail.
+
 ## [0.1.112] - 2026-12-22
 
 ### Fixed
