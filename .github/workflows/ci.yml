@@ -23,10 +23,10 @@ jobs:
   check:
     needs: vouch
     name: Format, lint and test
-    # Main only, on GitHub's own macOS runner (free for a public repository): a pull request
-    # is checked on Linux. Blacksmith runs the releases only (release.yml).
+    # Main only, on Blacksmith: GitHub's free macOS runners queue for a long time or never
+    # start. A pull request is checked on Linux.
     if: github.event_name != 'pull_request'
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -72,9 +72,9 @@ jobs:
   ios:
     needs: vouch
     name: iOS targets and XCFramework
-    # Main only, on GitHub's own macOS runner: a pull request is checked on Linux.
+    # Main only, on Blacksmith, as the check above. A pull request is checked on Linux.
     if: github.event_name != 'pull_request'
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
