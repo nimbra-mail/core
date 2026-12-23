@@ -12,7 +12,7 @@ use super::{
     Cursor, HISTORY, MESSAGES_DUE, MailStore, Mailbox, PAST_WINDOW, RELIST_DUE, add_mailbox,
     all_mail_of, cutoff_of, delete_messages_of, delete_thread, get_value, in_window,
     lists_messages, mailbox, mailboxes, names_recipient, past_window_in, place, put_thread,
-    set_edge, set_value, stored_name, stored_name_of, stored_thread,
+    set_edge, set_value, shown_down_to, stored_name, stored_name_of, stored_thread,
 };
 use crate::listing::Row;
 use crate::mail::{self, HistoryExpired, Summary, View};
@@ -219,7 +219,8 @@ fn page_at(
 
 /// The rows past the window, after `rows` from the store: from the server, from `token`
 /// (the page that crosses the window; `None`: the first), leaving out what the store
-/// lists already. Nothing is kept.
+/// lists already: down to where its pages go, not the older rows it keeps for their drafts,
+/// which no page of the store shows. Nothing is kept.
 #[allow(clippy::too_many_arguments)]
 fn past_window(
     client: &mail::Client,
@@ -233,13 +234,20 @@ fn past_window(
 ) -> Result<Page> {
     let listed: HashSet<String> = {
         let name = name.to_string();
+        let shared = db.shared_label(view, label_id);
         db.read(move |db| {
+            let Some(kept) = mailbox(db, &name)? else {
+                return Ok(HashSet::new());
+            };
+            let (floor, _) = shown_down_to(db, &kept, shared)?;
             let mut statement = db.prepare_cached(
                 "SELECT t.id FROM members m JOIN threads t ON t.rowid = m.thread
-                 WHERE m.mailbox = ?1",
+                 WHERE m.mailbox = ?1 AND (m.timestamp_ms, m.thread) >= (?2, ?3)",
             )?;
             let ids = statement
-                .query_map(params![name], |r| r.get::<_, String>(0))?
+                .query_map(params![name, floor.timestamp_ms, floor.thread], |r| {
+                    r.get::<_, String>(0)
+                })?
                 .collect::<rusqlite::Result<HashSet<String>>>()?;
             Ok(ids)
         })?

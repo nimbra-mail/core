@@ -1677,6 +1677,26 @@ fn nothing_older_than_the_window_is_kept_and_scrolling_past_it_still_works() {
 }
 
 #[test]
+fn an_old_conversation_with_a_draft_is_listed_past_the_window() {
+    let db = MailStore::temp();
+    let now = now_ms();
+    let fake = Fake::new("me@example.com");
+    fake.add(Fake::thread("new", &["INBOX"], now));
+    fake.add(Fake::thread("old", &["INBOX"], now - 700 * DAY));
+    fake.add(Fake::thread("draft", &["INBOX", "DRAFT"], now - 800 * DAY));
+    // Kept for its draft, though it is past the year.
+    page(&*fake, &db, View::Drafts, None, None, 10).unwrap();
+    assert!(db.thread("draft").unwrap().is_some());
+    // The first time, and once the store knows the inbox down to the window.
+    for _ in 0..2 {
+        let listed = page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+        assert_eq!(ids(&listed.rows), ["new", "old", "draft"]);
+        assert!(!listed.more);
+    }
+    remove_db(&db);
+}
+
+#[test]
 fn the_window_moves_once_a_day_not_with_every_check() {
     let now = now_ms();
     let cutoff = Window::OneYear.cutoff_ms(now).unwrap();
