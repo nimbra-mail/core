@@ -4,6 +4,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+- An IMAP server that says it has CONDSTORE or QRESYNC and answers BAD to `CHANGEDSINCE` (some Coremail servers) is asked for every flag instead, from then on, rather than failing each look at a folder ([desktop#1216](https://github.com/nimbra-mail/desktop/issues/1216)). Thanks, [xfblue](https://github.com/xfblue), for the report.
+- A conversation older than the time mail is kept for, kept here because it has a draft, is listed in its mailbox again when paging past the kept mail ([desktop#1124](https://github.com/nimbra-mail/desktop/issues/1124)). Thanks, [corentinclichy](https://github.com/corentinclichy), for the report.
+- JMAP: Done on a server that keeps each message in one mailbox (`maxMailboxesPerEmail` 1) files the conversation in Archive instead of leaving it in the Inbox.
+
 ## [0.1.118] - 2026-12-23
 
 ### Breaking

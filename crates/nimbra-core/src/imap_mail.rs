@@ -2348,6 +2348,16 @@ impl Watch {
         self.state.lock().unwrap().known = known;
     }
 
+    /// The server refused what its CONDSTORE or QRESYNC promised: the next sign-ins go
+    /// without them.
+    fn forget_condstore(&self) {
+        if let Some(known) = &mut self.state.lock().unwrap().known {
+            known
+                .after
+                .retain(|name| !matches!(name.as_str(), "CONDSTORE" | "QRESYNC"));
+        }
+    }
+
     fn give_up(&self) {
         self.state.lock().unwrap().off = true;
         self.wake.notify_all();
@@ -3422,7 +3432,7 @@ impl Client {
         }
         let validity = mailbox.uid_validity.unwrap_or(0);
         let next = mailbox.uid_next.unwrap_or(0);
-        let now = Seen {
+        let mut now = Seen {
             next,
             exists: mailbox.exists,
             mod_seq: mailbox
@@ -3516,29 +3526,42 @@ impl Client {
                     let fetched = connection.session.uid_fetch(&range, flags)?;
                     take_flags(&mut known, &fetched, &mut touched, keywords);
                 }
+                let changed = match (known.mod_seq, now.mod_seq) {
+                    (Some(since), Some(highest)) if highest != since => {
+                        let vanished = connection.abilities.qresync;
+                        let session = &mut connection.session;
+                        let changed = changed_since(session, &range, flags, since, vanished)?;
+                        if changed.is_none() {
+                            // Every flag is asked for instead, now and from here on.
+                            eprintln!(
+                                "nimbra: the mail server refused CHANGEDSINCE, so it is no \
+                                 longer asked for it"
+                            );
+                            connection.abilities.condstore = false;
+                            connection.abilities.qresync = false;
+                            self.watch.forget_condstore();
+                            now.mod_seq = None;
+                        }
+                        changed
+                    }
+                    _ => None,
+                };
                 match (known.mod_seq, now.mod_seq) {
                     // QRESYNC, and known since when: what changed and what went, in one
                     // FETCH (an expunge raises HIGHESTMODSEQ there, so none went if it
                     // did not move).
-                    (Some(since), Some(highest)) if connection.abilities.qresync => {
-                        if highest != since {
-                            let fetched = connection.session.uid_fetch(
-                                &range,
-                                format!("{flags} (CHANGEDSINCE {since} VANISHED)"),
-                            )?;
-                            take_flags(&mut known, &fetched, &mut touched, keywords);
+                    (Some(_), Some(_)) if connection.abilities.qresync => {
+                        if let Some(fetched) = &changed {
+                            take_flags(&mut known, fetched, &mut touched, keywords);
                             let gone = vanished(connection.session.take_all_unsolicited());
                             removed.extend(drop_vanished(&mut known, &gone, &mut touched));
                         }
                     }
                     // CONDSTORE, and known since when: what changed, then what went.
-                    (Some(since), Some(highest)) => {
-                        if highest != since {
-                            let fetched = connection
-                                .session
-                                .uid_fetch(&range, format!("{flags} (CHANGEDSINCE {since})"))?;
-                            take_flags(&mut known, &fetched, &mut touched, keywords);
-                            if falls_short(&fetched, highest) {
+                    (Some(_), Some(highest)) => {
+                        if let Some(fetched) = &changed {
+                            take_flags(&mut known, fetched, &mut touched, keywords);
+                            if falls_short(fetched, highest) {
                                 let fetched = connection.session.uid_fetch(&range, flags)?;
                                 take_flags(&mut known, &fetched, &mut touched, keywords);
                             }
@@ -9335,6 +9358,23 @@ fn take_flags(
     present
 }
 
+/// The flags changed since a mod-sequence (`vanished`: and what went, with QRESYNC). `None`
+/// when the server answers BAD: some say they have QRESYNC and do not know CHANGEDSINCE.
+fn changed_since<T: Read + Write>(
+    session: &mut ::imap::Session<T>,
+    range: &str,
+    flags: &str,
+    since: u64,
+    vanished: bool,
+) -> ::imap::Result<Option<::imap::types::Fetches>> {
+    let vanished = if vanished { " VANISHED" } else { "" };
+    match session.uid_fetch(range, format!("{flags} (CHANGEDSINCE {since}{vanished})")) {
+        Ok(fetched) => Ok(Some(fetched)),
+        Err(::imap::Error::Bad(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// A CHANGEDSINCE answer that does not reach HIGHESTMODSEQ: the server moved it but left
 /// the change out (some do, for one just made), so every flag is asked for instead.
 fn falls_short(fetched: &::imap::types::Fetches, highest: u64) -> bool {
@@ -12363,6 +12403,36 @@ mod tests {
             uids_before(&mut session, 50, 3).unwrap(),
             (vec![10, 30], true)
         );
+    }
+
+    #[test]
+    fn a_refused_changedsince_is_told_apart_and_leaves_the_session_usable() {
+        let (mut session, sent) = scripted(
+            "a3 BAD UID failed. Illegal arguments.\r\n\
+             * 1 FETCH (UID 5 FLAGS (\\Seen))\r\na4 OK done\r\n",
+        );
+        let refused = changed_since(&mut session, "1:*", "(UID FLAGS)", 10, false).unwrap();
+        assert!(refused.is_none());
+        assert_eq!(session.uid_fetch("1:*", "(UID FLAGS)").unwrap().len(), 1);
+        let wire = sent_after_sign_in(&sent);
+        assert!(wire.contains("(CHANGEDSINCE 10)"), "{wire}");
+        // Anything else is an error, as before.
+        let mut session = scripted_session("a3 NO try later\r\n");
+        assert!(changed_since(&mut session, "1:*", "(UID FLAGS)", 10, true).is_err());
+    }
+
+    #[test]
+    fn a_server_that_refused_changedsince_is_signed_in_to_without_condstore() {
+        let watch = Watch::default();
+        watch.forget_condstore();
+        assert!(watch.known().is_none());
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        watch.keep_known(Some(Known {
+            before: names(&["IMAP4REV1"]),
+            after: names(&["IDLE", "CONDSTORE", "QRESYNC", "MOVE"]),
+        }));
+        watch.forget_condstore();
+        assert_eq!(watch.known().unwrap().after, ["IDLE", "MOVE"]);
     }
 
     #[test]
