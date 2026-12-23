@@ -193,13 +193,13 @@ pub fn parse_snooze_text(text: String, now_ms: i64, month_first: bool) -> Option
     })
 }
 
-/// Forms to type, for the Snooze menu field's placeholder (`short`) and the hint under it,
+/// Forms to type, for the Snooze menu field's placeholder (`brief`) and the hint under it,
 /// as the Mac shows them: with English's words when the app is in English (`english`),
 /// else only forms every language reads ("7d, 2w, 1h, 30min, 16:30, 2028-01-15"). Memory
 /// only.
 #[uniffi::export]
-pub fn snooze_text_examples(english: bool, short: bool) -> String {
-    snooze_text::examples_in(english, short, chrono::Local::now())
+pub fn snooze_text_examples(english: bool, brief: bool) -> String {
+    snooze_text::examples_in(english, brief, chrono::Local::now())
 }
 
 impl Engine {

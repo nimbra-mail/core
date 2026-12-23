@@ -1816,7 +1816,7 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_parse_time_of_day(`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_nimbra_ffi_fn_func_snooze_text_examples(`english`: Byte,`short`: Byte,uniffi_out_err: Pointer, 
+    external fun uniffi_nimbra_ffi_fn_func_snooze_text_examples(`english`: Byte,`brief`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_is_openpgp_key_file(`mime`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
@@ -2046,7 +2046,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_func_parse_time_of_day() and 0xFFFF) != 51309) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_func_snooze_text_examples() and 0xFFFF) != 33182) {
+    if ((lib.uniffi_nimbra_ffi_checksum_func_snooze_text_examples() and 0xFFFF) != 32921) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_func_is_openpgp_key_file() and 0xFFFF) != 37096) {
@@ -22704,18 +22704,18 @@ public object FfiConverterSequenceOptionalTypeThreadRow: FfiConverterRustBuffer<
     
 
         /**
-         * Forms to type, for the Snooze menu field's placeholder (`short`) and the hint under it,
+         * Forms to type, for the Snooze menu field's placeholder (`brief`) and the hint under it,
          * as the Mac shows them: with English's words when the app is in English (`english`),
          * else only forms every language reads ("7d, 2w, 1h, 30min, 16:30, 2028-01-15"). Memory
          * only.
-         */ fun `snoozeTextExamples`(`english`: kotlin.Boolean, `short`: kotlin.Boolean): kotlin.String {
+         */ fun `snoozeTextExamples`(`english`: kotlin.Boolean, `brief`: kotlin.Boolean): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_nimbra_ffi_fn_func_snooze_text_examples(
     
         
         FfiConverterBoolean.lower(`english`),
-        FfiConverterBoolean.lower(`short`),_status)
+        FfiConverterBoolean.lower(`brief`),_status)
 }
     )
     }

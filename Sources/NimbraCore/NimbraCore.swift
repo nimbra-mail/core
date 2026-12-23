@@ -20337,17 +20337,17 @@ public func parseTimeOfDay(text: String) -> TimeOfDay?  {
 })
 }
 /**
- * Forms to type, for the Snooze menu field's placeholder (`short`) and the hint under it,
+ * Forms to type, for the Snooze menu field's placeholder (`brief`) and the hint under it,
  * as the Mac shows them: with English's words when the app is in English (`english`),
  * else only forms every language reads ("7d, 2w, 1h, 30min, 16:30, 2028-01-15"). Memory
  * only.
  */
-public func snoozeTextExamples(english: Bool, short: Bool) -> String  {
+public func snoozeTextExamples(english: Bool, brief: Bool) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_nimbra_ffi_fn_func_snooze_text_examples(
         FfiConverterBool.lower(english),
-        FfiConverterBool.lower(short),uniffiCallStatus
+        FfiConverterBool.lower(brief),uniffiCallStatus
     )
 })
 }
@@ -20566,7 +20566,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_func_parse_time_of_day() != 51309) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_func_snooze_text_examples() != 33182) {
+    if (uniffi_nimbra_ffi_checksum_func_snooze_text_examples() != 32921) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_is_openpgp_key_file() != 37096) {
