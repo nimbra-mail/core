@@ -845,6 +845,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_unsubscribe_action(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_is_openpgp_key_file(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_func_use_shared_folder(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_send_later_times(
@@ -1063,6 +1065,44 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_add_attached_openpgp_key(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_discover_openpgp_key(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_export_openpgp_backup(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_export_openpgp_public_key(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_generate_openpgp_key(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_import_openpgp_key(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_import_openpgp_public_keys(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_missing_openpgp_keys(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_openpgp_book(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_openpgp_book_key(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_openpgp_key(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_openpgp_key_before(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_openpgp_known_key(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_openpgp_public_key_file(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_refresh_openpgp_key(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_remove_openpgp_book_key(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_remove_openpgp_key(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_search_openpgp_keyserver(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_verify_openpgp_key(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_disable_push(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_enable_push(
@@ -1072,6 +1112,16 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nimbra_ffi_checksum_method_engine_register_push_device(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_renew_push(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_account_security(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_choose_security_scheme(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_parse_message_for_account(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_protection_problem(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_default_protection(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_cancel_scheduled(
     ): Int
@@ -1094,6 +1144,14 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nimbra_ffi_checksum_method_engine_unsent(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_wait_for_connection(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_import_smime_certificate(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_missing_smime_certificates(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_remove_smime_certificate(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_smime_certificate(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_active_space(
     ): Int
@@ -1420,6 +1478,44 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_refresh_mailbox(`ptr`: Long,`accountId`: RustBuffer.ByValue,`mailbox`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_add_attached_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`attachmentId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_discover_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_export_openpgp_backup(`ptr`: Long,`accountId`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_export_openpgp_public_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_generate_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_import_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_import_openpgp_public_keys(`ptr`: Long,`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_missing_openpgp_keys(`ptr`: Long,`addresses`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_openpgp_book(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_openpgp_book_key(`ptr`: Long,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_openpgp_key_before(`ptr`: Long,`fingerprint`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_openpgp_known_key(`ptr`: Long,`fingerprint`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_openpgp_public_key_file(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_refresh_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_remove_openpgp_book_key(`ptr`: Long,`fingerprint`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_remove_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_search_openpgp_keyserver(`ptr`: Long,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_verify_openpgp_key(`ptr`: Long,`fingerprint`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_disable_push(`ptr`: Long,`accountId`: RustBuffer.ByValue,`server`: RustBuffer.ByValue,`registration`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_enable_push(`ptr`: Long,`accountId`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`existing`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1430,6 +1526,16 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_renew_push(`ptr`: Long,`accountId`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`registration`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_account_security(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_choose_security_scheme(`ptr`: Long,`accountId`: RustBuffer.ByValue,`scheme`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_parse_message_for_account(`ptr`: Long,`accountId`: RustBuffer.ByValue,`raw`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_protection_problem(`ptr`: Long,`accountId`: RustBuffer.ByValue,`message`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_default_protection(`ptr`: Long,`accountId`: RustBuffer.ByValue,`sign`: Byte,`encrypt`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_cancel_scheduled(`ptr`: Long,`accountId`: RustBuffer.ByValue,`draftId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_catch_up(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1452,6 +1558,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_wait_for_connection(`ptr`: Long,`send`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_import_smime_certificate(`ptr`: Long,`accountId`: RustBuffer.ByValue,`p12`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_missing_smime_certificates(`ptr`: Long,`addresses`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_remove_smime_certificate(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_smime_certificate(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_active_space(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_add_space(`ptr`: Long,`firstName`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`icon`: RustBuffer.ByValue,`color`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1600,6 +1714,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_unsubscribe_action(`link`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_is_openpgp_key_file(`mime`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_nimbra_ffi_fn_func_use_shared_folder(`folder`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_func_send_later_times(uniffi_out_err: Pointer, 
@@ -1798,6 +1914,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_func_unsubscribe_action() and 0xFFFF) != 44116) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_is_openpgp_key_file() and 0xFFFF) != 37096) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_func_use_shared_folder() and 0xFFFF) != 1751) {
@@ -2127,6 +2246,63 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() and 0xFFFF) != 61458) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_attached_openpgp_key() and 0xFFFF) != 41589) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_discover_openpgp_key() and 0xFFFF) != 1460) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_export_openpgp_backup() and 0xFFFF) != 15873) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_export_openpgp_public_key() and 0xFFFF) != 37179) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_generate_openpgp_key() and 0xFFFF) != 35662) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_openpgp_key() and 0xFFFF) != 5969) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_openpgp_public_keys() and 0xFFFF) != 12708) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_missing_openpgp_keys() and 0xFFFF) != 61794) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_openpgp_book() and 0xFFFF) != 11458) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_openpgp_book_key() and 0xFFFF) != 12732) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_openpgp_key() and 0xFFFF) != 33496) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_openpgp_key_before() and 0xFFFF) != 50562) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_openpgp_known_key() and 0xFFFF) != 13580) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_openpgp_public_key_file() and 0xFFFF) != 57792) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_refresh_openpgp_key() and 0xFFFF) != 43413) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_remove_openpgp_book_key() and 0xFFFF) != 61975) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_remove_openpgp_key() and 0xFFFF) != 38346) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_search_openpgp_keyserver() and 0xFFFF) != 33411) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_verify_openpgp_key() and 0xFFFF) != 16952) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_disable_push() and 0xFFFF) != 43053) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2142,6 +2318,21 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_renew_push() and 0xFFFF) != 41384) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_account_security() and 0xFFFF) != 33911) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_choose_security_scheme() and 0xFFFF) != 22080) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_parse_message_for_account() and 0xFFFF) != 29757) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_protection_problem() and 0xFFFF) != 64346) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_default_protection() and 0xFFFF) != 8790) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cancel_scheduled() and 0xFFFF) != 22653) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2154,7 +2345,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_pending_work() and 0xFFFF) != 54464) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_queue_send() and 0xFFFF) != 41268) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_queue_send() and 0xFFFF) != 14636) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_schedule_send() and 0xFFFF) != 43306) {
@@ -2173,6 +2364,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_wait_for_connection() and 0xFFFF) != 47733) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_smime_certificate() and 0xFFFF) != 9148) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_missing_smime_certificates() and 0xFFFF) != 34070) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_remove_smime_certificate() and 0xFFFF) != 59080) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_smime_certificate() and 0xFFFF) != 445) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_active_space() and 0xFFFF) != 15915) {
@@ -4357,6 +4560,137 @@ public interface EngineInterface {
     fun `refreshMailbox`(`accountId`: kotlin.String, `mailbox`: Mailbox): ThreadPage
     
     /**
+     * Add key, under a message with a key attached (`is_openpgp_key_file`): downloads the
+     * attachment and adds its keys to the book, trusted on first use (`attached`). What
+     * was added. Network (the attachment) and disk.
+     */
+    fun `addAttachedOpenpgpKey`(`accountId`: kotlin.String, `messageId`: kotlin.String, `attachmentId`: kotlin.String): List<OpenPgpKey>
+    
+    /**
+     * Find key: looks `address` up in its own domain's Web Key Directory and keeps what it
+     * finds in the book (`wkd`, trusted on first use). Only when the account has a key of
+     * its own and the book has no usable key for `address`; `None` when it did not look
+     * or found nothing (offer `search_openpgp_keyserver` then). Keychain, network
+     * (`openpgpkey.<domain>` and `<domain>`, HTTPS only) and disk.
+     */
+    fun `discoverOpenpgpKey`(`accountId`: kotlin.String, `address`: kotlin.String): OpenPgpKey?
+    
+    /**
+     * The account's secret key, armored, for a backup the user saves, locked with
+     * `passphrase` when one is given (strongly advised: without one, the file is the key).
+     * The only call that hands out a secret: never log or cache what it returns. `None`
+     * without a key. Keychain.
+     */
+    fun `exportOpenpgpBackup`(`accountId`: kotlin.String, `passphrase`: kotlin.String?): kotlin.String?
+    
+    /**
+     * The account's public key, armored, to hand out or save as a file; `None` without a
+     * key. Keychain.
+     */
+    fun `exportOpenpgpPublicKey`(`accountId`: kotlin.String): kotlin.String?
+    
+    /**
+     * Makes a new key (Ed25519, with an encryption subkey) for the account's name and
+     * address, in place of any it had, and puts its public half in the key book as
+     * verified. Keychain and disk.
+     */
+    fun `generateOpenpgpKey`(`accountId`: kotlin.String): OpenPgpKey
+    
+    /**
+     * Imports a secret key (a `.asc` or `.gpg` file, armored or binary, a few at most) as
+     * the account's, in place of any it had, once it is checked: a secret key, for the
+     * account's address or one of its aliases, that can sign or be encrypted to. Its
+     * passphrase unlocks it once and is never kept: `KeyImport` with `needsPassphrase`
+     * asks for it (then call again with it), `wrongPassphrase` says it did not unlock it.
+     * Its public half goes in the key book as verified. Keychain and disk.
+     */
+    fun `importOpenpgpKey`(`accountId`: kotlin.String, `bytes`: kotlin.ByteArray, `passphrase`: kotlin.String?): OpenPgpKey
+    
+    /**
+     * Imports other people's public keys (a file or paste, armored or binary, one or
+     * many) into the book, under all their addresses, as verified: the user chose them. A
+     * different key for an address that had a verified one comes in `changed`. What was
+     * added; `KeyImport` with `unreadable` when there is no key in it. Disk.
+     */
+    fun `importOpenpgpPublicKeys`(`bytes`: kotlin.ByteArray): List<OpenPgpKey>
+    
+    /**
+     * Which of `addresses` (the recipients, as typed or bare) mail cannot be encrypted to
+     * with OpenPGP yet: the book has no usable key for them. Disk.
+     */
+    fun `missingOpenpgpKeys`(`addresses`: List<kotlin.String>): List<kotlin.String>
+    
+    /**
+     * Every key in the book, by address, oldest first. Disk (the first time a run, and
+     * after a change; the book is never made by reading it).
+     */
+    fun `openpgpBook`(): List<KnownOpenPgpKey>
+    
+    /**
+     * The key mail to `address` is encrypted to, if the book has one; else a `changed`
+     * one waiting for the user's word, to show. Disk.
+     */
+    fun `openpgpBookKey`(`address`: kotlin.String): KnownOpenPgpKey?
+    
+    /**
+     * The account's OpenPGP key, if it has one on this device. Keychain (the first time
+     * a run; a Keychain that refused is not asked again until `refresh_openpgp_key`).
+     */
+    fun `openpgpKey`(`accountId`: kotlin.String): OpenPgpKey?
+    
+    /**
+     * For a key the book marks `changed`: the key it had before for the same address, the
+     * one the user verified or wrote to, to show both for comparing. Disk.
+     */
+    fun `openpgpKeyBefore`(`fingerprint`: kotlin.String): KnownOpenPgpKey?
+    
+    /**
+     * The book's entry for the key with this fingerprint (a message's signer,
+     * `SecurityCertificate::fingerprint`), if it is there. Disk.
+     */
+    fun `openpgpKnownKey`(`fingerprint`: kotlin.String): KnownOpenPgpKey?
+    
+    /**
+     * Attach my public key: the account's public key as a file for
+     * `OutgoingMessage::files` (`OpenPGP_0x….asc`, `application/pgp-keys`), so the
+     * recipient can add it and write back encrypted. Signed or encrypted OpenPGP mail
+     * carries it in its Autocrypt header already. `None` without a key. Keychain.
+     */
+    fun `openpgpPublicKeyFile`(`accountId`: kotlin.String): OutgoingFile?
+    
+    /**
+     * Asks the Keychain for the account's key again on next use (after it refused, say,
+     * before the device was first unlocked). Memory only.
+     */
+    fun `refreshOpenpgpKey`(`accountId`: kotlin.String)
+    
+    /**
+     * Takes the key with this fingerprint out of the book. Disk.
+     */
+    fun `removeOpenpgpBookKey`(`fingerprint`: kotlin.String)
+    
+    /**
+     * Forgets the account's key on this device, with its OpenPGP defaults and its choice
+     * between OpenPGP and S/MIME. Its public half stays in the key book. Keychain and disk.
+     */
+    fun `removeOpenpgpKey`(`accountId`: kotlin.String)
+    
+    /**
+     * Looks `address` up on keys.openpgp.org (which lists only addresses their owners
+     * confirmed) and keeps what it finds (`keyserver`, trusted on first use). Only when
+     * the user asks: the server learns whom they are about to write to. `None` when it
+     * has none. Network and disk.
+     */
+    fun `searchOpenpgpKeyserver`(`address`: kotlin.String): OpenPgpKey?
+    
+    /**
+     * The user compared this key's fingerprint with its owner's: it is verified for its
+     * addresses, and its signatures show as trusted. On a `changed` key this accepts it:
+     * mail to its addresses is encrypted to it from now on. Disk.
+     */
+    fun `verifyOpenpgpKey`(`fingerprint`: kotlin.String)
+    
+    /**
      * Stops pushing the account to this device: call it before `remove_account` and when
      * the user turns its notifications off. The server forgets it first (that needs no
      * sign-in); then Gmail stops watching when no device is left for the address, or the
@@ -4412,6 +4746,44 @@ public interface EngineInterface {
     fun `renewPush`(`accountId`: kotlin.String, `target`: PushTarget, `registration`: PushRegistration): PushRegistration
     
     /**
+     * Whether the account has an OpenPGP key and an S/MIME certificate here, the standard
+     * its new mail uses and what that asks for by default: for the composer's Sign and
+     * Encrypt, and the account's Security settings. Keychain (the first time a run).
+     */
+    fun `accountSecurity`(`accountId`: kotlin.String): AccountSecurity
+    
+    /**
+     * Picks the standard new mail from the account uses when it has both an OpenPGP key
+     * and an S/MIME certificate: its defaults (Sign, Encrypt) move with it, so it asks
+     * for the same in the other one. `invalid` unless the account has both (only then
+     * is there a choice to show). Keychain and disk.
+     */
+    fun `chooseSecurityScheme`(`accountId`: kotlin.String, `scheme`: SecurityScheme)
+    
+    /**
+     * Parses one raw RFC 5322 message (a `.eml`) as `parse_message` does, with the
+     * account's keys: an encrypted one is decrypted with its OpenPGP key or S/MIME
+     * certificate, and its `security` says so. `None` when it is not a message. Keychain.
+     */
+    fun `parseMessageForAccount`(`accountId`: kotlin.String, `raw`: kotlin.ByteArray): MailMessage?
+    
+    /**
+     * Why `message` cannot go as its `protection` asks, checked as Send checks it: no key
+     * or certificate for the account or the address it is from, an expired one, or
+     * recipients without one (`missingKeys`, for the composer's error with Find key under
+     * it). `None` when it asks for nothing or can go. `queue_send` and `schedule_send`
+     * refuse such a message with `NimbraError::Protection`. Disk and Keychain.
+     */
+    fun `protectionProblem`(`accountId`: kotlin.String, `message`: OutgoingMessage): ProtectionProblem?
+    
+    /**
+     * Sets what new mail from the account asks for by default (Sign, Encrypt), in the
+     * standard it uses (`AccountSecurity::scheme`). `invalid` for an account with neither
+     * a key nor a certificate. Keychain and disk.
+     */
+    fun `setDefaultProtection`(`accountId`: kotlin.String, `sign`: kotlin.Boolean, `encrypt`: kotlin.Boolean)
+    
+    /**
      * Takes a message off the send-later list. Its draft stays in Drafts. Disk.
      */
     fun `cancelScheduled`(`accountId`: kotlin.String, `draftId`: kotlin.String)
@@ -4442,9 +4814,10 @@ public interface EngineInterface {
     fun `pendingWork`(`accountId`: kotlin.String): PendingWork
     
     /**
-     * Send: checks the message as the Mac does, keeps it on the device and hands it back,
-     * held. `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or
-     * `undo` it before. `draft_id` is its saved draft, which sending uses up. Disk and
+     * Send: checks the message as the Mac does (its signing and encryption too:
+     * `NimbraError::Protection`), keeps it on the device and hands it back, held.
+     * `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or `undo`
+     * it before. `draft_id` is its saved draft, which sending uses up. Disk and
      * Keychain.
      */
     fun `queueSend`(`accountId`: kotlin.String, `message`: OutgoingMessage, `draftId`: kotlin.String?): OutgoingSend
@@ -4490,6 +4863,34 @@ public interface EngineInterface {
      * Memory only.
      */
     fun `waitForConnection`(`send`: OutgoingSend)
+    
+    /**
+     * Imports a PKCS#12 file as the account's certificate, in place of any it had, once it
+     * is checked: `password` opens it, it holds the certificate's private key, and the
+     * certificate is for mail, for the account's address or one of its aliases, and not
+     * expired (`KeyImport` says which it is not). The file and its password are never
+     * kept. Keychain and disk.
+     */
+    fun `importSmimeCertificate`(`accountId`: kotlin.String, `p12`: kotlin.ByteArray, `password`: kotlin.String): SecurityCertificate
+    
+    /**
+     * Which of `addresses` (the recipients, as typed or bare) mail cannot be encrypted to
+     * with S/MIME yet: no trusted signature from them brought a certificate that is still
+     * valid. Disk.
+     */
+    fun `missingSmimeCertificates`(`addresses`: List<kotlin.String>): List<kotlin.String>
+    
+    /**
+     * Forgets the account's certificate and key on this device, with its S/MIME defaults
+     * and its choice between S/MIME and OpenPGP. Keychain and disk.
+     */
+    fun `removeSmimeCertificate`(`accountId`: kotlin.String)
+    
+    /**
+     * The account's S/MIME certificate, if it has one on this device. Keychain (the first
+     * time a run).
+     */
+    fun `smimeCertificate`(`accountId`: kotlin.String): SecurityCertificate?
     
     /**
      * The id of the Space shown; empty when there are no Spaces. Memory only.
@@ -6977,6 +7378,379 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Add key, under a message with a key attached (`is_openpgp_key_file`): downloads the
+     * attachment and adds its keys to the book, trusted on first use (`attached`). What
+     * was added. Network (the attachment) and disk.
+     */
+    @Throws(NimbraException::class)override fun `addAttachedOpenpgpKey`(`accountId`: kotlin.String, `messageId`: kotlin.String, `attachmentId`: kotlin.String): List<OpenPgpKey> {
+            return FfiConverterSequenceTypeOpenPgpKey.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_add_attached_openpgp_key(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`messageId`),
+        FfiConverterString.lower(`attachmentId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Find key: looks `address` up in its own domain's Web Key Directory and keeps what it
+     * finds in the book (`wkd`, trusted on first use). Only when the account has a key of
+     * its own and the book has no usable key for `address`; `None` when it did not look
+     * or found nothing (offer `search_openpgp_keyserver` then). Keychain, network
+     * (`openpgpkey.<domain>` and `<domain>`, HTTPS only) and disk.
+     */
+    @Throws(NimbraException::class)override fun `discoverOpenpgpKey`(`accountId`: kotlin.String, `address`: kotlin.String): OpenPgpKey? {
+            return FfiConverterOptionalTypeOpenPgpKey.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_discover_openpgp_key(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The account's secret key, armored, for a backup the user saves, locked with
+     * `passphrase` when one is given (strongly advised: without one, the file is the key).
+     * The only call that hands out a secret: never log or cache what it returns. `None`
+     * without a key. Keychain.
+     */
+    @Throws(NimbraException::class)override fun `exportOpenpgpBackup`(`accountId`: kotlin.String, `passphrase`: kotlin.String?): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_export_openpgp_backup(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterOptionalString.lower(`passphrase`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The account's public key, armored, to hand out or save as a file; `None` without a
+     * key. Keychain.
+     */
+    @Throws(NimbraException::class)override fun `exportOpenpgpPublicKey`(`accountId`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_export_openpgp_public_key(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Makes a new key (Ed25519, with an encryption subkey) for the account's name and
+     * address, in place of any it had, and puts its public half in the key book as
+     * verified. Keychain and disk.
+     */
+    @Throws(NimbraException::class)override fun `generateOpenpgpKey`(`accountId`: kotlin.String): OpenPgpKey {
+            return FfiConverterTypeOpenPgpKey.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_generate_openpgp_key(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Imports a secret key (a `.asc` or `.gpg` file, armored or binary, a few at most) as
+     * the account's, in place of any it had, once it is checked: a secret key, for the
+     * account's address or one of its aliases, that can sign or be encrypted to. Its
+     * passphrase unlocks it once and is never kept: `KeyImport` with `needsPassphrase`
+     * asks for it (then call again with it), `wrongPassphrase` says it did not unlock it.
+     * Its public half goes in the key book as verified. Keychain and disk.
+     */
+    @Throws(NimbraException::class)override fun `importOpenpgpKey`(`accountId`: kotlin.String, `bytes`: kotlin.ByteArray, `passphrase`: kotlin.String?): OpenPgpKey {
+            return FfiConverterTypeOpenPgpKey.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_import_openpgp_key(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterByteArray.lower(`bytes`),
+        FfiConverterOptionalString.lower(`passphrase`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Imports other people's public keys (a file or paste, armored or binary, one or
+     * many) into the book, under all their addresses, as verified: the user chose them. A
+     * different key for an address that had a verified one comes in `changed`. What was
+     * added; `KeyImport` with `unreadable` when there is no key in it. Disk.
+     */
+    @Throws(NimbraException::class)override fun `importOpenpgpPublicKeys`(`bytes`: kotlin.ByteArray): List<OpenPgpKey> {
+            return FfiConverterSequenceTypeOpenPgpKey.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_import_openpgp_public_keys(
+        it,
+        
+        FfiConverterByteArray.lower(`bytes`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Which of `addresses` (the recipients, as typed or bare) mail cannot be encrypted to
+     * with OpenPGP yet: the book has no usable key for them. Disk.
+     */override fun `missingOpenpgpKeys`(`addresses`: List<kotlin.String>): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_missing_openpgp_keys(
+        it,
+        
+        FfiConverterSequenceString.lower(`addresses`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Every key in the book, by address, oldest first. Disk (the first time a run, and
+     * after a change; the book is never made by reading it).
+     */override fun `openpgpBook`(): List<KnownOpenPgpKey> {
+            return FfiConverterSequenceTypeKnownOpenPgpKey.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_openpgp_book(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The key mail to `address` is encrypted to, if the book has one; else a `changed`
+     * one waiting for the user's word, to show. Disk.
+     */override fun `openpgpBookKey`(`address`: kotlin.String): KnownOpenPgpKey? {
+            return FfiConverterOptionalTypeKnownOpenPgpKey.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_openpgp_book_key(
+        it,
+        
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The account's OpenPGP key, if it has one on this device. Keychain (the first time
+     * a run; a Keychain that refused is not asked again until `refresh_openpgp_key`).
+     */
+    @Throws(NimbraException::class)override fun `openpgpKey`(`accountId`: kotlin.String): OpenPgpKey? {
+            return FfiConverterOptionalTypeOpenPgpKey.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_openpgp_key(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * For a key the book marks `changed`: the key it had before for the same address, the
+     * one the user verified or wrote to, to show both for comparing. Disk.
+     */override fun `openpgpKeyBefore`(`fingerprint`: kotlin.String): KnownOpenPgpKey? {
+            return FfiConverterOptionalTypeKnownOpenPgpKey.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_openpgp_key_before(
+        it,
+        
+        FfiConverterString.lower(`fingerprint`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The book's entry for the key with this fingerprint (a message's signer,
+     * `SecurityCertificate::fingerprint`), if it is there. Disk.
+     */override fun `openpgpKnownKey`(`fingerprint`: kotlin.String): KnownOpenPgpKey? {
+            return FfiConverterOptionalTypeKnownOpenPgpKey.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_openpgp_known_key(
+        it,
+        
+        FfiConverterString.lower(`fingerprint`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Attach my public key: the account's public key as a file for
+     * `OutgoingMessage::files` (`OpenPGP_0x….asc`, `application/pgp-keys`), so the
+     * recipient can add it and write back encrypted. Signed or encrypted OpenPGP mail
+     * carries it in its Autocrypt header already. `None` without a key. Keychain.
+     */
+    @Throws(NimbraException::class)override fun `openpgpPublicKeyFile`(`accountId`: kotlin.String): OutgoingFile? {
+            return FfiConverterOptionalTypeOutgoingFile.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_openpgp_public_key_file(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Asks the Keychain for the account's key again on next use (after it refused, say,
+     * before the device was first unlocked). Memory only.
+     */override fun `refreshOpenpgpKey`(`accountId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_refresh_openpgp_key(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Takes the key with this fingerprint out of the book. Disk.
+     */
+    @Throws(NimbraException::class)override fun `removeOpenpgpBookKey`(`fingerprint`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_remove_openpgp_book_key(
+        it,
+        
+        FfiConverterString.lower(`fingerprint`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Forgets the account's key on this device, with its OpenPGP defaults and its choice
+     * between OpenPGP and S/MIME. Its public half stays in the key book. Keychain and disk.
+     */
+    @Throws(NimbraException::class)override fun `removeOpenpgpKey`(`accountId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_remove_openpgp_key(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Looks `address` up on keys.openpgp.org (which lists only addresses their owners
+     * confirmed) and keeps what it finds (`keyserver`, trusted on first use). Only when
+     * the user asks: the server learns whom they are about to write to. `None` when it
+     * has none. Network and disk.
+     */
+    @Throws(NimbraException::class)override fun `searchOpenpgpKeyserver`(`address`: kotlin.String): OpenPgpKey? {
+            return FfiConverterOptionalTypeOpenPgpKey.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_search_openpgp_keyserver(
+        it,
+        
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The user compared this key's fingerprint with its owner's: it is verified for its
+     * addresses, and its signatures show as trusted. On a `changed` key this accepts it:
+     * mail to its addresses is encrypted to it from now on. Disk.
+     */
+    @Throws(NimbraException::class)override fun `verifyOpenpgpKey`(`fingerprint`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_verify_openpgp_key(
+        it,
+        
+        FfiConverterString.lower(`fingerprint`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Stops pushing the account to this device: call it before `remove_account` and when
      * the user turns its notifications off. The server forgets it first (that needs no
      * sign-in); then Gmail stops watching when no device is left for the address, or the
@@ -7103,6 +7877,112 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Whether the account has an OpenPGP key and an S/MIME certificate here, the standard
+     * its new mail uses and what that asks for by default: for the composer's Sign and
+     * Encrypt, and the account's Security settings. Keychain (the first time a run).
+     */
+    @Throws(NimbraException::class)override fun `accountSecurity`(`accountId`: kotlin.String): AccountSecurity {
+            return FfiConverterTypeAccountSecurity.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_account_security(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Picks the standard new mail from the account uses when it has both an OpenPGP key
+     * and an S/MIME certificate: its defaults (Sign, Encrypt) move with it, so it asks
+     * for the same in the other one. `invalid` unless the account has both (only then
+     * is there a choice to show). Keychain and disk.
+     */
+    @Throws(NimbraException::class)override fun `chooseSecurityScheme`(`accountId`: kotlin.String, `scheme`: SecurityScheme)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_choose_security_scheme(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterTypeSecurityScheme.lower(`scheme`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Parses one raw RFC 5322 message (a `.eml`) as `parse_message` does, with the
+     * account's keys: an encrypted one is decrypted with its OpenPGP key or S/MIME
+     * certificate, and its `security` says so. `None` when it is not a message. Keychain.
+     */
+    @Throws(NimbraException::class)override fun `parseMessageForAccount`(`accountId`: kotlin.String, `raw`: kotlin.ByteArray): MailMessage? {
+            return FfiConverterOptionalTypeMailMessage.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_parse_message_for_account(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterByteArray.lower(`raw`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Why `message` cannot go as its `protection` asks, checked as Send checks it: no key
+     * or certificate for the account or the address it is from, an expired one, or
+     * recipients without one (`missingKeys`, for the composer's error with Find key under
+     * it). `None` when it asks for nothing or can go. `queue_send` and `schedule_send`
+     * refuse such a message with `NimbraError::Protection`. Disk and Keychain.
+     */
+    @Throws(NimbraException::class)override fun `protectionProblem`(`accountId`: kotlin.String, `message`: OutgoingMessage): ProtectionProblem? {
+            return FfiConverterOptionalTypeProtectionProblem.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_protection_problem(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterTypeOutgoingMessage.lower(`message`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Sets what new mail from the account asks for by default (Sign, Encrypt), in the
+     * standard it uses (`AccountSecurity::scheme`). `invalid` for an account with neither
+     * a key nor a certificate. Keychain and disk.
+     */
+    @Throws(NimbraException::class)override fun `setDefaultProtection`(`accountId`: kotlin.String, `sign`: kotlin.Boolean, `encrypt`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_default_protection(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterBoolean.lower(`sign`),
+        FfiConverterBoolean.lower(`encrypt`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Takes a message off the send-later list. Its draft stays in Drafts. Disk.
      */
     @Throws(NimbraException::class)override fun `cancelScheduled`(`accountId`: kotlin.String, `draftId`: kotlin.String)
@@ -7185,9 +8065,10 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * Send: checks the message as the Mac does, keeps it on the device and hands it back,
-     * held. `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or
-     * `undo` it before. `draft_id` is its saved draft, which sending uses up. Disk and
+     * Send: checks the message as the Mac does (its signing and encryption too:
+     * `NimbraError::Protection`), keeps it on the device and hands it back, held.
+     * `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or `undo`
+     * it before. `draft_id` is its saved draft, which sending uses up. Disk and
      * Keychain.
      */
     @Throws(NimbraException::class)override fun `queueSend`(`accountId`: kotlin.String, `message`: OutgoingMessage, `draftId`: kotlin.String?): OutgoingSend {
@@ -7325,6 +8206,86 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 }
     }
     
+    
+
+    
+    /**
+     * Imports a PKCS#12 file as the account's certificate, in place of any it had, once it
+     * is checked: `password` opens it, it holds the certificate's private key, and the
+     * certificate is for mail, for the account's address or one of its aliases, and not
+     * expired (`KeyImport` says which it is not). The file and its password are never
+     * kept. Keychain and disk.
+     */
+    @Throws(NimbraException::class)override fun `importSmimeCertificate`(`accountId`: kotlin.String, `p12`: kotlin.ByteArray, `password`: kotlin.String): SecurityCertificate {
+            return FfiConverterTypeSecurityCertificate.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_import_smime_certificate(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterByteArray.lower(`p12`),
+        FfiConverterString.lower(`password`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Which of `addresses` (the recipients, as typed or bare) mail cannot be encrypted to
+     * with S/MIME yet: no trusted signature from them brought a certificate that is still
+     * valid. Disk.
+     */override fun `missingSmimeCertificates`(`addresses`: List<kotlin.String>): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_missing_smime_certificates(
+        it,
+        
+        FfiConverterSequenceString.lower(`addresses`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Forgets the account's certificate and key on this device, with its S/MIME defaults
+     * and its choice between S/MIME and OpenPGP. Keychain and disk.
+     */
+    @Throws(NimbraException::class)override fun `removeSmimeCertificate`(`accountId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_remove_smime_certificate(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The account's S/MIME certificate, if it has one on this device. Keychain (the first
+     * time a run).
+     */
+    @Throws(NimbraException::class)override fun `smimeCertificate`(`accountId`: kotlin.String): SecurityCertificate? {
+            return FfiConverterOptionalTypeSecurityCertificate.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_smime_certificate(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -9363,6 +10324,72 @@ public object FfiConverterTypeAccount: FfiConverterRustBuffer<Account> {
 
 
 /**
+ * An account's keys and what its new mail asks for (`Engine::account_security`).
+ */
+data class AccountSecurity (
+    /**
+     * It has an OpenPGP key on this device.
+     */
+    var `hasOpenpgpKey`: kotlin.Boolean
+    , 
+    /**
+     * It has an S/MIME certificate on this device.
+     */
+    var `hasSmimeCertificate`: kotlin.Boolean
+    , 
+    /**
+     * The standard new mail is signed and encrypted with: the only one it has, or with
+     * both the one chosen (`choose_security_scheme`), else the one whose defaults ask for
+     * something (OpenPGP's first), else S/MIME. `None` with neither: show no Sign or
+     * Encrypt in the composer.
+     */
+    var `scheme`: SecurityScheme?
+    , 
+    /**
+     * What new mail asks for by default, in `scheme` (nothing with neither).
+     */
+    var `protection`: MessageProtection
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAccountSecurity: FfiConverterRustBuffer<AccountSecurity> {
+    override fun read(buf: ByteBuffer): AccountSecurity {
+        return AccountSecurity(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeSecurityScheme.read(buf),
+            FfiConverterTypeMessageProtection.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AccountSecurity) = (
+            FfiConverterBoolean.allocationSize(value.`hasOpenpgpKey`) +
+            FfiConverterBoolean.allocationSize(value.`hasSmimeCertificate`) +
+            FfiConverterOptionalTypeSecurityScheme.allocationSize(value.`scheme`) +
+            FfiConverterTypeMessageProtection.allocationSize(value.`protection`)
+    )
+
+    override fun write(value: AccountSecurity, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`hasOpenpgpKey`, buf)
+            FfiConverterBoolean.write(value.`hasSmimeCertificate`, buf)
+            FfiConverterOptionalTypeSecurityScheme.write(value.`scheme`, buf)
+            FfiConverterTypeMessageProtection.write(value.`protection`, buf)
+    }
+}
+
+
+
+/**
  * What one account takes on this device (`Engine::storage`).
  */
 data class AccountStorage (
@@ -9968,6 +10995,12 @@ data class DraftMessage (
      * draft names no one.
      */
     var `from`: Person?
+    , 
+    /**
+     * The signing and encryption it was saved asking for, to send it with; `None` for
+     * neither.
+     */
+    var `protection`: MessageProtection? = null 
     
 ){
     
@@ -9996,6 +11029,7 @@ public object FfiConverterTypeDraftMessage: FfiConverterRustBuffer<DraftMessage>
             FfiConverterSequenceTypeAttachmentInfo.read(buf),
             FfiConverterOptionalTypeReplyRef.read(buf),
             FfiConverterOptionalTypePerson.read(buf),
+            FfiConverterOptionalTypeMessageProtection.read(buf),
         )
     }
 
@@ -10011,7 +11045,8 @@ public object FfiConverterTypeDraftMessage: FfiConverterRustBuffer<DraftMessage>
             FfiConverterOptionalString.allocationSize(value.`html`) +
             FfiConverterSequenceTypeAttachmentInfo.allocationSize(value.`attachments`) +
             FfiConverterOptionalTypeReplyRef.allocationSize(value.`reply`) +
-            FfiConverterOptionalTypePerson.allocationSize(value.`from`)
+            FfiConverterOptionalTypePerson.allocationSize(value.`from`) +
+            FfiConverterOptionalTypeMessageProtection.allocationSize(value.`protection`)
     )
 
     override fun write(value: DraftMessage, buf: ByteBuffer) {
@@ -10027,6 +11062,7 @@ public object FfiConverterTypeDraftMessage: FfiConverterRustBuffer<DraftMessage>
             FfiConverterSequenceTypeAttachmentInfo.write(value.`attachments`, buf)
             FfiConverterOptionalTypeReplyRef.write(value.`reply`, buf)
             FfiConverterOptionalTypePerson.write(value.`from`, buf)
+            FfiConverterOptionalTypeMessageProtection.write(value.`protection`, buf)
     }
 }
 
@@ -10394,6 +11430,65 @@ public object FfiConverterTypeJmapDiscovery: FfiConverterRustBuffer<JmapDiscover
 
 
 
+/**
+ * A public key in the key book.
+ */
+data class KnownOpenPgpKey (
+    var `key`: OpenPgpKey
+    , 
+    var `origin`: OpenPgpKeyOrigin
+    , 
+    var `trust`: OpenPgpKeyTrust
+    , 
+    /**
+     * When it was first and last seen, in ms since 1970.
+     */
+    var `firstSeenMs`: kotlin.Long
+    , 
+    var `lastSeenMs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeKnownOpenPgpKey: FfiConverterRustBuffer<KnownOpenPgpKey> {
+    override fun read(buf: ByteBuffer): KnownOpenPgpKey {
+        return KnownOpenPgpKey(
+            FfiConverterTypeOpenPgpKey.read(buf),
+            FfiConverterTypeOpenPgpKeyOrigin.read(buf),
+            FfiConverterTypeOpenPgpKeyTrust.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: KnownOpenPgpKey) = (
+            FfiConverterTypeOpenPgpKey.allocationSize(value.`key`) +
+            FfiConverterTypeOpenPgpKeyOrigin.allocationSize(value.`origin`) +
+            FfiConverterTypeOpenPgpKeyTrust.allocationSize(value.`trust`) +
+            FfiConverterLong.allocationSize(value.`firstSeenMs`) +
+            FfiConverterLong.allocationSize(value.`lastSeenMs`)
+    )
+
+    override fun write(value: KnownOpenPgpKey, buf: ByteBuffer) {
+            FfiConverterTypeOpenPgpKey.write(value.`key`, buf)
+            FfiConverterTypeOpenPgpKeyOrigin.write(value.`origin`, buf)
+            FfiConverterTypeOpenPgpKeyTrust.write(value.`trust`, buf)
+            FfiConverterLong.write(value.`firstSeenMs`, buf)
+            FfiConverterLong.write(value.`lastSeenMs`, buf)
+    }
+}
+
+
+
 data class Label (
     var `id`: kotlin.String
     , 
@@ -10613,6 +11708,19 @@ data class MailMessage (
      * row says (the row is unread and it is not the account's own copy).
      */
     var `unread`: kotlin.Boolean = false 
+    , 
+    /**
+     * Its signature and encryption (OpenPGP or S/MIME), as checked when it was read with
+     * the account's keys; `None` for mail with neither, and for a message kept before it
+     * was read.
+     */
+    var `security`: MessageSecurity? = null 
+    , 
+    /**
+     * The Subject its encryption hid (protected headers), to show in place of the outer
+     * one (often "..."); thread rows show it already.
+     */
+    var `protectedSubject`: kotlin.String? = null 
     
 ){
     
@@ -10650,6 +11758,8 @@ public object FfiConverterTypeMailMessage: FfiConverterRustBuffer<MailMessage> {
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalTypeMessageBin.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeMessageSecurity.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -10674,7 +11784,9 @@ public object FfiConverterTypeMailMessage: FfiConverterRustBuffer<MailMessage> {
             FfiConverterTypeAuthenticity.allocationSize(value.`authenticity`) +
             FfiConverterBoolean.allocationSize(value.`ownCopy`) +
             FfiConverterOptionalTypeMessageBin.allocationSize(value.`bin`) +
-            FfiConverterBoolean.allocationSize(value.`unread`)
+            FfiConverterBoolean.allocationSize(value.`unread`) +
+            FfiConverterOptionalTypeMessageSecurity.allocationSize(value.`security`) +
+            FfiConverterOptionalString.allocationSize(value.`protectedSubject`)
     )
 
     override fun write(value: MailMessage, buf: ByteBuffer) {
@@ -10699,6 +11811,8 @@ public object FfiConverterTypeMailMessage: FfiConverterRustBuffer<MailMessage> {
             FfiConverterBoolean.write(value.`ownCopy`, buf)
             FfiConverterOptionalTypeMessageBin.write(value.`bin`, buf)
             FfiConverterBoolean.write(value.`unread`, buf)
+            FfiConverterOptionalTypeMessageSecurity.write(value.`security`, buf)
+            FfiConverterOptionalString.write(value.`protectedSubject`, buf)
     }
 }
 
@@ -10948,6 +12062,164 @@ public object FfiConverterTypeMailtoDraft: FfiConverterRustBuffer<MailtoDraft> {
 
 
 
+/**
+ * What a message written asks for (`OutgoingMessage::protection`), and an account's
+ * default for new mail (`AccountSecurity::protection`).
+ */
+data class MessageProtection (
+    /**
+     * Signed with the sender's key or certificate.
+     */
+    var `sign`: kotlin.Boolean
+    , 
+    /**
+     * Encrypted to every recipient's key or certificate and the sender's own. A draft
+     * that asks for it is saved encrypted to the sender alone (and never signed).
+     */
+    var `encrypt`: kotlin.Boolean
+    , 
+    var `scheme`: SecurityScheme
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMessageProtection: FfiConverterRustBuffer<MessageProtection> {
+    override fun read(buf: ByteBuffer): MessageProtection {
+        return MessageProtection(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterTypeSecurityScheme.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MessageProtection) = (
+            FfiConverterBoolean.allocationSize(value.`sign`) +
+            FfiConverterBoolean.allocationSize(value.`encrypt`) +
+            FfiConverterTypeSecurityScheme.allocationSize(value.`scheme`)
+    )
+
+    override fun write(value: MessageProtection, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`sign`, buf)
+            FfiConverterBoolean.write(value.`encrypt`, buf)
+            FfiConverterTypeSecurityScheme.write(value.`scheme`, buf)
+    }
+}
+
+
+
+/**
+ * What a message read was protected with (`MailMessage::security`). Only the whole
+ * message's signature is shown: a signed part inside an unsigned message says nothing.
+ */
+data class MessageSecurity (
+    var `scheme`: SecurityScheme
+    , 
+    /**
+     * `None` when it is not signed.
+     */
+    var `signature`: MessageSignature?
+    , 
+    var `encryption`: EncryptionState
+    , 
+    /**
+     * OpenPGP: the key it was signed with is one the key book marks `changed` (another
+     * key came for an address whose key the user verified or wrote to). Show the calm
+     * warning the Mac shows, with the key before (`openpgp_key_before`).
+     */
+    var `signerKeyChanged`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMessageSecurity: FfiConverterRustBuffer<MessageSecurity> {
+    override fun read(buf: ByteBuffer): MessageSecurity {
+        return MessageSecurity(
+            FfiConverterTypeSecurityScheme.read(buf),
+            FfiConverterOptionalTypeMessageSignature.read(buf),
+            FfiConverterTypeEncryptionState.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MessageSecurity) = (
+            FfiConverterTypeSecurityScheme.allocationSize(value.`scheme`) +
+            FfiConverterOptionalTypeMessageSignature.allocationSize(value.`signature`) +
+            FfiConverterTypeEncryptionState.allocationSize(value.`encryption`) +
+            FfiConverterBoolean.allocationSize(value.`signerKeyChanged`)
+    )
+
+    override fun write(value: MessageSecurity, buf: ByteBuffer) {
+            FfiConverterTypeSecurityScheme.write(value.`scheme`, buf)
+            FfiConverterOptionalTypeMessageSignature.write(value.`signature`, buf)
+            FfiConverterTypeEncryptionState.write(value.`encryption`, buf)
+            FfiConverterBoolean.write(value.`signerKeyChanged`, buf)
+    }
+}
+
+
+
+/**
+ * A message's signature, as checked.
+ */
+data class MessageSignature (
+    var `verdict`: SignatureVerdict
+    , 
+    /**
+     * The certificate or key it was signed with, when known.
+     */
+    var `signer`: SecurityCertificate?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMessageSignature: FfiConverterRustBuffer<MessageSignature> {
+    override fun read(buf: ByteBuffer): MessageSignature {
+        return MessageSignature(
+            FfiConverterTypeSignatureVerdict.read(buf),
+            FfiConverterOptionalTypeSecurityCertificate.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MessageSignature) = (
+            FfiConverterTypeSignatureVerdict.allocationSize(value.`verdict`) +
+            FfiConverterOptionalTypeSecurityCertificate.allocationSize(value.`signer`)
+    )
+
+    override fun write(value: MessageSignature, buf: ByteBuffer) {
+            FfiConverterTypeSignatureVerdict.write(value.`verdict`, buf)
+            FfiConverterOptionalTypeSecurityCertificate.write(value.`signer`, buf)
+    }
+}
+
+
+
 data class MovedToDrafts (
     var `subject`: kotlin.String
     , 
@@ -11030,6 +12302,110 @@ public object FfiConverterTypeMxRecord: FfiConverterRustBuffer<MxRecord> {
     override fun write(value: MxRecord, buf: ByteBuffer) {
             FfiConverterUShort.write(value.`preference`, buf)
             FfiConverterString.write(value.`host`, buf)
+    }
+}
+
+
+
+/**
+ * A key, as the user is shown it: the account's own, or one in the key book.
+ */
+data class OpenPgpKey (
+    /**
+     * The primary key's fingerprint, uppercase hex in groups of four, as GnuPG and
+     * Thunderbird show it. Pass it back as it is to the methods that take one.
+     */
+    var `fingerprint`: kotlin.String
+    , 
+    /**
+     * The User IDs, as written ("Ana Lima <ana@example.com>"), primary first.
+     */
+    var `userIds`: List<kotlin.String>
+    , 
+    /**
+     * The addresses in them, lowercase (in the key book: the ones it is filed under).
+     */
+    var `addresses`: List<kotlin.String>
+    , 
+    /**
+     * When it was made, in ms since 1970.
+     */
+    var `createdMs`: kotlin.Long
+    , 
+    /**
+     * When it expires, in ms since 1970; `None` when it never does.
+     */
+    var `expiresMs`: kotlin.Long?
+    , 
+    /**
+     * Its primary key's algorithm, as shown ("Ed25519", "RSA 4096").
+     */
+    var `algorithm`: kotlin.String
+    , 
+    /**
+     * It (or a subkey) can sign now.
+     */
+    var `canSign`: kotlin.Boolean
+    , 
+    /**
+     * It (or a subkey) can be encrypted to now.
+     */
+    var `canEncrypt`: kotlin.Boolean
+    , 
+    /**
+     * The secret key is on this device (only the account's own).
+     */
+    var `hasSecret`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeOpenPgpKey: FfiConverterRustBuffer<OpenPgpKey> {
+    override fun read(buf: ByteBuffer): OpenPgpKey {
+        return OpenPgpKey(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: OpenPgpKey) = (
+            FfiConverterString.allocationSize(value.`fingerprint`) +
+            FfiConverterSequenceString.allocationSize(value.`userIds`) +
+            FfiConverterSequenceString.allocationSize(value.`addresses`) +
+            FfiConverterLong.allocationSize(value.`createdMs`) +
+            FfiConverterOptionalLong.allocationSize(value.`expiresMs`) +
+            FfiConverterString.allocationSize(value.`algorithm`) +
+            FfiConverterBoolean.allocationSize(value.`canSign`) +
+            FfiConverterBoolean.allocationSize(value.`canEncrypt`) +
+            FfiConverterBoolean.allocationSize(value.`hasSecret`)
+    )
+
+    override fun write(value: OpenPgpKey, buf: ByteBuffer) {
+            FfiConverterString.write(value.`fingerprint`, buf)
+            FfiConverterSequenceString.write(value.`userIds`, buf)
+            FfiConverterSequenceString.write(value.`addresses`, buf)
+            FfiConverterLong.write(value.`createdMs`, buf)
+            FfiConverterOptionalLong.write(value.`expiresMs`, buf)
+            FfiConverterString.write(value.`algorithm`, buf)
+            FfiConverterBoolean.write(value.`canSign`, buf)
+            FfiConverterBoolean.write(value.`canEncrypt`, buf)
+            FfiConverterBoolean.write(value.`hasSecret`, buf)
     }
 }
 
@@ -11118,6 +12494,14 @@ data class OutgoingMessage (
      * `from` (`Alias.reply_to`).
      */
     var `replyTo`: Person? = null 
+    , 
+    /**
+     * Sign and/or encrypt it, with OpenPGP or S/MIME (`Engine::account_security` says
+     * which the account can, and its default). `None`: neither. Sending refuses what
+     * cannot be done (`NimbraError::Protection`); a draft asking to be encrypted is saved
+     * encrypted to the sender alone.
+     */
+    var `protection`: MessageProtection? = null 
     
 ){
     
@@ -11145,6 +12529,7 @@ public object FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer<OutgoingMe
             FfiConverterOptionalTypeReplyRef.read(buf),
             FfiConverterOptionalTypePerson.read(buf),
             FfiConverterOptionalTypePerson.read(buf),
+            FfiConverterOptionalTypeMessageProtection.read(buf),
         )
     }
 
@@ -11159,7 +12544,8 @@ public object FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer<OutgoingMe
             FfiConverterSequenceTypeAttachmentInfo.allocationSize(value.`kept`) +
             FfiConverterOptionalTypeReplyRef.allocationSize(value.`reply`) +
             FfiConverterOptionalTypePerson.allocationSize(value.`from`) +
-            FfiConverterOptionalTypePerson.allocationSize(value.`replyTo`)
+            FfiConverterOptionalTypePerson.allocationSize(value.`replyTo`) +
+            FfiConverterOptionalTypeMessageProtection.allocationSize(value.`protection`)
     )
 
     override fun write(value: OutgoingMessage, buf: ByteBuffer) {
@@ -11174,6 +12560,7 @@ public object FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer<OutgoingMe
             FfiConverterOptionalTypeReplyRef.write(value.`reply`, buf)
             FfiConverterOptionalTypePerson.write(value.`from`, buf)
             FfiConverterOptionalTypePerson.write(value.`replyTo`, buf)
+            FfiConverterOptionalTypeMessageProtection.write(value.`protection`, buf)
     }
 }
 
@@ -12067,6 +13454,79 @@ public object FfiConverterTypeScheduledSend: FfiConverterRustBuffer<ScheduledSen
             FfiConverterString.write(value.`draftId`, buf)
             FfiConverterLong.write(value.`atMs`, buf)
             FfiConverterString.write(value.`subject`, buf)
+    }
+}
+
+
+
+/**
+ * A certificate (S/MIME) or key (OpenPGP), as the user is shown it.
+ */
+data class SecurityCertificate (
+    /**
+     * Its subject's common name (S/MIME), or its primary User ID's name (OpenPGP).
+     */
+    var `name`: kotlin.String
+    , 
+    /**
+     * The addresses it is for, lowercase.
+     */
+    var `addresses`: List<kotlin.String>
+    , 
+    /**
+     * Who issued it: the issuer's organisation, else its common name. Empty for OpenPGP.
+     */
+    var `issuer`: kotlin.String
+    , 
+    /**
+     * When it expires, in ms since 1970; 0 for an OpenPGP key that never does.
+     */
+    var `expiresMs`: kotlin.Long
+    , 
+    /**
+     * S/MIME: its SHA-256 fingerprint, uppercase hex pairs joined by colons. OpenPGP: the
+     * key's fingerprint in groups of four (`OpenPgpKey::fingerprint`), to look it up in
+     * the key book (`openpgp_known_key`).
+     */
+    var `fingerprint`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSecurityCertificate: FfiConverterRustBuffer<SecurityCertificate> {
+    override fun read(buf: ByteBuffer): SecurityCertificate {
+        return SecurityCertificate(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SecurityCertificate) = (
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterSequenceString.allocationSize(value.`addresses`) +
+            FfiConverterString.allocationSize(value.`issuer`) +
+            FfiConverterLong.allocationSize(value.`expiresMs`) +
+            FfiConverterString.allocationSize(value.`fingerprint`)
+    )
+
+    override fun write(value: SecurityCertificate, buf: ByteBuffer) {
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterSequenceString.write(value.`addresses`, buf)
+            FfiConverterString.write(value.`issuer`, buf)
+            FfiConverterLong.write(value.`expiresMs`, buf)
+            FfiConverterString.write(value.`fingerprint`, buf)
     }
 }
 
@@ -13960,6 +15420,50 @@ public object FfiConverterTypeDraftState: FfiConverterRustBuffer<DraftState> {
 
 
 /**
+ * Whether a message read was encrypted.
+ */
+
+enum class EncryptionState {
+    
+    NONE,
+    /**
+     * It was encrypted, and was opened with the account's key or certificate.
+     */
+    DECRYPTED,
+    /**
+     * It is encrypted to a key or certificate this device does not have.
+     */
+    LOCKED;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeEncryptionState: FfiConverterRustBuffer<EncryptionState> {
+    override fun read(buf: ByteBuffer) = try {
+        EncryptionState.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: EncryptionState) = 4UL
+
+    override fun write(value: EncryptionState, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * How a Gmail change reaches the device: a silent push the app refreshes on
  * (`background`), or an alert the extension fills in (`alert`: needs Apple's notification
  * filtering entitlement, as Gmail tells every inbox change, reads and archives too).
@@ -14029,6 +15533,77 @@ public object FfiConverterTypeImageKind: FfiConverterRustBuffer<ImageKind> {
     override fun allocationSize(value: ImageKind) = 4UL
 
     override fun write(value: ImageKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * Why a key or certificate was not imported (`NimbraError::KeyImport`).
+ */
+
+enum class KeyImportProblem {
+    
+    /**
+     * OpenPGP: the key is protected with a passphrase and none was given: ask for it,
+     * once, and import again with it.
+     */
+    NEEDS_PASSPHRASE,
+    /**
+     * The passphrase does not unlock the key, or the password does not open the `.p12`
+     * (or it is not a PKCS#12 file).
+     */
+    WRONG_PASSPHRASE,
+    /**
+     * OpenPGP: it is not an OpenPGP key (or it is damaged, or too large).
+     */
+    UNREADABLE,
+    /**
+     * It is a public key (OpenPGP), or a file without the certificate's private key
+     * (S/MIME), where a secret key was asked for.
+     */
+    NO_SECRET_KEY,
+    /**
+     * It is not for the account's address or any of its aliases.
+     */
+    NOT_FOR_ADDRESS,
+    /**
+     * OpenPGP: it can neither sign nor be encrypted to (expired, revoked, or an
+     * algorithm that is not supported).
+     */
+    UNUSABLE,
+    /**
+     * S/MIME: the certificate is not for signing or encrypting mail.
+     */
+    NOT_FOR_MAIL,
+    /**
+     * S/MIME: the certificate has expired.
+     */
+    EXPIRED;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeKeyImportProblem: FfiConverterRustBuffer<KeyImportProblem> {
+    override fun read(buf: ByteBuffer) = try {
+        KeyImportProblem.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: KeyImportProblem) = 4UL
+
+    override fun write(value: KeyImportProblem, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -14732,6 +16307,33 @@ sealed class NimbraException: kotlin.Exception() {
             get() = "incoming=${ `incoming` }, host=${ `host` }, names=${ `names` }, suggested=${ `suggested` }"
     }
     
+    /**
+     * The message cannot be signed or encrypted as its `protection` asks (OpenPGP or
+     * S/MIME): no key or certificate for the account or the address it is from, an
+     * expired one, or recipients without one (`ProtectionProblem`). Nothing was sent or
+     * saved. `queue_send` and `schedule_send` check before keeping it; a draft saved
+     * encrypted needs the account's own key.
+     */
+    class Protection(
+        
+        val `problem`: ProtectionProblem
+        ) : NimbraException() {
+        override val message
+            get() = "problem=${ `problem` }"
+    }
+    
+    /**
+     * An OpenPGP key or S/MIME certificate was not imported: `problem` says why (on
+     * `needsPassphrase`, ask for the passphrase and import again with it).
+     */
+    class KeyImport(
+        
+        val `problem`: KeyImportProblem
+        ) : NimbraException() {
+        override val message
+            get() = "problem=${ `problem` }"
+    }
+    
 
     
 
@@ -14783,6 +16385,12 @@ public object FfiConverterTypeNimbraError : FfiConverterRustBuffer<NimbraExcepti
                 FfiConverterString.read(buf),
                 FfiConverterSequenceString.read(buf),
                 FfiConverterOptionalString.read(buf),
+                )
+            16 -> NimbraException.Protection(
+                FfiConverterTypeProtectionProblem.read(buf),
+                )
+            17 -> NimbraException.KeyImport(
+                FfiConverterTypeKeyImportProblem.read(buf),
                 )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
@@ -14861,6 +16469,16 @@ public object FfiConverterTypeNimbraError : FfiConverterRustBuffer<NimbraExcepti
                 + FfiConverterSequenceString.allocationSize(value.`names`)
                 + FfiConverterOptionalString.allocationSize(value.`suggested`)
             )
+            is NimbraException.Protection -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterTypeProtectionProblem.allocationSize(value.`problem`)
+            )
+            is NimbraException.KeyImport -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterTypeKeyImportProblem.allocationSize(value.`problem`)
+            )
         }
     }
 
@@ -14937,10 +16555,288 @@ public object FfiConverterTypeNimbraError : FfiConverterRustBuffer<NimbraExcepti
                 FfiConverterOptionalString.write(value.`suggested`, buf)
                 Unit
             }
+            is NimbraException.Protection -> {
+                buf.putInt(16)
+                FfiConverterTypeProtectionProblem.write(value.`problem`, buf)
+                Unit
+            }
+            is NimbraException.KeyImport -> {
+                buf.putInt(17)
+                FfiConverterTypeKeyImportProblem.write(value.`problem`, buf)
+                Unit
+            }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 
 }
+
+
+
+/**
+ * Where a key in the book came from.
+ */
+
+enum class OpenPgpKeyOrigin {
+    
+    /**
+     * A file or paste the user imported (`import_openpgp_public_keys`), or their own key.
+     */
+    IMPORTED,
+    /**
+     * An Autocrypt header in mail.
+     */
+    AUTOCRYPT,
+    /**
+     * The address's own domain (Web Key Directory).
+     */
+    WKD,
+    /**
+     * A key server, on the user's request.
+     */
+    KEYSERVER,
+    /**
+     * Attached to a message (`application/pgp-keys`), added by the user.
+     */
+    ATTACHED,
+    /**
+     * Chosen by hand some other way.
+     */
+    MANUAL;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeOpenPgpKeyOrigin: FfiConverterRustBuffer<OpenPgpKeyOrigin> {
+    override fun read(buf: ByteBuffer) = try {
+        OpenPgpKeyOrigin.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: OpenPgpKeyOrigin) = 4UL
+
+    override fun write(value: OpenPgpKeyOrigin, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * How far a key in the book is trusted for its addresses.
+ */
+
+enum class OpenPgpKeyTrust {
+    
+    /**
+     * Trusted on first use: the first key seen for the address, not checked by the user.
+     * Mail is encrypted to it; its signatures show as `untrusted`.
+     */
+    UNVERIFIED,
+    /**
+     * The user compared its fingerprint (`verify_openpgp_key`), or imported it.
+     */
+    VERIFIED,
+    /**
+     * Another key came for an address whose key the user verified or encrypted to: kept
+     * beside the old one (`openpgp_key_before`), never encrypted to, until the user
+     * accepts it (`verify_openpgp_key`) or removes one of them.
+     */
+    CHANGED;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeOpenPgpKeyTrust: FfiConverterRustBuffer<OpenPgpKeyTrust> {
+    override fun read(buf: ByteBuffer) = try {
+        OpenPgpKeyTrust.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: OpenPgpKeyTrust) = 4UL
+
+    override fun write(value: OpenPgpKeyTrust, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * Why a message cannot be signed or encrypted as it asks (`NimbraError::Protection`,
+ * `Engine::protection_problem`). Nothing was sent or saved.
+ */
+sealed class ProtectionProblem {
+    
+    /**
+     * These recipients have no key (OpenPGP) or certificate (S/MIME) to encrypt to yet.
+     * OpenPGP: offer Find key (`discover_openpgp_key`, their own domain), then, if that
+     * found none, keys.openpgp.org (`search_openpgp_keyserver`). S/MIME: a certificate
+     * comes with a trusted signed message from them.
+     */
+    data class MissingKeys(
+        val `scheme`: com.riangle.nimbra.core.SecurityScheme, 
+        val `addresses`: List<kotlin.String>) : ProtectionProblem()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * The account has no key or certificate for it on this device.
+     */
+    data class NoKey(
+        val `scheme`: com.riangle.nimbra.core.SecurityScheme) : ProtectionProblem()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * The account's key or certificate is not for `address`, the one it is sent from (an
+     * alias, say).
+     */
+    data class NotForAddress(
+        val `scheme`: com.riangle.nimbra.core.SecurityScheme, 
+        val `address`: kotlin.String) : ProtectionProblem()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * The account's key or certificate has expired, or was revoked.
+     */
+    data class Expired(
+        val `scheme`: com.riangle.nimbra.core.SecurityScheme) : ProtectionProblem()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeProtectionProblem : FfiConverterRustBuffer<ProtectionProblem>{
+    override fun read(buf: ByteBuffer): ProtectionProblem {
+        return when(buf.getInt()) {
+            1 -> ProtectionProblem.MissingKeys(
+                FfiConverterTypeSecurityScheme.read(buf),
+                FfiConverterSequenceString.read(buf),
+                )
+            2 -> ProtectionProblem.NoKey(
+                FfiConverterTypeSecurityScheme.read(buf),
+                )
+            3 -> ProtectionProblem.NotForAddress(
+                FfiConverterTypeSecurityScheme.read(buf),
+                FfiConverterString.read(buf),
+                )
+            4 -> ProtectionProblem.Expired(
+                FfiConverterTypeSecurityScheme.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: ProtectionProblem): ULong = when(value) {
+        is ProtectionProblem.MissingKeys -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeSecurityScheme.allocationSize(value.`scheme`)
+                + FfiConverterSequenceString.allocationSize(value.`addresses`)
+            )
+        }
+        is ProtectionProblem.NoKey -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeSecurityScheme.allocationSize(value.`scheme`)
+            )
+        }
+        is ProtectionProblem.NotForAddress -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeSecurityScheme.allocationSize(value.`scheme`)
+                + FfiConverterString.allocationSize(value.`address`)
+            )
+        }
+        is ProtectionProblem.Expired -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeSecurityScheme.allocationSize(value.`scheme`)
+            )
+        }
+    }
+
+    override fun write(value: ProtectionProblem, buf: ByteBuffer) {
+        when(value) {
+            is ProtectionProblem.MissingKeys -> {
+                buf.putInt(1)
+                FfiConverterTypeSecurityScheme.write(value.`scheme`, buf)
+                FfiConverterSequenceString.write(value.`addresses`, buf)
+                Unit
+            }
+            is ProtectionProblem.NoKey -> {
+                buf.putInt(2)
+                FfiConverterTypeSecurityScheme.write(value.`scheme`, buf)
+                Unit
+            }
+            is ProtectionProblem.NotForAddress -> {
+                buf.putInt(3)
+                FfiConverterTypeSecurityScheme.write(value.`scheme`, buf)
+                FfiConverterString.write(value.`address`, buf)
+                Unit
+            }
+            is ProtectionProblem.Expired -> {
+                buf.putInt(4)
+                FfiConverterTypeSecurityScheme.write(value.`scheme`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
 
 
 
@@ -15239,6 +17135,49 @@ public object FfiConverterTypeSecretError : FfiConverterRustBuffer<SecretExcepti
     }
 
 }
+
+
+
+/**
+ * The standard a message is signed or encrypted with.
+ */
+
+enum class SecurityScheme {
+    
+    /**
+     * S/MIME: a certificate from an authority (`.p12`).
+     */
+    SMIME,
+    /**
+     * OpenPGP (PGP/MIME): a key the user made or imported.
+     */
+    OPEN_PGP;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSecurityScheme: FfiConverterRustBuffer<SecurityScheme> {
+    override fun read(buf: ByteBuffer) = try {
+        SecurityScheme.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: SecurityScheme) = 4UL
+
+    override fun write(value: SecurityScheme, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
 
 
 
@@ -15607,6 +17546,60 @@ public object FfiConverterTypeSharedRole: FfiConverterRustBuffer<SharedRole> {
     override fun allocationSize(value: SharedRole) = 4UL
 
     override fun write(value: SharedRole, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * What a message's signature says, the same four for both standards.
+ */
+
+enum class SignatureVerdict {
+    
+    /**
+     * Intact, by a certificate for the sender's address that an authority the device
+     * trusts vouches for (S/MIME), or by a key the user verified or imported (OpenPGP).
+     */
+    TRUSTED,
+    /**
+     * Intact, but no trusted authority vouches for the certificate (self-signed, unknown,
+     * expired), or the key was learned on its own (Autocrypt, WKD, a key server, an
+     * attached key) or is not known.
+     */
+    UNTRUSTED,
+    /**
+     * Intact, but the certificate or key is for another address than the sender's.
+     */
+    MISMATCH,
+    /**
+     * Changed since it was signed, or not a signature that can be checked.
+     */
+    INVALID;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSignatureVerdict: FfiConverterRustBuffer<SignatureVerdict> {
+    override fun read(buf: ByteBuffer) = try {
+        SignatureVerdict.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: SignatureVerdict) = 4UL
+
+    override fun write(value: SignatureVerdict, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -16286,6 +18279,38 @@ public object FfiConverterOptionalTypeJmapDiscovery: FfiConverterRustBuffer<Jmap
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeKnownOpenPgpKey: FfiConverterRustBuffer<KnownOpenPgpKey?> {
+    override fun read(buf: ByteBuffer): KnownOpenPgpKey? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeKnownOpenPgpKey.read(buf)
+    }
+
+    override fun allocationSize(value: KnownOpenPgpKey?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeKnownOpenPgpKey.allocationSize(value)
+        }
+    }
+
+    override fun write(value: KnownOpenPgpKey?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeKnownOpenPgpKey.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeMailMessage: FfiConverterRustBuffer<MailMessage?> {
     override fun read(buf: ByteBuffer): MailMessage? {
         if (buf.get().toInt() == 0) {
@@ -16372,6 +18397,166 @@ public object FfiConverterOptionalTypeMailtoDraft: FfiConverterRustBuffer<Mailto
         } else {
             buf.put(1)
             FfiConverterTypeMailtoDraft.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeMessageProtection: FfiConverterRustBuffer<MessageProtection?> {
+    override fun read(buf: ByteBuffer): MessageProtection? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeMessageProtection.read(buf)
+    }
+
+    override fun allocationSize(value: MessageProtection?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeMessageProtection.allocationSize(value)
+        }
+    }
+
+    override fun write(value: MessageProtection?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeMessageProtection.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeMessageSecurity: FfiConverterRustBuffer<MessageSecurity?> {
+    override fun read(buf: ByteBuffer): MessageSecurity? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeMessageSecurity.read(buf)
+    }
+
+    override fun allocationSize(value: MessageSecurity?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeMessageSecurity.allocationSize(value)
+        }
+    }
+
+    override fun write(value: MessageSecurity?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeMessageSecurity.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeMessageSignature: FfiConverterRustBuffer<MessageSignature?> {
+    override fun read(buf: ByteBuffer): MessageSignature? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeMessageSignature.read(buf)
+    }
+
+    override fun allocationSize(value: MessageSignature?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeMessageSignature.allocationSize(value)
+        }
+    }
+
+    override fun write(value: MessageSignature?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeMessageSignature.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeOpenPgpKey: FfiConverterRustBuffer<OpenPgpKey?> {
+    override fun read(buf: ByteBuffer): OpenPgpKey? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeOpenPgpKey.read(buf)
+    }
+
+    override fun allocationSize(value: OpenPgpKey?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeOpenPgpKey.allocationSize(value)
+        }
+    }
+
+    override fun write(value: OpenPgpKey?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeOpenPgpKey.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeOutgoingFile: FfiConverterRustBuffer<OutgoingFile?> {
+    override fun read(buf: ByteBuffer): OutgoingFile? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeOutgoingFile.read(buf)
+    }
+
+    override fun allocationSize(value: OutgoingFile?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeOutgoingFile.allocationSize(value)
+        }
+    }
+
+    override fun write(value: OutgoingFile?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeOutgoingFile.write(value, buf)
         }
     }
 }
@@ -16500,6 +18685,38 @@ public object FfiConverterOptionalTypeReplyRef: FfiConverterRustBuffer<ReplyRef?
         } else {
             buf.put(1)
             FfiConverterTypeReplyRef.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeSecurityCertificate: FfiConverterRustBuffer<SecurityCertificate?> {
+    override fun read(buf: ByteBuffer): SecurityCertificate? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeSecurityCertificate.read(buf)
+    }
+
+    override fun allocationSize(value: SecurityCertificate?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeSecurityCertificate.allocationSize(value)
+        }
+    }
+
+    override fun write(value: SecurityCertificate?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeSecurityCertificate.write(value, buf)
         }
     }
 }
@@ -16734,6 +18951,38 @@ public object FfiConverterOptionalTypeMessageBin: FfiConverterRustBuffer<Message
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeProtectionProblem: FfiConverterRustBuffer<ProtectionProblem?> {
+    override fun read(buf: ByteBuffer): ProtectionProblem? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeProtectionProblem.read(buf)
+    }
+
+    override fun allocationSize(value: ProtectionProblem?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeProtectionProblem.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ProtectionProblem?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeProtectionProblem.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeProtonPlace: FfiConverterRustBuffer<ProtonPlace?> {
     override fun read(buf: ByteBuffer): ProtonPlace? {
         if (buf.get().toInt() == 0) {
@@ -16756,6 +19005,38 @@ public object FfiConverterOptionalTypeProtonPlace: FfiConverterRustBuffer<Proton
         } else {
             buf.put(1)
             FfiConverterTypeProtonPlace.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeSecurityScheme: FfiConverterRustBuffer<SecurityScheme?> {
+    override fun read(buf: ByteBuffer): SecurityScheme? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeSecurityScheme.read(buf)
+    }
+
+    override fun allocationSize(value: SecurityScheme?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeSecurityScheme.allocationSize(value)
+        }
+    }
+
+    override fun write(value: SecurityScheme?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeSecurityScheme.write(value, buf)
         }
     }
 }
@@ -17174,6 +19455,34 @@ public object FfiConverterSequenceTypeFoundPerson: FfiConverterRustBuffer<List<F
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeKnownOpenPgpKey: FfiConverterRustBuffer<List<KnownOpenPgpKey>> {
+    override fun read(buf: ByteBuffer): List<KnownOpenPgpKey> {
+        val len = buf.getInt()
+        return List<KnownOpenPgpKey>(len) {
+            FfiConverterTypeKnownOpenPgpKey.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<KnownOpenPgpKey>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeKnownOpenPgpKey.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<KnownOpenPgpKey>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeKnownOpenPgpKey.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeLabel: FfiConverterRustBuffer<List<Label>> {
     override fun read(buf: ByteBuffer): List<Label> {
         val len = buf.getInt()
@@ -17332,6 +19641,34 @@ public object FfiConverterSequenceTypeMxRecord: FfiConverterRustBuffer<List<MxRe
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeMxRecord.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeOpenPgpKey: FfiConverterRustBuffer<List<OpenPgpKey>> {
+    override fun read(buf: ByteBuffer): List<OpenPgpKey> {
+        val len = buf.getInt()
+        return List<OpenPgpKey>(len) {
+            FfiConverterTypeOpenPgpKey.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<OpenPgpKey>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeOpenPgpKey.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<OpenPgpKey>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeOpenPgpKey.write(it, buf)
         }
     }
 }
@@ -18317,6 +20654,22 @@ public object FfiConverterSequenceOptionalTypeThreadRow: FfiConverterRustBuffer<
     
         
         FfiConverterString.lower(`link`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Whether an attachment's type is an OpenPGP key someone sent (`application/pgp-keys`):
+         * offer Add key under its message (`add_attached_openpgp_key`) for an account with a key
+         * of its own. Memory only.
+         */ fun `isOpenpgpKeyFile`(`mime`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_is_openpgp_key_file(
+    
+        
+        FfiConverterString.lower(`mime`),_status)
 }
     )
     }

@@ -2398,6 +2398,7 @@ dependencies = [
  "tungstenite",
  "ureq",
  "url",
+ "webpki-root-certs",
  "webpki-roots",
  "windows-native-keyring-store",
  "windows-sys 0.61.2",

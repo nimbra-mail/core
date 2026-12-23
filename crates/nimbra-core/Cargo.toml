@@ -92,6 +92,11 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 [target.'cfg(target_os = "ios")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["protected"] }
 
+# The certificate authorities S/MIME signatures are trusted through on iOS and Android
+# (`smime::trust`): Mozilla's, compiled in. Already built for `rustls-platform-verifier`.
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+webpki-root-certs = "1"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 # The system's own DNS (`DnsQuery_W`, `dns::system`): Windows has no `/etc/resolv.conf`.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns"] }
@@ -110,6 +115,8 @@ secret-service = { version = "5", features = ["rt-async-io-crypto-rust"] }
 [dev-dependencies]
 # Already built for `imap`: the push server's own format regexes, checked against ours.
 regex = "1"
+# Mozilla's roots, for the test of the ones iOS and Android trust (`smime::trust`).
+webpki-root-certs = "1"
 
 # Android has neither CommonCrypto nor a system libcrypto to link: SQLCipher gets OpenSSL's
 # libcrypto built from source into the engine (`scripts/build-android-core.sh`).

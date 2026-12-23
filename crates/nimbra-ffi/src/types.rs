@@ -615,6 +615,15 @@ pub struct MailMessage {
     /// row says (the row is unread and it is not the account's own copy).
     #[uniffi(default = false)]
     pub unread: bool,
+    /// Its signature and encryption (OpenPGP or S/MIME), as checked when it was read with
+    /// the account's keys; `None` for mail with neither, and for a message kept before it
+    /// was read.
+    #[uniffi(default = None)]
+    pub security: Option<crate::security::MessageSecurity>,
+    /// The Subject its encryption hid (protected headers), to show in place of the outer
+    /// one (often "..."); thread rows show it already.
+    #[uniffi(default = None)]
+    pub protected_subject: Option<String>,
 }
 
 /// Whether a draft being edited is still there (`Engine::draft_state`).
@@ -734,6 +743,12 @@ pub struct OutgoingMessage {
     /// `from` (`Alias.reply_to`).
     #[uniffi(default = None)]
     pub reply_to: Option<Person>,
+    /// Sign and/or encrypt it, with OpenPGP or S/MIME (`Engine::account_security` says
+    /// which the account can, and its default). `None`: neither. Sending refuses what
+    /// cannot be done (`NimbraError::Protection`); a draft asking to be encrypted is saved
+    /// encrypted to the sender alone.
+    #[uniffi(default = None)]
+    pub protection: Option<crate::security::MessageProtection>,
 }
 
 /// How a wait for changes ended (`ChangeWatch::wait`).
@@ -814,6 +829,10 @@ pub struct DraftMessage {
     /// Who it is from, as saved (the account or one of its aliases); `None` when the
     /// draft names no one.
     pub from: Option<Person>,
+    /// The signing and encryption it was saved asking for, to send it with; `None` for
+    /// neither.
+    #[uniffi(default = None)]
+    pub protection: Option<crate::security::MessageProtection>,
 }
 
 /// Where a draft is once saved (`save_draft`). Gmail gives a draft a new message at every
@@ -1454,7 +1473,9 @@ impl From<&listing::Row> for ThreadRow {
                 .filter(|address| mail::is_address(address))
                 .map(String::from),
             subject: row.subject.clone(),
-            snippet: row.snippet.clone(),
+            // The decrypted text once an OpenPGP message is read, not the list's snippet
+            // of the encrypted one.
+            snippet: row.preview().to_string(),
             timestamp_ms: row.timestamp_ms,
             message_count: row
                 .thread
@@ -1502,6 +1523,8 @@ impl MailMessage {
             own_copy: header.own_copy,
             bin: header.bin.map(Into::into),
             unread: false,
+            security: crate::security::message_security(&header.security),
+            protected_subject: header.protected_subject.clone(),
         }
     }
 }
@@ -1669,6 +1692,8 @@ impl From<&mail::Message> for MailMessage {
             own_copy: message.own_copy,
             bin: message.bin.map(Into::into),
             unread: message.unread,
+            security: crate::security::message_security(&message.security),
+            protected_subject: message.protected_subject.clone(),
         }
     }
 }
@@ -1785,8 +1810,7 @@ impl From<&OutgoingMessage> for mail::Outgoing {
                 name: to.name.clone(),
                 address: to.address.clone(),
             }),
-            // No S/MIME in the iOS app yet.
-            protection: Default::default(),
+            protection: message.protection.map(Into::into).unwrap_or_default(),
         }
     }
 }
@@ -1817,6 +1841,9 @@ impl From<&mail::Outgoing> for OutgoingMessage {
             }),
             from: message.from.as_ref().map(Person::from),
             reply_to: message.reply_to.as_ref().map(Person::from),
+            protection: Some(message.protection)
+                .filter(|protection| protection.any())
+                .map(Into::into),
         }
     }
 }
@@ -1840,6 +1867,9 @@ impl From<mail::Draft> for DraftMessage {
                 references: reply.references,
             }),
             from: draft.from.as_ref().map(Person::from),
+            protection: Some(draft.protection)
+                .filter(|protection| protection.any())
+                .map(Into::into),
         }
     }
 }

@@ -143,9 +143,10 @@ fn moved(job: &Job, why: LeftBehind) -> MovedToDrafts {
 
 #[uniffi::export]
 impl Engine {
-    /// Send: checks the message as the Mac does, keeps it on the device and hands it back,
-    /// held. `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or
-    /// `undo` it before. `draft_id` is its saved draft, which sending uses up. Disk and
+    /// Send: checks the message as the Mac does (its signing and encryption too:
+    /// `NimbraError::Protection`), keeps it on the device and hands it back, held.
+    /// `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or `undo`
+    /// it before. `draft_id` is its saved draft, which sending uses up. Disk and
     /// Keychain.
     pub fn queue_send(
         &self,
@@ -155,6 +156,7 @@ impl Engine {
     ) -> Result<Arc<OutgoingSend>> {
         let outgoing = self.outgoing(&account_id, &message);
         outbox::ready(&outgoing).map_err(not_ready)?;
+        self.check_protection(&account_id, &outgoing)?;
         let open = self.connect(&account_id)?;
         let serial = {
             let mut sends = locked(&self.sends);
@@ -309,6 +311,7 @@ impl Engine {
     ) -> Result<ScheduledSend> {
         let outgoing = self.outgoing(&account_id, &message);
         outbox::ready(&outgoing).map_err(not_ready)?;
+        self.check_protection(&account_id, &outgoing)?;
         let open = self.connect(&account_id)?;
         let draft_id = open.client.save_draft(draft_id.as_deref(), &outgoing)?.id;
         let item = scheduled::Scheduled {

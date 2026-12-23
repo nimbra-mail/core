@@ -1949,6 +1949,137 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func refreshMailbox(accountId: String, mailbox: Mailbox) throws  -> ThreadPage
     
     /**
+     * Add key, under a message with a key attached (`is_openpgp_key_file`): downloads the
+     * attachment and adds its keys to the book, trusted on first use (`attached`). What
+     * was added. Network (the attachment) and disk.
+     */
+    func addAttachedOpenpgpKey(accountId: String, messageId: String, attachmentId: String) throws  -> [OpenPgpKey]
+    
+    /**
+     * Find key: looks `address` up in its own domain's Web Key Directory and keeps what it
+     * finds in the book (`wkd`, trusted on first use). Only when the account has a key of
+     * its own and the book has no usable key for `address`; `None` when it did not look
+     * or found nothing (offer `search_openpgp_keyserver` then). Keychain, network
+     * (`openpgpkey.<domain>` and `<domain>`, HTTPS only) and disk.
+     */
+    func discoverOpenpgpKey(accountId: String, address: String) throws  -> OpenPgpKey?
+    
+    /**
+     * The account's secret key, armored, for a backup the user saves, locked with
+     * `passphrase` when one is given (strongly advised: without one, the file is the key).
+     * The only call that hands out a secret: never log or cache what it returns. `None`
+     * without a key. Keychain.
+     */
+    func exportOpenpgpBackup(accountId: String, passphrase: String?) throws  -> String?
+    
+    /**
+     * The account's public key, armored, to hand out or save as a file; `None` without a
+     * key. Keychain.
+     */
+    func exportOpenpgpPublicKey(accountId: String) throws  -> String?
+    
+    /**
+     * Makes a new key (Ed25519, with an encryption subkey) for the account's name and
+     * address, in place of any it had, and puts its public half in the key book as
+     * verified. Keychain and disk.
+     */
+    func generateOpenpgpKey(accountId: String) throws  -> OpenPgpKey
+    
+    /**
+     * Imports a secret key (a `.asc` or `.gpg` file, armored or binary, a few at most) as
+     * the account's, in place of any it had, once it is checked: a secret key, for the
+     * account's address or one of its aliases, that can sign or be encrypted to. Its
+     * passphrase unlocks it once and is never kept: `KeyImport` with `needsPassphrase`
+     * asks for it (then call again with it), `wrongPassphrase` says it did not unlock it.
+     * Its public half goes in the key book as verified. Keychain and disk.
+     */
+    func importOpenpgpKey(accountId: String, bytes: Data, passphrase: String?) throws  -> OpenPgpKey
+    
+    /**
+     * Imports other people's public keys (a file or paste, armored or binary, one or
+     * many) into the book, under all their addresses, as verified: the user chose them. A
+     * different key for an address that had a verified one comes in `changed`. What was
+     * added; `KeyImport` with `unreadable` when there is no key in it. Disk.
+     */
+    func importOpenpgpPublicKeys(bytes: Data) throws  -> [OpenPgpKey]
+    
+    /**
+     * Which of `addresses` (the recipients, as typed or bare) mail cannot be encrypted to
+     * with OpenPGP yet: the book has no usable key for them. Disk.
+     */
+    func missingOpenpgpKeys(addresses: [String])  -> [String]
+    
+    /**
+     * Every key in the book, by address, oldest first. Disk (the first time a run, and
+     * after a change; the book is never made by reading it).
+     */
+    func openpgpBook()  -> [KnownOpenPgpKey]
+    
+    /**
+     * The key mail to `address` is encrypted to, if the book has one; else a `changed`
+     * one waiting for the user's word, to show. Disk.
+     */
+    func openpgpBookKey(address: String)  -> KnownOpenPgpKey?
+    
+    /**
+     * The account's OpenPGP key, if it has one on this device. Keychain (the first time
+     * a run; a Keychain that refused is not asked again until `refresh_openpgp_key`).
+     */
+    func openpgpKey(accountId: String) throws  -> OpenPgpKey?
+    
+    /**
+     * For a key the book marks `changed`: the key it had before for the same address, the
+     * one the user verified or wrote to, to show both for comparing. Disk.
+     */
+    func openpgpKeyBefore(fingerprint: String)  -> KnownOpenPgpKey?
+    
+    /**
+     * The book's entry for the key with this fingerprint (a message's signer,
+     * `SecurityCertificate::fingerprint`), if it is there. Disk.
+     */
+    func openpgpKnownKey(fingerprint: String)  -> KnownOpenPgpKey?
+    
+    /**
+     * Attach my public key: the account's public key as a file for
+     * `OutgoingMessage::files` (`OpenPGP_0x….asc`, `application/pgp-keys`), so the
+     * recipient can add it and write back encrypted. Signed or encrypted OpenPGP mail
+     * carries it in its Autocrypt header already. `None` without a key. Keychain.
+     */
+    func openpgpPublicKeyFile(accountId: String) throws  -> OutgoingFile?
+    
+    /**
+     * Asks the Keychain for the account's key again on next use (after it refused, say,
+     * before the device was first unlocked). Memory only.
+     */
+    func refreshOpenpgpKey(accountId: String) 
+    
+    /**
+     * Takes the key with this fingerprint out of the book. Disk.
+     */
+    func removeOpenpgpBookKey(fingerprint: String) throws 
+    
+    /**
+     * Forgets the account's key on this device, with its OpenPGP defaults and its choice
+     * between OpenPGP and S/MIME. Its public half stays in the key book. Keychain and disk.
+     */
+    func removeOpenpgpKey(accountId: String) throws 
+    
+    /**
+     * Looks `address` up on keys.openpgp.org (which lists only addresses their owners
+     * confirmed) and keeps what it finds (`keyserver`, trusted on first use). Only when
+     * the user asks: the server learns whom they are about to write to. `None` when it
+     * has none. Network and disk.
+     */
+    func searchOpenpgpKeyserver(address: String) throws  -> OpenPgpKey?
+    
+    /**
+     * The user compared this key's fingerprint with its owner's: it is verified for its
+     * addresses, and its signatures show as trusted. On a `changed` key this accepts it:
+     * mail to its addresses is encrypted to it from now on. Disk.
+     */
+    func verifyOpenpgpKey(fingerprint: String) throws 
+    
+    /**
      * Stops pushing the account to this device: call it before `remove_account` and when
      * the user turns its notifications off. The server forgets it first (that needs no
      * sign-in); then Gmail stops watching when no device is left for the address, or the
@@ -2004,6 +2135,44 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func renewPush(accountId: String, target: PushTarget, registration: PushRegistration) throws  -> PushRegistration
     
     /**
+     * Whether the account has an OpenPGP key and an S/MIME certificate here, the standard
+     * its new mail uses and what that asks for by default: for the composer's Sign and
+     * Encrypt, and the account's Security settings. Keychain (the first time a run).
+     */
+    func accountSecurity(accountId: String) throws  -> AccountSecurity
+    
+    /**
+     * Picks the standard new mail from the account uses when it has both an OpenPGP key
+     * and an S/MIME certificate: its defaults (Sign, Encrypt) move with it, so it asks
+     * for the same in the other one. `invalid` unless the account has both (only then
+     * is there a choice to show). Keychain and disk.
+     */
+    func chooseSecurityScheme(accountId: String, scheme: SecurityScheme) throws 
+    
+    /**
+     * Parses one raw RFC 5322 message (a `.eml`) as `parse_message` does, with the
+     * account's keys: an encrypted one is decrypted with its OpenPGP key or S/MIME
+     * certificate, and its `security` says so. `None` when it is not a message. Keychain.
+     */
+    func parseMessageForAccount(accountId: String, raw: Data) throws  -> MailMessage?
+    
+    /**
+     * Why `message` cannot go as its `protection` asks, checked as Send checks it: no key
+     * or certificate for the account or the address it is from, an expired one, or
+     * recipients without one (`missingKeys`, for the composer's error with Find key under
+     * it). `None` when it asks for nothing or can go. `queue_send` and `schedule_send`
+     * refuse such a message with `NimbraError::Protection`. Disk and Keychain.
+     */
+    func protectionProblem(accountId: String, message: OutgoingMessage) throws  -> ProtectionProblem?
+    
+    /**
+     * Sets what new mail from the account asks for by default (Sign, Encrypt), in the
+     * standard it uses (`AccountSecurity::scheme`). `invalid` for an account with neither
+     * a key nor a certificate. Keychain and disk.
+     */
+    func setDefaultProtection(accountId: String, sign: Bool, encrypt: Bool) throws 
+    
+    /**
      * Takes a message off the send-later list. Its draft stays in Drafts. Disk.
      */
     func cancelScheduled(accountId: String, draftId: String) throws 
@@ -2034,9 +2203,10 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func pendingWork(accountId: String) throws  -> PendingWork
     
     /**
-     * Send: checks the message as the Mac does, keeps it on the device and hands it back,
-     * held. `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or
-     * `undo` it before. `draft_id` is its saved draft, which sending uses up. Disk and
+     * Send: checks the message as the Mac does (its signing and encryption too:
+     * `NimbraError::Protection`), keeps it on the device and hands it back, held.
+     * `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or `undo`
+     * it before. `draft_id` is its saved draft, which sending uses up. Disk and
      * Keychain.
      */
     func queueSend(accountId: String, message: OutgoingMessage, draftId: String?) throws  -> OutgoingSend
@@ -2082,6 +2252,34 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Memory only.
      */
     func waitForConnection(send: OutgoingSend) 
+    
+    /**
+     * Imports a PKCS#12 file as the account's certificate, in place of any it had, once it
+     * is checked: `password` opens it, it holds the certificate's private key, and the
+     * certificate is for mail, for the account's address or one of its aliases, and not
+     * expired (`KeyImport` says which it is not). The file and its password are never
+     * kept. Keychain and disk.
+     */
+    func importSmimeCertificate(accountId: String, p12: Data, password: String) throws  -> SecurityCertificate
+    
+    /**
+     * Which of `addresses` (the recipients, as typed or bare) mail cannot be encrypted to
+     * with S/MIME yet: no trusted signature from them brought a certificate that is still
+     * valid. Disk.
+     */
+    func missingSmimeCertificates(addresses: [String])  -> [String]
+    
+    /**
+     * Forgets the account's certificate and key on this device, with its S/MIME defaults
+     * and its choice between S/MIME and OpenPGP. Keychain and disk.
+     */
+    func removeSmimeCertificate(accountId: String) throws 
+    
+    /**
+     * The account's S/MIME certificate, if it has one on this device. Keychain (the first
+     * time a run).
+     */
+    func smimeCertificate(accountId: String) throws  -> SecurityCertificate?
     
     /**
      * The id of the Space shown; empty when there are no Spaces. Memory only.
@@ -4006,6 +4204,290 @@ open func refreshMailbox(accountId: String, mailbox: Mailbox)throws  -> ThreadPa
 }
     
     /**
+     * Add key, under a message with a key attached (`is_openpgp_key_file`): downloads the
+     * attachment and adds its keys to the book, trusted on first use (`attached`). What
+     * was added. Network (the attachment) and disk.
+     */
+open func addAttachedOpenpgpKey(accountId: String, messageId: String, attachmentId: String)throws  -> [OpenPgpKey]  {
+    return try  FfiConverterSequenceTypeOpenPgpKey.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_add_attached_openpgp_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(messageId),
+        FfiConverterString.lower(attachmentId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Find key: looks `address` up in its own domain's Web Key Directory and keeps what it
+     * finds in the book (`wkd`, trusted on first use). Only when the account has a key of
+     * its own and the book has no usable key for `address`; `None` when it did not look
+     * or found nothing (offer `search_openpgp_keyserver` then). Keychain, network
+     * (`openpgpkey.<domain>` and `<domain>`, HTTPS only) and disk.
+     */
+open func discoverOpenpgpKey(accountId: String, address: String)throws  -> OpenPgpKey?  {
+    return try  FfiConverterOptionTypeOpenPgpKey.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_discover_openpgp_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The account's secret key, armored, for a backup the user saves, locked with
+     * `passphrase` when one is given (strongly advised: without one, the file is the key).
+     * The only call that hands out a secret: never log or cache what it returns. `None`
+     * without a key. Keychain.
+     */
+open func exportOpenpgpBackup(accountId: String, passphrase: String?)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_export_openpgp_backup(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterOptionString.lower(passphrase),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The account's public key, armored, to hand out or save as a file; `None` without a
+     * key. Keychain.
+     */
+open func exportOpenpgpPublicKey(accountId: String)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_export_openpgp_public_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Makes a new key (Ed25519, with an encryption subkey) for the account's name and
+     * address, in place of any it had, and puts its public half in the key book as
+     * verified. Keychain and disk.
+     */
+open func generateOpenpgpKey(accountId: String)throws  -> OpenPgpKey  {
+    return try  FfiConverterTypeOpenPgpKey_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_generate_openpgp_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Imports a secret key (a `.asc` or `.gpg` file, armored or binary, a few at most) as
+     * the account's, in place of any it had, once it is checked: a secret key, for the
+     * account's address or one of its aliases, that can sign or be encrypted to. Its
+     * passphrase unlocks it once and is never kept: `KeyImport` with `needsPassphrase`
+     * asks for it (then call again with it), `wrongPassphrase` says it did not unlock it.
+     * Its public half goes in the key book as verified. Keychain and disk.
+     */
+open func importOpenpgpKey(accountId: String, bytes: Data, passphrase: String?)throws  -> OpenPgpKey  {
+    return try  FfiConverterTypeOpenPgpKey_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_import_openpgp_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterData.lower(bytes),
+        FfiConverterOptionString.lower(passphrase),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Imports other people's public keys (a file or paste, armored or binary, one or
+     * many) into the book, under all their addresses, as verified: the user chose them. A
+     * different key for an address that had a verified one comes in `changed`. What was
+     * added; `KeyImport` with `unreadable` when there is no key in it. Disk.
+     */
+open func importOpenpgpPublicKeys(bytes: Data)throws  -> [OpenPgpKey]  {
+    return try  FfiConverterSequenceTypeOpenPgpKey.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_import_openpgp_public_keys(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(bytes),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Which of `addresses` (the recipients, as typed or bare) mail cannot be encrypted to
+     * with OpenPGP yet: the book has no usable key for them. Disk.
+     */
+open func missingOpenpgpKeys(addresses: [String]) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_missing_openpgp_keys(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(addresses),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Every key in the book, by address, oldest first. Disk (the first time a run, and
+     * after a change; the book is never made by reading it).
+     */
+open func openpgpBook() -> [KnownOpenPgpKey]  {
+    return try!  FfiConverterSequenceTypeKnownOpenPgpKey.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_openpgp_book(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The key mail to `address` is encrypted to, if the book has one; else a `changed`
+     * one waiting for the user's word, to show. Disk.
+     */
+open func openpgpBookKey(address: String) -> KnownOpenPgpKey?  {
+    return try!  FfiConverterOptionTypeKnownOpenPgpKey.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_openpgp_book_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The account's OpenPGP key, if it has one on this device. Keychain (the first time
+     * a run; a Keychain that refused is not asked again until `refresh_openpgp_key`).
+     */
+open func openpgpKey(accountId: String)throws  -> OpenPgpKey?  {
+    return try  FfiConverterOptionTypeOpenPgpKey.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_openpgp_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * For a key the book marks `changed`: the key it had before for the same address, the
+     * one the user verified or wrote to, to show both for comparing. Disk.
+     */
+open func openpgpKeyBefore(fingerprint: String) -> KnownOpenPgpKey?  {
+    return try!  FfiConverterOptionTypeKnownOpenPgpKey.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_openpgp_key_before(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(fingerprint),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The book's entry for the key with this fingerprint (a message's signer,
+     * `SecurityCertificate::fingerprint`), if it is there. Disk.
+     */
+open func openpgpKnownKey(fingerprint: String) -> KnownOpenPgpKey?  {
+    return try!  FfiConverterOptionTypeKnownOpenPgpKey.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_openpgp_known_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(fingerprint),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Attach my public key: the account's public key as a file for
+     * `OutgoingMessage::files` (`OpenPGP_0x….asc`, `application/pgp-keys`), so the
+     * recipient can add it and write back encrypted. Signed or encrypted OpenPGP mail
+     * carries it in its Autocrypt header already. `None` without a key. Keychain.
+     */
+open func openpgpPublicKeyFile(accountId: String)throws  -> OutgoingFile?  {
+    return try  FfiConverterOptionTypeOutgoingFile.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_openpgp_public_key_file(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Asks the Keychain for the account's key again on next use (after it refused, say,
+     * before the device was first unlocked). Memory only.
+     */
+open func refreshOpenpgpKey(accountId: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_refresh_openpgp_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Takes the key with this fingerprint out of the book. Disk.
+     */
+open func removeOpenpgpBookKey(fingerprint: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_remove_openpgp_book_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(fingerprint),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Forgets the account's key on this device, with its OpenPGP defaults and its choice
+     * between OpenPGP and S/MIME. Its public half stays in the key book. Keychain and disk.
+     */
+open func removeOpenpgpKey(accountId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_remove_openpgp_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Looks `address` up on keys.openpgp.org (which lists only addresses their owners
+     * confirmed) and keeps what it finds (`keyserver`, trusted on first use). Only when
+     * the user asks: the server learns whom they are about to write to. `None` when it
+     * has none. Network and disk.
+     */
+open func searchOpenpgpKeyserver(address: String)throws  -> OpenPgpKey?  {
+    return try  FfiConverterOptionTypeOpenPgpKey.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_search_openpgp_keyserver(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The user compared this key's fingerprint with its owner's: it is verified for its
+     * addresses, and its signatures show as trusted. On a `changed` key this accepts it:
+     * mail to its addresses is encrypted to it from now on. Disk.
+     */
+open func verifyOpenpgpKey(fingerprint: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_verify_openpgp_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(fingerprint),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Stops pushing the account to this device: call it before `remove_account` and when
      * the user turns its notifications off. The server forgets it first (that needs no
      * sign-in); then Gmail stops watching when no device is left for the address, or the
@@ -4107,6 +4589,87 @@ open func renewPush(accountId: String, target: PushTarget, registration: PushReg
 }
     
     /**
+     * Whether the account has an OpenPGP key and an S/MIME certificate here, the standard
+     * its new mail uses and what that asks for by default: for the composer's Sign and
+     * Encrypt, and the account's Security settings. Keychain (the first time a run).
+     */
+open func accountSecurity(accountId: String)throws  -> AccountSecurity  {
+    return try  FfiConverterTypeAccountSecurity_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_account_security(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Picks the standard new mail from the account uses when it has both an OpenPGP key
+     * and an S/MIME certificate: its defaults (Sign, Encrypt) move with it, so it asks
+     * for the same in the other one. `invalid` unless the account has both (only then
+     * is there a choice to show). Keychain and disk.
+     */
+open func chooseSecurityScheme(accountId: String, scheme: SecurityScheme)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_choose_security_scheme(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterTypeSecurityScheme_lower(scheme),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Parses one raw RFC 5322 message (a `.eml`) as `parse_message` does, with the
+     * account's keys: an encrypted one is decrypted with its OpenPGP key or S/MIME
+     * certificate, and its `security` says so. `None` when it is not a message. Keychain.
+     */
+open func parseMessageForAccount(accountId: String, raw: Data)throws  -> MailMessage?  {
+    return try  FfiConverterOptionTypeMailMessage.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_parse_message_for_account(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterData.lower(raw),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Why `message` cannot go as its `protection` asks, checked as Send checks it: no key
+     * or certificate for the account or the address it is from, an expired one, or
+     * recipients without one (`missingKeys`, for the composer's error with Find key under
+     * it). `None` when it asks for nothing or can go. `queue_send` and `schedule_send`
+     * refuse such a message with `NimbraError::Protection`. Disk and Keychain.
+     */
+open func protectionProblem(accountId: String, message: OutgoingMessage)throws  -> ProtectionProblem?  {
+    return try  FfiConverterOptionTypeProtectionProblem.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_protection_problem(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterTypeOutgoingMessage_lower(message),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Sets what new mail from the account asks for by default (Sign, Encrypt), in the
+     * standard it uses (`AccountSecurity::scheme`). `invalid` for an account with neither
+     * a key nor a certificate. Keychain and disk.
+     */
+open func setDefaultProtection(accountId: String, sign: Bool, encrypt: Bool)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_default_protection(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterBool.lower(sign),
+        FfiConverterBool.lower(encrypt),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Takes a message off the send-later list. Its draft stays in Drafts. Disk.
      */
 open func cancelScheduled(accountId: String, draftId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -4169,9 +4732,10 @@ open func pendingWork(accountId: String)throws  -> PendingWork  {
 }
     
     /**
-     * Send: checks the message as the Mac does, keeps it on the device and hands it back,
-     * held. `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or
-     * `undo` it before. `draft_id` is its saved draft, which sending uses up. Disk and
+     * Send: checks the message as the Mac does (its signing and encryption too:
+     * `NimbraError::Protection`), keeps it on the device and hands it back, held.
+     * `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or `undo`
+     * it before. `draft_id` is its saved draft, which sending uses up. Disk and
      * Keychain.
      */
 open func queueSend(accountId: String, message: OutgoingMessage, draftId: String?)throws  -> OutgoingSend  {
@@ -4276,6 +4840,67 @@ open func waitForConnection(send: OutgoingSend)  {try! rustCall() {
         FfiConverterTypeOutgoingSend_lower(send),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Imports a PKCS#12 file as the account's certificate, in place of any it had, once it
+     * is checked: `password` opens it, it holds the certificate's private key, and the
+     * certificate is for mail, for the account's address or one of its aliases, and not
+     * expired (`KeyImport` says which it is not). The file and its password are never
+     * kept. Keychain and disk.
+     */
+open func importSmimeCertificate(accountId: String, p12: Data, password: String)throws  -> SecurityCertificate  {
+    return try  FfiConverterTypeSecurityCertificate_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_import_smime_certificate(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterData.lower(p12),
+        FfiConverterString.lower(password),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Which of `addresses` (the recipients, as typed or bare) mail cannot be encrypted to
+     * with S/MIME yet: no trusted signature from them brought a certificate that is still
+     * valid. Disk.
+     */
+open func missingSmimeCertificates(addresses: [String]) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_missing_smime_certificates(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(addresses),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Forgets the account's certificate and key on this device, with its S/MIME defaults
+     * and its choice between S/MIME and OpenPGP. Keychain and disk.
+     */
+open func removeSmimeCertificate(accountId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_remove_smime_certificate(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The account's S/MIME certificate, if it has one on this device. Keychain (the first
+     * time a run).
+     */
+open func smimeCertificate(accountId: String)throws  -> SecurityCertificate?  {
+    return try  FfiConverterOptionTypeSecurityCertificate.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_smime_certificate(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -5706,6 +6331,101 @@ public func FfiConverterTypeAccount_lift(_ buf: RustBuffer) throws -> Account {
 
 
 /**
+ * An account's keys and what its new mail asks for (`Engine::account_security`).
+ */
+public struct AccountSecurity: Equatable, Hashable {
+    /**
+     * It has an OpenPGP key on this device.
+     */
+    public var hasOpenpgpKey: Bool
+    /**
+     * It has an S/MIME certificate on this device.
+     */
+    public var hasSmimeCertificate: Bool
+    /**
+     * The standard new mail is signed and encrypted with: the only one it has, or with
+     * both the one chosen (`choose_security_scheme`), else the one whose defaults ask for
+     * something (OpenPGP's first), else S/MIME. `None` with neither: show no Sign or
+     * Encrypt in the composer.
+     */
+    public var scheme: SecurityScheme?
+    /**
+     * What new mail asks for by default, in `scheme` (nothing with neither).
+     */
+    public var protection: MessageProtection
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * It has an OpenPGP key on this device.
+         */hasOpenpgpKey: Bool, 
+        /**
+         * It has an S/MIME certificate on this device.
+         */hasSmimeCertificate: Bool, 
+        /**
+         * The standard new mail is signed and encrypted with: the only one it has, or with
+         * both the one chosen (`choose_security_scheme`), else the one whose defaults ask for
+         * something (OpenPGP's first), else S/MIME. `None` with neither: show no Sign or
+         * Encrypt in the composer.
+         */scheme: SecurityScheme?, 
+        /**
+         * What new mail asks for by default, in `scheme` (nothing with neither).
+         */protection: MessageProtection) {
+        self.hasOpenpgpKey = hasOpenpgpKey
+        self.hasSmimeCertificate = hasSmimeCertificate
+        self.scheme = scheme
+        self.protection = protection
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AccountSecurity: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAccountSecurity: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AccountSecurity {
+        return
+            try AccountSecurity(
+                hasOpenpgpKey: FfiConverterBool.read(from: &buf), 
+                hasSmimeCertificate: FfiConverterBool.read(from: &buf), 
+                scheme: FfiConverterOptionTypeSecurityScheme.read(from: &buf), 
+                protection: FfiConverterTypeMessageProtection.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AccountSecurity, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.hasOpenpgpKey, into: &buf)
+        FfiConverterBool.write(value.hasSmimeCertificate, into: &buf)
+        FfiConverterOptionTypeSecurityScheme.write(value.scheme, into: &buf)
+        FfiConverterTypeMessageProtection.write(value.protection, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccountSecurity_lift(_ buf: RustBuffer) throws -> AccountSecurity {
+    return try FfiConverterTypeAccountSecurity.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAccountSecurity_lower(_ value: AccountSecurity) -> RustBuffer {
+    return FfiConverterTypeAccountSecurity.lower(value)
+}
+
+
+/**
  * What one account takes on this device (`Engine::storage`).
  */
 public struct AccountStorage: Equatable, Hashable {
@@ -6517,6 +7237,11 @@ public struct DraftMessage: Equatable, Hashable {
      * draft names no one.
      */
     public var from: Person?
+    /**
+     * The signing and encryption it was saved asking for, to send it with; `None` for
+     * neither.
+     */
+    public var protection: MessageProtection?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6536,7 +7261,11 @@ public struct DraftMessage: Equatable, Hashable {
         /**
          * Who it is from, as saved (the account or one of its aliases); `None` when the
          * draft names no one.
-         */from: Person?) {
+         */from: Person?, 
+        /**
+         * The signing and encryption it was saved asking for, to send it with; `None` for
+         * neither.
+         */protection: MessageProtection? = nil) {
         self.id = id
         self.threadId = threadId
         self.to = to
@@ -6549,6 +7278,7 @@ public struct DraftMessage: Equatable, Hashable {
         self.attachments = attachments
         self.reply = reply
         self.from = from
+        self.protection = protection
     }
 
     
@@ -6578,7 +7308,8 @@ public struct FfiConverterTypeDraftMessage: FfiConverterRustBuffer {
                 html: FfiConverterOptionString.read(from: &buf), 
                 attachments: FfiConverterSequenceTypeAttachmentInfo.read(from: &buf), 
                 reply: FfiConverterOptionTypeReplyRef.read(from: &buf), 
-                from: FfiConverterOptionTypePerson.read(from: &buf)
+                from: FfiConverterOptionTypePerson.read(from: &buf), 
+                protection: FfiConverterOptionTypeMessageProtection.read(from: &buf)
         )
     }
 
@@ -6595,6 +7326,7 @@ public struct FfiConverterTypeDraftMessage: FfiConverterRustBuffer {
         FfiConverterSequenceTypeAttachmentInfo.write(value.attachments, into: &buf)
         FfiConverterOptionTypeReplyRef.write(value.reply, into: &buf)
         FfiConverterOptionTypePerson.write(value.from, into: &buf)
+        FfiConverterOptionTypeMessageProtection.write(value.protection, into: &buf)
     }
 }
 
@@ -7113,6 +7845,81 @@ public func FfiConverterTypeJmapDiscovery_lift(_ buf: RustBuffer) throws -> Jmap
 }
 
 
+/**
+ * A public key in the key book.
+ */
+public struct KnownOpenPgpKey: Equatable, Hashable {
+    public var key: OpenPgpKey
+    public var origin: OpenPgpKeyOrigin
+    public var trust: OpenPgpKeyTrust
+    /**
+     * When it was first and last seen, in ms since 1970.
+     */
+    public var firstSeenMs: Int64
+    public var lastSeenMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: OpenPgpKey, origin: OpenPgpKeyOrigin, trust: OpenPgpKeyTrust, 
+        /**
+         * When it was first and last seen, in ms since 1970.
+         */firstSeenMs: Int64, lastSeenMs: Int64) {
+        self.key = key
+        self.origin = origin
+        self.trust = trust
+        self.firstSeenMs = firstSeenMs
+        self.lastSeenMs = lastSeenMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension KnownOpenPgpKey: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeKnownOpenPgpKey: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> KnownOpenPgpKey {
+        return
+            try KnownOpenPgpKey(
+                key: FfiConverterTypeOpenPgpKey.read(from: &buf), 
+                origin: FfiConverterTypeOpenPgpKeyOrigin.read(from: &buf), 
+                trust: FfiConverterTypeOpenPgpKeyTrust.read(from: &buf), 
+                firstSeenMs: FfiConverterInt64.read(from: &buf), 
+                lastSeenMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: KnownOpenPgpKey, into buf: inout [UInt8]) {
+        FfiConverterTypeOpenPgpKey.write(value.key, into: &buf)
+        FfiConverterTypeOpenPgpKeyOrigin.write(value.origin, into: &buf)
+        FfiConverterTypeOpenPgpKeyTrust.write(value.trust, into: &buf)
+        FfiConverterInt64.write(value.firstSeenMs, into: &buf)
+        FfiConverterInt64.write(value.lastSeenMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKnownOpenPgpKey_lift(_ buf: RustBuffer) throws -> KnownOpenPgpKey {
+    return try FfiConverterTypeKnownOpenPgpKey.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeKnownOpenPgpKey_lower(_ value: KnownOpenPgpKey) -> RustBuffer {
+    return FfiConverterTypeKnownOpenPgpKey.lower(value)
+}
+
+
 public struct Label: Equatable, Hashable {
     public var id: String
     public var name: String
@@ -7360,6 +8167,17 @@ public struct MailMessage: Equatable, Hashable {
      * row says (the row is unread and it is not the account's own copy).
      */
     public var unread: Bool
+    /**
+     * Its signature and encryption (OpenPGP or S/MIME), as checked when it was read with
+     * the account's keys; `None` for mail with neither, and for a message kept before it
+     * was read.
+     */
+    public var security: MessageSecurity?
+    /**
+     * The Subject its encryption hid (protected headers), to show in place of the outer
+     * one (often "..."); thread rows show it already.
+     */
+    public var protectedSubject: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -7412,7 +8230,16 @@ public struct MailMessage: Equatable, Hashable {
          * never is), so a conversation opens on its unread messages, as on the Mac. From
          * `cached_thread`, as last read: an older message as it was then, the latest as its
          * row says (the row is unread and it is not the account's own copy).
-         */unread: Bool = false) {
+         */unread: Bool = false, 
+        /**
+         * Its signature and encryption (OpenPGP or S/MIME), as checked when it was read with
+         * the account's keys; `None` for mail with neither, and for a message kept before it
+         * was read.
+         */security: MessageSecurity? = nil, 
+        /**
+         * The Subject its encryption hid (protected headers), to show in place of the outer
+         * one (often "..."); thread rows show it already.
+         */protectedSubject: String? = nil) {
         self.key = key
         self.from = from
         self.to = to
@@ -7434,6 +8261,8 @@ public struct MailMessage: Equatable, Hashable {
         self.ownCopy = ownCopy
         self.bin = bin
         self.unread = unread
+        self.security = security
+        self.protectedSubject = protectedSubject
     }
 
     
@@ -7472,7 +8301,9 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
                 authenticity: FfiConverterTypeAuthenticity.read(from: &buf), 
                 ownCopy: FfiConverterBool.read(from: &buf), 
                 bin: FfiConverterOptionTypeMessageBin.read(from: &buf), 
-                unread: FfiConverterBool.read(from: &buf)
+                unread: FfiConverterBool.read(from: &buf), 
+                security: FfiConverterOptionTypeMessageSecurity.read(from: &buf), 
+                protectedSubject: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -7498,6 +8329,8 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
         FfiConverterBool.write(value.ownCopy, into: &buf)
         FfiConverterOptionTypeMessageBin.write(value.bin, into: &buf)
         FfiConverterBool.write(value.unread, into: &buf)
+        FfiConverterOptionTypeMessageSecurity.write(value.security, into: &buf)
+        FfiConverterOptionString.write(value.protectedSubject, into: &buf)
     }
 }
 
@@ -7847,6 +8680,227 @@ public func FfiConverterTypeMailtoDraft_lift(_ buf: RustBuffer) throws -> Mailto
 }
 
 
+/**
+ * What a message written asks for (`OutgoingMessage::protection`), and an account's
+ * default for new mail (`AccountSecurity::protection`).
+ */
+public struct MessageProtection: Equatable, Hashable {
+    /**
+     * Signed with the sender's key or certificate.
+     */
+    public var sign: Bool
+    /**
+     * Encrypted to every recipient's key or certificate and the sender's own. A draft
+     * that asks for it is saved encrypted to the sender alone (and never signed).
+     */
+    public var encrypt: Bool
+    public var scheme: SecurityScheme
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Signed with the sender's key or certificate.
+         */sign: Bool, 
+        /**
+         * Encrypted to every recipient's key or certificate and the sender's own. A draft
+         * that asks for it is saved encrypted to the sender alone (and never signed).
+         */encrypt: Bool, scheme: SecurityScheme) {
+        self.sign = sign
+        self.encrypt = encrypt
+        self.scheme = scheme
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MessageProtection: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMessageProtection: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MessageProtection {
+        return
+            try MessageProtection(
+                sign: FfiConverterBool.read(from: &buf), 
+                encrypt: FfiConverterBool.read(from: &buf), 
+                scheme: FfiConverterTypeSecurityScheme.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MessageProtection, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.sign, into: &buf)
+        FfiConverterBool.write(value.encrypt, into: &buf)
+        FfiConverterTypeSecurityScheme.write(value.scheme, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMessageProtection_lift(_ buf: RustBuffer) throws -> MessageProtection {
+    return try FfiConverterTypeMessageProtection.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMessageProtection_lower(_ value: MessageProtection) -> RustBuffer {
+    return FfiConverterTypeMessageProtection.lower(value)
+}
+
+
+/**
+ * What a message read was protected with (`MailMessage::security`). Only the whole
+ * message's signature is shown: a signed part inside an unsigned message says nothing.
+ */
+public struct MessageSecurity: Equatable, Hashable {
+    public var scheme: SecurityScheme
+    /**
+     * `None` when it is not signed.
+     */
+    public var signature: MessageSignature?
+    public var encryption: EncryptionState
+    /**
+     * OpenPGP: the key it was signed with is one the key book marks `changed` (another
+     * key came for an address whose key the user verified or wrote to). Show the calm
+     * warning the Mac shows, with the key before (`openpgp_key_before`).
+     */
+    public var signerKeyChanged: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(scheme: SecurityScheme, 
+        /**
+         * `None` when it is not signed.
+         */signature: MessageSignature?, encryption: EncryptionState, 
+        /**
+         * OpenPGP: the key it was signed with is one the key book marks `changed` (another
+         * key came for an address whose key the user verified or wrote to). Show the calm
+         * warning the Mac shows, with the key before (`openpgp_key_before`).
+         */signerKeyChanged: Bool) {
+        self.scheme = scheme
+        self.signature = signature
+        self.encryption = encryption
+        self.signerKeyChanged = signerKeyChanged
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MessageSecurity: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMessageSecurity: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MessageSecurity {
+        return
+            try MessageSecurity(
+                scheme: FfiConverterTypeSecurityScheme.read(from: &buf), 
+                signature: FfiConverterOptionTypeMessageSignature.read(from: &buf), 
+                encryption: FfiConverterTypeEncryptionState.read(from: &buf), 
+                signerKeyChanged: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MessageSecurity, into buf: inout [UInt8]) {
+        FfiConverterTypeSecurityScheme.write(value.scheme, into: &buf)
+        FfiConverterOptionTypeMessageSignature.write(value.signature, into: &buf)
+        FfiConverterTypeEncryptionState.write(value.encryption, into: &buf)
+        FfiConverterBool.write(value.signerKeyChanged, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMessageSecurity_lift(_ buf: RustBuffer) throws -> MessageSecurity {
+    return try FfiConverterTypeMessageSecurity.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMessageSecurity_lower(_ value: MessageSecurity) -> RustBuffer {
+    return FfiConverterTypeMessageSecurity.lower(value)
+}
+
+
+/**
+ * A message's signature, as checked.
+ */
+public struct MessageSignature: Equatable, Hashable {
+    public var verdict: SignatureVerdict
+    /**
+     * The certificate or key it was signed with, when known.
+     */
+    public var signer: SecurityCertificate?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(verdict: SignatureVerdict, 
+        /**
+         * The certificate or key it was signed with, when known.
+         */signer: SecurityCertificate?) {
+        self.verdict = verdict
+        self.signer = signer
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MessageSignature: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMessageSignature: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MessageSignature {
+        return
+            try MessageSignature(
+                verdict: FfiConverterTypeSignatureVerdict.read(from: &buf), 
+                signer: FfiConverterOptionTypeSecurityCertificate.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MessageSignature, into buf: inout [UInt8]) {
+        FfiConverterTypeSignatureVerdict.write(value.verdict, into: &buf)
+        FfiConverterOptionTypeSecurityCertificate.write(value.signer, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMessageSignature_lift(_ buf: RustBuffer) throws -> MessageSignature {
+    return try FfiConverterTypeMessageSignature.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMessageSignature_lower(_ value: MessageSignature) -> RustBuffer {
+    return FfiConverterTypeMessageSignature.lower(value)
+}
+
+
 public struct MovedToDrafts: Equatable, Hashable {
     public var subject: String
     public var why: LeftBehind
@@ -7968,6 +9022,147 @@ public func FfiConverterTypeMxRecord_lift(_ buf: RustBuffer) throws -> MxRecord 
 }
 
 
+/**
+ * A key, as the user is shown it: the account's own, or one in the key book.
+ */
+public struct OpenPgpKey: Equatable, Hashable {
+    /**
+     * The primary key's fingerprint, uppercase hex in groups of four, as GnuPG and
+     * Thunderbird show it. Pass it back as it is to the methods that take one.
+     */
+    public var fingerprint: String
+    /**
+     * The User IDs, as written ("Ana Lima <ana@example.com>"), primary first.
+     */
+    public var userIds: [String]
+    /**
+     * The addresses in them, lowercase (in the key book: the ones it is filed under).
+     */
+    public var addresses: [String]
+    /**
+     * When it was made, in ms since 1970.
+     */
+    public var createdMs: Int64
+    /**
+     * When it expires, in ms since 1970; `None` when it never does.
+     */
+    public var expiresMs: Int64?
+    /**
+     * Its primary key's algorithm, as shown ("Ed25519", "RSA 4096").
+     */
+    public var algorithm: String
+    /**
+     * It (or a subkey) can sign now.
+     */
+    public var canSign: Bool
+    /**
+     * It (or a subkey) can be encrypted to now.
+     */
+    public var canEncrypt: Bool
+    /**
+     * The secret key is on this device (only the account's own).
+     */
+    public var hasSecret: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The primary key's fingerprint, uppercase hex in groups of four, as GnuPG and
+         * Thunderbird show it. Pass it back as it is to the methods that take one.
+         */fingerprint: String, 
+        /**
+         * The User IDs, as written ("Ana Lima <ana@example.com>"), primary first.
+         */userIds: [String], 
+        /**
+         * The addresses in them, lowercase (in the key book: the ones it is filed under).
+         */addresses: [String], 
+        /**
+         * When it was made, in ms since 1970.
+         */createdMs: Int64, 
+        /**
+         * When it expires, in ms since 1970; `None` when it never does.
+         */expiresMs: Int64?, 
+        /**
+         * Its primary key's algorithm, as shown ("Ed25519", "RSA 4096").
+         */algorithm: String, 
+        /**
+         * It (or a subkey) can sign now.
+         */canSign: Bool, 
+        /**
+         * It (or a subkey) can be encrypted to now.
+         */canEncrypt: Bool, 
+        /**
+         * The secret key is on this device (only the account's own).
+         */hasSecret: Bool) {
+        self.fingerprint = fingerprint
+        self.userIds = userIds
+        self.addresses = addresses
+        self.createdMs = createdMs
+        self.expiresMs = expiresMs
+        self.algorithm = algorithm
+        self.canSign = canSign
+        self.canEncrypt = canEncrypt
+        self.hasSecret = hasSecret
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension OpenPgpKey: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOpenPgpKey: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OpenPgpKey {
+        return
+            try OpenPgpKey(
+                fingerprint: FfiConverterString.read(from: &buf), 
+                userIds: FfiConverterSequenceString.read(from: &buf), 
+                addresses: FfiConverterSequenceString.read(from: &buf), 
+                createdMs: FfiConverterInt64.read(from: &buf), 
+                expiresMs: FfiConverterOptionInt64.read(from: &buf), 
+                algorithm: FfiConverterString.read(from: &buf), 
+                canSign: FfiConverterBool.read(from: &buf), 
+                canEncrypt: FfiConverterBool.read(from: &buf), 
+                hasSecret: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: OpenPgpKey, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.fingerprint, into: &buf)
+        FfiConverterSequenceString.write(value.userIds, into: &buf)
+        FfiConverterSequenceString.write(value.addresses, into: &buf)
+        FfiConverterInt64.write(value.createdMs, into: &buf)
+        FfiConverterOptionInt64.write(value.expiresMs, into: &buf)
+        FfiConverterString.write(value.algorithm, into: &buf)
+        FfiConverterBool.write(value.canSign, into: &buf)
+        FfiConverterBool.write(value.canEncrypt, into: &buf)
+        FfiConverterBool.write(value.hasSecret, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOpenPgpKey_lift(_ buf: RustBuffer) throws -> OpenPgpKey {
+    return try FfiConverterTypeOpenPgpKey.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeOpenPgpKey_lower(_ value: OpenPgpKey) -> RustBuffer {
+    return FfiConverterTypeOpenPgpKey.lower(value)
+}
+
+
 public struct OutgoingFile: Equatable, Hashable {
     public var name: String
     public var mime: String
@@ -8056,6 +9251,13 @@ public struct OutgoingMessage: Equatable, Hashable {
      * `from` (`Alias.reply_to`).
      */
     public var replyTo: Person?
+    /**
+     * Sign and/or encrypt it, with OpenPGP or S/MIME (`Engine::account_security` says
+     * which the account can, and its default). `None`: neither. Sending refuses what
+     * cannot be done (`NimbraError::Protection`); a draft asking to be encrypted is saved
+     * encrypted to the sender alone.
+     */
+    public var protection: MessageProtection?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -8074,7 +9276,13 @@ public struct OutgoingMessage: Equatable, Hashable {
         /**
          * Where replies should go. Left `None`, the engine fills it in from the alias in
          * `from` (`Alias.reply_to`).
-         */replyTo: Person? = nil) {
+         */replyTo: Person? = nil, 
+        /**
+         * Sign and/or encrypt it, with OpenPGP or S/MIME (`Engine::account_security` says
+         * which the account can, and its default). `None`: neither. Sending refuses what
+         * cannot be done (`NimbraError::Protection`); a draft asking to be encrypted is saved
+         * encrypted to the sender alone.
+         */protection: MessageProtection? = nil) {
         self.to = to
         self.cc = cc
         self.bcc = bcc
@@ -8086,6 +9294,7 @@ public struct OutgoingMessage: Equatable, Hashable {
         self.reply = reply
         self.from = from
         self.replyTo = replyTo
+        self.protection = protection
     }
 
     
@@ -8114,7 +9323,8 @@ public struct FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer {
                 kept: FfiConverterSequenceTypeAttachmentInfo.read(from: &buf), 
                 reply: FfiConverterOptionTypeReplyRef.read(from: &buf), 
                 from: FfiConverterOptionTypePerson.read(from: &buf), 
-                replyTo: FfiConverterOptionTypePerson.read(from: &buf)
+                replyTo: FfiConverterOptionTypePerson.read(from: &buf), 
+                protection: FfiConverterOptionTypeMessageProtection.read(from: &buf)
         )
     }
 
@@ -8130,6 +9340,7 @@ public struct FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer {
         FfiConverterOptionTypeReplyRef.write(value.reply, into: &buf)
         FfiConverterOptionTypePerson.write(value.from, into: &buf)
         FfiConverterOptionTypePerson.write(value.replyTo, into: &buf)
+        FfiConverterOptionTypeMessageProtection.write(value.protection, into: &buf)
     }
 }
 
@@ -9364,6 +10575,109 @@ public func FfiConverterTypeScheduledSend_lift(_ buf: RustBuffer) throws -> Sche
 #endif
 @Sendable public func FfiConverterTypeScheduledSend_lower(_ value: ScheduledSend) -> RustBuffer {
     return FfiConverterTypeScheduledSend.lower(value)
+}
+
+
+/**
+ * A certificate (S/MIME) or key (OpenPGP), as the user is shown it.
+ */
+public struct SecurityCertificate: Equatable, Hashable {
+    /**
+     * Its subject's common name (S/MIME), or its primary User ID's name (OpenPGP).
+     */
+    public var name: String
+    /**
+     * The addresses it is for, lowercase.
+     */
+    public var addresses: [String]
+    /**
+     * Who issued it: the issuer's organisation, else its common name. Empty for OpenPGP.
+     */
+    public var issuer: String
+    /**
+     * When it expires, in ms since 1970; 0 for an OpenPGP key that never does.
+     */
+    public var expiresMs: Int64
+    /**
+     * S/MIME: its SHA-256 fingerprint, uppercase hex pairs joined by colons. OpenPGP: the
+     * key's fingerprint in groups of four (`OpenPgpKey::fingerprint`), to look it up in
+     * the key book (`openpgp_known_key`).
+     */
+    public var fingerprint: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Its subject's common name (S/MIME), or its primary User ID's name (OpenPGP).
+         */name: String, 
+        /**
+         * The addresses it is for, lowercase.
+         */addresses: [String], 
+        /**
+         * Who issued it: the issuer's organisation, else its common name. Empty for OpenPGP.
+         */issuer: String, 
+        /**
+         * When it expires, in ms since 1970; 0 for an OpenPGP key that never does.
+         */expiresMs: Int64, 
+        /**
+         * S/MIME: its SHA-256 fingerprint, uppercase hex pairs joined by colons. OpenPGP: the
+         * key's fingerprint in groups of four (`OpenPgpKey::fingerprint`), to look it up in
+         * the key book (`openpgp_known_key`).
+         */fingerprint: String) {
+        self.name = name
+        self.addresses = addresses
+        self.issuer = issuer
+        self.expiresMs = expiresMs
+        self.fingerprint = fingerprint
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SecurityCertificate: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSecurityCertificate: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SecurityCertificate {
+        return
+            try SecurityCertificate(
+                name: FfiConverterString.read(from: &buf), 
+                addresses: FfiConverterSequenceString.read(from: &buf), 
+                issuer: FfiConverterString.read(from: &buf), 
+                expiresMs: FfiConverterInt64.read(from: &buf), 
+                fingerprint: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SecurityCertificate, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterSequenceString.write(value.addresses, into: &buf)
+        FfiConverterString.write(value.issuer, into: &buf)
+        FfiConverterInt64.write(value.expiresMs, into: &buf)
+        FfiConverterString.write(value.fingerprint, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecurityCertificate_lift(_ buf: RustBuffer) throws -> SecurityCertificate {
+    return try FfiConverterTypeSecurityCertificate.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSecurityCertificate_lower(_ value: SecurityCertificate) -> RustBuffer {
+    return FfiConverterTypeSecurityCertificate.lower(value)
 }
 
 
@@ -11806,6 +13120,88 @@ public func FfiConverterTypeDraftState_lift(_ buf: RustBuffer) throws -> DraftSt
 
 
 /**
+ * Whether a message read was encrypted.
+ */
+
+public enum EncryptionState: Equatable, Hashable {
+    
+    case none
+    /**
+     * It was encrypted, and was opened with the account's key or certificate.
+     */
+    case decrypted
+    /**
+     * It is encrypted to a key or certificate this device does not have.
+     */
+    case locked
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EncryptionState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEncryptionState: FfiConverterRustBuffer {
+    typealias SwiftType = EncryptionState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EncryptionState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .none
+        
+        case 2: return .decrypted
+        
+        case 3: return .locked
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EncryptionState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .none:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .decrypted:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .locked:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEncryptionState_lift(_ buf: RustBuffer) throws -> EncryptionState {
+    return try FfiConverterTypeEncryptionState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeEncryptionState_lower(_ value: EncryptionState) -> RustBuffer {
+    return FfiConverterTypeEncryptionState.lower(value)
+}
+
+
+
+/**
  * How a Gmail change reaches the device: a silent push the app refreshes on
  * (`background`), or an alert the extension fills in (`alert`: needs Apple's notification
  * filtering entitlement, as Gmail tells every inbox change, reads and archives too).
@@ -11955,6 +13351,145 @@ public func FfiConverterTypeImageKind_lift(_ buf: RustBuffer) throws -> ImageKin
 #endif
 @Sendable public func FfiConverterTypeImageKind_lower(_ value: ImageKind) -> RustBuffer {
     return FfiConverterTypeImageKind.lower(value)
+}
+
+
+
+/**
+ * Why a key or certificate was not imported (`NimbraError::KeyImport`).
+ */
+
+public enum KeyImportProblem: Equatable, Hashable {
+    
+    /**
+     * OpenPGP: the key is protected with a passphrase and none was given: ask for it,
+     * once, and import again with it.
+     */
+    case needsPassphrase
+    /**
+     * The passphrase does not unlock the key, or the password does not open the `.p12`
+     * (or it is not a PKCS#12 file).
+     */
+    case wrongPassphrase
+    /**
+     * OpenPGP: it is not an OpenPGP key (or it is damaged, or too large).
+     */
+    case unreadable
+    /**
+     * It is a public key (OpenPGP), or a file without the certificate's private key
+     * (S/MIME), where a secret key was asked for.
+     */
+    case noSecretKey
+    /**
+     * It is not for the account's address or any of its aliases.
+     */
+    case notForAddress
+    /**
+     * OpenPGP: it can neither sign nor be encrypted to (expired, revoked, or an
+     * algorithm that is not supported).
+     */
+    case unusable
+    /**
+     * S/MIME: the certificate is not for signing or encrypting mail.
+     */
+    case notForMail
+    /**
+     * S/MIME: the certificate has expired.
+     */
+    case expired
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension KeyImportProblem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeKeyImportProblem: FfiConverterRustBuffer {
+    typealias SwiftType = KeyImportProblem
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> KeyImportProblem {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .needsPassphrase
+        
+        case 2: return .wrongPassphrase
+        
+        case 3: return .unreadable
+        
+        case 4: return .noSecretKey
+        
+        case 5: return .notForAddress
+        
+        case 6: return .unusable
+        
+        case 7: return .notForMail
+        
+        case 8: return .expired
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: KeyImportProblem, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .needsPassphrase:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .wrongPassphrase:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unreadable:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .noSecretKey:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .notForAddress:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .unusable:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .notForMail:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .expired:
+            writeInt(&buf, Int32(8))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKeyImportProblem_lift(_ buf: RustBuffer) throws -> KeyImportProblem {
+    return try FfiConverterTypeKeyImportProblem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeKeyImportProblem_lower(_ value: KeyImportProblem) -> RustBuffer {
+    return FfiConverterTypeKeyImportProblem.lower(value)
 }
 
 
@@ -12625,6 +14160,21 @@ enum NimbraError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
      */
     case CertificateName(incoming: Bool, host: String, names: [String], suggested: String?
     )
+    /**
+     * The message cannot be signed or encrypted as its `protection` asks (OpenPGP or
+     * S/MIME): no key or certificate for the account or the address it is from, an
+     * expired one, or recipients without one (`ProtectionProblem`). Nothing was sent or
+     * saved. `queue_send` and `schedule_send` check before keeping it; a draft saved
+     * encrypted needs the account's own key.
+     */
+    case Protection(problem: ProtectionProblem
+    )
+    /**
+     * An OpenPGP key or S/MIME certificate was not imported: `problem` says why (on
+     * `needsPassphrase`, ask for the passphrase and import again with it).
+     */
+    case KeyImport(problem: KeyImportProblem
+    )
 
     
 
@@ -12686,6 +14236,12 @@ public struct FfiConverterTypeNimbraError: FfiConverterRustBuffer {
             host: try FfiConverterString.read(from: &buf), 
             names: try FfiConverterSequenceString.read(from: &buf), 
             suggested: try FfiConverterOptionString.read(from: &buf)
+            )
+        case 16: return .Protection(
+            problem: try FfiConverterTypeProtectionProblem.read(from: &buf)
+            )
+        case 17: return .KeyImport(
+            problem: try FfiConverterTypeKeyImportProblem.read(from: &buf)
             )
 
          default: throw UniffiInternalError.unexpectedEnumCase
@@ -12769,6 +14325,16 @@ public struct FfiConverterTypeNimbraError: FfiConverterRustBuffer {
             FfiConverterSequenceString.write(names, into: &buf)
             FfiConverterOptionString.write(suggested, into: &buf)
             
+        
+        case let .Protection(problem):
+            writeInt(&buf, Int32(16))
+            FfiConverterTypeProtectionProblem.write(problem, into: &buf)
+            
+        
+        case let .KeyImport(problem):
+            writeInt(&buf, Int32(17))
+            FfiConverterTypeKeyImportProblem.write(problem, into: &buf)
+            
         }
     }
 }
@@ -12787,6 +14353,323 @@ public func FfiConverterTypeNimbraError_lift(_ buf: RustBuffer) throws -> Nimbra
 @Sendable public func FfiConverterTypeNimbraError_lower(_ value: NimbraError) -> RustBuffer {
     return FfiConverterTypeNimbraError.lower(value)
 }
+
+
+/**
+ * Where a key in the book came from.
+ */
+
+public enum OpenPgpKeyOrigin: Equatable, Hashable {
+    
+    /**
+     * A file or paste the user imported (`import_openpgp_public_keys`), or their own key.
+     */
+    case imported
+    /**
+     * An Autocrypt header in mail.
+     */
+    case autocrypt
+    /**
+     * The address's own domain (Web Key Directory).
+     */
+    case wkd
+    /**
+     * A key server, on the user's request.
+     */
+    case keyserver
+    /**
+     * Attached to a message (`application/pgp-keys`), added by the user.
+     */
+    case attached
+    /**
+     * Chosen by hand some other way.
+     */
+    case manual
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension OpenPgpKeyOrigin: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOpenPgpKeyOrigin: FfiConverterRustBuffer {
+    typealias SwiftType = OpenPgpKeyOrigin
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OpenPgpKeyOrigin {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .imported
+        
+        case 2: return .autocrypt
+        
+        case 3: return .wkd
+        
+        case 4: return .keyserver
+        
+        case 5: return .attached
+        
+        case 6: return .manual
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: OpenPgpKeyOrigin, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .imported:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .autocrypt:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .wkd:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .keyserver:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .attached:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .manual:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOpenPgpKeyOrigin_lift(_ buf: RustBuffer) throws -> OpenPgpKeyOrigin {
+    return try FfiConverterTypeOpenPgpKeyOrigin.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeOpenPgpKeyOrigin_lower(_ value: OpenPgpKeyOrigin) -> RustBuffer {
+    return FfiConverterTypeOpenPgpKeyOrigin.lower(value)
+}
+
+
+
+/**
+ * How far a key in the book is trusted for its addresses.
+ */
+
+public enum OpenPgpKeyTrust: Equatable, Hashable {
+    
+    /**
+     * Trusted on first use: the first key seen for the address, not checked by the user.
+     * Mail is encrypted to it; its signatures show as `untrusted`.
+     */
+    case unverified
+    /**
+     * The user compared its fingerprint (`verify_openpgp_key`), or imported it.
+     */
+    case verified
+    /**
+     * Another key came for an address whose key the user verified or encrypted to: kept
+     * beside the old one (`openpgp_key_before`), never encrypted to, until the user
+     * accepts it (`verify_openpgp_key`) or removes one of them.
+     */
+    case changed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension OpenPgpKeyTrust: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOpenPgpKeyTrust: FfiConverterRustBuffer {
+    typealias SwiftType = OpenPgpKeyTrust
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OpenPgpKeyTrust {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .unverified
+        
+        case 2: return .verified
+        
+        case 3: return .changed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: OpenPgpKeyTrust, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .unverified:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .verified:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .changed:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOpenPgpKeyTrust_lift(_ buf: RustBuffer) throws -> OpenPgpKeyTrust {
+    return try FfiConverterTypeOpenPgpKeyTrust.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeOpenPgpKeyTrust_lower(_ value: OpenPgpKeyTrust) -> RustBuffer {
+    return FfiConverterTypeOpenPgpKeyTrust.lower(value)
+}
+
+
+
+/**
+ * Why a message cannot be signed or encrypted as it asks (`NimbraError::Protection`,
+ * `Engine::protection_problem`). Nothing was sent or saved.
+ */
+
+public enum ProtectionProblem: Equatable, Hashable {
+    
+    /**
+     * These recipients have no key (OpenPGP) or certificate (S/MIME) to encrypt to yet.
+     * OpenPGP: offer Find key (`discover_openpgp_key`, their own domain), then, if that
+     * found none, keys.openpgp.org (`search_openpgp_keyserver`). S/MIME: a certificate
+     * comes with a trusted signed message from them.
+     */
+    case missingKeys(scheme: SecurityScheme, addresses: [String]
+    )
+    /**
+     * The account has no key or certificate for it on this device.
+     */
+    case noKey(scheme: SecurityScheme
+    )
+    /**
+     * The account's key or certificate is not for `address`, the one it is sent from (an
+     * alias, say).
+     */
+    case notForAddress(scheme: SecurityScheme, address: String
+    )
+    /**
+     * The account's key or certificate has expired, or was revoked.
+     */
+    case expired(scheme: SecurityScheme
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ProtectionProblem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProtectionProblem: FfiConverterRustBuffer {
+    typealias SwiftType = ProtectionProblem
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProtectionProblem {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .missingKeys(scheme: try FfiConverterTypeSecurityScheme.read(from: &buf), addresses: try FfiConverterSequenceString.read(from: &buf)
+        )
+        
+        case 2: return .noKey(scheme: try FfiConverterTypeSecurityScheme.read(from: &buf)
+        )
+        
+        case 3: return .notForAddress(scheme: try FfiConverterTypeSecurityScheme.read(from: &buf), address: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .expired(scheme: try FfiConverterTypeSecurityScheme.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProtectionProblem, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .missingKeys(scheme,addresses):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeSecurityScheme.write(scheme, into: &buf)
+            FfiConverterSequenceString.write(addresses, into: &buf)
+            
+        
+        case let .noKey(scheme):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeSecurityScheme.write(scheme, into: &buf)
+            
+        
+        case let .notForAddress(scheme,address):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeSecurityScheme.write(scheme, into: &buf)
+            FfiConverterString.write(address, into: &buf)
+            
+        
+        case let .expired(scheme):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypeSecurityScheme.write(scheme, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProtectionProblem_lift(_ buf: RustBuffer) throws -> ProtectionProblem {
+    return try FfiConverterTypeProtectionProblem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeProtectionProblem_lower(_ value: ProtectionProblem) -> RustBuffer {
+    return FfiConverterTypeProtectionProblem.lower(value)
+}
+
 
 
 /**
@@ -13174,6 +15057,81 @@ public func FfiConverterTypeSecretError_lift(_ buf: RustBuffer) throws -> Secret
 @Sendable public func FfiConverterTypeSecretError_lower(_ value: SecretError) -> RustBuffer {
     return FfiConverterTypeSecretError.lower(value)
 }
+
+
+/**
+ * The standard a message is signed or encrypted with.
+ */
+
+public enum SecurityScheme: Equatable, Hashable {
+    
+    /**
+     * S/MIME: a certificate from an authority (`.p12`).
+     */
+    case smime
+    /**
+     * OpenPGP (PGP/MIME): a key the user made or imported.
+     */
+    case openPgp
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SecurityScheme: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSecurityScheme: FfiConverterRustBuffer {
+    typealias SwiftType = SecurityScheme
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SecurityScheme {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .smime
+        
+        case 2: return .openPgp
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SecurityScheme, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .smime:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .openPgp:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecurityScheme_lift(_ buf: RustBuffer) throws -> SecurityScheme {
+    return try FfiConverterTypeSecurityScheme.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSecurityScheme_lower(_ value: SecurityScheme) -> RustBuffer {
+    return FfiConverterTypeSecurityScheme.lower(value)
+}
+
 
 
 
@@ -13732,6 +15690,104 @@ public func FfiConverterTypeSharedRole_lift(_ buf: RustBuffer) throws -> SharedR
 #endif
 @Sendable public func FfiConverterTypeSharedRole_lower(_ value: SharedRole) -> RustBuffer {
     return FfiConverterTypeSharedRole.lower(value)
+}
+
+
+
+/**
+ * What a message's signature says, the same four for both standards.
+ */
+
+public enum SignatureVerdict: Equatable, Hashable {
+    
+    /**
+     * Intact, by a certificate for the sender's address that an authority the device
+     * trusts vouches for (S/MIME), or by a key the user verified or imported (OpenPGP).
+     */
+    case trusted
+    /**
+     * Intact, but no trusted authority vouches for the certificate (self-signed, unknown,
+     * expired), or the key was learned on its own (Autocrypt, WKD, a key server, an
+     * attached key) or is not known.
+     */
+    case untrusted
+    /**
+     * Intact, but the certificate or key is for another address than the sender's.
+     */
+    case mismatch
+    /**
+     * Changed since it was signed, or not a signature that can be checked.
+     */
+    case invalid
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SignatureVerdict: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSignatureVerdict: FfiConverterRustBuffer {
+    typealias SwiftType = SignatureVerdict
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SignatureVerdict {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .trusted
+        
+        case 2: return .untrusted
+        
+        case 3: return .mismatch
+        
+        case 4: return .invalid
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SignatureVerdict, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .trusted:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .untrusted:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .mismatch:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .invalid:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignatureVerdict_lift(_ buf: RustBuffer) throws -> SignatureVerdict {
+    return try FfiConverterTypeSignatureVerdict.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSignatureVerdict_lower(_ value: SignatureVerdict) -> RustBuffer {
+    return FfiConverterTypeSignatureVerdict.lower(value)
 }
 
 
@@ -14587,6 +16643,30 @@ fileprivate struct FfiConverterOptionTypeJmapDiscovery: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeKnownOpenPgpKey: FfiConverterRustBuffer {
+    typealias SwiftType = KnownOpenPgpKey?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeKnownOpenPgpKey.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeKnownOpenPgpKey.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeMailMessage: FfiConverterRustBuffer {
     typealias SwiftType = MailMessage?
 
@@ -14651,6 +16731,126 @@ fileprivate struct FfiConverterOptionTypeMailtoDraft: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeMailtoDraft.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMessageProtection: FfiConverterRustBuffer {
+    typealias SwiftType = MessageProtection?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMessageProtection.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMessageProtection.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMessageSecurity: FfiConverterRustBuffer {
+    typealias SwiftType = MessageSecurity?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMessageSecurity.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMessageSecurity.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMessageSignature: FfiConverterRustBuffer {
+    typealias SwiftType = MessageSignature?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMessageSignature.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMessageSignature.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeOpenPgpKey: FfiConverterRustBuffer {
+    typealias SwiftType = OpenPgpKey?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeOpenPgpKey.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeOpenPgpKey.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeOutgoingFile: FfiConverterRustBuffer {
+    typealias SwiftType = OutgoingFile?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeOutgoingFile.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeOutgoingFile.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -14747,6 +16947,30 @@ fileprivate struct FfiConverterOptionTypeReplyRef: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeReplyRef.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSecurityCertificate: FfiConverterRustBuffer {
+    typealias SwiftType = SecurityCertificate?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSecurityCertificate.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSecurityCertificate.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -14923,6 +17147,30 @@ fileprivate struct FfiConverterOptionTypeMessageBin: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeProtectionProblem: FfiConverterRustBuffer {
+    typealias SwiftType = ProtectionProblem?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeProtectionProblem.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeProtectionProblem.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeProtonPlace: FfiConverterRustBuffer {
     typealias SwiftType = ProtonPlace?
 
@@ -14939,6 +17187,30 @@ fileprivate struct FfiConverterOptionTypeProtonPlace: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeProtonPlace.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSecurityScheme: FfiConverterRustBuffer {
+    typealias SwiftType = SecurityScheme?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSecurityScheme.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSecurityScheme.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -15293,6 +17565,31 @@ fileprivate struct FfiConverterSequenceTypeFoundPerson: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeKnownOpenPgpKey: FfiConverterRustBuffer {
+    typealias SwiftType = [KnownOpenPgpKey]
+
+    public static func write(_ value: [KnownOpenPgpKey], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeKnownOpenPgpKey.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [KnownOpenPgpKey] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [KnownOpenPgpKey]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeKnownOpenPgpKey.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeLabel: FfiConverterRustBuffer {
     typealias SwiftType = [Label]
 
@@ -15435,6 +17732,31 @@ fileprivate struct FfiConverterSequenceTypeMxRecord: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeMxRecord.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeOpenPgpKey: FfiConverterRustBuffer {
+    typealias SwiftType = [OpenPgpKey]
+
+    public static func write(_ value: [OpenPgpKey], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeOpenPgpKey.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [OpenPgpKey] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [OpenPgpKey]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeOpenPgpKey.read(from: &buf))
         }
         return seq
     }
@@ -16287,6 +18609,19 @@ public func unsubscribeAction(link: String) -> Unsubscribe?  {
 })
 }
 /**
+ * Whether an attachment's type is an OpenPGP key someone sent (`application/pgp-keys`):
+ * offer Add key under its message (`add_attached_openpgp_key`) for an account with a key
+ * of its own. Memory only.
+ */
+public func isOpenpgpKeyFile(mime: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_is_openpgp_key_file(
+        FfiConverterString.lower(mime),uniffiCallStatus
+    )
+})
+}
+/**
  * Keeps the senders' pictures store in `folder` instead of the engine's data folder (the
  * other stores stay there): the iOS app's App Group, so that its Notification Service
  * Extension can read the pictures (`PushPictures`). Before the `Engine` is made; the same
@@ -16409,6 +18744,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_unsubscribe_action() != 44116) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_is_openpgp_key_file() != 37096) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_use_shared_folder() != 1751) {
@@ -16738,6 +19076,63 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() != 61458) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_add_attached_openpgp_key() != 41589) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_discover_openpgp_key() != 1460) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_export_openpgp_backup() != 15873) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_export_openpgp_public_key() != 37179) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_generate_openpgp_key() != 35662) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_import_openpgp_key() != 5969) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_import_openpgp_public_keys() != 12708) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_missing_openpgp_keys() != 61794) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_openpgp_book() != 11458) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_openpgp_book_key() != 12732) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_openpgp_key() != 33496) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_openpgp_key_before() != 50562) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_openpgp_known_key() != 13580) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_openpgp_public_key_file() != 57792) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_refresh_openpgp_key() != 43413) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_remove_openpgp_book_key() != 61975) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_remove_openpgp_key() != 38346) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_search_openpgp_keyserver() != 33411) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_verify_openpgp_key() != 16952) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_disable_push() != 43053) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -16753,6 +19148,21 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_renew_push() != 41384) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_account_security() != 33911) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_choose_security_scheme() != 22080) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_parse_message_for_account() != 29757) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_protection_problem() != 64346) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_default_protection() != 8790) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_cancel_scheduled() != 22653) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -16765,7 +19175,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_pending_work() != 54464) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_queue_send() != 41268) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_queue_send() != 14636) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_schedule_send() != 43306) {
@@ -16784,6 +19194,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_wait_for_connection() != 47733) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_import_smime_certificate() != 9148) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_missing_smime_certificates() != 34070) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_remove_smime_certificate() != 59080) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_smime_certificate() != 445) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_active_space() != 15915) {

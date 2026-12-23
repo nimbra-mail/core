@@ -2802,6 +2802,7 @@ pub(crate) mod tests {
             reply: None,
             from: None,
             reply_to: None,
+            protection: None,
         };
         // Undo before it leaves: nothing goes.
         let undone = engine
@@ -2879,6 +2880,7 @@ pub(crate) mod tests {
             reply: None,
             from: None,
             reply_to: None,
+            protection: None,
         };
         assert_eq!(engine.file_sent_copies(id.clone()).unwrap(), None);
         // Filed by the provider.
@@ -2939,6 +2941,7 @@ pub(crate) mod tests {
             reply: None,
             from: None,
             reply_to: None,
+            protection: None,
         };
         let sent = engine
             .schedule_send(id.clone(), message("Sent"), None, 1)
@@ -3120,6 +3123,7 @@ pub(crate) mod tests {
                 address: address.into(),
             }),
             reply_to: None,
+            protection: None,
         };
         let sent = engine.outgoing(&id, &message(Some("team@example.com")));
         assert_eq!(sent.reply_to.unwrap().address, "desk@example.com");
@@ -4339,6 +4343,7 @@ pub(crate) mod tests {
                     reply: None,
                     from: None,
                     reply_to: None,
+                    protection: None,
                 },
             )
             .unwrap();

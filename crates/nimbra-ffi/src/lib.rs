@@ -8,6 +8,8 @@
 //! - Push (`push.rs`): `Engine` registers the device and its accounts with Nimbra's push
 //!   server; `PushPeek` is what the Notification Service Extension reads, without the
 //!   store or the settings.
+//! - Signed and encrypted mail (`security.rs`): OpenPGP keys and the key book in
+//!   `openpgp.rs`, S/MIME certificates in `smime.rs`.
 //! - Settings backup (`backup.rs`): the file the Mac exports and imports, made and read here.
 //! - The free functions below need no account and do not touch the network.
 
@@ -20,9 +22,12 @@ mod engine;
 mod error;
 mod links;
 mod mailboxes;
+mod openpgp;
 mod push;
 mod secrets;
+mod security;
 mod sending;
+mod smime;
 mod spaces;
 mod system_contacts;
 mod types;
@@ -36,11 +41,18 @@ pub use dns::{DnsError, DnsResolver, MxRecord, use_dns_resolver};
 pub use engine::Engine;
 pub use error::{AppPasswordProvider, NimbraError};
 pub use links::{MailtoDraft, Unsubscribe, fetch_remote_image, parse_mailto, unsubscribe_action};
+pub use openpgp::{
+    KnownOpenPgpKey, OpenPgpKey, OpenPgpKeyOrigin, OpenPgpKeyTrust, is_openpgp_key_file,
+};
 pub use push::{
     GmailPushMode, PushEnvironment, PushItem, PushNews, PushPeek, PushPictures, PushProvider,
     PushRegistration, PushServer, PushTarget, use_shared_folder,
 };
 pub use secrets::{SecretError, SecretStore};
+pub use security::{
+    AccountSecurity, EncryptionState, KeyImportProblem, MessageProtection, MessageSecurity,
+    MessageSignature, ProtectionProblem, SecurityCertificate, SecurityScheme, SignatureVerdict,
+};
 pub use sending::{OutgoingSend, send_later_times};
 pub use system_contacts::{ContactEmail, FoundPerson, SystemContact};
 pub use types::*;

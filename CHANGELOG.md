@@ -4,6 +4,19 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **`NimbraError.Protection` and `NimbraError.KeyImport`**, two new cases (Kotlin: `NimbraException.Protection`, `KeyImport`). A Swift `switch` over `NimbraError` that lists every case needs them (iOS: `MailError.init`); Kotlin's `when` with an `else` needs nothing. See Added.
+
+### Added
+- **OpenPGP in the Swift and Kotlin API**, as the Mac has it. The account's own key: `openpgpKey`, `generateOpenpgpKey`, `importOpenpgpKey` (armored or binary, its passphrase asked once: `KeyImport` with `needsPassphrase`), `exportOpenpgpPublicKey`, `exportOpenpgpBackup` (locked with a passphrase when given; the only call that hands out a secret), `removeOpenpgpKey` and `refreshOpenpgpKey`, kept in the app's `SecretStore` (`openpgp-{account}`). The key book (`KnownOpenPgpKey`, with its `OpenPgpKeyOrigin` and `OpenPgpKeyTrust`): `openpgpBook`, `openpgpBookKey`, `openpgpKnownKey`, `openpgpKeyBefore` (the key a `changed` one came after), `importOpenpgpPublicKeys`, `addAttachedOpenpgpKey` (a key attached to a message, `isOpenpgpKeyFile`), `verifyOpenpgpKey` (which also accepts a changed key) and `removeOpenpgpBookKey`. While composing: `missingOpenpgpKeys`, `discoverOpenpgpKey` (the recipient's own domain, WKD) and `searchOpenpgpKeyserver` (keys.openpgp.org, only when the user asks), both on the network; `openpgpPublicKeyFile` is Attach my public key.
+- **S/MIME in the Swift and Kotlin API**: `smimeCertificate`, `importSmimeCertificate` (a `.p12` with its password), `removeSmimeCertificate` and `missingSmimeCertificates`.
+- **Signing and encrypting mail from the apps.** `OutgoingMessage.protection` (a `MessageProtection`: sign, encrypt, OpenPGP or S/MIME, `nil` by default) is sent as it asks, and a draft asking to be encrypted is saved encrypted to the sender; `DraftMessage.protection` says what a draft asks for. `accountSecurity` says which keys an account has, the standard its new mail uses and its defaults; `setDefaultProtection` and `chooseSecurityScheme` change them, as the Mac's Security settings do. `queueSend` and `scheduleSend` refuse what cannot be done with `NimbraError.Protection` (a `ProtectionProblem`: recipients without a key, no key, a key not for the address sent from, an expired one), and `protectionProblem` asks before Send.
+- **Security verdicts on mail read.** `MailMessage.security` (a `MessageSecurity`: OpenPGP or S/MIME, the signature's `SignatureVerdict` and signer, `EncryptionState`, and whether the signer's key `changed`) and `MailMessage.protectedSubject`, the Subject an encrypted message hid. `parseMessageForAccount` opens a `.eml` with the account's keys.
+
+### Fixed
+- S/MIME signatures are checked against Mozilla's certificate authorities on iOS and Android (`smime::trust`), the roots TLS already trusts there. There were none, so every intact signature showed as untrusted.
+- A thread row's `snippet` in the Swift and Kotlin API is the decrypted text once an OpenPGP message is read (`listing::Row::preview`), not the list's snippet of the encrypted message.
+
 ## [0.1.117] - 2026-12-23
 
 ### Added
