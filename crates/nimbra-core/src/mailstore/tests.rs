@@ -3419,6 +3419,29 @@ fn a_row_names_its_latest_message_for_a_link() {
 }
 
 #[test]
+fn a_row_never_takes_another_messages_id_for_its_latest() {
+    let db = MailStore::temp();
+    // The list gives no Message-ID; the messages, once read, give theirs.
+    let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let listed = db.page(View::Inbox, None, None, 10).unwrap().rows.remove(0);
+    assert_eq!(listed.latest_message_id, None);
+    let mut old = fake.thread("a").unwrap().remove(0);
+    old.message_id = "<zz-old@x>".into();
+    old.timestamp_ms -= 1;
+    let mut reply = fake.thread("a").unwrap().remove(0);
+    reply.message_id = "<aa-reply@x>".into();
+    assert!(db.keep_thread("a", vec![old, reply]).unwrap());
+    // The list still said nothing: the same row as before, not a new one to save.
+    let row = db.page(View::Inbox, None, None, 10).unwrap().rows.remove(0);
+    assert_eq!(row.latest_message_id, None);
+    // The latest message's own header says which it is.
+    let row = db.thread("a").unwrap().unwrap();
+    assert_eq!(row.message_id(), Some("<aa-reply@x>"));
+    remove_db(&db);
+}
+
+#[test]
 fn a_row_keeps_who_it_can_name_until_the_thread_changes() {
     let db = MailStore::temp();
     let fake = fake_with(&[("a", &["INBOX"], 1_000)]);

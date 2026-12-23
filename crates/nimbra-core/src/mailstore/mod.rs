@@ -2351,14 +2351,17 @@ fn read_stored(row: &rusqlite::Row) -> rusqlite::Result<Kept> {
             labels: json(row.get(13)?),
             message_labels: json(row.get(14)?),
             senders: json(row.get(15)?),
-            // Every known Message-ID from `message_ids`, keeping `threads.message_id` last.
-            message_ids: {
-                let mut ids: Vec<String> = json(row.get(27)?);
-                if let Some(latest) = row.get::<_, Option<String>>(24)? {
+            // Every known Message-ID from `message_ids`, keeping `threads.message_id` last: the
+            // last is taken for the latest message's. None while that one is not known, or
+            // any other message's would be.
+            message_ids: match row.get::<_, Option<String>>(24)? {
+                Some(latest) => {
+                    let mut ids: Vec<String> = json(row.get(27)?);
                     ids.retain(|id| id != &latest);
                     ids.push(latest);
+                    ids
                 }
-                ids
+                None => Vec::new(),
             },
             has_attachments: row.get::<_, Option<i64>>(22)?.map(|n| n != 0),
             has_invite: row.get::<_, Option<i64>>(23)?.map(|n| n != 0),
