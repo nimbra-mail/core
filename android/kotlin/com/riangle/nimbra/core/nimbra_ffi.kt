@@ -911,6 +911,18 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_review_settings_backup(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_choose_sender_category(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_inbox_categories(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_sender_category(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_category_style(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_important_only(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_sort_on_gmail(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_start_answer(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_account_photo(
@@ -1113,11 +1125,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_search_attachment_facts(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_find_linked_message(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_messages_page(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_read_message(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_search_messages(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_add_attached_openpgp_key(
     ): Int
@@ -1358,6 +1374,18 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_review_settings_backup(`ptr`: Long,`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_choose_sender_category(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,`category`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_inbox_categories(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_sender_category(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_category_style(`ptr`: Long,`accountId`: RustBuffer.ByValue,`style`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_important_only(`ptr`: Long,`accountId`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_sort_on_gmail(`ptr`: Long,`accountId`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_start_answer(`ptr`: Long,`accountId`: RustBuffer.ByValue,`threadId`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`dateText`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_account_photo(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1560,11 +1588,15 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_refresh_mailbox(`ptr`: Long,`accountId`: RustBuffer.ByValue,`mailbox`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_search_attachment_facts(`ptr`: Long,`accountId`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`threadIds`: RustBuffer.ByValue,`newestMs`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_find_linked_message(`ptr`: Long,`messageId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_messages_page(`ptr`: Long,`accountId`: RustBuffer.ByValue,`mailbox`: RustBuffer.ByValue,`page`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_read_message(`ptr`: Long,`accountId`: RustBuffer.ByValue,`rowId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_search_messages(`ptr`: Long,`accountId`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`page`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_add_attached_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`attachmentId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -2127,7 +2159,25 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_review_settings_backup() and 0xFFFF) != 15843) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_start_answer() and 0xFFFF) != 54773) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_choose_sender_category() and 0xFFFF) != 8538) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_inbox_categories() and 0xFFFF) != 45373) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_sender_category() and 0xFFFF) != 6996) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_category_style() and 0xFFFF) != 6293) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_important_only() and 0xFFFF) != 27750) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_sort_on_gmail() and 0xFFFF) != 23112) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_start_answer() and 0xFFFF) != 20709) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_account_photo() and 0xFFFF) != 65432) {
@@ -2172,7 +2222,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_begin_microsoft_sign_in() and 0xFFFF) != 55953) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_block_sender() and 0xFFFF) != 32514) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_block_sender() and 0xFFFF) != 55650) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_blocked_senders() and 0xFFFF) != 59366) {
@@ -2187,7 +2237,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cancel_sign_in() and 0xFFFF) != 46164) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() and 0xFFFF) != 10140) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() and 0xFFFF) != 20174) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_chosen_account_picture() and 0xFFFF) != 17557) {
@@ -2208,7 +2258,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_count_unread_elsewhere() and 0xFFFF) != 43971) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_counts() and 0xFFFF) != 59907) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_counts() and 0xFFFF) != 57660) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_create_label() and 0xFFFF) != 37073) {
@@ -2241,7 +2291,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_draft() and 0xFFFF) != 61053) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_draft_for_thread() and 0xFFFF) != 46900) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_draft_for_thread() and 0xFFFF) != 61266) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_draft_state() and 0xFFFF) != 52957) {
@@ -2283,7 +2333,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_move_account() and 0xFFFF) != 28008) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_move_to_inbox() and 0xFFFF) != 18440) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_move_to_inbox() and 0xFFFF) != 13387) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_move_to_label() and 0xFFFF) != 36179) {
@@ -2355,7 +2405,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_signatures() and 0xFFFF) != 3737) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_snooze() and 0xFFFF) != 32435) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_snooze() and 0xFFFF) != 13074) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_snoozed() and 0xFFFF) != 44478) {
@@ -2367,16 +2417,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_suggest_contacts() and 0xFFFF) != 23572) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_thread_summaries() and 0xFFFF) != 23171) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_thread_summaries() and 0xFFFF) != 8440) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_thread_summary() and 0xFFFF) != 13322) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_thread_summary() and 0xFFFF) != 54559) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_unblock_sender() and 0xFFFF) != 9341) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_unblock_sender() and 0xFFFF) != 29576) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_unsnooze() and 0xFFFF) != 7764) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_unsnooze() and 0xFFFF) != 38640) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_update_imap_password() and 0xFFFF) != 12633) {
@@ -2394,7 +2444,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_all_inboxes() and 0xFFFF) != 45754) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_attachment_facts() and 0xFFFF) != 64282) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_attachment_facts() and 0xFFFF) != 45312) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_attachment_flags() and 0xFFFF) != 24893) {
@@ -2406,7 +2456,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_counts() and 0xFFFF) != 424) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_every_mailbox() and 0xFFFF) != 17804) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_every_mailbox() and 0xFFFF) != 13853) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_thread() and 0xFFFF) != 43404) {
@@ -2415,13 +2465,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_threads() and 0xFFFF) != 14555) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_every_mailbox() and 0xFFFF) != 19916) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_every_mailbox() and 0xFFFF) != 23915) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_load_more() and 0xFFFF) != 48061) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_mailboxes() and 0xFFFF) != 63586) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_mailboxes() and 0xFFFF) != 25454) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_read_thread() and 0xFFFF) != 31198) {
@@ -2430,13 +2480,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() and 0xFFFF) != 61458) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_search_attachment_facts() and 0xFFFF) != 8277) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_find_linked_message() and 0xFFFF) != 31941) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_messages_page() and 0xFFFF) != 1646) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_messages_page() and 0xFFFF) != 31224) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_read_message() and 0xFFFF) != 37646) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_search_messages() and 0xFFFF) != 9683) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_attached_openpgp_key() and 0xFFFF) != 41589) {
@@ -4053,6 +4109,66 @@ public interface EngineInterface {
     fun `reviewSettingsBackup`(`bytes`: kotlin.ByteArray): BackupReview
     
     /**
+     * Always shows a sender's mail in `category` ("Always show in…"), or with `None` back
+     * in the one it says it is (Automatic). Refresh the mailboxes shown after: their
+     * conversations are sorted again. Kept on this device with the people the account
+     * learnt. On Gmail their inbox conversations (up to a page) are moved there too; one
+     * Gmail does not take keeps the choice for their next mail, and Automatic leaves them
+     * where they are. Refused (`invalid`) while Nimbra does not sort the account's inbox
+     * (`InboxCategories::choices` is empty: nothing may be moved on a Gmail that was not
+     * turned on), for what is not an address, and for the user's own. Network for Gmail,
+     * else disk.
+     */
+    fun `chooseSenderCategory`(`accountId`: kotlin.String, `address`: kotlin.String, `category`: InboxCategory?)
+    
+    /**
+     * How the account's inbox is divided and which of it notifies. Without
+     * `EngineConfig::inbox_categories`, as every account is then: Gmail's categories, off
+     * for the rest. Memory only.
+     */
+    fun `inboxCategories`(`accountId`: kotlin.String): InboxCategories
+    
+    /**
+     * The category the user put a sender in (`choose_sender_category`); `None`: Automatic,
+     * what their mail says. Opens the account; no network of its own.
+     */
+    fun `senderCategory`(`accountId`: kotlin.String, `address`: kotlin.String): InboxCategory?
+    
+    /**
+     * Divides the account's inbox in `style`: `mailboxes` lists its categories from then
+     * on (ask again), and All inboxes' take the account in. An account that is not Gmail's
+     * is sorted on this device from what its mail's headers say, nothing learnt or sent
+     * anywhere; the first check after reads the headers of the inbox it has listed
+     * (network, in `refresh_mailbox` or `check_for_changes`). A Gmail account shows
+     * Gmail's own categories, changing nothing there (`set_sort_on_gmail`). In the
+     * settings backup, as on the Mac. `Unsupported` without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+    fun `setCategoryStyle`(`accountId`: kotlin.String, `style`: CategoryStyle)
+    
+    /**
+     * Notifies only about the account's important inbox mail, or about all of it:
+     * People and Notifications with `Categories`, Important with `ImportantOther`;
+     * everything while its style is `Off`. `check_for_changes` then names and counts only
+     * those (`SyncResult::named`, `more_new`); `new_unread_inbox` still has them all, for
+     * the lists. Mail outside the inbox and mail in no category always notifies. In the
+     * settings backup, as on the Mac. `Unsupported` without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+    fun `setImportantOnly`(`accountId`: kotlin.String, `on`: kotlin.Boolean)
+    
+    /**
+     * Also sorts a Gmail account's inbox on Gmail itself, or no longer: automated mail
+     * Gmail filed under Primary moves to the category it says it is, on every device the
+     * user reads Gmail on, as it is listed from then on. Off until turned on: say what it
+     * does first. Turned off, what was moved stays. Kept on this device alone, never in a
+     * backup, and forgotten with the account. Does nothing while the account's style is
+     * `Off`. `Unsupported` for any other kind of account, and without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+    fun `setSortOnGmail`(`accountId`: kotlin.String, `on`: kotlin.Boolean)
+    
+    /**
      * What a reply, reply-all or forward of a thread's latest message starts with: its
      * subject, who it goes to (never the account itself nor one of its aliases, each once;
      * reply-all keeps Cc and, on the account's own message, Bcc where they were), the
@@ -4060,8 +4176,14 @@ public interface EngineInterface {
      * carries (a forward as an attachment: the message itself, as an `.eml`, and nothing
      * quoted), the account's default signature, and the address it is from (the alias the
      * message was sent to, else the account's own). `date_text` is that message's date as the app writes
-     * it (it goes into "On …, … wrote:"). From the device when the thread is kept with its
-     * messages, else fetched (network) and kept.
+     * it (it goes into "On …, … wrote:").
+     *
+     * `thread_id` may also be a message's row id (`messages_page`, `search_messages`): then
+     * it answers exactly that message, whatever came after it in its conversation, and
+     * `DraftStart::reply` names the conversation, so the answer joins it.
+     *
+     * From the device when the thread is kept with its messages; else, and always for a
+     * message's row, network.
      */
     fun `startAnswer`(`accountId`: kotlin.String, `threadId`: kotlin.String, `kind`: AnswerKind, `dateText`: kotlin.String): DraftStart
     
@@ -4188,8 +4310,8 @@ public interface EngineInterface {
     /**
      * Blocks a sender, as the Mac does: on the account's list from now on, their threads
      * in the inbox put away in the Blocked label (made when there is none), and
-     * `thread_id` (theirs, open in `from`) moved there as Move to does. Their mail never
-     * notifies. Network.
+     * `thread_id` (theirs, open in `from`) moved there as Move to does (for a message's row
+     * id, that message). Their mail never notifies. Network.
      */
     fun `blockSender`(`accountId`: kotlin.String, `address`: kotlin.String, `threadId`: kotlin.String?, `from`: Mailbox)
     
@@ -4238,7 +4360,9 @@ public interface EngineInterface {
      * first look (no cursor) the account is swept: the Blocked label's newest senders are
      * learnt, and blocked mail left in the inbox meanwhile (also mail that arrived already
      * read) is put away. `SyncResult::notify` is false for an account muted on its own
-     * (`mute_account`) or in a muted Space, and for one turned off. Network.
+     * (`mute_account`) or in a muted Space, and for one turned off. For an account that
+     * notifies only about important mail (`set_important_only`), only that is named and
+     * counted. Network.
      */
     fun `checkForChanges`(`accountId`: kotlin.String, `cursor`: kotlin.String?): SyncResult
     
@@ -4303,6 +4427,12 @@ public interface EngineInterface {
      * `CATEGORY_PROMOTIONS`, `CATEGORY_SOCIAL`) counts its threads archived out of the
      * inbox too, so a category's unread number can be more than its list in the inbox
      * shows. "INBOX" counts only the inbox.
+     *
+     * An account sorted on this device counts the same labels, over its inbox. A category
+     * that is several labels' is their sum: Notifications `CATEGORY_UPDATES`,
+     * `CATEGORY_FORUMS` and `CATEGORY_SOCIAL`; `Priority` `CATEGORY_PERSONAL` and
+     * `CATEGORY_UPDATES`; `Other` `CATEGORY_FORUMS`, `CATEGORY_PROMOTIONS` and
+     * `CATEGORY_SOCIAL`.
      */
     fun `counts`(`accountId`: kotlin.String, `labelIds`: List<kotlin.String>): List<LabelCount>
     
@@ -4376,7 +4506,7 @@ public interface EngineInterface {
     fun `draft`(`accountId`: kotlin.String, `draftId`: kotlin.String): DraftMessage
     
     /**
-     * The draft in a thread (Drafts lists threads). Network.
+     * The draft in a thread (Drafts lists threads), or in a message row's thread. Network.
      */
     fun `draftForThread`(`accountId`: kotlin.String, `threadId`: kotlin.String): DraftMessage
     
@@ -4489,7 +4619,8 @@ public interface EngineInterface {
      * again from their mail still in the label. Otherwise the thread would stay hidden from
      * the inbox and the next sweep would put it back. Offline, a plain move waits as
      * `apply` does; one out of the Blocked label fails as offline and leaves the block list
-     * as it was. Network.
+     * as it was. A message's row id moves that message alone, but out of the Blocked label
+     * its whole conversation, as `unblock_sender`. Network.
      */
     fun `moveToInbox`(`accountId`: kotlin.String, `threadId`: kotlin.String, `from`: Mailbox): ActionOutcome
     
@@ -4661,7 +4792,9 @@ public interface EngineInterface {
     /**
      * Puts a thread away until `until_ms`, kept with its account as the macOS app keeps it:
      * out of the inbox now, back unread when the time comes (`wake_due`).
-     * `only_if_no_reply` makes it a reminder. Network (disk when it is already out).
+     * `only_if_no_reply` makes it a reminder. A message's row id (`messages_page`) puts its
+     * whole conversation away, as on the Mac: Snoozed lists conversations, and all of its
+     * rows leave the inbox. Network (disk when it is already out).
      */
     fun `snooze`(`accountId`: kotlin.String, `threadId`: kotlin.String, `untilMs`: kotlin.Long, `onlyIfNoReply`: kotlin.Boolean)
     
@@ -4696,12 +4829,14 @@ public interface EngineInterface {
      * thread is gone from the account. For what a notification is about, to tell whether
      * it was read or left the inbox elsewhere when the inbox kept does not list it (it
      * keeps only its newest threads). Gmail asks in batches of 50; other accounts, one
-     * thread at a time. Network.
+     * thread at a time. A message's row id (`messages_page`) gives that message's row.
+     * Network.
      */
     fun `threadSummaries`(`accountId`: kotlin.String, `threadIds`: List<kotlin.String>): List<ThreadRow?>
     
     /**
-     * One thread's row, fresh. Network.
+     * One thread's row, fresh; for a message's row id (`messages_page`), that message's
+     * row. Network.
      */
     fun `threadSummary`(`accountId`: kotlin.String, `threadId`: kotlin.String): ThreadRow
     
@@ -4709,13 +4844,15 @@ public interface EngineInterface {
      * Unblocks a sender: off the list, never learnt again from their mail still in the
      * Blocked label, and `thread_id` (theirs) out of the Blocked label and back in the
      * inbox. Their other threads stay in the label. The list is saved once the thread has
-     * moved: offline, it fails and the sender stays blocked. Network (disk without a
-     * thread).
+     * moved: offline, it fails and the sender stays blocked. For a message's row id its
+     * whole conversation moves: one message of it left in the label would keep all of it
+     * hidden. Network (disk without a thread).
      */
     fun `unblockSender`(`accountId`: kotlin.String, `address`: kotlin.String, `threadId`: kotlin.String?)
     
     /**
-     * Cancels a snooze (Undo): out of the list, and the thread back in the inbox. Network.
+     * Cancels a snooze (Undo): out of the list, and the thread back in the inbox. Takes a
+     * message's row id as `snooze` does. Network.
      */
     fun `unsnooze`(`accountId`: kotlin.String, `threadId`: kotlin.String)
     
@@ -4771,7 +4908,10 @@ public interface EngineInterface {
      * they are shown, about 50 rows at a time, and set what comes back on the rows.
      * Network for Gmail (one `has:attachment` list, at most two, then a `filename:ics`
      * one when any has files, and one look at the parts of each thread on both, 10 quota
-     * units each); other accounts answer `nil` at once, as their rows already say.
+     * units each); other accounts answer `nil` at once, as their rows already say. For
+     * rows of `messages_page` pass their ids, all of them messages': each answer is about
+     * its message alone (Gmail: the same from its messages, 5 units each). For what a
+     * search found, `search_attachment_facts`.
      */
     fun `attachmentFacts`(`accountId`: kotlin.String, `mailbox`: Mailbox, `threadIds`: List<kotlin.String>, `newestMs`: kotlin.Long): List<AttachmentFacts>
     
@@ -4797,9 +4937,9 @@ public interface EngineInterface {
     
     /**
      * Every account's `mailbox` as kept, newest first, each row with its account: the
-     * accounts of the Space shown (`space_accounts`). Gmail's
-     * own mailboxes (the Split Inbox categories, Important) leave out the accounts with
-     * their own servers. Not for a label: labels are each account's own. Disk.
+     * accounts of the Space shown (`space_accounts`). The inbox categories leave out the
+     * accounts that have none, and Important the accounts with their own servers. Not for a
+     * label: labels are each account's own. Disk.
      */
     fun `cachedEveryMailbox`(`mailbox`: Mailbox): List<ThreadRow>
     
@@ -4819,9 +4959,10 @@ public interface EngineInterface {
      * Every account's `mailbox` (the Space shown's, `space_accounts`), as `all_inboxes`
      * lists the inbox: each account's newest
      * `per_account` threads of it, merged newest first, with each account's count of it
-     * (`unread`: unread threads, or every draft for Drafts). Gmail's own mailboxes leave
-     * out the accounts with their own servers. Not for a label: labels are each account's
-     * own. Network.
+     * (`unread`: unread threads, or every draft for Drafts; 0 for the categories that are
+     * several labels', Notifications, `Priority` and `Other`: add up `counts`). The
+     * accounts left out are those `cached_every_mailbox` leaves out. Not for a label:
+     * labels are each account's own. Network.
      */
     fun `everyMailbox`(`mailbox`: Mailbox, `perAccount`: kotlin.UInt): AllInboxesPage
     
@@ -4834,8 +4975,10 @@ public interface EngineInterface {
     fun `loadMore`(`accountId`: kotlin.String, `mailbox`: Mailbox, `page`: kotlin.String): ThreadPage
     
     /**
-     * The mailboxes an account lists, in order: the Split Inbox (Gmail's inbox and its
-     * four categories; none for an account with its own servers), the other mailboxes,
+     * The mailboxes an account lists, in order: the Split Inbox (the inbox and its
+     * categories, in the account's style: `inbox_categories`; by default Gmail's, and none
+     * for an account with its own servers), the other mailboxes (with the inbox first when
+     * it has no categories),
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
      * them), without a shared mailbox's (`Label::shared`). Disk.
      */
@@ -4866,6 +5009,12 @@ public interface EngineInterface {
     fun `refreshMailbox`(`accountId`: kotlin.String, `mailbox`: Mailbox): ThreadPage
     
     /**
+     * `attachment_facts` for a run of rows `search` or `search_messages` found for `query`
+     * (the same words), all conversations' or all messages'. Network for Gmail, as it is.
+     */
+    fun `searchAttachmentFacts`(`accountId`: kotlin.String, `query`: kotlin.String, `threadIds`: List<kotlin.String>, `newestMs`: kotlin.Long): List<AttachmentFacts>
+    
+    /**
      * Finds the email a Nimbra link names (`message_id`, as `parse_message_link` gives it),
      * asking each account that is on, the default first, until one has it: its account and
      * conversation, to open with `read_thread`. `None` when no account has it (or it is no
@@ -4882,7 +5031,8 @@ public interface EngineInterface {
      * message's row id (`ThreadRow::message_key` is the message's own): `apply` and
      * `relabel` given it change only that message, and `read_message` opens it. Not kept
      * on the device. Snoozed, Reminders and Scheduled list conversations
-     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100.
+     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100. An inbox never lists blocked
+     * mail, so a page may hold fewer rows, even none, with a `next_page` still after them.
      * Network (Gmail: a message list and each message's metadata in batches; IMAP from its
      * index; JMAP one query).
      */
@@ -4893,6 +5043,14 @@ public interface EngineInterface {
      * conversation of it alone. Not kept on the device. Network.
      */
     fun `readMessage`(`accountId`: kotlin.String, `rowId`: kotlin.String): MailThread
+    
+    /**
+     * `search`, one row for each message found rather than for its conversation, for a
+     * list with conversations off: rows as `messages_page` gives them, newest first. The
+     * same search words; nothing typed finds nothing, without the network. `limit` is 1 to
+     * 100. Network, as `messages_page` (IMAP: a search in each folder it looks in).
+     */
+    fun `searchMessages`(`accountId`: kotlin.String, `query`: kotlin.String, `page`: kotlin.String?, `limit`: kotlin.UInt): ThreadPage
     
     /**
      * Add key, under a message with a key attached (`is_openpgp_key_file`): downloads the
@@ -5826,6 +5984,146 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Always shows a sender's mail in `category` ("Always show in…"), or with `None` back
+     * in the one it says it is (Automatic). Refresh the mailboxes shown after: their
+     * conversations are sorted again. Kept on this device with the people the account
+     * learnt. On Gmail their inbox conversations (up to a page) are moved there too; one
+     * Gmail does not take keeps the choice for their next mail, and Automatic leaves them
+     * where they are. Refused (`invalid`) while Nimbra does not sort the account's inbox
+     * (`InboxCategories::choices` is empty: nothing may be moved on a Gmail that was not
+     * turned on), for what is not an address, and for the user's own. Network for Gmail,
+     * else disk.
+     */
+    @Throws(NimbraException::class)override fun `chooseSenderCategory`(`accountId`: kotlin.String, `address`: kotlin.String, `category`: InboxCategory?)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_choose_sender_category(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`address`),
+        FfiConverterOptionalTypeInboxCategory.lower(`category`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * How the account's inbox is divided and which of it notifies. Without
+     * `EngineConfig::inbox_categories`, as every account is then: Gmail's categories, off
+     * for the rest. Memory only.
+     */
+    @Throws(NimbraException::class)override fun `inboxCategories`(`accountId`: kotlin.String): InboxCategories {
+            return FfiConverterTypeInboxCategories.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_inbox_categories(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The category the user put a sender in (`choose_sender_category`); `None`: Automatic,
+     * what their mail says. Opens the account; no network of its own.
+     */
+    @Throws(NimbraException::class)override fun `senderCategory`(`accountId`: kotlin.String, `address`: kotlin.String): InboxCategory? {
+            return FfiConverterOptionalTypeInboxCategory.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_sender_category(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Divides the account's inbox in `style`: `mailboxes` lists its categories from then
+     * on (ask again), and All inboxes' take the account in. An account that is not Gmail's
+     * is sorted on this device from what its mail's headers say, nothing learnt or sent
+     * anywhere; the first check after reads the headers of the inbox it has listed
+     * (network, in `refresh_mailbox` or `check_for_changes`). A Gmail account shows
+     * Gmail's own categories, changing nothing there (`set_sort_on_gmail`). In the
+     * settings backup, as on the Mac. `Unsupported` without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+    @Throws(NimbraException::class)override fun `setCategoryStyle`(`accountId`: kotlin.String, `style`: CategoryStyle)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_category_style(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterTypeCategoryStyle.lower(`style`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Notifies only about the account's important inbox mail, or about all of it:
+     * People and Notifications with `Categories`, Important with `ImportantOther`;
+     * everything while its style is `Off`. `check_for_changes` then names and counts only
+     * those (`SyncResult::named`, `more_new`); `new_unread_inbox` still has them all, for
+     * the lists. Mail outside the inbox and mail in no category always notifies. In the
+     * settings backup, as on the Mac. `Unsupported` without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+    @Throws(NimbraException::class)override fun `setImportantOnly`(`accountId`: kotlin.String, `on`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_important_only(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Also sorts a Gmail account's inbox on Gmail itself, or no longer: automated mail
+     * Gmail filed under Primary moves to the category it says it is, on every device the
+     * user reads Gmail on, as it is listed from then on. Off until turned on: say what it
+     * does first. Turned off, what was moved stays. Kept on this device alone, never in a
+     * backup, and forgotten with the account. Does nothing while the account's style is
+     * `Off`. `Unsupported` for any other kind of account, and without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+    @Throws(NimbraException::class)override fun `setSortOnGmail`(`accountId`: kotlin.String, `on`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_sort_on_gmail(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * What a reply, reply-all or forward of a thread's latest message starts with: its
      * subject, who it goes to (never the account itself nor one of its aliases, each once;
      * reply-all keeps Cc and, on the account's own message, Bcc where they were), the
@@ -5833,8 +6131,14 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * carries (a forward as an attachment: the message itself, as an `.eml`, and nothing
      * quoted), the account's default signature, and the address it is from (the alias the
      * message was sent to, else the account's own). `date_text` is that message's date as the app writes
-     * it (it goes into "On …, … wrote:"). From the device when the thread is kept with its
-     * messages, else fetched (network) and kept.
+     * it (it goes into "On …, … wrote:").
+     *
+     * `thread_id` may also be a message's row id (`messages_page`, `search_messages`): then
+     * it answers exactly that message, whatever came after it in its conversation, and
+     * `DraftStart::reply` names the conversation, so the answer joins it.
+     *
+     * From the device when the thread is kept with its messages; else, and always for a
+     * message's row, network.
      */
     @Throws(NimbraException::class)override fun `startAnswer`(`accountId`: kotlin.String, `threadId`: kotlin.String, `kind`: AnswerKind, `dateText`: kotlin.String): DraftStart {
             return FfiConverterTypeDraftStart.lift(
@@ -6170,8 +6474,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     /**
      * Blocks a sender, as the Mac does: on the account's list from now on, their threads
      * in the inbox put away in the Blocked label (made when there is none), and
-     * `thread_id` (theirs, open in `from`) moved there as Move to does. Their mail never
-     * notifies. Network.
+     * `thread_id` (theirs, open in `from`) moved there as Move to does (for a message's row
+     * id, that message). Their mail never notifies. Network.
      */
     @Throws(NimbraException::class)override fun `blockSender`(`accountId`: kotlin.String, `address`: kotlin.String, `threadId`: kotlin.String?, `from`: Mailbox)
         = 
@@ -6284,7 +6588,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * first look (no cursor) the account is swept: the Blocked label's newest senders are
      * learnt, and blocked mail left in the inbox meanwhile (also mail that arrived already
      * read) is put away. `SyncResult::notify` is false for an account muted on its own
-     * (`mute_account`) or in a muted Space, and for one turned off. Network.
+     * (`mute_account`) or in a muted Space, and for one turned off. For an account that
+     * notifies only about important mail (`set_important_only`), only that is named and
+     * counted. Network.
      */
     @Throws(NimbraException::class)override fun `checkForChanges`(`accountId`: kotlin.String, `cursor`: kotlin.String?): SyncResult {
             return FfiConverterTypeSyncResult.lift(
@@ -6434,6 +6740,12 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * `CATEGORY_PROMOTIONS`, `CATEGORY_SOCIAL`) counts its threads archived out of the
      * inbox too, so a category's unread number can be more than its list in the inbox
      * shows. "INBOX" counts only the inbox.
+     *
+     * An account sorted on this device counts the same labels, over its inbox. A category
+     * that is several labels' is their sum: Notifications `CATEGORY_UPDATES`,
+     * `CATEGORY_FORUMS` and `CATEGORY_SOCIAL`; `Priority` `CATEGORY_PERSONAL` and
+     * `CATEGORY_UPDATES`; `Other` `CATEGORY_FORUMS`, `CATEGORY_PROMOTIONS` and
+     * `CATEGORY_SOCIAL`.
      */
     @Throws(NimbraException::class)override fun `counts`(`accountId`: kotlin.String, `labelIds`: List<kotlin.String>): List<LabelCount> {
             return FfiConverterSequenceTypeLabelCount.lift(
@@ -6655,7 +6967,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * The draft in a thread (Drafts lists threads). Network.
+     * The draft in a thread (Drafts lists threads), or in a message row's thread. Network.
      */
     @Throws(NimbraException::class)override fun `draftForThread`(`accountId`: kotlin.String, `threadId`: kotlin.String): DraftMessage {
             return FfiConverterTypeDraftMessage.lift(
@@ -6954,7 +7266,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * again from their mail still in the label. Otherwise the thread would stay hidden from
      * the inbox and the next sweep would put it back. Offline, a plain move waits as
      * `apply` does; one out of the Blocked label fails as offline and leaves the block list
-     * as it was. Network.
+     * as it was. A message's row id moves that message alone, but out of the Blocked label
+     * its whole conversation, as `unblock_sender`. Network.
      */
     @Throws(NimbraException::class)override fun `moveToInbox`(`accountId`: kotlin.String, `threadId`: kotlin.String, `from`: Mailbox): ActionOutcome {
             return FfiConverterTypeActionOutcome.lift(
@@ -7453,7 +7766,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     /**
      * Puts a thread away until `until_ms`, kept with its account as the macOS app keeps it:
      * out of the inbox now, back unread when the time comes (`wake_due`).
-     * `only_if_no_reply` makes it a reminder. Network (disk when it is already out).
+     * `only_if_no_reply` makes it a reminder. A message's row id (`messages_page`) puts its
+     * whole conversation away, as on the Mac: Snoozed lists conversations, and all of its
+     * rows leave the inbox. Network (disk when it is already out).
      */
     @Throws(NimbraException::class)override fun `snooze`(`accountId`: kotlin.String, `threadId`: kotlin.String, `untilMs`: kotlin.Long, `onlyIfNoReply`: kotlin.Boolean)
         = 
@@ -7542,7 +7857,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * thread is gone from the account. For what a notification is about, to tell whether
      * it was read or left the inbox elsewhere when the inbox kept does not list it (it
      * keeps only its newest threads). Gmail asks in batches of 50; other accounts, one
-     * thread at a time. Network.
+     * thread at a time. A message's row id (`messages_page`) gives that message's row.
+     * Network.
      */
     @Throws(NimbraException::class)override fun `threadSummaries`(`accountId`: kotlin.String, `threadIds`: List<kotlin.String>): List<ThreadRow?> {
             return FfiConverterSequenceOptionalTypeThreadRow.lift(
@@ -7561,7 +7877,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * One thread's row, fresh. Network.
+     * One thread's row, fresh; for a message's row id (`messages_page`), that message's
+     * row. Network.
      */
     @Throws(NimbraException::class)override fun `threadSummary`(`accountId`: kotlin.String, `threadId`: kotlin.String): ThreadRow {
             return FfiConverterTypeThreadRow.lift(
@@ -7583,8 +7900,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * Unblocks a sender: off the list, never learnt again from their mail still in the
      * Blocked label, and `thread_id` (theirs) out of the Blocked label and back in the
      * inbox. Their other threads stay in the label. The list is saved once the thread has
-     * moved: offline, it fails and the sender stays blocked. Network (disk without a
-     * thread).
+     * moved: offline, it fails and the sender stays blocked. For a message's row id its
+     * whole conversation moves: one message of it left in the label would keep all of it
+     * hidden. Network (disk without a thread).
      */
     @Throws(NimbraException::class)override fun `unblockSender`(`accountId`: kotlin.String, `address`: kotlin.String, `threadId`: kotlin.String?)
         = 
@@ -7603,7 +7921,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * Cancels a snooze (Undo): out of the list, and the thread back in the inbox. Network.
+     * Cancels a snooze (Undo): out of the list, and the thread back in the inbox. Takes a
+     * message's row id as `snooze` does. Network.
      */
     @Throws(NimbraException::class)override fun `unsnooze`(`accountId`: kotlin.String, `threadId`: kotlin.String)
         = 
@@ -7740,7 +8059,10 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * they are shown, about 50 rows at a time, and set what comes back on the rows.
      * Network for Gmail (one `has:attachment` list, at most two, then a `filename:ics`
      * one when any has files, and one look at the parts of each thread on both, 10 quota
-     * units each); other accounts answer `nil` at once, as their rows already say.
+     * units each); other accounts answer `nil` at once, as their rows already say. For
+     * rows of `messages_page` pass their ids, all of them messages': each answer is about
+     * its message alone (Gmail: the same from its messages, 5 units each). For what a
+     * search found, `search_attachment_facts`.
      */
     @Throws(NimbraException::class)override fun `attachmentFacts`(`accountId`: kotlin.String, `mailbox`: Mailbox, `threadIds`: List<kotlin.String>, `newestMs`: kotlin.Long): List<AttachmentFacts> {
             return FfiConverterSequenceTypeAttachmentFacts.lift(
@@ -7823,9 +8145,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
     /**
      * Every account's `mailbox` as kept, newest first, each row with its account: the
-     * accounts of the Space shown (`space_accounts`). Gmail's
-     * own mailboxes (the Split Inbox categories, Important) leave out the accounts with
-     * their own servers. Not for a label: labels are each account's own. Disk.
+     * accounts of the Space shown (`space_accounts`). The inbox categories leave out the
+     * accounts that have none, and Important the accounts with their own servers. Not for a
+     * label: labels are each account's own. Disk.
      */
     @Throws(NimbraException::class)override fun `cachedEveryMailbox`(`mailbox`: Mailbox): List<ThreadRow> {
             return FfiConverterSequenceTypeThreadRow.lift(
@@ -7886,9 +8208,10 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * Every account's `mailbox` (the Space shown's, `space_accounts`), as `all_inboxes`
      * lists the inbox: each account's newest
      * `per_account` threads of it, merged newest first, with each account's count of it
-     * (`unread`: unread threads, or every draft for Drafts). Gmail's own mailboxes leave
-     * out the accounts with their own servers. Not for a label: labels are each account's
-     * own. Network.
+     * (`unread`: unread threads, or every draft for Drafts; 0 for the categories that are
+     * several labels', Notifications, `Priority` and `Other`: add up `counts`). The
+     * accounts left out are those `cached_every_mailbox` leaves out. Not for a label:
+     * labels are each account's own. Network.
      */
     @Throws(NimbraException::class)override fun `everyMailbox`(`mailbox`: Mailbox, `perAccount`: kotlin.UInt): AllInboxesPage {
             return FfiConverterTypeAllInboxesPage.lift(
@@ -7930,8 +8253,10 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * The mailboxes an account lists, in order: the Split Inbox (Gmail's inbox and its
-     * four categories; none for an account with its own servers), the other mailboxes,
+     * The mailboxes an account lists, in order: the Split Inbox (the inbox and its
+     * categories, in the account's style: `inbox_categories`; by default Gmail's, and none
+     * for an account with its own servers), the other mailboxes (with the inbox first when
+     * it has no categories),
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
      * them), without a shared mailbox's (`Label::shared`). Disk.
      */
@@ -8003,6 +8328,28 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * `attachment_facts` for a run of rows `search` or `search_messages` found for `query`
+     * (the same words), all conversations' or all messages'. Network for Gmail, as it is.
+     */
+    @Throws(NimbraException::class)override fun `searchAttachmentFacts`(`accountId`: kotlin.String, `query`: kotlin.String, `threadIds`: List<kotlin.String>, `newestMs`: kotlin.Long): List<AttachmentFacts> {
+            return FfiConverterSequenceTypeAttachmentFacts.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_search_attachment_facts(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`query`),
+        FfiConverterSequenceString.lower(`threadIds`),
+        FfiConverterLong.lower(`newestMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Finds the email a Nimbra link names (`message_id`, as `parse_message_link` gives it),
      * asking each account that is on, the default first, until one has it: its account and
      * conversation, to open with `read_thread`. `None` when no account has it (or it is no
@@ -8032,7 +8379,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * message's row id (`ThreadRow::message_key` is the message's own): `apply` and
      * `relabel` given it change only that message, and `read_message` opens it. Not kept
      * on the device. Snoozed, Reminders and Scheduled list conversations
-     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100.
+     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100. An inbox never lists blocked
+     * mail, so a page may hold fewer rows, even none, with a `next_page` still after them.
      * Network (Gmail: a message list and each message's metadata in batches; IMAP from its
      * index; JMAP one query).
      */
@@ -8067,6 +8415,30 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         
         FfiConverterString.lower(`accountId`),
         FfiConverterString.lower(`rowId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * `search`, one row for each message found rather than for its conversation, for a
+     * list with conversations off: rows as `messages_page` gives them, newest first. The
+     * same search words; nothing typed finds nothing, without the network. `limit` is 1 to
+     * 100. Network, as `messages_page` (IMAP: a search in each folder it looks in).
+     */
+    @Throws(NimbraException::class)override fun `searchMessages`(`accountId`: kotlin.String, `query`: kotlin.String, `page`: kotlin.String?, `limit`: kotlin.UInt): ThreadPage {
+            return FfiConverterTypeThreadPage.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_search_messages(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`query`),
+        FfiConverterOptionalString.lower(`page`),
+        FfiConverterUInt.lower(`limit`),_status)
 }
     }
     )
@@ -12059,6 +12431,9 @@ public object FfiConverterTypeDraftStart: FfiConverterRustBuffer<DraftStart> {
  * `google_client_secret` is for a desktop client only: an iOS client has none.
  * `push` (off by default) makes sign-ins also ask for what push needs: the Google
  * account's address (`userinfo.email`) and reading mail in Microsoft Graph (`Mail.Read`).
+ * `inbox_categories` (off by default) says the app shows each account's inbox categories
+ * (`Engine::inbox_categories`, `Mailbox::Priority` and `Mailbox::Other`): until it does, a
+ * Gmail account has Gmail's own and no other account has any.
  */
 data class EngineConfig (
     var `googleClientId`: kotlin.String?
@@ -12068,6 +12443,8 @@ data class EngineConfig (
     var `microsoftClientId`: kotlin.String?
     , 
     var `push`: kotlin.Boolean = false 
+    , 
+    var `inboxCategories`: kotlin.Boolean = false 
     
 ){
     
@@ -12088,6 +12465,7 @@ public object FfiConverterTypeEngineConfig: FfiConverterRustBuffer<EngineConfig>
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -12095,7 +12473,8 @@ public object FfiConverterTypeEngineConfig: FfiConverterRustBuffer<EngineConfig>
             FfiConverterOptionalString.allocationSize(value.`googleClientId`) +
             FfiConverterOptionalString.allocationSize(value.`googleClientSecret`) +
             FfiConverterOptionalString.allocationSize(value.`microsoftClientId`) +
-            FfiConverterBoolean.allocationSize(value.`push`)
+            FfiConverterBoolean.allocationSize(value.`push`) +
+            FfiConverterBoolean.allocationSize(value.`inboxCategories`)
     )
 
     override fun write(value: EngineConfig, buf: ByteBuffer) {
@@ -12103,6 +12482,7 @@ public object FfiConverterTypeEngineConfig: FfiConverterRustBuffer<EngineConfig>
             FfiConverterOptionalString.write(value.`googleClientSecret`, buf)
             FfiConverterOptionalString.write(value.`microsoftClientId`, buf)
             FfiConverterBoolean.write(value.`push`, buf)
+            FfiConverterBoolean.write(value.`inboxCategories`, buf)
     }
 }
 
@@ -12166,6 +12546,70 @@ public object FfiConverterTypeFoundPerson: FfiConverterRustBuffer<FoundPerson> {
             FfiConverterString.write(value.`address`, buf)
             FfiConverterString.write(value.`organization`, buf)
             FfiConverterBoolean.write(value.`saved`, buf)
+    }
+}
+
+
+
+/**
+ * How an account's inbox is divided, for its settings (`Engine::inbox_categories`).
+ */
+data class InboxCategories (
+    var `style`: CategoryStyle
+    , 
+    /**
+     * Gmail only: Nimbra also sorts the inbox on Gmail itself (`set_sort_on_gmail`).
+     */
+    var `sortOnGmail`: kotlin.Boolean
+    , 
+    /**
+     * Only the important categories' mail notifies (`set_important_only`).
+     */
+    var `importantOnly`: kotlin.Boolean
+    , 
+    /**
+     * What a sender's "Always show in…" offers after Automatic, in order, as the Mac's
+     * menu: with `Categories`, `People`, `Forums` (say Notifications) and `Newsletters`;
+     * with `ImportantOther`, `Updates` (say Important) and `Forums` (say Other). Empty
+     * while Nimbra does not sort the account's inbox (its categories are off, or it is
+     * Gmail's and not sorted there): offer nothing.
+     */
+    var `choices`: List<InboxCategory>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeInboxCategories: FfiConverterRustBuffer<InboxCategories> {
+    override fun read(buf: ByteBuffer): InboxCategories {
+        return InboxCategories(
+            FfiConverterTypeCategoryStyle.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceTypeInboxCategory.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: InboxCategories) = (
+            FfiConverterTypeCategoryStyle.allocationSize(value.`style`) +
+            FfiConverterBoolean.allocationSize(value.`sortOnGmail`) +
+            FfiConverterBoolean.allocationSize(value.`importantOnly`) +
+            FfiConverterSequenceTypeInboxCategory.allocationSize(value.`choices`)
+    )
+
+    override fun write(value: InboxCategories, buf: ByteBuffer) {
+            FfiConverterTypeCategoryStyle.write(value.`style`, buf)
+            FfiConverterBoolean.write(value.`sortOnGmail`, buf)
+            FfiConverterBoolean.write(value.`importantOnly`, buf)
+            FfiConverterSequenceTypeInboxCategory.write(value.`choices`, buf)
     }
 }
 
@@ -13789,6 +14233,12 @@ data class Preferences (
      * view: off"). On unless turned off.
      */
     var `conversations`: kotlin.Boolean = true 
+    , 
+    /**
+     * A message's attachments show between its sender and its text, rather than under its
+     * text. Off unless turned on.
+     */
+    var `attachmentsAbove`: kotlin.Boolean = false 
     
 ){
     
@@ -13826,6 +14276,7 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -13850,7 +14301,8 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.allocationSize(value.`badgeAllFolders`) +
             FfiConverterBoolean.allocationSize(value.`notifyAllFolders`) +
             FfiConverterBoolean.allocationSize(value.`readerImages`) +
-            FfiConverterBoolean.allocationSize(value.`conversations`)
+            FfiConverterBoolean.allocationSize(value.`conversations`) +
+            FfiConverterBoolean.allocationSize(value.`attachmentsAbove`)
     )
 
     override fun write(value: Preferences, buf: ByteBuffer) {
@@ -13875,6 +14327,7 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.write(value.`notifyAllFolders`, buf)
             FfiConverterBoolean.write(value.`readerImages`, buf)
             FfiConverterBoolean.write(value.`conversations`, buf)
+            FfiConverterBoolean.write(value.`attachmentsAbove`, buf)
     }
 }
 
@@ -15320,7 +15773,8 @@ data class TextSpan (
     var `code`: kotlin.Boolean
     , 
     /**
-     * Already limited to http, https and mailto.
+     * Already limited to http, https, mailto and links to an email (`parse_message_link`
+     * reads them): open those with `Engine::find_linked_message`, never in a browser.
      */
     var `link`: kotlin.String?
     
@@ -16270,6 +16724,54 @@ public object FfiConverterTypeBlockKind : FfiConverterRustBuffer<BlockKind>{
 
 
 /**
+ * How an account's inbox is divided (`Engine::set_category_style`).
+ */
+
+enum class CategoryStyle {
+    
+    /**
+     * The inbox alone. What an account that is not Gmail's starts with.
+     */
+    OFF,
+    /**
+     * People, Notifications and Newsletters: `Mailbox::Split` with `Primary`, `Updates` and
+     * `Promotions`. What a Gmail account starts with.
+     */
+    CATEGORIES,
+    /**
+     * `Mailbox::Priority` (Important: people and one-off system mail) and `Mailbox::Other`.
+     */
+    IMPORTANT_OTHER;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCategoryStyle: FfiConverterRustBuffer<CategoryStyle> {
+    override fun read(buf: ByteBuffer) = try {
+        CategoryStyle.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: CategoryStyle) = 4UL
+
+    override fun write(value: CategoryStyle, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * What was found for an address.
  */
 sealed class Discovery {
@@ -16680,6 +17182,57 @@ public object FfiConverterTypeImageKind: FfiConverterRustBuffer<ImageKind> {
 
 
 /**
+ * A category a sender's mail can always go to (`Engine::choose_sender_category`).
+ */
+
+enum class InboxCategory {
+    
+    /**
+     * People (Gmail's Primary).
+     */
+    PEOPLE,
+    /**
+     * One-off system mail (Gmail's Updates): in Notifications, or in Important.
+     */
+    UPDATES,
+    /**
+     * Mail sent to a list (Gmail's Forums): in Notifications, or in Other.
+     */
+    FORUMS,
+    /**
+     * Newsletters (Gmail's Promotions), or in Other.
+     */
+    NEWSLETTERS;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeInboxCategory: FfiConverterRustBuffer<InboxCategory> {
+    override fun read(buf: ByteBuffer) = try {
+        InboxCategory.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: InboxCategory) = 4UL
+
+    override fun write(value: InboxCategory, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * Why a key or certificate was not imported (`NimbraError::KeyImport`).
  */
 
@@ -16899,6 +17452,19 @@ sealed class Mailbox {
         companion object
     }
     
+    /**
+     * The inbox's important mail: people, and one-off system mail. With `Other`, an inbox
+     * divided in two (`CategoryStyle::ImportantOther`).
+     */
+    object Priority : Mailbox()
+    
+    
+    /**
+     * The rest of an inbox divided in two: lists and newsletters.
+     */
+    object Other : Mailbox()
+    
+    
     object Starred : Mailbox()
     
     
@@ -16970,17 +17536,19 @@ public object FfiConverterTypeMailbox : FfiConverterRustBuffer<Mailbox>{
             2 -> Mailbox.Split(
                 FfiConverterTypeSplitCategory.read(buf),
                 )
-            3 -> Mailbox.Starred
-            4 -> Mailbox.Important
-            5 -> Mailbox.Snoozed
-            6 -> Mailbox.Reminders
-            7 -> Mailbox.Drafts
-            8 -> Mailbox.Sent
-            9 -> Mailbox.Done
-            10 -> Mailbox.AllMail
-            11 -> Mailbox.Spam
-            12 -> Mailbox.Trash
-            13 -> Mailbox.Label(
+            3 -> Mailbox.Priority
+            4 -> Mailbox.Other
+            5 -> Mailbox.Starred
+            6 -> Mailbox.Important
+            7 -> Mailbox.Snoozed
+            8 -> Mailbox.Reminders
+            9 -> Mailbox.Drafts
+            10 -> Mailbox.Sent
+            11 -> Mailbox.Done
+            12 -> Mailbox.AllMail
+            13 -> Mailbox.Spam
+            14 -> Mailbox.Trash
+            15 -> Mailbox.Label(
                 FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
@@ -16999,6 +17567,18 @@ public object FfiConverterTypeMailbox : FfiConverterRustBuffer<Mailbox>{
             (
                 4UL
                 + FfiConverterTypeSplitCategory.allocationSize(value.`category`)
+            )
+        }
+        is Mailbox.Priority -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is Mailbox.Other -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
             )
         }
         is Mailbox.Starred -> {
@@ -17081,48 +17661,56 @@ public object FfiConverterTypeMailbox : FfiConverterRustBuffer<Mailbox>{
                 FfiConverterTypeSplitCategory.write(value.`category`, buf)
                 Unit
             }
-            is Mailbox.Starred -> {
+            is Mailbox.Priority -> {
                 buf.putInt(3)
                 Unit
             }
-            is Mailbox.Important -> {
+            is Mailbox.Other -> {
                 buf.putInt(4)
                 Unit
             }
-            is Mailbox.Snoozed -> {
+            is Mailbox.Starred -> {
                 buf.putInt(5)
                 Unit
             }
-            is Mailbox.Reminders -> {
+            is Mailbox.Important -> {
                 buf.putInt(6)
                 Unit
             }
-            is Mailbox.Drafts -> {
+            is Mailbox.Snoozed -> {
                 buf.putInt(7)
                 Unit
             }
-            is Mailbox.Sent -> {
+            is Mailbox.Reminders -> {
                 buf.putInt(8)
                 Unit
             }
-            is Mailbox.Done -> {
+            is Mailbox.Drafts -> {
                 buf.putInt(9)
                 Unit
             }
-            is Mailbox.AllMail -> {
+            is Mailbox.Sent -> {
                 buf.putInt(10)
                 Unit
             }
-            is Mailbox.Spam -> {
+            is Mailbox.Done -> {
                 buf.putInt(11)
                 Unit
             }
-            is Mailbox.Trash -> {
+            is Mailbox.AllMail -> {
                 buf.putInt(12)
                 Unit
             }
-            is Mailbox.Label -> {
+            is Mailbox.Spam -> {
                 buf.putInt(13)
+                Unit
+            }
+            is Mailbox.Trash -> {
+                buf.putInt(14)
+                Unit
+            }
+            is Mailbox.Label -> {
+                buf.putInt(15)
                 FfiConverterString.write(value.`id`, buf)
                 Unit
             }
@@ -17141,7 +17729,7 @@ public object FfiConverterTypeMailbox : FfiConverterRustBuffer<Mailbox>{
 enum class MailboxSection {
     
     /**
-     * The Split Inbox (Gmail only).
+     * The Split Inbox: an account whose inbox has categories (Gmail's by default).
      */
     SPLIT,
     MAILBOXES,
@@ -19505,7 +20093,10 @@ public object FfiConverterTypeSnoozeLabel : FfiConverterRustBuffer<SnoozeLabel>{
 
 
 /**
- * Gmail's inbox categories, the Split Inbox.
+ * Gmail's inbox categories, the Split Inbox; an account that is not Gmail's has the same
+ * once it is sorted into them (`CategoryStyle::Categories`), but for Social. `Primary` is
+ * People, `Updates` Notifications (Gmail's Updates, Forums and Social together) and
+ * `Promotions` Newsletters.
  */
 
 enum class SplitCategory {
@@ -20830,6 +21421,38 @@ public object FfiConverterOptionalTypeDiscovery: FfiConverterRustBuffer<Discover
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeInboxCategory: FfiConverterRustBuffer<InboxCategory?> {
+    override fun read(buf: ByteBuffer): InboxCategory? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeInboxCategory.read(buf)
+    }
+
+    override fun allocationSize(value: InboxCategory?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeInboxCategory.allocationSize(value)
+        }
+    }
+
+    override fun write(value: InboxCategory?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeInboxCategory.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeMessageBin: FfiConverterRustBuffer<MessageBin?> {
     override fun read(buf: ByteBuffer): MessageBin? {
         if (buf.get().toInt() == 0) {
@@ -22084,6 +22707,34 @@ public object FfiConverterSequenceTypeAvatarSourceId: FfiConverterRustBuffer<Lis
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAvatarSourceId.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeInboxCategory: FfiConverterRustBuffer<List<InboxCategory>> {
+    override fun read(buf: ByteBuffer): List<InboxCategory> {
+        val len = buf.getInt()
+        return List<InboxCategory>(len) {
+            FfiConverterTypeInboxCategory.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<InboxCategory>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeInboxCategory.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<InboxCategory>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeInboxCategory.write(it, buf)
         }
     }
 }

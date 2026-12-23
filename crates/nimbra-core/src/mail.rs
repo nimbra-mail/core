@@ -556,6 +556,56 @@ pub(crate) fn delivered() {
     }
 }
 
+/// A row, fresh, for either kind of id: a thread's (`Provider::summary`), or for a message
+/// row's (`message_row_id`) that message's alone, from its thread's (`Provider::
+/// message_rows`). Blocking (network, as the one it asks).
+pub fn row_of(client: &Client, id: &str, recipient: bool) -> Result<Summary> {
+    let Some((thread, _)) = message_row(id) else {
+        return client.summary(id, recipient);
+    };
+    client
+        .message_rows(&[thread.to_string()], recipient)?
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|row| row.id == id)
+        .ok_or_else(|| anyhow!(Answered::gone("That message is not here any more.")))
+}
+
+/// `row_of` for several ids of either kind, in the order given: each its row, or `None` when
+/// it is gone. Threads are asked for together (`Provider::summaries`), and so are the
+/// threads of the message rows. Blocking (network).
+pub fn rows_of(client: &Client, ids: &[String], recipient: bool) -> Result<Vec<Option<Summary>>> {
+    let (messages, threads): (Vec<&String>, Vec<&String>) =
+        ids.iter().partition(|id| is_message_row(id));
+    let threads: Vec<String> = threads.into_iter().cloned().collect();
+    let mut found = std::collections::HashMap::new();
+    if !threads.is_empty() {
+        let rows = client.summaries(&threads, recipient)?;
+        found.extend(threads.into_iter().zip(rows));
+    }
+    if !messages.is_empty() {
+        let mut of: Vec<String> = messages
+            .iter()
+            .map(|id| thread_of_row(id).to_string())
+            .collect();
+        of.sort();
+        of.dedup();
+        for row in client
+            .message_rows(&of, recipient)?
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            found.insert(row.id.clone(), Some(row));
+        }
+    }
+    Ok(ids
+        .iter()
+        .map(|id| found.get(id).cloned().flatten())
+        .collect())
+}
+
 /// Whether what was asked for is not on the server (sent or deleted, say).
 pub fn is_gone(error: &anyhow::Error) -> bool {
     error.is::<DraftGone>()
@@ -2856,7 +2906,8 @@ pub trait Provider: Send + Sync {
     /// Whether threads have files attached and invitations (`Summary::has_attachments`,
     /// `Summary::has_invite`), for rows that do not say: `ids` are a run of a mailbox's
     /// rows (`view`, and `label_id` as for `threads_page`) in their listed order, the
-    /// newest of them dated `newest_ms`. Each `None` when not known. Asked apart from the
+    /// newest of them dated `newest_ms`: threads, or message rows (`messages_page`), each
+    /// then about its message alone. Each `None` when not known. Asked apart from the
     /// rows, so a page never waits for it.
     /// - Gmail: one `has:attachment` list of the same mailbox (`gmail::Client::
     ///   attachment_flags`), then a `filename:ics` one when any has files, at most two

@@ -1246,6 +1246,66 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func reviewSettingsBackup(bytes: Data) throws  -> BackupReview
     
     /**
+     * Always shows a sender's mail in `category` ("Always show in…"), or with `None` back
+     * in the one it says it is (Automatic). Refresh the mailboxes shown after: their
+     * conversations are sorted again. Kept on this device with the people the account
+     * learnt. On Gmail their inbox conversations (up to a page) are moved there too; one
+     * Gmail does not take keeps the choice for their next mail, and Automatic leaves them
+     * where they are. Refused (`invalid`) while Nimbra does not sort the account's inbox
+     * (`InboxCategories::choices` is empty: nothing may be moved on a Gmail that was not
+     * turned on), for what is not an address, and for the user's own. Network for Gmail,
+     * else disk.
+     */
+    func chooseSenderCategory(accountId: String, address: String, category: InboxCategory?) throws 
+    
+    /**
+     * How the account's inbox is divided and which of it notifies. Without
+     * `EngineConfig::inbox_categories`, as every account is then: Gmail's categories, off
+     * for the rest. Memory only.
+     */
+    func inboxCategories(accountId: String) throws  -> InboxCategories
+    
+    /**
+     * The category the user put a sender in (`choose_sender_category`); `None`: Automatic,
+     * what their mail says. Opens the account; no network of its own.
+     */
+    func senderCategory(accountId: String, address: String) throws  -> InboxCategory?
+    
+    /**
+     * Divides the account's inbox in `style`: `mailboxes` lists its categories from then
+     * on (ask again), and All inboxes' take the account in. An account that is not Gmail's
+     * is sorted on this device from what its mail's headers say, nothing learnt or sent
+     * anywhere; the first check after reads the headers of the inbox it has listed
+     * (network, in `refresh_mailbox` or `check_for_changes`). A Gmail account shows
+     * Gmail's own categories, changing nothing there (`set_sort_on_gmail`). In the
+     * settings backup, as on the Mac. `Unsupported` without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+    func setCategoryStyle(accountId: String, style: CategoryStyle) throws 
+    
+    /**
+     * Notifies only about the account's important inbox mail, or about all of it:
+     * People and Notifications with `Categories`, Important with `ImportantOther`;
+     * everything while its style is `Off`. `check_for_changes` then names and counts only
+     * those (`SyncResult::named`, `more_new`); `new_unread_inbox` still has them all, for
+     * the lists. Mail outside the inbox and mail in no category always notifies. In the
+     * settings backup, as on the Mac. `Unsupported` without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+    func setImportantOnly(accountId: String, on: Bool) throws 
+    
+    /**
+     * Also sorts a Gmail account's inbox on Gmail itself, or no longer: automated mail
+     * Gmail filed under Primary moves to the category it says it is, on every device the
+     * user reads Gmail on, as it is listed from then on. Off until turned on: say what it
+     * does first. Turned off, what was moved stays. Kept on this device alone, never in a
+     * backup, and forgotten with the account. Does nothing while the account's style is
+     * `Off`. `Unsupported` for any other kind of account, and without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+    func setSortOnGmail(accountId: String, on: Bool) throws 
+    
+    /**
      * What a reply, reply-all or forward of a thread's latest message starts with: its
      * subject, who it goes to (never the account itself nor one of its aliases, each once;
      * reply-all keeps Cc and, on the account's own message, Bcc where they were), the
@@ -1253,8 +1313,14 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * carries (a forward as an attachment: the message itself, as an `.eml`, and nothing
      * quoted), the account's default signature, and the address it is from (the alias the
      * message was sent to, else the account's own). `date_text` is that message's date as the app writes
-     * it (it goes into "On …, … wrote:"). From the device when the thread is kept with its
-     * messages, else fetched (network) and kept.
+     * it (it goes into "On …, … wrote:").
+     *
+     * `thread_id` may also be a message's row id (`messages_page`, `search_messages`): then
+     * it answers exactly that message, whatever came after it in its conversation, and
+     * `DraftStart::reply` names the conversation, so the answer joins it.
+     *
+     * From the device when the thread is kept with its messages; else, and always for a
+     * message's row, network.
      */
     func startAnswer(accountId: String, threadId: String, kind: AnswerKind, dateText: String) throws  -> DraftStart
     
@@ -1381,8 +1447,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
     /**
      * Blocks a sender, as the Mac does: on the account's list from now on, their threads
      * in the inbox put away in the Blocked label (made when there is none), and
-     * `thread_id` (theirs, open in `from`) moved there as Move to does. Their mail never
-     * notifies. Network.
+     * `thread_id` (theirs, open in `from`) moved there as Move to does (for a message's row
+     * id, that message). Their mail never notifies. Network.
      */
     func blockSender(accountId: String, address: String, threadId: String?, from: Mailbox) throws 
     
@@ -1431,7 +1497,9 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * first look (no cursor) the account is swept: the Blocked label's newest senders are
      * learnt, and blocked mail left in the inbox meanwhile (also mail that arrived already
      * read) is put away. `SyncResult::notify` is false for an account muted on its own
-     * (`mute_account`) or in a muted Space, and for one turned off. Network.
+     * (`mute_account`) or in a muted Space, and for one turned off. For an account that
+     * notifies only about important mail (`set_important_only`), only that is named and
+     * counted. Network.
      */
     func checkForChanges(accountId: String, cursor: String?) throws  -> SyncResult
     
@@ -1496,6 +1564,12 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * `CATEGORY_PROMOTIONS`, `CATEGORY_SOCIAL`) counts its threads archived out of the
      * inbox too, so a category's unread number can be more than its list in the inbox
      * shows. "INBOX" counts only the inbox.
+     *
+     * An account sorted on this device counts the same labels, over its inbox. A category
+     * that is several labels' is their sum: Notifications `CATEGORY_UPDATES`,
+     * `CATEGORY_FORUMS` and `CATEGORY_SOCIAL`; `Priority` `CATEGORY_PERSONAL` and
+     * `CATEGORY_UPDATES`; `Other` `CATEGORY_FORUMS`, `CATEGORY_PROMOTIONS` and
+     * `CATEGORY_SOCIAL`.
      */
     func counts(accountId: String, labelIds: [String]) throws  -> [LabelCount]
     
@@ -1569,7 +1643,7 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func draft(accountId: String, draftId: String) throws  -> DraftMessage
     
     /**
-     * The draft in a thread (Drafts lists threads). Network.
+     * The draft in a thread (Drafts lists threads), or in a message row's thread. Network.
      */
     func draftForThread(accountId: String, threadId: String) throws  -> DraftMessage
     
@@ -1682,7 +1756,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * again from their mail still in the label. Otherwise the thread would stay hidden from
      * the inbox and the next sweep would put it back. Offline, a plain move waits as
      * `apply` does; one out of the Blocked label fails as offline and leaves the block list
-     * as it was. Network.
+     * as it was. A message's row id moves that message alone, but out of the Blocked label
+     * its whole conversation, as `unblock_sender`. Network.
      */
     func moveToInbox(accountId: String, threadId: String, from: Mailbox) throws  -> ActionOutcome
     
@@ -1854,7 +1929,9 @@ public protocol EngineProtocol: AnyObject, Sendable {
     /**
      * Puts a thread away until `until_ms`, kept with its account as the macOS app keeps it:
      * out of the inbox now, back unread when the time comes (`wake_due`).
-     * `only_if_no_reply` makes it a reminder. Network (disk when it is already out).
+     * `only_if_no_reply` makes it a reminder. A message's row id (`messages_page`) puts its
+     * whole conversation away, as on the Mac: Snoozed lists conversations, and all of its
+     * rows leave the inbox. Network (disk when it is already out).
      */
     func snooze(accountId: String, threadId: String, untilMs: Int64, onlyIfNoReply: Bool) throws 
     
@@ -1889,12 +1966,14 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * thread is gone from the account. For what a notification is about, to tell whether
      * it was read or left the inbox elsewhere when the inbox kept does not list it (it
      * keeps only its newest threads). Gmail asks in batches of 50; other accounts, one
-     * thread at a time. Network.
+     * thread at a time. A message's row id (`messages_page`) gives that message's row.
+     * Network.
      */
     func threadSummaries(accountId: String, threadIds: [String]) throws  -> [ThreadRow?]
     
     /**
-     * One thread's row, fresh. Network.
+     * One thread's row, fresh; for a message's row id (`messages_page`), that message's
+     * row. Network.
      */
     func threadSummary(accountId: String, threadId: String) throws  -> ThreadRow
     
@@ -1902,13 +1981,15 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Unblocks a sender: off the list, never learnt again from their mail still in the
      * Blocked label, and `thread_id` (theirs) out of the Blocked label and back in the
      * inbox. Their other threads stay in the label. The list is saved once the thread has
-     * moved: offline, it fails and the sender stays blocked. Network (disk without a
-     * thread).
+     * moved: offline, it fails and the sender stays blocked. For a message's row id its
+     * whole conversation moves: one message of it left in the label would keep all of it
+     * hidden. Network (disk without a thread).
      */
     func unblockSender(accountId: String, address: String, threadId: String?) throws 
     
     /**
-     * Cancels a snooze (Undo): out of the list, and the thread back in the inbox. Network.
+     * Cancels a snooze (Undo): out of the list, and the thread back in the inbox. Takes a
+     * message's row id as `snooze` does. Network.
      */
     func unsnooze(accountId: String, threadId: String) throws 
     
@@ -1964,7 +2045,10 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * they are shown, about 50 rows at a time, and set what comes back on the rows.
      * Network for Gmail (one `has:attachment` list, at most two, then a `filename:ics`
      * one when any has files, and one look at the parts of each thread on both, 10 quota
-     * units each); other accounts answer `nil` at once, as their rows already say.
+     * units each); other accounts answer `nil` at once, as their rows already say. For
+     * rows of `messages_page` pass their ids, all of them messages': each answer is about
+     * its message alone (Gmail: the same from its messages, 5 units each). For what a
+     * search found, `search_attachment_facts`.
      */
     func attachmentFacts(accountId: String, mailbox: Mailbox, threadIds: [String], newestMs: Int64) throws  -> [AttachmentFacts]
     
@@ -1990,9 +2074,9 @@ public protocol EngineProtocol: AnyObject, Sendable {
     
     /**
      * Every account's `mailbox` as kept, newest first, each row with its account: the
-     * accounts of the Space shown (`space_accounts`). Gmail's
-     * own mailboxes (the Split Inbox categories, Important) leave out the accounts with
-     * their own servers. Not for a label: labels are each account's own. Disk.
+     * accounts of the Space shown (`space_accounts`). The inbox categories leave out the
+     * accounts that have none, and Important the accounts with their own servers. Not for a
+     * label: labels are each account's own. Disk.
      */
     func cachedEveryMailbox(mailbox: Mailbox) throws  -> [ThreadRow]
     
@@ -2012,9 +2096,10 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Every account's `mailbox` (the Space shown's, `space_accounts`), as `all_inboxes`
      * lists the inbox: each account's newest
      * `per_account` threads of it, merged newest first, with each account's count of it
-     * (`unread`: unread threads, or every draft for Drafts). Gmail's own mailboxes leave
-     * out the accounts with their own servers. Not for a label: labels are each account's
-     * own. Network.
+     * (`unread`: unread threads, or every draft for Drafts; 0 for the categories that are
+     * several labels', Notifications, `Priority` and `Other`: add up `counts`). The
+     * accounts left out are those `cached_every_mailbox` leaves out. Not for a label:
+     * labels are each account's own. Network.
      */
     func everyMailbox(mailbox: Mailbox, perAccount: UInt32) throws  -> AllInboxesPage
     
@@ -2027,8 +2112,10 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func loadMore(accountId: String, mailbox: Mailbox, page: String) throws  -> ThreadPage
     
     /**
-     * The mailboxes an account lists, in order: the Split Inbox (Gmail's inbox and its
-     * four categories; none for an account with its own servers), the other mailboxes,
+     * The mailboxes an account lists, in order: the Split Inbox (the inbox and its
+     * categories, in the account's style: `inbox_categories`; by default Gmail's, and none
+     * for an account with its own servers), the other mailboxes (with the inbox first when
+     * it has no categories),
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
      * them), without a shared mailbox's (`Label::shared`). Disk.
      */
@@ -2059,6 +2146,12 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func refreshMailbox(accountId: String, mailbox: Mailbox) throws  -> ThreadPage
     
     /**
+     * `attachment_facts` for a run of rows `search` or `search_messages` found for `query`
+     * (the same words), all conversations' or all messages'. Network for Gmail, as it is.
+     */
+    func searchAttachmentFacts(accountId: String, query: String, threadIds: [String], newestMs: Int64) throws  -> [AttachmentFacts]
+    
+    /**
      * Finds the email a Nimbra link names (`message_id`, as `parse_message_link` gives it),
      * asking each account that is on, the default first, until one has it: its account and
      * conversation, to open with `read_thread`. `None` when no account has it (or it is no
@@ -2075,7 +2168,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * message's row id (`ThreadRow::message_key` is the message's own): `apply` and
      * `relabel` given it change only that message, and `read_message` opens it. Not kept
      * on the device. Snoozed, Reminders and Scheduled list conversations
-     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100.
+     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100. An inbox never lists blocked
+     * mail, so a page may hold fewer rows, even none, with a `next_page` still after them.
      * Network (Gmail: a message list and each message's metadata in batches; IMAP from its
      * index; JMAP one query).
      */
@@ -2086,6 +2180,14 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * conversation of it alone. Not kept on the device. Network.
      */
     func readMessage(accountId: String, rowId: String) throws  -> MailThread
+    
+    /**
+     * `search`, one row for each message found rather than for its conversation, for a
+     * list with conversations off: rows as `messages_page` gives them, newest first. The
+     * same search words; nothing typed finds nothing, without the network. `limit` is 1 to
+     * 100. Network, as `messages_page` (IMAP: a search in each folder it looks in).
+     */
+    func searchMessages(accountId: String, query: String, page: String?, limit: UInt32) throws  -> ThreadPage
     
     /**
      * Add key, under a message with a key attached (`is_openpgp_key_file`): downloads the
@@ -2885,6 +2987,116 @@ open func reviewSettingsBackup(bytes: Data)throws  -> BackupReview  {
 }
     
     /**
+     * Always shows a sender's mail in `category` ("Always show in…"), or with `None` back
+     * in the one it says it is (Automatic). Refresh the mailboxes shown after: their
+     * conversations are sorted again. Kept on this device with the people the account
+     * learnt. On Gmail their inbox conversations (up to a page) are moved there too; one
+     * Gmail does not take keeps the choice for their next mail, and Automatic leaves them
+     * where they are. Refused (`invalid`) while Nimbra does not sort the account's inbox
+     * (`InboxCategories::choices` is empty: nothing may be moved on a Gmail that was not
+     * turned on), for what is not an address, and for the user's own. Network for Gmail,
+     * else disk.
+     */
+open func chooseSenderCategory(accountId: String, address: String, category: InboxCategory?)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_choose_sender_category(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),
+        FfiConverterOptionTypeInboxCategory.lower(category),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * How the account's inbox is divided and which of it notifies. Without
+     * `EngineConfig::inbox_categories`, as every account is then: Gmail's categories, off
+     * for the rest. Memory only.
+     */
+open func inboxCategories(accountId: String)throws  -> InboxCategories  {
+    return try  FfiConverterTypeInboxCategories_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_inbox_categories(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The category the user put a sender in (`choose_sender_category`); `None`: Automatic,
+     * what their mail says. Opens the account; no network of its own.
+     */
+open func senderCategory(accountId: String, address: String)throws  -> InboxCategory?  {
+    return try  FfiConverterOptionTypeInboxCategory.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_sender_category(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Divides the account's inbox in `style`: `mailboxes` lists its categories from then
+     * on (ask again), and All inboxes' take the account in. An account that is not Gmail's
+     * is sorted on this device from what its mail's headers say, nothing learnt or sent
+     * anywhere; the first check after reads the headers of the inbox it has listed
+     * (network, in `refresh_mailbox` or `check_for_changes`). A Gmail account shows
+     * Gmail's own categories, changing nothing there (`set_sort_on_gmail`). In the
+     * settings backup, as on the Mac. `Unsupported` without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+open func setCategoryStyle(accountId: String, style: CategoryStyle)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_category_style(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterTypeCategoryStyle_lower(style),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Notifies only about the account's important inbox mail, or about all of it:
+     * People and Notifications with `Categories`, Important with `ImportantOther`;
+     * everything while its style is `Off`. `check_for_changes` then names and counts only
+     * those (`SyncResult::named`, `more_new`); `new_unread_inbox` still has them all, for
+     * the lists. Mail outside the inbox and mail in no category always notifies. In the
+     * settings backup, as on the Mac. `Unsupported` without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+open func setImportantOnly(accountId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_important_only(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Also sorts a Gmail account's inbox on Gmail itself, or no longer: automated mail
+     * Gmail filed under Primary moves to the category it says it is, on every device the
+     * user reads Gmail on, as it is listed from then on. Off until turned on: say what it
+     * does first. Turned off, what was moved stays. Kept on this device alone, never in a
+     * backup, and forgotten with the account. Does nothing while the account's style is
+     * `Off`. `Unsupported` for any other kind of account, and without
+     * `EngineConfig::inbox_categories`. Disk.
+     */
+open func setSortOnGmail(accountId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_sort_on_gmail(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * What a reply, reply-all or forward of a thread's latest message starts with: its
      * subject, who it goes to (never the account itself nor one of its aliases, each once;
      * reply-all keeps Cc and, on the account's own message, Bcc where they were), the
@@ -2892,8 +3104,14 @@ open func reviewSettingsBackup(bytes: Data)throws  -> BackupReview  {
      * carries (a forward as an attachment: the message itself, as an `.eml`, and nothing
      * quoted), the account's default signature, and the address it is from (the alias the
      * message was sent to, else the account's own). `date_text` is that message's date as the app writes
-     * it (it goes into "On …, … wrote:"). From the device when the thread is kept with its
-     * messages, else fetched (network) and kept.
+     * it (it goes into "On …, … wrote:").
+     *
+     * `thread_id` may also be a message's row id (`messages_page`, `search_messages`): then
+     * it answers exactly that message, whatever came after it in its conversation, and
+     * `DraftStart::reply` names the conversation, so the answer joins it.
+     *
+     * From the device when the thread is kept with its messages; else, and always for a
+     * message's row, network.
      */
 open func startAnswer(accountId: String, threadId: String, kind: AnswerKind, dateText: String)throws  -> DraftStart  {
     return try  FfiConverterTypeDraftStart_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3157,8 +3375,8 @@ open func beginMicrosoftSignIn(redirectUri: String, accountId: String?, hint: St
     /**
      * Blocks a sender, as the Mac does: on the account's list from now on, their threads
      * in the inbox put away in the Blocked label (made when there is none), and
-     * `thread_id` (theirs, open in `from`) moved there as Move to does. Their mail never
-     * notifies. Network.
+     * `thread_id` (theirs, open in `from`) moved there as Move to does (for a message's row
+     * id, that message). Their mail never notifies. Network.
      */
 open func blockSender(accountId: String, address: String, threadId: String?, from: Mailbox)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
         uniffiCallStatus in
@@ -3248,7 +3466,9 @@ open func cancelSignIn(requestId: String)  {try! rustCall() {
      * first look (no cursor) the account is swept: the Blocked label's newest senders are
      * learnt, and blocked mail left in the inbox meanwhile (also mail that arrived already
      * read) is put away. `SyncResult::notify` is false for an account muted on its own
-     * (`mute_account`) or in a muted Space, and for one turned off. Network.
+     * (`mute_account`) or in a muted Space, and for one turned off. For an account that
+     * notifies only about important mail (`set_important_only`), only that is named and
+     * counted. Network.
      */
 open func checkForChanges(accountId: String, cursor: String?)throws  -> SyncResult  {
     return try  FfiConverterTypeSyncResult_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3364,6 +3584,12 @@ open func countUnreadElsewhere(accountId: String)throws  -> UInt32  {
      * `CATEGORY_PROMOTIONS`, `CATEGORY_SOCIAL`) counts its threads archived out of the
      * inbox too, so a category's unread number can be more than its list in the inbox
      * shows. "INBOX" counts only the inbox.
+     *
+     * An account sorted on this device counts the same labels, over its inbox. A category
+     * that is several labels' is their sum: Notifications `CATEGORY_UPDATES`,
+     * `CATEGORY_FORUMS` and `CATEGORY_SOCIAL`; `Priority` `CATEGORY_PERSONAL` and
+     * `CATEGORY_UPDATES`; `Other` `CATEGORY_FORUMS`, `CATEGORY_PROMOTIONS` and
+     * `CATEGORY_SOCIAL`.
      */
 open func counts(accountId: String, labelIds: [String])throws  -> [LabelCount]  {
     return try  FfiConverterSequenceTypeLabelCount.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3530,7 +3756,7 @@ open func draft(accountId: String, draftId: String)throws  -> DraftMessage  {
 }
     
     /**
-     * The draft in a thread (Drafts lists threads). Network.
+     * The draft in a thread (Drafts lists threads), or in a message row's thread. Network.
      */
 open func draftForThread(accountId: String, threadId: String)throws  -> DraftMessage  {
     return try  FfiConverterTypeDraftMessage_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3761,7 +3987,8 @@ open func moveAccount(accountId: String, to: UInt32)throws   {try rustCallWithEr
      * again from their mail still in the label. Otherwise the thread would stay hidden from
      * the inbox and the next sweep would put it back. Offline, a plain move waits as
      * `apply` does; one out of the Blocked label fails as offline and leaves the block list
-     * as it was. Network.
+     * as it was. A message's row id moves that message alone, but out of the Blocked label
+     * its whole conversation, as `unblock_sender`. Network.
      */
 open func moveToInbox(accountId: String, threadId: String, from: Mailbox)throws  -> ActionOutcome  {
     return try  FfiConverterTypeActionOutcome_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -4144,7 +4371,9 @@ open func signatures(accountId: String) -> [SignatureInfo]  {
     /**
      * Puts a thread away until `until_ms`, kept with its account as the macOS app keeps it:
      * out of the inbox now, back unread when the time comes (`wake_due`).
-     * `only_if_no_reply` makes it a reminder. Network (disk when it is already out).
+     * `only_if_no_reply` makes it a reminder. A message's row id (`messages_page`) puts its
+     * whole conversation away, as on the Mac: Snoozed lists conversations, and all of its
+     * rows leave the inbox. Network (disk when it is already out).
      */
 open func snooze(accountId: String, threadId: String, untilMs: Int64, onlyIfNoReply: Bool)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
         uniffiCallStatus in
@@ -4214,7 +4443,8 @@ open func suggestContacts(accountId: String, query: String, present: [String])th
      * thread is gone from the account. For what a notification is about, to tell whether
      * it was read or left the inbox elsewhere when the inbox kept does not list it (it
      * keeps only its newest threads). Gmail asks in batches of 50; other accounts, one
-     * thread at a time. Network.
+     * thread at a time. A message's row id (`messages_page`) gives that message's row.
+     * Network.
      */
 open func threadSummaries(accountId: String, threadIds: [String])throws  -> [ThreadRow?]  {
     return try  FfiConverterSequenceOptionTypeThreadRow.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -4228,7 +4458,8 @@ open func threadSummaries(accountId: String, threadIds: [String])throws  -> [Thr
 }
     
     /**
-     * One thread's row, fresh. Network.
+     * One thread's row, fresh; for a message's row id (`messages_page`), that message's
+     * row. Network.
      */
 open func threadSummary(accountId: String, threadId: String)throws  -> ThreadRow  {
     return try  FfiConverterTypeThreadRow_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -4245,8 +4476,9 @@ open func threadSummary(accountId: String, threadId: String)throws  -> ThreadRow
      * Unblocks a sender: off the list, never learnt again from their mail still in the
      * Blocked label, and `thread_id` (theirs) out of the Blocked label and back in the
      * inbox. Their other threads stay in the label. The list is saved once the thread has
-     * moved: offline, it fails and the sender stays blocked. Network (disk without a
-     * thread).
+     * moved: offline, it fails and the sender stays blocked. For a message's row id its
+     * whole conversation moves: one message of it left in the label would keep all of it
+     * hidden. Network (disk without a thread).
      */
 open func unblockSender(accountId: String, address: String, threadId: String?)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
         uniffiCallStatus in
@@ -4260,7 +4492,8 @@ open func unblockSender(accountId: String, address: String, threadId: String?)th
 }
     
     /**
-     * Cancels a snooze (Undo): out of the list, and the thread back in the inbox. Network.
+     * Cancels a snooze (Undo): out of the list, and the thread back in the inbox. Takes a
+     * message's row id as `snooze` does. Network.
      */
 open func unsnooze(accountId: String, threadId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
         uniffiCallStatus in
@@ -4367,7 +4600,10 @@ open func allInboxes(perAccount: UInt32)throws  -> AllInboxesPage  {
      * they are shown, about 50 rows at a time, and set what comes back on the rows.
      * Network for Gmail (one `has:attachment` list, at most two, then a `filename:ics`
      * one when any has files, and one look at the parts of each thread on both, 10 quota
-     * units each); other accounts answer `nil` at once, as their rows already say.
+     * units each); other accounts answer `nil` at once, as their rows already say. For
+     * rows of `messages_page` pass their ids, all of them messages': each answer is about
+     * its message alone (Gmail: the same from its messages, 5 units each). For what a
+     * search found, `search_attachment_facts`.
      */
 open func attachmentFacts(accountId: String, mailbox: Mailbox, threadIds: [String], newestMs: Int64)throws  -> [AttachmentFacts]  {
     return try  FfiConverterSequenceTypeAttachmentFacts.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -4430,9 +4666,9 @@ open func cachedCounts(accountId: String)throws  -> [LabelCount]  {
     
     /**
      * Every account's `mailbox` as kept, newest first, each row with its account: the
-     * accounts of the Space shown (`space_accounts`). Gmail's
-     * own mailboxes (the Split Inbox categories, Important) leave out the accounts with
-     * their own servers. Not for a label: labels are each account's own. Disk.
+     * accounts of the Space shown (`space_accounts`). The inbox categories leave out the
+     * accounts that have none, and Important the accounts with their own servers. Not for a
+     * label: labels are each account's own. Disk.
      */
 open func cachedEveryMailbox(mailbox: Mailbox)throws  -> [ThreadRow]  {
     return try  FfiConverterSequenceTypeThreadRow.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -4478,9 +4714,10 @@ open func cachedThreads(accountId: String, mailbox: Mailbox)throws  -> [ThreadRo
      * Every account's `mailbox` (the Space shown's, `space_accounts`), as `all_inboxes`
      * lists the inbox: each account's newest
      * `per_account` threads of it, merged newest first, with each account's count of it
-     * (`unread`: unread threads, or every draft for Drafts). Gmail's own mailboxes leave
-     * out the accounts with their own servers. Not for a label: labels are each account's
-     * own. Network.
+     * (`unread`: unread threads, or every draft for Drafts; 0 for the categories that are
+     * several labels', Notifications, `Priority` and `Other`: add up `counts`). The
+     * accounts left out are those `cached_every_mailbox` leaves out. Not for a label:
+     * labels are each account's own. Network.
      */
 open func everyMailbox(mailbox: Mailbox, perAccount: UInt32)throws  -> AllInboxesPage  {
     return try  FfiConverterTypeAllInboxesPage_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -4512,8 +4749,10 @@ open func loadMore(accountId: String, mailbox: Mailbox, page: String)throws  -> 
 }
     
     /**
-     * The mailboxes an account lists, in order: the Split Inbox (Gmail's inbox and its
-     * four categories; none for an account with its own servers), the other mailboxes,
+     * The mailboxes an account lists, in order: the Split Inbox (the inbox and its
+     * categories, in the account's style: `inbox_categories`; by default Gmail's, and none
+     * for an account with its own servers), the other mailboxes (with the inbox first when
+     * it has no categories),
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
      * them), without a shared mailbox's (`Label::shared`). Disk.
      */
@@ -4570,6 +4809,23 @@ open func refreshMailbox(accountId: String, mailbox: Mailbox)throws  -> ThreadPa
 }
     
     /**
+     * `attachment_facts` for a run of rows `search` or `search_messages` found for `query`
+     * (the same words), all conversations' or all messages'. Network for Gmail, as it is.
+     */
+open func searchAttachmentFacts(accountId: String, query: String, threadIds: [String], newestMs: Int64)throws  -> [AttachmentFacts]  {
+    return try  FfiConverterSequenceTypeAttachmentFacts.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_search_attachment_facts(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(query),
+        FfiConverterSequenceString.lower(threadIds),
+        FfiConverterInt64.lower(newestMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Finds the email a Nimbra link names (`message_id`, as `parse_message_link` gives it),
      * asking each account that is on, the default first, until one has it: its account and
      * conversation, to open with `read_thread`. `None` when no account has it (or it is no
@@ -4594,7 +4850,8 @@ open func findLinkedMessage(messageId: String)throws  -> LinkedMessage?  {
      * message's row id (`ThreadRow::message_key` is the message's own): `apply` and
      * `relabel` given it change only that message, and `read_message` opens it. Not kept
      * on the device. Snoozed, Reminders and Scheduled list conversations
-     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100.
+     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100. An inbox never lists blocked
+     * mail, so a page may hold fewer rows, even none, with a `next_page` still after them.
      * Network (Gmail: a message list and each message's metadata in batches; IMAP from its
      * index; JMAP one query).
      */
@@ -4622,6 +4879,25 @@ open func readMessage(accountId: String, rowId: String)throws  -> MailThread  {
             self.uniffiCloneHandle(),
         FfiConverterString.lower(accountId),
         FfiConverterString.lower(rowId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * `search`, one row for each message found rather than for its conversation, for a
+     * list with conversations off: rows as `messages_page` gives them, newest first. The
+     * same search words; nothing typed finds nothing, without the network. `limit` is 1 to
+     * 100. Network, as `messages_page` (IMAP: a search in each folder it looks in).
+     */
+open func searchMessages(accountId: String, query: String, page: String?, limit: UInt32)throws  -> ThreadPage  {
+    return try  FfiConverterTypeThreadPage_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_search_messages(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(query),
+        FfiConverterOptionString.lower(page),
+        FfiConverterUInt32.lower(limit),uniffiCallStatus
     )
 })
 }
@@ -8152,20 +8428,25 @@ public func FfiConverterTypeDraftStart_lift(_ buf: RustBuffer) throws -> DraftSt
  * `google_client_secret` is for a desktop client only: an iOS client has none.
  * `push` (off by default) makes sign-ins also ask for what push needs: the Google
  * account's address (`userinfo.email`) and reading mail in Microsoft Graph (`Mail.Read`).
+ * `inbox_categories` (off by default) says the app shows each account's inbox categories
+ * (`Engine::inbox_categories`, `Mailbox::Priority` and `Mailbox::Other`): until it does, a
+ * Gmail account has Gmail's own and no other account has any.
  */
 public struct EngineConfig: Equatable, Hashable {
     public var googleClientId: String?
     public var googleClientSecret: String?
     public var microsoftClientId: String?
     public var push: Bool
+    public var inboxCategories: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(googleClientId: String?, googleClientSecret: String?, microsoftClientId: String?, push: Bool = false) {
+    public init(googleClientId: String?, googleClientSecret: String?, microsoftClientId: String?, push: Bool = false, inboxCategories: Bool = false) {
         self.googleClientId = googleClientId
         self.googleClientSecret = googleClientSecret
         self.microsoftClientId = microsoftClientId
         self.push = push
+        self.inboxCategories = inboxCategories
     }
 
     
@@ -8187,7 +8468,8 @@ public struct FfiConverterTypeEngineConfig: FfiConverterRustBuffer {
                 googleClientId: FfiConverterOptionString.read(from: &buf), 
                 googleClientSecret: FfiConverterOptionString.read(from: &buf), 
                 microsoftClientId: FfiConverterOptionString.read(from: &buf), 
-                push: FfiConverterBool.read(from: &buf)
+                push: FfiConverterBool.read(from: &buf), 
+                inboxCategories: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -8196,6 +8478,7 @@ public struct FfiConverterTypeEngineConfig: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.googleClientSecret, into: &buf)
         FfiConverterOptionString.write(value.microsoftClientId, into: &buf)
         FfiConverterBool.write(value.push, into: &buf)
+        FfiConverterBool.write(value.inboxCategories, into: &buf)
     }
 }
 
@@ -8301,6 +8584,97 @@ public func FfiConverterTypeFoundPerson_lift(_ buf: RustBuffer) throws -> FoundP
 #endif
 @Sendable public func FfiConverterTypeFoundPerson_lower(_ value: FoundPerson) -> RustBuffer {
     return FfiConverterTypeFoundPerson.lower(value)
+}
+
+
+/**
+ * How an account's inbox is divided, for its settings (`Engine::inbox_categories`).
+ */
+public struct InboxCategories: Equatable, Hashable {
+    public var style: CategoryStyle
+    /**
+     * Gmail only: Nimbra also sorts the inbox on Gmail itself (`set_sort_on_gmail`).
+     */
+    public var sortOnGmail: Bool
+    /**
+     * Only the important categories' mail notifies (`set_important_only`).
+     */
+    public var importantOnly: Bool
+    /**
+     * What a sender's "Always show in…" offers after Automatic, in order, as the Mac's
+     * menu: with `Categories`, `People`, `Forums` (say Notifications) and `Newsletters`;
+     * with `ImportantOther`, `Updates` (say Important) and `Forums` (say Other). Empty
+     * while Nimbra does not sort the account's inbox (its categories are off, or it is
+     * Gmail's and not sorted there): offer nothing.
+     */
+    public var choices: [InboxCategory]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(style: CategoryStyle, 
+        /**
+         * Gmail only: Nimbra also sorts the inbox on Gmail itself (`set_sort_on_gmail`).
+         */sortOnGmail: Bool, 
+        /**
+         * Only the important categories' mail notifies (`set_important_only`).
+         */importantOnly: Bool, 
+        /**
+         * What a sender's "Always show in…" offers after Automatic, in order, as the Mac's
+         * menu: with `Categories`, `People`, `Forums` (say Notifications) and `Newsletters`;
+         * with `ImportantOther`, `Updates` (say Important) and `Forums` (say Other). Empty
+         * while Nimbra does not sort the account's inbox (its categories are off, or it is
+         * Gmail's and not sorted there): offer nothing.
+         */choices: [InboxCategory]) {
+        self.style = style
+        self.sortOnGmail = sortOnGmail
+        self.importantOnly = importantOnly
+        self.choices = choices
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension InboxCategories: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInboxCategories: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InboxCategories {
+        return
+            try InboxCategories(
+                style: FfiConverterTypeCategoryStyle.read(from: &buf), 
+                sortOnGmail: FfiConverterBool.read(from: &buf), 
+                importantOnly: FfiConverterBool.read(from: &buf), 
+                choices: FfiConverterSequenceTypeInboxCategory.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: InboxCategories, into buf: inout [UInt8]) {
+        FfiConverterTypeCategoryStyle.write(value.style, into: &buf)
+        FfiConverterBool.write(value.sortOnGmail, into: &buf)
+        FfiConverterBool.write(value.importantOnly, into: &buf)
+        FfiConverterSequenceTypeInboxCategory.write(value.choices, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInboxCategories_lift(_ buf: RustBuffer) throws -> InboxCategories {
+    return try FfiConverterTypeInboxCategories.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeInboxCategories_lower(_ value: InboxCategories) -> RustBuffer {
+    return FfiConverterTypeInboxCategories.lower(value)
 }
 
 
@@ -10438,6 +10812,11 @@ public struct Preferences: Equatable, Hashable {
      * view: off"). On unless turned off.
      */
     public var conversations: Bool
+    /**
+     * A message's attachments show between its sender and its text, rather than under its
+     * text. Off unless turned on.
+     */
+    public var attachmentsAbove: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -10507,7 +10886,11 @@ public struct Preferences: Equatable, Hashable {
          * Lists group messages into conversations, one row a thread. Off, each message is a
          * row of its own: list with `Engine::messages_page` instead (Gmail's "Conversation
          * view: off"). On unless turned off.
-         */conversations: Bool = true) {
+         */conversations: Bool = true, 
+        /**
+         * A message's attachments show between its sender and its text, rather than under its
+         * text. Off unless turned on.
+         */attachmentsAbove: Bool = false) {
         self.notifications = notifications
         self.originalView = originalView
         self.loadImages = loadImages
@@ -10529,6 +10912,7 @@ public struct Preferences: Equatable, Hashable {
         self.notifyAllFolders = notifyAllFolders
         self.readerImages = readerImages
         self.conversations = conversations
+        self.attachmentsAbove = attachmentsAbove
     }
 
     
@@ -10567,7 +10951,8 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
                 badgeAllFolders: FfiConverterBool.read(from: &buf), 
                 notifyAllFolders: FfiConverterBool.read(from: &buf), 
                 readerImages: FfiConverterBool.read(from: &buf), 
-                conversations: FfiConverterBool.read(from: &buf)
+                conversations: FfiConverterBool.read(from: &buf), 
+                attachmentsAbove: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -10593,6 +10978,7 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
         FfiConverterBool.write(value.notifyAllFolders, into: &buf)
         FfiConverterBool.write(value.readerImages, into: &buf)
         FfiConverterBool.write(value.conversations, into: &buf)
+        FfiConverterBool.write(value.attachmentsAbove, into: &buf)
     }
 }
 
@@ -12565,7 +12951,8 @@ public struct TextSpan: Equatable, Hashable {
     public var italic: Bool
     public var code: Bool
     /**
-     * Already limited to http, https and mailto.
+     * Already limited to http, https, mailto and links to an email (`parse_message_link`
+     * reads them): open those with `Engine::find_linked_message`, never in a browser.
      */
     public var link: String?
 
@@ -12573,7 +12960,8 @@ public struct TextSpan: Equatable, Hashable {
     // declare one manually.
     public init(start: UInt32, end: UInt32, bold: Bool, italic: Bool, code: Bool, 
         /**
-         * Already limited to http, https and mailto.
+         * Already limited to http, https, mailto and links to an email (`parse_message_link`
+         * reads them): open those with `Engine::find_linked_message`, never in a browser.
          */link: String?) {
         self.start = start
         self.end = end
@@ -13814,6 +14202,92 @@ public func FfiConverterTypeBlockKind_lift(_ buf: RustBuffer) throws -> BlockKin
 
 
 /**
+ * How an account's inbox is divided (`Engine::set_category_style`).
+ */
+
+public enum CategoryStyle: Equatable, Hashable {
+    
+    /**
+     * The inbox alone. What an account that is not Gmail's starts with.
+     */
+    case off
+    /**
+     * People, Notifications and Newsletters: `Mailbox::Split` with `Primary`, `Updates` and
+     * `Promotions`. What a Gmail account starts with.
+     */
+    case categories
+    /**
+     * `Mailbox::Priority` (Important: people and one-off system mail) and `Mailbox::Other`.
+     */
+    case importantOther
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CategoryStyle: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCategoryStyle: FfiConverterRustBuffer {
+    typealias SwiftType = CategoryStyle
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CategoryStyle {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .off
+        
+        case 2: return .categories
+        
+        case 3: return .importantOther
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CategoryStyle, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .off:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .categories:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .importantOther:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCategoryStyle_lift(_ buf: RustBuffer) throws -> CategoryStyle {
+    return try FfiConverterTypeCategoryStyle.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCategoryStyle_lower(_ value: CategoryStyle) -> RustBuffer {
+    return FfiConverterTypeCategoryStyle.lower(value)
+}
+
+
+
+/**
  * What was found for an address.
  */
 
@@ -14407,6 +14881,101 @@ public func FfiConverterTypeImageKind_lift(_ buf: RustBuffer) throws -> ImageKin
 
 
 /**
+ * A category a sender's mail can always go to (`Engine::choose_sender_category`).
+ */
+
+public enum InboxCategory: Equatable, Hashable {
+    
+    /**
+     * People (Gmail's Primary).
+     */
+    case people
+    /**
+     * One-off system mail (Gmail's Updates): in Notifications, or in Important.
+     */
+    case updates
+    /**
+     * Mail sent to a list (Gmail's Forums): in Notifications, or in Other.
+     */
+    case forums
+    /**
+     * Newsletters (Gmail's Promotions), or in Other.
+     */
+    case newsletters
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension InboxCategory: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInboxCategory: FfiConverterRustBuffer {
+    typealias SwiftType = InboxCategory
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InboxCategory {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .people
+        
+        case 2: return .updates
+        
+        case 3: return .forums
+        
+        case 4: return .newsletters
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: InboxCategory, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .people:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .updates:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .forums:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .newsletters:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInboxCategory_lift(_ buf: RustBuffer) throws -> InboxCategory {
+    return try FfiConverterTypeInboxCategory.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeInboxCategory_lower(_ value: InboxCategory) -> RustBuffer {
+    return FfiConverterTypeInboxCategory.lower(value)
+}
+
+
+
+/**
  * Why a key or certificate was not imported (`NimbraError::KeyImport`).
  */
 
@@ -14726,6 +15295,15 @@ public enum Mailbox: Equatable, Hashable {
     case inbox
     case split(category: SplitCategory
     )
+    /**
+     * The inbox's important mail: people, and one-off system mail. With `Other`, an inbox
+     * divided in two (`CategoryStyle::ImportantOther`).
+     */
+    case priority
+    /**
+     * The rest of an inbox divided in two: lists and newsletters.
+     */
+    case other
     case starred
     case important
     /**
@@ -14776,27 +15354,31 @@ public struct FfiConverterTypeMailbox: FfiConverterRustBuffer {
         case 2: return .split(category: try FfiConverterTypeSplitCategory.read(from: &buf)
         )
         
-        case 3: return .starred
+        case 3: return .priority
         
-        case 4: return .important
+        case 4: return .other
         
-        case 5: return .snoozed
+        case 5: return .starred
         
-        case 6: return .reminders
+        case 6: return .important
         
-        case 7: return .drafts
+        case 7: return .snoozed
         
-        case 8: return .sent
+        case 8: return .reminders
         
-        case 9: return .done
+        case 9: return .drafts
         
-        case 10: return .allMail
+        case 10: return .sent
         
-        case 11: return .spam
+        case 11: return .done
         
-        case 12: return .trash
+        case 12: return .allMail
         
-        case 13: return .label(id: try FfiConverterString.read(from: &buf)
+        case 13: return .spam
+        
+        case 14: return .trash
+        
+        case 15: return .label(id: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -14816,48 +15398,56 @@ public struct FfiConverterTypeMailbox: FfiConverterRustBuffer {
             FfiConverterTypeSplitCategory.write(category, into: &buf)
             
         
-        case .starred:
+        case .priority:
             writeInt(&buf, Int32(3))
         
         
-        case .important:
+        case .other:
             writeInt(&buf, Int32(4))
         
         
-        case .snoozed:
+        case .starred:
             writeInt(&buf, Int32(5))
         
         
-        case .reminders:
+        case .important:
             writeInt(&buf, Int32(6))
         
         
-        case .drafts:
+        case .snoozed:
             writeInt(&buf, Int32(7))
         
         
-        case .sent:
+        case .reminders:
             writeInt(&buf, Int32(8))
         
         
-        case .done:
+        case .drafts:
             writeInt(&buf, Int32(9))
         
         
-        case .allMail:
+        case .sent:
             writeInt(&buf, Int32(10))
         
         
-        case .spam:
+        case .done:
             writeInt(&buf, Int32(11))
         
         
-        case .trash:
+        case .allMail:
             writeInt(&buf, Int32(12))
         
         
-        case let .label(id):
+        case .spam:
             writeInt(&buf, Int32(13))
+        
+        
+        case .trash:
+            writeInt(&buf, Int32(14))
+        
+        
+        case let .label(id):
+            writeInt(&buf, Int32(15))
             FfiConverterString.write(id, into: &buf)
             
         }
@@ -14888,7 +15478,7 @@ public func FfiConverterTypeMailbox_lift(_ buf: RustBuffer) throws -> Mailbox {
 public enum MailboxSection: Equatable, Hashable {
     
     /**
-     * The Split Inbox (Gmail only).
+     * The Split Inbox: an account whose inbox has categories (Gmail's by default).
      */
     case split
     case mailboxes
@@ -17478,7 +18068,10 @@ public func FfiConverterTypeSnoozeLabel_lift(_ buf: RustBuffer) throws -> Snooze
 
 
 /**
- * Gmail's inbox categories, the Split Inbox.
+ * Gmail's inbox categories, the Split Inbox; an account that is not Gmail's has the same
+ * once it is sorted into them (`CategoryStyle::Categories`), but for Social. `Primary` is
+ * People, `Updates` Notifications (Gmail's Updates, Forums and Social together) and
+ * `Promotions` Newsletters.
  */
 
 public enum SplitCategory: Equatable, Hashable {
@@ -18739,6 +19332,30 @@ fileprivate struct FfiConverterOptionTypeDiscovery: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeInboxCategory: FfiConverterRustBuffer {
+    typealias SwiftType = InboxCategory?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeInboxCategory.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeInboxCategory.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeMessageBin: FfiConverterRustBuffer {
     typealias SwiftType = MessageBin?
 
@@ -19831,6 +20448,31 @@ fileprivate struct FfiConverterSequenceTypeAvatarSourceId: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeInboxCategory: FfiConverterRustBuffer {
+    typealias SwiftType = [InboxCategory]
+
+    public static func write(_ value: [InboxCategory], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeInboxCategory.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [InboxCategory] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [InboxCategory]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeInboxCategory.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeThreadOutcome: FfiConverterRustBuffer {
     typealias SwiftType = [ThreadOutcome]
 
@@ -20647,7 +21289,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_review_settings_backup() != 15843) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_start_answer() != 54773) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_choose_sender_category() != 8538) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_inbox_categories() != 45373) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_sender_category() != 6996) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_category_style() != 6293) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_important_only() != 27750) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_sort_on_gmail() != 23112) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_start_answer() != 20709) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_account_photo() != 65432) {
@@ -20692,7 +21352,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_begin_microsoft_sign_in() != 55953) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_block_sender() != 32514) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_block_sender() != 55650) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_blocked_senders() != 59366) {
@@ -20707,7 +21367,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_cancel_sign_in() != 46164) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() != 10140) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() != 20174) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_chosen_account_picture() != 17557) {
@@ -20728,7 +21388,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_count_unread_elsewhere() != 43971) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_counts() != 59907) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_counts() != 57660) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_create_label() != 37073) {
@@ -20761,7 +21421,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_draft() != 61053) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_draft_for_thread() != 46900) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_draft_for_thread() != 61266) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_draft_state() != 52957) {
@@ -20803,7 +21463,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_move_account() != 28008) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_move_to_inbox() != 18440) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_move_to_inbox() != 13387) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_move_to_label() != 36179) {
@@ -20875,7 +21535,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_signatures() != 3737) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_snooze() != 32435) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_snooze() != 13074) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_snoozed() != 44478) {
@@ -20887,16 +21547,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_suggest_contacts() != 23572) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_thread_summaries() != 23171) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_thread_summaries() != 8440) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_thread_summary() != 13322) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_thread_summary() != 54559) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_unblock_sender() != 9341) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_unblock_sender() != 29576) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_unsnooze() != 7764) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_unsnooze() != 38640) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_update_imap_password() != 12633) {
@@ -20914,7 +21574,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_all_inboxes() != 45754) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_attachment_facts() != 64282) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_attachment_facts() != 45312) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_attachment_flags() != 24893) {
@@ -20926,7 +21586,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_cached_counts() != 424) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_cached_every_mailbox() != 17804) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_cached_every_mailbox() != 13853) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_cached_thread() != 43404) {
@@ -20935,13 +21595,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_cached_threads() != 14555) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_every_mailbox() != 19916) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_every_mailbox() != 23915) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_load_more() != 48061) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_mailboxes() != 63586) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_mailboxes() != 25454) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_read_thread() != 31198) {
@@ -20950,13 +21610,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() != 61458) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_search_attachment_facts() != 8277) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_find_linked_message() != 31941) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_messages_page() != 1646) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_messages_page() != 31224) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_read_message() != 37646) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_search_messages() != 9683) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_add_attached_openpgp_key() != 41589) {

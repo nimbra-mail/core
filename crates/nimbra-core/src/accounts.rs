@@ -438,6 +438,7 @@ pub fn remove(settings: &mut Settings, id: &str) {
     settings.muted_accounts.remove(id);
     settings.inbox_categories.remove(id);
     settings.important_only.remove(id);
+    settings.sort_on_gmail.remove(id);
     settings.forget_signatures(id);
     settings.forget_label_colors(id);
     settings.keep_mail_for.remove(id);

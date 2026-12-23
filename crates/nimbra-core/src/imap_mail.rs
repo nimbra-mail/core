@@ -16376,6 +16376,9 @@ mod tests {
         assert_eq!(message.key, message_key("Sent", 7, 3));
         assert_eq!(message.address, "ben@example.com");
         assert!(message.own_copy);
+        // Its row, for what its message does not say (the subject).
+        let row = crate::mail::row_of(&client, &id, false).unwrap();
+        assert_eq!((row.id.as_str(), row.message_count), (id.as_str(), 1));
         // A message not in the thread is gone; a thread's id is no message's.
         let other = crate::mail::message_row_id(&thread, &message_hash("<c@x>"));
         assert!(

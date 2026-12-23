@@ -598,6 +598,7 @@ mod tests {
                 google_client_secret: None,
                 microsoft_client_id: None,
                 push: true,
+                inbox_categories: false,
             },
             memory,
         )

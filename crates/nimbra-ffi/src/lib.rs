@@ -10,6 +10,7 @@
 //!   store or the settings.
 //! - Signed and encrypted mail (`security.rs`): OpenPGP keys and the key book in
 //!   `openpgp.rs`, S/MIME certificates in `smime.rs`.
+//! - Inbox categories for each account (`categories.rs`).
 //! - Settings backup (`backup.rs`): the file the Mac exports and imports, made and read here.
 //! - The free functions below need no account and do not touch the network.
 
@@ -17,6 +18,7 @@ uniffi::setup_scaffolding!();
 
 mod account_settings;
 mod backup;
+mod categories;
 mod composing;
 mod dns;
 mod engine;
@@ -38,6 +40,7 @@ mod watching;
 
 pub use account_settings::{FolderRole, RoleFolder};
 pub use backup::{BackupReview, settings_backup_file_name};
+pub use categories::{CategoryStyle, InboxCategories, InboxCategory};
 pub use composing::{
     draft_parts, message_html, message_html_quoting, split_draft_html, text_to_html,
 };

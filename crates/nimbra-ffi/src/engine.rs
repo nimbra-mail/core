@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nimbra_core::imap_mail::Credential;
+use nimbra_core::notifying::new_important_mail;
 use nimbra_core::settings::{AccountRef, Settings};
 use nimbra_core::store::Store;
 use nimbra_core::{
@@ -67,6 +68,8 @@ pub struct Engine {
     google: Option<gmail::Config>,
     microsoft: Option<microsoft::Config>,
     pub(crate) settings: Mutex<Settings>,
+    /// The app shows each account's inbox categories (`EngineConfig::inbox_categories`).
+    pub(crate) categories_on: bool,
     pub(crate) open: Mutex<HashMap<String, Arc<Open>>>,
     pending: Mutex<HashMap<String, Pending>>,
     /// Numbers the messages handed to `queue_send` (the core's "composer").
@@ -119,6 +122,7 @@ impl Engine {
             google,
             microsoft,
             settings: Mutex::new(settings),
+            categories_on: config.inbox_categories,
             open: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             sends: Mutex::new(0),
@@ -875,6 +879,12 @@ impl Engine {
     /// `CATEGORY_PROMOTIONS`, `CATEGORY_SOCIAL`) counts its threads archived out of the
     /// inbox too, so a category's unread number can be more than its list in the inbox
     /// shows. "INBOX" counts only the inbox.
+    ///
+    /// An account sorted on this device counts the same labels, over its inbox. A category
+    /// that is several labels' is their sum: Notifications `CATEGORY_UPDATES`,
+    /// `CATEGORY_FORUMS` and `CATEGORY_SOCIAL`; `Priority` `CATEGORY_PERSONAL` and
+    /// `CATEGORY_UPDATES`; `Other` `CATEGORY_FORUMS`, `CATEGORY_PROMOTIONS` and
+    /// `CATEGORY_SOCIAL`.
     pub fn counts(&self, account_id: String, label_ids: Vec<String>) -> Result<Vec<LabelCount>> {
         let open = self.connect(&account_id)?;
         let counts = open.client.counts(&label_ids);
@@ -923,17 +933,19 @@ impl Engine {
         })
     }
 
-    /// One thread's row, fresh. Network.
+    /// One thread's row, fresh; for a message's row id (`messages_page`), that message's
+    /// row. Network.
     pub fn thread_summary(&self, account_id: String, thread_id: String) -> Result<ThreadRow> {
         let open = self.connect(&account_id)?;
-        Ok((&open.client.summary(&thread_id, false)?).into())
+        Ok((&mail::row_of(&*open.client, &thread_id, false)?).into())
     }
 
     /// Several threads' rows, fresh, in the order given: each its row, or `None` when the
     /// thread is gone from the account. For what a notification is about, to tell whether
     /// it was read or left the inbox elsewhere when the inbox kept does not list it (it
     /// keeps only its newest threads). Gmail asks in batches of 50; other accounts, one
-    /// thread at a time. Network.
+    /// thread at a time. A message's row id (`messages_page`) gives that message's row.
+    /// Network.
     pub fn thread_summaries(
         &self,
         account_id: String,
@@ -943,7 +955,7 @@ impl Engine {
             return Ok(Vec::new());
         }
         let open = self.connect(&account_id)?;
-        let rows = open.client.summaries(&thread_ids, false)?;
+        let rows = mail::rows_of(&*open.client, &thread_ids, false)?;
         Ok(rows
             .iter()
             .map(|row| row.as_ref().map(ThreadRow::from))
@@ -959,7 +971,9 @@ impl Engine {
     /// first look (no cursor) the account is swept: the Blocked label's newest senders are
     /// learnt, and blocked mail left in the inbox meanwhile (also mail that arrived already
     /// read) is put away. `SyncResult::notify` is false for an account muted on its own
-    /// (`mute_account`) or in a muted Space, and for one turned off. Network.
+    /// (`mute_account`) or in a muted Space, and for one turned off. For an account that
+    /// notifies only about important mail (`set_important_only`), only that is named and
+    /// counted. Network.
     pub fn check_for_changes(
         &self,
         account_id: String,
@@ -973,6 +987,7 @@ impl Engine {
             settings.notifies_account(&account_id) && !settings.is_off(&account_id)
         };
         let notify_filed = notify && preferences.notify_all_folders;
+        let only = self.notifies_only(&account_id);
         let screen_filed = notify_filed || (preferences.badge && preferences.badge_all_folders);
         let fresh = |expired: bool| -> Result<SyncResult> {
             let (_, latest) = open.client.profile()?;
@@ -1007,16 +1022,12 @@ impl Engine {
                 };
                 let news = if notify_filed {
                     let all = inbox.iter().chain(&filed).cloned().collect();
-                    nimbra_core::notifying::new_mail(&*open.client, Some(&open.store), all)
+                    new_important_mail(&*open.client, Some(&open.store), all, only)
                 } else {
                     if !filed.is_empty() {
                         blocking::screen(&*open.client, &open.store, filed);
                     }
-                    nimbra_core::notifying::new_mail(
-                        &*open.client,
-                        Some(&open.store),
-                        inbox.clone(),
-                    )
+                    new_important_mail(&*open.client, Some(&open.store), inbox.clone(), only)
                 };
                 let (new_unread_inbox, new_unread_elsewhere) =
                     news.fresh.into_iter().partition(|t| inbox.contains(t));
@@ -1337,7 +1348,9 @@ impl Engine {
 
     /// Puts a thread away until `until_ms`, kept with its account as the macOS app keeps it:
     /// out of the inbox now, back unread when the time comes (`wake_due`).
-    /// `only_if_no_reply` makes it a reminder. Network (disk when it is already out).
+    /// `only_if_no_reply` makes it a reminder. A message's row id (`messages_page`) puts its
+    /// whole conversation away, as on the Mac: Snoozed lists conversations, and all of its
+    /// rows leave the inbox. Network (disk when it is already out).
     pub fn snooze(
         &self,
         account_id: String,
@@ -1346,6 +1359,7 @@ impl Engine {
         only_if_no_reply: bool,
     ) -> Result<()> {
         let open = self.connect(&account_id)?;
+        let thread_id = mail::thread_of_row(&thread_id).to_string();
         let row = match listing::find_kept(&open.store, &thread_id) {
             Some(row) => row,
             None => listing::Row::from_summary(open.client.summary(&thread_id, false)?),
@@ -1370,9 +1384,11 @@ impl Engine {
         Ok(list.iter().map(SnoozedThread::from).collect())
     }
 
-    /// Cancels a snooze (Undo): out of the list, and the thread back in the inbox. Network.
+    /// Cancels a snooze (Undo): out of the list, and the thread back in the inbox. Takes a
+    /// message's row id as `snooze` does. Network.
     pub fn unsnooze(&self, account_id: String, thread_id: String) -> Result<()> {
         let open = self.connect(&account_id)?;
+        let thread_id = mail::thread_of_row(&thread_id).to_string();
         let mut had = false;
         open.store
             .update(snooze::LIST, |list: &mut Vec<snooze::Snooze>| {
@@ -1414,8 +1430,8 @@ impl Engine {
 
     /// Blocks a sender, as the Mac does: on the account's list from now on, their threads
     /// in the inbox put away in the Blocked label (made when there is none), and
-    /// `thread_id` (theirs, open in `from`) moved there as Move to does. Their mail never
-    /// notifies. Network.
+    /// `thread_id` (theirs, open in `from`) moved there as Move to does (for a message's row
+    /// id, that message). Their mail never notifies. Network.
     pub fn block_sender(
         &self,
         account_id: String,
@@ -1438,8 +1454,9 @@ impl Engine {
     /// Unblocks a sender: off the list, never learnt again from their mail still in the
     /// Blocked label, and `thread_id` (theirs) out of the Blocked label and back in the
     /// inbox. Their other threads stay in the label. The list is saved once the thread has
-    /// moved: offline, it fails and the sender stays blocked. Network (disk without a
-    /// thread).
+    /// moved: offline, it fails and the sender stays blocked. For a message's row id its
+    /// whole conversation moves: one message of it left in the label would keep all of it
+    /// hidden. Network (disk without a thread).
     pub fn unblock_sender(
         &self,
         account_id: String,
@@ -1447,7 +1464,8 @@ impl Engine {
         thread_id: Option<String>,
     ) -> Result<()> {
         let open = self.connect(&account_id)?;
-        blocking::unblock(&*open.client, &open.store, &address, thread_id.as_deref())?;
+        let thread = thread_id.as_deref().map(mail::thread_of_row);
+        blocking::unblock(&*open.client, &open.store, &address, thread)?;
         Ok(())
     }
 
@@ -1458,7 +1476,8 @@ impl Engine {
     /// again from their mail still in the label. Otherwise the thread would stay hidden from
     /// the inbox and the next sweep would put it back. Offline, a plain move waits as
     /// `apply` does; one out of the Blocked label fails as offline and leaves the block list
-    /// as it was. Network.
+    /// as it was. A message's row id moves that message alone, but out of the Blocked label
+    /// its whole conversation, as `unblock_sender`. Network.
     pub fn move_to_inbox(
         &self,
         account_id: String,
@@ -1468,10 +1487,11 @@ impl Engine {
         let (view, label) = from.view();
         let change = listing::to_inbox(view);
         let open = self.connect(&account_id)?;
-        let Some(blocked) = blocking::label_to_leave(&open.store, view, label, &thread_id) else {
+        let thread = mail::thread_of_row(&thread_id);
+        let Some(blocked) = blocking::label_to_leave(&open.store, view, label, thread) else {
             return self.apply(account_id, thread_id, ThreadAction::from_change(change));
         };
-        blocking::release(&*open.client, &open.store, &thread_id, change, &blocked)?;
+        blocking::release(&*open.client, &open.store, thread, change, &blocked)?;
         Self::recount_inbox(&open);
         Ok(ActionOutcome::Done)
     }
@@ -1509,10 +1529,11 @@ impl Engine {
 
     // -------------------------------------------------------------- drafts and sending
 
-    /// The draft in a thread (Drafts lists threads). Network.
+    /// The draft in a thread (Drafts lists threads), or in a message row's thread. Network.
     pub fn draft_for_thread(&self, account_id: String, thread_id: String) -> Result<DraftMessage> {
         let open = self.connect(&account_id)?;
-        Ok(open.client.draft_for_thread(&thread_id)?.into())
+        let thread = mail::thread_of_row(&thread_id);
+        Ok(open.client.draft_for_thread(thread)?.into())
     }
 
     /// A draft by its id, which stays the same across saves (its thread may not: see
@@ -2419,7 +2440,12 @@ impl Engine {
         client.keep_rows_in(&store);
         // Another thread may have opened it meanwhile: theirs is kept.
         let open = Arc::new(Open { client, store });
-        Ok(locked(&self.open).entry(account.id).or_insert(open).clone())
+        let open = locked(&self.open)
+            .entry(account.id.clone())
+            .or_insert(open)
+            .clone();
+        self.tell_sorting(&account.id, &open);
+        Ok(open)
     }
 }
 
@@ -2442,6 +2468,7 @@ pub(crate) mod tests {
                         google_client_secret: None,
                         microsoft_client_id: None,
                         push: false,
+                        inbox_categories: true,
                     },
                     dir.join("data").to_string_lossy().into_owned(),
                     dir.join("cache").to_string_lossy().into_owned(),
@@ -2463,6 +2490,7 @@ pub(crate) mod tests {
             google: shared.google.clone(),
             microsoft: shared.microsoft.clone(),
             settings: Mutex::new(settings),
+            categories_on: false,
             open: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             sends: Mutex::new(0),
@@ -2509,6 +2537,8 @@ pub(crate) mod tests {
         let engine = engine();
         let mut preferences = engine.preferences();
         preferences.undo_send_seconds = 10;
+        assert!(!preferences.attachments_above, "under the text at first");
+        preferences.attachments_above = true;
         preferences.load_images = !preferences.load_images;
         engine.set_preferences(preferences.clone()).unwrap();
         assert_eq!(engine.preferences(), preferences);
@@ -2525,6 +2555,7 @@ pub(crate) mod tests {
             google_client_secret: None,
             microsoft_client_id: None,
             push: false,
+            inbox_categories: false,
         };
         assert!(Engine::new(config(), String::new(), "/tmp".into(), None).is_err());
         assert!(Engine::new(config(), "/elsewhere".into(), "/elsewhere/c".into(), None).is_err());

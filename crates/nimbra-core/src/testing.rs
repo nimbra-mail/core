@@ -91,6 +91,10 @@ pub struct Fake {
     pub messages_cost: AtomicBool,
     /// The rows the background fill lists in a step (`Provider::fill_page`).
     pub fill_page: AtomicUsize,
+    /// Whether the account's inbox is sorted, as it was last told (`Provider::sort_inbox`).
+    pub sorts: AtomicBool,
+    /// The senders put in a category, in order (`Provider::choose_category`).
+    pub chosen: Mutex<Vec<(String, Option<crate::sorting::Category>)>>,
     clock: crate::listing::CountClock,
     serial: AtomicU64,
 }
@@ -136,6 +140,8 @@ impl Fake {
             message_rows_fail: AtomicBool::new(false),
             messages_cost: AtomicBool::new(false),
             fill_page: AtomicUsize::new(50),
+            sorts: AtomicBool::new(false),
+            chosen: Mutex::new(Vec::new()),
             clock: crate::listing::CountClock::default(),
             serial: AtomicU64::new(0),
         })
@@ -378,6 +384,19 @@ impl Provider for Fake {
         self.downloaded.load(Ordering::SeqCst)
     }
     fn forget_rows(&self) {}
+    fn sort_inbox(&self, on: bool) {
+        self.sorts.store(on, Ordering::SeqCst);
+    }
+    fn chosen_category(&self, address: &str) -> Option<crate::sorting::Category> {
+        locked(&self.chosen)
+            .iter()
+            .rev()
+            .find(|(sender, _)| sender == address)
+            .and_then(|(_, category)| *category)
+    }
+    fn choose_category(&self, address: &str, category: Option<crate::sorting::Category>) {
+        locked(&self.chosen).push((address.to_string(), category));
+    }
     fn keep_rows_in(&self, _: &Arc<Store>) {}
     fn history(&self, start: &str) -> Result<Changes> {
         self.online()?;

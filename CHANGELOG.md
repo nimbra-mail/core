@@ -4,7 +4,26 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **`Mailbox.Priority` and `Mailbox.Other`**, two new cases for an inbox divided into Important and Other. A Swift `switch` over `Mailbox` that lists every case needs them, and so does a Kotlin `when` without an `else`. Neither is ever listed until the app sets `EngineConfig.inbox_categories`. See Added.
+- `Settings` has a new public field, `sort_on_gmail`, so code that builds one with a struct literal must add it (or use `..Default::default()`).
+
+### Added
+- **Inbox categories in the Swift and Kotlin API**, as the Mac has them, once the app says it shows them (`EngineConfig::inbox_categories`, off by default: until then every account is as before, also one whose categories came with a Mac's settings backup). `Engine::inbox_categories` says how an account's inbox is divided and `set_category_style` changes it (`CategoryStyle`: off, Categories, or Important and Other); `mailboxes`, `every_mailbox` and `cached_every_mailbox` follow it. `set_important_only` notifies only about the important ones (`check_for_changes`). `sender_category` and `choose_sender_category` always show a sender's mail in one category (`InboxCategory`).
+- Nimbra changes nothing on Gmail until `Engine::set_sort_on_gmail` turns it on for an account (`Settings::sort_on_gmail` and `sorts_inbox`, off by default, kept on the device and never in a backup), and `choose_sender_category` is refused on a Gmail account before that.
+- `Engine::search_messages` searches with one row for each message found, for conversations turned off, and `search_attachment_facts` says which rows a search found have files and invitations.
+- `Engine::start_answer` takes a message's row id (`messages_page`, `search_messages`) and answers exactly that message, in its conversation, on every kind of account. It answered only a conversation's latest message, and failed on a row's id.
+- `Preferences::attachments_above` in the Swift and Kotlin API. A settings backup made on iOS or Android now has it too.
+- Links to an email (`nimbra://message/…`) inside an email are kept in its reader blocks (`TextSpan::link`, `rich::Span::link`), in HTML and in plain text. Only those `links::parse` reads: every other scheme but http, https and mailto is still dropped. Mail already kept on the device has them once it is fetched again.
+- `mail::row_of` and `mail::rows_of` read the rows of conversations and message rows alike.
+
+### Changed
+- `Engine::snooze`, `unsnooze` and `draft_for_thread` take a message's row id for its conversation, as the Mac does; `thread_summary` and `thread_summaries` give that message's own row; and `unblock_sender` and `move_to_inbox` take its whole conversation out of the Blocked label, as one message left there keeps all of it hidden. They failed on a row's id, or moved the one message.
+
 ### Fixed
+- `Engine::cached_every_mailbox` and `cached_all_inboxes` give what each account keeps. They always gave an empty list, so All inboxes opened empty until the network answered, and stayed empty offline.
+- `Engine::messages_page` leaves blocked mail out of an inbox, as the conversation lists do.
+- Gmail: `Provider::attachment_flags` (`Engine::attachment_facts`) answers for message rows, each about its message alone, so a list with conversations off shows which messages have files and invitations. It failed on them.
 - An IMAP server that says it has CONDSTORE or QRESYNC and answers BAD to `CHANGEDSINCE` (some Coremail servers) is asked for every flag instead, from then on, rather than failing each look at a folder ([desktop#1216](https://github.com/nimbra-mail/desktop/issues/1216)). Thanks, [xfblue](https://github.com/xfblue), for the report.
 - A conversation older than the time mail is kept for, kept here because it has a draft, is listed in its mailbox again when paging past the kept mail ([desktop#1124](https://github.com/nimbra-mail/desktop/issues/1124)). Thanks, [corentinclichy](https://github.com/corentinclichy), for the report.
 - JMAP: Done on a server that keeps each message in one mailbox (`maxMailboxesPerEmail` 1) files the conversation in Archive instead of leaving it in the Inbox.

@@ -2709,6 +2709,11 @@ fn a_message_row_opens_its_one_message() {
     assert_eq!(message.key, a[1]);
     assert!(message.unread);
     assert_eq!(message.address, "ana@x.test");
+    // Its row, and a conversation's beside it.
+    let ids = [crate::mail::message_row_id(&ana, &a[0]), ben.clone()];
+    let rows = crate::mail::rows_of(&client, &ids, false).unwrap();
+    let found: Vec<&str> = rows.iter().flatten().map(|r| r.id.as_str()).collect();
+    assert_eq!(found, ids);
     // Not of that thread, or not a message row: refused.
     assert!(
         client

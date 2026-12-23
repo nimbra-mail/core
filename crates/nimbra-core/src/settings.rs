@@ -45,6 +45,11 @@ pub struct Settings {
     /// (`notifies_only`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub important_only: std::collections::BTreeSet<String>,
+    /// The Gmail accounts, by id, whose inbox is also sorted on Gmail itself
+    /// (`mail::Provider::sort_inbox`), which changes the user's own Gmail: none unless
+    /// turned on. The mobile apps' (the desktop app keeps its own beside its settings), for
+    /// this device alone: never in a backup.
+    pub sort_on_gmail: std::collections::BTreeSet<String>,
     /// Which new mail notifies: the inboxes', or the user's own folders' and labels' too.
     pub notify_about: NotifyAbout,
     /// Open mail in its original formatting (the web view) rather than the reader.
@@ -118,7 +123,7 @@ pub struct Settings {
     /// Off unless turned on.
     pub space_next_unread: bool,
     /// A message's attachments show between its sender and its text, rather than under its
-    /// text (desktop app). Off unless turned on.
+    /// text. Off unless turned on.
     pub attachments_above: bool,
     /// How often to check Gmail for new mail, in seconds.
     pub check_every: u32,
@@ -1275,6 +1280,7 @@ impl Default for Settings {
             off_accounts: Default::default(),
             inbox_categories: Default::default(),
             important_only: Default::default(),
+            sort_on_gmail: Default::default(),
             original_view: true,
             load_images: true,
             reader_images: true,
@@ -1507,6 +1513,15 @@ impl Settings {
     /// Whether the account's inbox is divided into categories (`categories`).
     pub fn has_split(&self, account: &AccountRef) -> bool {
         self.categories(account) != CategoryStyle::Off
+    }
+
+    /// Whether the account's connection sorts its inbox (`mail::Provider::sort_inbox`):
+    /// with its categories on and, on Gmail, only once that was turned on
+    /// (`sort_on_gmail`).
+    pub fn sorts_inbox(&self, account: &AccountRef) -> bool {
+        self.has_split(account)
+            && (account.kind() != crate::accounts::Kind::Gmail
+                || self.sort_on_gmail.contains(&account.id))
     }
 
     /// Whether the account was turned off (`accounts::turn_off`).
@@ -2538,6 +2553,25 @@ mod tests {
             accounts: vec![account("a"), account("b"), account("c")],
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn a_gmail_account_is_sorted_only_once_turned_on() {
+        let account = |json: &str| serde_json::from_str::<AccountRef>(json).unwrap();
+        let gmail = account(r#"{"id":"a","email":"me@example.com"}"#);
+        let mut settings = Settings {
+            accounts: vec![gmail.clone()],
+            ..Settings::default()
+        };
+        assert!(settings.has_split(&gmail) && !settings.sorts_inbox(&gmail));
+        settings.sort_on_gmail.insert("a".into());
+        assert!(settings.sorts_inbox(&gmail));
+        settings
+            .inbox_categories
+            .insert("a".into(), CategoryStyle::Off);
+        assert!(!settings.sorts_inbox(&gmail), "its categories are off");
+        crate::accounts::remove(&mut settings, "a");
+        assert!(settings.sort_on_gmail.is_empty(), "forgotten with it");
     }
 
     #[test]

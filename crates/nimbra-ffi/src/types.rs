@@ -12,6 +12,9 @@ use nimbra_core::{
 /// `google_client_secret` is for a desktop client only: an iOS client has none.
 /// `push` (off by default) makes sign-ins also ask for what push needs: the Google
 /// account's address (`userinfo.email`) and reading mail in Microsoft Graph (`Mail.Read`).
+/// `inbox_categories` (off by default) says the app shows each account's inbox categories
+/// (`Engine::inbox_categories`, `Mailbox::Priority` and `Mailbox::Other`): until it does, a
+/// Gmail account has Gmail's own and no other account has any.
 #[derive(uniffi::Record)]
 pub struct EngineConfig {
     pub google_client_id: Option<String>,
@@ -19,6 +22,8 @@ pub struct EngineConfig {
     pub microsoft_client_id: Option<String>,
     #[uniffi(default = false)]
     pub push: bool,
+    #[uniffi(default = false)]
+    pub inbox_categories: bool,
 }
 
 // ------------------------------------------------------------------ accounts
@@ -268,7 +273,10 @@ impl From<nimbra_core::jmap::Discovered> for JmapDiscovery {
 
 // ------------------------------------------------------------------ mailboxes
 
-/// Gmail's inbox categories, the Split Inbox.
+/// Gmail's inbox categories, the Split Inbox; an account that is not Gmail's has the same
+/// once it is sorted into them (`CategoryStyle::Categories`), but for Social. `Primary` is
+/// People, `Updates` Notifications (Gmail's Updates, Forums and Social together) and
+/// `Promotions` Newsletters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum SplitCategory {
     Primary,
@@ -283,6 +291,11 @@ pub enum Mailbox {
     Split {
         category: SplitCategory,
     },
+    /// The inbox's important mail: people, and one-off system mail. With `Other`, an inbox
+    /// divided in two (`CategoryStyle::ImportantOther`).
+    Priority,
+    /// The rest of an inbox divided in two: lists and newsletters.
+    Other,
     Starred,
     Important,
     /// Put away until later (kept on the device, and Gmail's own snoozed threads).
@@ -467,7 +480,7 @@ pub struct ThreadRow {
 /// What `attachment_facts` found of one row: files other than an invitation
 /// (`ThreadRow::has_attachments`) and an invitation (`ThreadRow::has_invite`), each `nil`
 /// when not known.
-#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, uniffi::Record)]
 pub struct AttachmentFacts {
     pub files: Option<bool>,
     pub invite: Option<bool>,
@@ -486,7 +499,7 @@ pub struct ThreadPage {
 /// Where a mailbox goes in the list of mailboxes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum MailboxSection {
-    /// The Split Inbox (Gmail only).
+    /// The Split Inbox: an account whose inbox has categories (Gmail's by default).
     Split,
     Mailboxes,
     /// The account's labels (IMAP: its folders).
@@ -589,7 +602,8 @@ pub struct TextSpan {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
-    /// Already limited to http, https and mailto.
+    /// Already limited to http, https, mailto and links to an email (`parse_message_link`
+    /// reads them): open those with `Engine::find_linked_message`, never in a browser.
     pub link: Option<String>,
 }
 
@@ -1155,6 +1169,10 @@ pub struct Preferences {
     /// view: off"). On unless turned off.
     #[uniffi(default = true)]
     pub conversations: bool,
+    /// A message's attachments show between its sender and its text, rather than under its
+    /// text. Off unless turned on.
+    #[uniffi(default = false)]
+    pub attachments_above: bool,
 }
 
 /// The size of mail text in the reader, from smallest to largest. The Mac draws them at
@@ -1461,6 +1479,8 @@ impl Mailbox {
             mail::View::Social => Mailbox::Split {
                 category: SplitCategory::Social,
             },
+            mail::View::Priority => Mailbox::Priority,
+            mail::View::Other => Mailbox::Other,
             mail::View::Starred => Mailbox::Starred,
             mail::View::Important => Mailbox::Important,
             mail::View::Snoozed => Mailbox::Snoozed,
@@ -1471,14 +1491,11 @@ impl Mailbox {
             mail::View::AllMail => Mailbox::AllMail,
             mail::View::Spam => Mailbox::Spam,
             mail::View::Trash => Mailbox::Trash,
-            // Sent later from the Mac only: iOS has no Scheduled, nor the Split Inbox's
-            // Important & Other style.
+            // Sent later from the Mac only: the mobile apps have no Scheduled.
             mail::View::Every(_)
             | mail::View::Search
             | mail::View::Label(_)
-            | mail::View::Scheduled
-            | mail::View::Priority
-            | mail::View::Other => return None,
+            | mail::View::Scheduled => return None,
         })
     }
 
@@ -1495,6 +1512,8 @@ impl Mailbox {
                 },
                 None,
             ),
+            Mailbox::Priority => (mail::View::Priority, None),
+            Mailbox::Other => (mail::View::Other, None),
             Mailbox::Starred => (mail::View::Starred, None),
             Mailbox::Snoozed => (mail::View::Snoozed, None),
             Mailbox::Reminders => (mail::View::Reminders, None),
@@ -1991,6 +2010,7 @@ impl From<&settings::Settings> for Preferences {
             text_size: settings.reader_text.into(),
             secure_dns: settings.secure_dns,
             conversations: settings.conversations,
+            attachments_above: settings.attachments_above,
         }
     }
 }
@@ -2027,6 +2047,7 @@ impl Preferences {
         settings.reader_text = self.text_size.into();
         settings.secure_dns = self.secure_dns;
         settings.conversations = self.conversations;
+        settings.attachments_above = self.attachments_above;
     }
 }
 

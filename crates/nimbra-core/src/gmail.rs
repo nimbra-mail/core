@@ -1788,7 +1788,8 @@ impl Client {
 
     /// Whether a thread has files attached other than an invitation's calendar
     /// (`Summary::has_attachments`), from its messages' part tree alone (`PART_TREE_DEPTH`
-    /// deep: types, names and headers, no bodies). Blocking (network: 10 units).
+    /// deep: types, names and headers, no bodies); for a message row, that message.
+    /// Blocking (network: 10 units, 5 for a message).
     fn other_files(&self, id: &str) -> Result<bool> {
         #[derive(Deserialize)]
         struct Thread {
@@ -1799,10 +1800,25 @@ impl Client {
         struct Message {
             payload: Option<Part>,
         }
+        let tree = part_tree(PART_TREE_DEPTH);
+        // One message's own parts, for a message row.
+        if message_row(id).is_some() {
+            let path = target(id).context("unexpected message id")?;
+            let message: Message = self.send(
+                http()
+                    .get(&format!("{API}/{path}"))
+                    .query("format", "full")
+                    .query("fields", &format!("payload({tree})")),
+                None,
+            )?;
+            return Ok(message
+                .payload
+                .is_some_and(|payload| other_file(&payload, false)));
+        }
         if !is_id(id) {
             bail!("unexpected thread id");
         }
-        let fields = format!("messages(payload({}))", part_tree(PART_TREE_DEPTH));
+        let fields = format!("messages(payload({tree}))");
         let thread: Thread = self.send(
             http()
                 .get(&format!("{API}/threads/{id}"))
@@ -1825,7 +1841,8 @@ impl Client {
     /// among them after one that is: the rows are a run of the mailbox's threads in the
     /// same order), at most `ATTACHMENT_PAGES` pages of `ATTACHMENT_PAGE`. Each of `page`
     /// (their ids, in order): `Some(true)` when listed, `Some(false)` when the list was
-    /// read past the rows and it was not, else `None`.
+    /// read past the rows and it was not, else `None`. For message rows, `messages.list`
+    /// (5 units) the same way.
     fn listed_with(
         &self,
         words: &str,
@@ -1834,23 +1851,37 @@ impl Client {
         page: &[String],
         newest_ms: i64,
     ) -> Result<Vec<Option<bool>>> {
-        if page.iter().any(|id| !is_id(id)) {
+        let messages = page.iter().any(|id| message_row(id).is_some());
+        if page
+            .iter()
+            .any(|id| target(id).is_none() || message_row(id).is_some() != messages)
+        {
             bail!("unexpected thread id");
         }
         let Some(scope) = Scope::of(view, label_id)? else {
             return Ok(vec![None; page.len()]);
         };
+        let (list, fields) = if messages {
+            ("messages", "messages(id,threadId),nextPageToken")
+        } else {
+            ("threads", "threads(id),nextPageToken")
+        };
         let before = newest_ms.div_euclid(1000) + DAY_SECONDS;
         let words = format!("{words} before:{before}");
         page_with_files(page, |token| {
             let mut request = http()
-                .get(&format!("{API}/threads"))
+                .get(&format!("{API}/{list}"))
                 .query("maxResults", &ATTACHMENT_PAGE.to_string())
-                .query("fields", "threads(id),nextPageToken");
+                .query("fields", fields);
             if let Some(token) = token {
                 request = request.query("pageToken", token);
             }
-            self.send(scope.apply(request, Some(&words)), None)
+            let request = scope.apply(request, Some(&words));
+            if messages {
+                let listed: ListedMessages = self.send(request, None)?;
+                return Ok(listed.into_rows());
+            }
+            self.send(request, None)
         })
     }
 
@@ -4698,6 +4729,39 @@ struct Listing {
     #[serde(default)]
     threads: Vec<ListedThread>,
     next_page_token: Option<String>,
+}
+
+/// A `messages.list` page, with each message's thread.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ListedMessages {
+    #[serde(default)]
+    messages: Vec<ListedMessage>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedMessage {
+    id: String,
+    thread_id: String,
+}
+
+impl ListedMessages {
+    /// The page as `Listing` has a thread list's: each message by its row id.
+    fn into_rows(self) -> Listing {
+        Listing {
+            threads: self
+                .messages
+                .into_iter()
+                .map(|m| ListedThread {
+                    id: message_row_id(&m.thread_id, &m.id),
+                    history_id: String::new(),
+                })
+                .collect(),
+            next_page_token: self.next_page_token,
+        }
+    }
 }
 
 /// A search in Gmail's own words (`Query::gmail`): neither empty nor too long.
@@ -7723,6 +7787,94 @@ mod tests {
         let ids: Vec<&str> = rows[0].iter().flatten().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["m:t1:m1", "m:t1:m2"]);
         assert!(rows[1].is_none());
+    }
+
+    #[test]
+    fn a_message_rows_own_row_comes_fresh_beside_a_threads() {
+        let _server = messages_server();
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "m6".into());
+        let row = crate::mail::row_of(&client, "m:t1:m1", false).unwrap();
+        assert_eq!(row.id, "m:t1:m1");
+        assert_eq!(row.sender_address, "ana@example.com");
+        assert_eq!((row.subject.as_str(), row.message_count), ("Plans", 1));
+        // Not in its thread: gone, as a message deleted meanwhile.
+        assert!(
+            crate::mail::row_of(&client, "m:t1:m9", false).is_err_and(|e| crate::mail::is_gone(&e))
+        );
+        let ids = ["m:t1:m2", "m:t1:m9", "m:t1:m1"].map(String::from);
+        let rows = crate::mail::rows_of(&client, &ids, false).unwrap();
+        let found: Vec<Option<&str>> = rows
+            .iter()
+            .map(|r| r.as_ref().map(|r| r.id.as_str()))
+            .collect();
+        assert_eq!(found, [Some("m:t1:m2"), None, Some("m:t1:m1")]);
+    }
+
+    /// Message rows ask `messages.list` which messages have files, never their threads: a
+    /// thread's file says nothing of its other messages.
+    #[test]
+    fn a_message_rows_files_are_its_own() {
+        use crate::fetching::serve::{Reply, Server};
+        crate::testing::keychain_in_memory();
+        let server = Server::start(&["oauth2.googleapis.com", "gmail.googleapis.com"]);
+        server.handle(move |asked| {
+            let path = asked.path.as_str();
+            let listed = |ids: &[&str]| {
+                let messages: Vec<_> = ids
+                    .iter()
+                    .map(|id| serde_json::json!({"id": id, "threadId": "t1"}))
+                    .collect();
+                Reply::json(200, &serde_json::json!({ "messages": messages }))
+            };
+            Some(if path == "/token" {
+                Reply::json(
+                    200,
+                    &serde_json::json!({"access_token": "fresh", "expires_in": 3600}),
+                )
+            } else if path.starts_with("/gmail/v1/users/me/messages?") {
+                if path.contains("ics") {
+                    listed(&["m3"])
+                } else {
+                    listed(&["m3", "m1"])
+                }
+            } else if path.starts_with("/gmail/v1/users/me/messages/m3?") {
+                // An invitation alone.
+                Reply::json(
+                    200,
+                    &serde_json::json!({"payload": {"mimeType": "multipart/mixed", "parts": [
+                        {"mimeType": "text/plain", "filename": ""},
+                        {"mimeType": "text/calendar", "filename": "invite.ics"},
+                    ]}}),
+                )
+            } else {
+                panic!("{path}")
+            })
+        });
+        let client = Client::new(Config::new("id", None).unwrap(), "r".into(), "m7".into());
+        let ids = ["m:t1:m3", "m:t1:m2", "m:t1:m1"].map(String::from);
+        let found = client
+            .attachment_flags(View::Inbox, None, &ids, 1_000)
+            .unwrap();
+        let files: Vec<_> = found.iter().map(|a| a.files).collect();
+        let invites: Vec<_> = found.iter().map(|a| a.invite).collect();
+        assert_eq!(files, [Some(false), Some(false), Some(true)]);
+        assert_eq!(invites, [Some(true), Some(false), Some(false)]);
+        // A search's rows: the same words, beside the files'.
+        client
+            .attachment_flags(View::Search, Some("from:ana"), &ids, 1_000)
+            .unwrap();
+        assert!(server.log().iter().any(|asked| {
+            asked.path.starts_with("/gmail/v1/users/me/messages?")
+                && asked.path.contains("ana")
+                && asked.path.contains("attachment")
+        }));
+        // Rows of both kinds are no run of one list.
+        let mixed = ["t1", "m:t1:m1"].map(String::from);
+        assert!(
+            client
+                .attachment_flags(View::Inbox, None, &mixed, 1_000)
+                .is_err()
+        );
     }
 
     #[test]

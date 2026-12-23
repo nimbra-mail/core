@@ -58,7 +58,8 @@ pub struct Span {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
-    /// Destination, already limited to http, https and mailto.
+    /// Destination, already limited to http, https, mailto and links to an email
+    /// (`links::parse`: `nimbra://message/…`).
     pub link: Option<String>,
 }
 
@@ -113,10 +114,19 @@ pub fn from_text(paragraphs: Vec<String>) -> Vec<Block> {
 }
 
 /// Where `text` writes out an address to link: a web address (`http://`, `https://`,
-/// `www.` or a bare domain with a common ending) or an email address. `link_to` gives each
-/// one's destination.
+/// `www.` or a bare domain with a common ending), a link to an email (`message_links`) or an
+/// email address. `link_to` gives each one's destination.
 fn find_urls(text: &str) -> Vec<Range<usize>> {
     let mut found = web_addresses(text);
+    // One inside a web address (`https://x.example/?to=nimbra:message/…`) is part of it.
+    for link in message_links(text) {
+        if !found
+            .iter()
+            .any(|url| url.start < link.end && link.start < url.end)
+        {
+            found.push(link);
+        }
+    }
     for email in emails(text).into_iter().chain(bare_domains(text)) {
         if !found
             .iter()
@@ -132,7 +142,7 @@ fn find_urls(text: &str) -> Vec<Range<usize>> {
 /// Where a link to `address`, written out in mail as `find_urls` finds it, goes: a web
 /// address without its scheme opens as https, an email address writes to it.
 fn link_to(address: &str) -> String {
-    if address.contains("://") {
+    if address.contains("://") || crate::links::is_link(address) {
         address.to_string()
     } else if address.contains('@') && !address.contains(['/', '?', '#', ':']) {
         format!("mailto:{address}")
@@ -183,6 +193,26 @@ fn web_addresses(text: &str) -> Vec<Range<usize>> {
             found.push(start..start + url.len());
         }
         from = start + len.max(1);
+    }
+    found
+}
+
+/// Links to an email written out in `text`, only those `links::parse` reads: any other
+/// `nimbra:` address stays text.
+fn message_links(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(offset) = find_ascii_ci(&text[from..], "nimbra:") {
+        let start = from + offset;
+        let rest = &text[start..];
+        let len = rest
+            .find(|c: char| c.is_whitespace() || "<>\"".contains(c))
+            .unwrap_or(rest.len());
+        let link = rest[..before_entity(&rest[..len])].trim_end_matches(TRAILING);
+        if !text[..start].ends_with(continues_word) && crate::links::parse(link).is_some() {
+            found.push(start..start + link.len());
+        }
+        from = start + len;
     }
     found
 }
@@ -289,7 +319,8 @@ const URL_ENDS: &[&str] = &["&lt", "&gt", "&quot", "&apos", "&nbsp", "&#"];
 
 /// `html` with each web address written out as text (`http://` or `https://`, outside a
 /// link) made a link, as Gmail shows one, for the email's own view: the reader links them
-/// itself (`from_html`). Only text between tags changes; tags, comments and the text of
+/// itself (`from_html`). Links to an email (`nimbra://message/…`) stay text here: that view
+/// follows only web and mail links. Only text between tags changes; tags, comments and the text of
 /// links, scripts, styles and form fields stay byte for byte.
 pub fn link_bare_urls(html: &str) -> String {
     let mut out = String::with_capacity(html.len() + html.len() / 64);
@@ -393,6 +424,9 @@ fn push_linked(out: &mut String, text: &str, link: bool) {
     let mut at = 0;
     for url in find_urls(text) {
         let address = &text[url.clone()];
+        if crate::links::is_link(address) {
+            continue;
+        }
         out.push_str(&text[at..url.start]);
         out.push_str(&format!("<a href=\"{}\">{address}</a>", link_to(address)));
         at = url.start + address.len();
@@ -856,12 +890,16 @@ fn is_hidden(style: Option<&str>) -> bool {
     style.contains("display:none") || style.contains("visibility:hidden")
 }
 
-/// Only schemes that are safe to hand to the system: no `javascript:`, `file:`, `data:`.
+/// Only schemes that are safe to hand to the system: no `javascript:`, `file:`, `data:`. Of
+/// `nimbra:`, only a link to an email, which only ever opens it (`links`).
 fn safe_link(href: &str) -> Option<String> {
     let href = href.trim();
     let lower = href.to_ascii_lowercase();
-    (lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:"))
-        .then(|| href.to_string())
+    (lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:")
+        || crate::links::parse(href).is_some())
+    .then(|| href.to_string())
 }
 
 fn is_remote_image(src: &str) -> bool {
@@ -1119,6 +1157,68 @@ mod tests {
             .collect();
         assert_eq!(links, ["https://example.com/x", "mailto:a@b.co"]);
         assert_eq!(blocks[0].text, "ok bad worse mail");
+    }
+
+    #[test]
+    fn links_to_an_email_are_kept_and_no_other_nimbra_link_is() {
+        let good = "nimbra://message/%3CCAF1%2Bx@mail.gmail.com%3E";
+        let links = |blocks: &[Block]| -> Vec<(String, String)> {
+            let of = |b: &Block| {
+                let found = b.spans.iter().filter_map(|s| {
+                    let link = s.link.clone()?;
+                    Some((b.text[s.range.clone()].to_string(), link))
+                });
+                found.collect::<Vec<_>>()
+            };
+            blocks.iter().flat_map(of).collect()
+        };
+        let same = |link: &str| (link.to_string(), link.to_string());
+        // A link in the email, and one written out in it or in plain text.
+        assert_eq!(
+            links(&from_html(&format!(
+                "<p><a href='{good}'>the email</a></p>"
+            ))),
+            [("the email".to_string(), good.to_string())]
+        );
+        assert_eq!(
+            links(&from_html(&format!("<p>See {good}.</p>"))),
+            [same(good)]
+        );
+        let text = format!("é ({good}), NIMBRA:message/1~a@x.example; www.x.example");
+        assert_eq!(
+            links(&from_text(vec![text])),
+            [
+                same(good),
+                same("NIMBRA:message/1~a@x.example"),
+                ("www.x.example".into(), "https://www.x.example".into())
+            ]
+        );
+        // Part of a web address, it is that address's.
+        let web = format!("https://x.example/?to={good}");
+        assert_eq!(links(&from_text(vec![web.clone()])), [same(&web)]);
+
+        for bad in [
+            "nimbra://thread/1",
+            "nimbra://inbox/a",
+            "nimbra://notification?id=1",
+            "nimbra://message/",
+            "nimbra://message/%3Ca%20b%3E",
+            "nimbra://message/%ZZ",
+            "nimbra-image:https",
+            "xnimbra://message/1",
+            "message://%3C1%3E",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "file:///etc/passwd",
+            "tel:123",
+        ] {
+            let html = format!("<p><a href='{bad}'>open</a></p>");
+            assert_eq!(links(&from_html(&html)), [], "{bad}");
+            assert_eq!(links(&from_text(vec![bad.into()])), [], "{bad}");
+        }
+        // The email's own view is left as it is.
+        let html = format!("<p>See {good} now.</p>");
+        assert_eq!(link_bare_urls(&html), html);
     }
 
     #[test]

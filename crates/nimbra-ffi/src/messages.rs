@@ -3,6 +3,7 @@
 //! A time typed for a snooze is read here too.
 
 use chrono::TimeZone;
+use nimbra_core::blocking::Screen;
 use nimbra_core::mail::{self, View};
 use nimbra_core::snooze_text;
 
@@ -203,6 +204,31 @@ pub fn snooze_text_examples(english: bool, brief: bool) -> String {
 }
 
 impl Engine {
+    /// A page of the messages `view` lists, one row each (`Provider::messages_page`), an
+    /// inbox's without blocked mail.
+    fn message_list(
+        &self,
+        account_id: String,
+        view: View,
+        label: Option<&str>,
+        page: Option<String>,
+        limit: u32,
+    ) -> Result<ThreadPage> {
+        let open = self.connect(&account_id)?;
+        let limit = limit.clamp(1, 100) as usize;
+        let page = page.as_deref().filter(|p| !p.is_empty());
+        let (mut rows, next_page) = open.client.messages_page(view, label, limit, page)?;
+        Screen::load(&open.store).drop_threads(view, &mut rows);
+        Ok(ThreadPage {
+            threads: self.shown_rows(
+                Some(&account_id),
+                view,
+                rows.iter().map(ThreadRow::from).collect(),
+            ),
+            next_page,
+        })
+    }
+
     /// Rows as a list of `view` shows them, as the Mac's list tells a draft
     /// (`latest_is_draft`): never "Draft" in Drafts and Scheduled, which say it already, nor
     /// on a conversation whose reply is still on its way (sent, not listed yet: its draft is
@@ -244,7 +270,8 @@ impl Engine {
     /// message's row id (`ThreadRow::message_key` is the message's own): `apply` and
     /// `relabel` given it change only that message, and `read_message` opens it. Not kept
     /// on the device. Snoozed, Reminders and Scheduled list conversations
-    /// (`refresh_mailbox`): `invalid`. `limit` is 1 to 100.
+    /// (`refresh_mailbox`): `invalid`. `limit` is 1 to 100. An inbox never lists blocked
+    /// mail, so a page may hold fewer rows, even none, with a `next_page` still after them.
     /// Network (Gmail: a message list and each message's metadata in batches; IMAP from its
     /// index; JMAP one query).
     pub fn messages_page(
@@ -260,22 +287,28 @@ impl Engine {
                 "This mailbox lists conversations only.",
             ));
         }
-        let open = self.connect(&account_id)?;
-        let limit = limit.clamp(1, 100) as usize;
-        let (rows, next_page) = open.client.messages_page(
-            view,
-            label,
-            limit,
-            page.as_deref().filter(|p| !p.is_empty()),
-        )?;
-        Ok(ThreadPage {
-            threads: self.shown_rows(
-                Some(&account_id),
-                view,
-                rows.iter().map(ThreadRow::from).collect(),
-            ),
-            next_page,
-        })
+        self.message_list(account_id, view, label, page, limit)
+    }
+
+    /// `search`, one row for each message found rather than for its conversation, for a
+    /// list with conversations off: rows as `messages_page` gives them, newest first. The
+    /// same search words; nothing typed finds nothing, without the network. `limit` is 1 to
+    /// 100. Network, as `messages_page` (IMAP: a search in each folder it looks in).
+    pub fn search_messages(
+        &self,
+        account_id: String,
+        query: String,
+        page: Option<String>,
+        limit: u32,
+    ) -> Result<ThreadPage> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(ThreadPage {
+                threads: Vec::new(),
+                next_page: None,
+            });
+        }
+        self.message_list(account_id, View::Search, Some(query), page, limit)
     }
 
     /// The message a row of `messages_page` lists (`row_id`, the row's `id`), as a
@@ -441,6 +474,125 @@ mod tests {
                 .unwrap(),
             None
         );
+        engine.remove_account(id).unwrap();
+    }
+
+    #[test]
+    fn a_search_finds_each_message_on_its_own() {
+        let engine = engine();
+        let (id, fake) = fake_account(&engine, "search-rows@example.com");
+        fake.add_message("t", "one", &["INBOX"], 1);
+        fake.add_message("t", "two", &["SENT"], 2);
+        fake.add_message("u", "three", &["INBOX"], 3);
+        let search = |query: &str, page: Option<String>, limit| {
+            engine
+                .search_messages(id.clone(), query.into(), page, limit)
+                .unwrap()
+        };
+        let ids = |page: &ThreadPage| -> Vec<String> {
+            page.threads.iter().map(|row| row.id.clone()).collect()
+        };
+        assert_eq!(
+            ids(&search(" Subject t ", None, 50)),
+            ["m:t:two", "m:t:one"]
+        );
+        let first = search("Subject", None, 2);
+        assert_eq!(ids(&first), ["m:u:three", "m:t:two"]);
+        assert_eq!(ids(&search("Subject", first.next_page, 2)), ["m:t:one"]);
+        let facts = |query: &str| {
+            engine
+                .search_attachment_facts(id.clone(), query.into(), vec!["m:t:one".into()], 1)
+                .unwrap()
+        };
+        assert_eq!(facts("Subject").len(), 1);
+        // Nothing typed asks nothing, also offline.
+        fake.offline
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(search("  ", None, 50).threads.is_empty());
+        assert_eq!(facts(" "), [AttachmentFacts::default()]);
+        engine.remove_account(id).unwrap();
+    }
+
+    #[test]
+    fn a_message_row_is_snoozed_with_its_conversation_and_comes_back() {
+        let engine = engine();
+        let (id, fake) = fake_account(&engine, "snooze-row@example.com");
+        fake.add_message("t", "one", &["INBOX"], 1);
+        fake.add_message("t", "two", &["INBOX"], 2);
+        let row = mail::message_row_id("t", "one");
+        let until = chrono::Local::now().timestamp_millis() + 60_000;
+        engine
+            .snooze(id.clone(), row.clone(), until, false)
+            .unwrap();
+        assert!(!fake.labels_of("t").contains(&"INBOX".to_string()));
+        let kept = engine.snoozed(id.clone()).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].thread_id, "t");
+        engine.unsnooze(id.clone(), row).unwrap();
+        assert!(fake.labels_of("t").contains(&"INBOX".to_string()));
+        assert!(engine.snoozed(id.clone()).unwrap().is_empty());
+        engine.remove_account(id).unwrap();
+    }
+
+    #[test]
+    fn a_message_rows_row_is_its_own_and_a_blocked_one_is_never_in_the_inbox() {
+        let engine = engine();
+        let (id, fake) = fake_account(&engine, "blocked-row@example.com");
+        fake.add_message("t", "one", &["INBOX"], 1);
+        fake.add_message("t", "two", &["INBOX"], 2);
+        fake.add_message("u", "spammer", &["INBOX"], 3);
+        let one = mail::message_row_id("t", "one");
+        let row = engine.thread_summary(id.clone(), one.clone()).unwrap();
+        assert_eq!((row.id, row.message_count), (one.clone(), 1));
+        let ids = vec!["u".to_string(), one, "m:t:gone".to_string()];
+        let rows = engine.thread_summaries(id.clone(), ids).unwrap();
+        let found: Vec<_> = rows
+            .iter()
+            .map(|r| r.as_ref().map(|r| r.id.as_str()))
+            .collect();
+        assert_eq!(found, [Some("u"), Some("m:t:one"), None]);
+
+        // On the block list, and not put away yet.
+        let open = engine.connect(&id).unwrap();
+        nimbra_core::blocking::set(&open.store, "spammer@example.com", true).unwrap();
+        let inbox = engine
+            .messages_page(id.clone(), Mailbox::Inbox, None, 50)
+            .unwrap();
+        let ids: Vec<_> = inbox.threads.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["m:t:two", "m:t:one"]);
+        // Elsewhere it is still found.
+        let all = engine
+            .search_messages(id.clone(), "Subject u".into(), None, 50)
+            .unwrap();
+        assert_eq!(all.threads.len(), 1);
+        engine.remove_account(id).unwrap();
+    }
+
+    /// One message left in the Blocked label keeps its whole conversation out of the inbox.
+    #[test]
+    fn a_message_row_leaves_the_blocked_label_with_its_conversation() {
+        let engine = engine();
+        let (id, fake) = fake_account(&engine, "unblock-row@example.com");
+        let blocked = engine
+            .create_label(id.clone(), "Blocked".into())
+            .unwrap()
+            .id;
+        for thread in ["t", "u"] {
+            for (message, at) in [("one", 1), ("two", 2)] {
+                fake.add_message(thread, message, &[blocked.as_str()], at);
+            }
+        }
+        let from = Mailbox::Label {
+            id: blocked.clone(),
+        };
+        engine
+            .move_to_inbox(id.clone(), "m:t:one".into(), from)
+            .unwrap();
+        assert_eq!(fake.labels_of("t"), ["INBOX"]);
+        engine
+            .unblock_sender(id.clone(), "two@example.com".into(), Some("m:u:two".into()))
+            .unwrap();
+        assert_eq!(fake.labels_of("u"), ["INBOX"]);
         engine.remove_account(id).unwrap();
     }
 }
