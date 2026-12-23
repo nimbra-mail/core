@@ -106,6 +106,9 @@ pub(crate) struct Model {
     pub(crate) missing: bool,
     /// Its `Thread/get` fails (`serverFail`): changes are told, rows cannot be read.
     pub(crate) failing_reads: bool,
+    /// Threads `Thread/get` answers under another id (old id, the one it answers with), as
+    /// a server does after merging a thread into another.
+    pub(crate) renamed_threads: HashMap<String, String>,
 }
 
 /// A shared account: its name and its mail, a model of its own (whose ids may be the
@@ -1391,11 +1394,16 @@ fn method(
             let mut list = Vec::new();
             let mut not_found = Vec::new();
             for id in ids_of(args, "ids").unwrap_or_default() {
-                let emails = model.thread_ids(&id);
+                let answered = model
+                    .renamed_threads
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or(id.clone());
+                let emails = model.thread_ids(&answered);
                 if emails.is_empty() {
                     not_found.push(id);
                 } else {
-                    list.push(json!({ "id": id, "emailIds": emails }));
+                    list.push(json!({ "id": answered, "emailIds": emails }));
                 }
             }
             one(

@@ -3033,3 +3033,77 @@ fn a_server_is_foreign_unless_the_addresss_organisation_has_its_name() {
     }
     assert!(foreign_host("not a url", "ana@example.com").is_some());
 }
+
+#[test]
+fn done_moves_a_thread_the_server_answers_under_a_new_id() {
+    let fake = Fake::start();
+    fake.deliver(
+        &message("m1@x.test", "Ana <ana@x.test>", ME, "Q", "", "?"),
+        "inbox",
+        &[],
+        1_000,
+    );
+    fake.deliver(
+        &message(
+            "m2@x.test",
+            ME,
+            "ana@x.test",
+            "Re: Q",
+            "In-Reply-To: <m1@x.test>\r\n",
+            "!",
+        ),
+        "sent",
+        &["$seen"],
+        2_000,
+    );
+    fake.deliver(
+        &message(
+            "m3@x.test",
+            "Ana <ana@x.test>",
+            ME,
+            "Re: Q",
+            "In-Reply-To: <m2@x.test>\r\n",
+            "ok",
+        ),
+        "inbox",
+        &[],
+        3_000,
+    );
+    let client = fake.client();
+    let (rows, _) = client.threads_page(View::Inbox, None, 10, None).unwrap();
+    let old = rows[0].id.clone();
+    // The server merges the thread into another and answers the old id with that one.
+    {
+        let mut model = fake.model();
+        for email in model.emails.values_mut() {
+            email.thread = "Tmerged".to_string();
+        }
+        model
+            .renamed_threads
+            .insert(old.clone(), "Tmerged".to_string());
+    }
+    client.change(&old, Change::Archive).unwrap();
+    let mut boxes = mailboxes_of(&fake, "Tmerged");
+    boxes.sort();
+    assert_eq!(boxes, [["Archive"], ["Archive"], ["Sent"]]);
+}
+
+#[test]
+fn a_thread_answered_under_a_new_id_is_taken_only_when_sure() {
+    use super::list::renamed_thread;
+    let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let a = json!({ "id": "A", "emailIds": ["1"] });
+    let x = json!({ "id": "X", "emailIds": ["2"] });
+    let y = json!({ "id": "Y", "emailIds": ["3"] });
+    // One asked for is missing and one listed was not asked for.
+    assert_eq!(
+        renamed_thread(&ids(&["A", "B"]), &[&a, &x], &[]),
+        Some(("X".to_string(), "B".to_string()))
+    );
+    // Gone, as the server says.
+    assert_eq!(renamed_thread(&ids(&["A", "B"]), &[&a], &ids(&["B"])), None);
+    // Two missing, two new: which is which is not known.
+    assert_eq!(renamed_thread(&ids(&["B", "C"]), &[&x, &y], &[]), None);
+    // Missing with nothing in its place: gone, as before.
+    assert_eq!(renamed_thread(&ids(&["A", "B"]), &[&a], &[]), None);
+}

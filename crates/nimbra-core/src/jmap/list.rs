@@ -94,18 +94,24 @@ impl Client {
                 Err(error) => return Err(error),
             };
             self.learn(&emails);
-            // Each message goes with the thread that lists it.
-            let mut owner: HashMap<String, String> = HashMap::new();
-            for thread in listed
+            let threads: Vec<&Value> = listed
                 .get("list")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-            {
+                .collect();
+            let renamed = renamed_thread(part, &threads, &ids_in(listed, "notFound"));
+            // Each message goes with the thread that lists it.
+            let mut owner: HashMap<String, String> = HashMap::new();
+            for thread in threads {
                 if let Some(id) = thread.get("id").and_then(Value::as_str) {
-                    found.entry(id.to_string()).or_default();
+                    let id = match &renamed {
+                        Some((new, asked)) if new == id => asked.clone(),
+                        _ => id.to_string(),
+                    };
+                    found.entry(id.clone()).or_default();
                     for email in ids_in(thread, "emailIds") {
-                        owner.insert(email, id.to_string());
+                        owner.insert(email, id.clone());
                     }
                 }
             }
@@ -541,6 +547,34 @@ fn thread_emails(answer: &Value) -> Vec<String> {
         .flatten()
         .flat_map(|thread| ids_in(thread, "emailIds"))
         .collect()
+}
+
+/// A thread the server answered under another id: `(its id, the id asked)`. Each id asked
+/// for is in `list` or `notFound` (RFC 8620 5.1), but some servers answer a thread that was
+/// merged into another (after a reply joined it) with the thread it is now. Only when it is
+/// sure: one id asked is in neither, and one thread listed was not asked for.
+pub(super) fn renamed_thread(
+    asked: &[String],
+    threads: &[&Value],
+    not_found: &[String],
+) -> Option<(String, String)> {
+    let listed: Vec<&str> = threads
+        .iter()
+        .filter_map(|thread| thread.get("id").and_then(Value::as_str))
+        .collect();
+    let mut missing = asked
+        .iter()
+        .filter(|id| !listed.contains(&id.as_str()) && !not_found.contains(id));
+    let mut unasked = listed.iter().filter(|id| !asked.iter().any(|a| a == *id));
+    match (
+        missing.next(),
+        missing.next(),
+        unasked.next(),
+        unasked.next(),
+    ) {
+        (Some(asked), None, Some(new), None) => Some((new.to_string(), asked.clone())),
+        _ => None,
+    }
 }
 
 /// One message's row (`Provider::messages_page`): a thread's row of it alone, named by
