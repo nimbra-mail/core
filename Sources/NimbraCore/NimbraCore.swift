@@ -1109,6 +1109,114 @@ public func FfiConverterTypeDnsResolver_lift(_ handle: UInt64) throws -> DnsReso
 public protocol EngineProtocol: AnyObject, Sendable {
     
     /**
+     * Gives a newly added account its first signature, as the Mac does: `line` (the app's
+     * translation of "Sent with Nimbra"), with the word "Nimbra" a link to nimbra.me. Only
+     * when the account has no signature yet (a shared one counts): call it once, right
+     * after the account is added, never again, so one the user edits or deletes is never
+     * put back. Disk.
+     */
+    func addSentWithSignature(accountId: String, line: String) throws 
+    
+    /**
+     * Adds a Microsoft 365 shared mailbox to a Microsoft account, once Microsoft lets the
+     * account's user into it: an IMAP sign-in with the account's own sign-in and the
+     * mailbox's address (`accounts::check_shared_mailbox`). Refused (`invalid`, with words
+     * to show) before Microsoft is asked when it is not an address, is the account's own
+     * address or an alias, is there already, the account is not Microsoft's or has as many
+     * as it opens; then `failed` when the user has no Full Access to it or IMAP is off for
+     * it (Exchange does not tell them apart), `signed_out` or `offline`. The account
+     * connects again with it: its folders come with `labels` (`Label::shared`). Network.
+     */
+    func addSharedMailbox(accountId: String, address: String) throws 
+    
+    /**
+     * The colour picked for the avatar of `address` (any case) where no picture shows
+     * (`#rrggbb`, one of `color_palette()`), if one was; the user's own addresses too.
+     * Memory only.
+     */
+    func avatarColor(address: String)  -> String?
+    
+    /**
+     * Keeps a Space's accounts' unread off the badge, or counts it again
+     * (`Space::hidden_from_badge`); their new mail still notifies. Disk.
+     */
+    func hideSpaceFromBadge(spaceId: String, hidden: Bool) throws 
+    
+    /**
+     * Mutes an account's new mail, or not (`Account::muted`), as Settings › Notifications
+     * does on the Mac: it still syncs and shows its unread in the app, but sends no
+     * notification (`SyncResult::notify` is false), even in All inboxes, and is left off
+     * the badge. The Mac and a settings backup share it. Disk.
+     */
+    func muteAccount(accountId: String, muted: Bool) throws 
+    
+    /**
+     * Whether new mail of the account notifies, as `check_for_changes` decides it:
+     * notifications on, the account neither muted nor turned off, and its Space not muted.
+     * For a push that arrives while the app runs (the Notification Service Extension reads
+     * no settings: the app shares this with it, as it shares the blocked senders). Memory
+     * only.
+     */
+    func notifiesAccount(accountId: String)  -> Bool
+    
+    /**
+     * Takes a shared mailbox (by address, any case) off an account; the account connects
+     * again without it. Whether it had it. Disk.
+     */
+    func removeSharedMailbox(accountId: String, address: String) throws  -> Bool
+    
+    /**
+     * The folders the account uses for Archive, Trash, Spam, Sent and Drafts, in the order
+     * Settings lists them: each the one chosen, and the server's own. Gmail has only
+     * Archive (a label Done adds as it takes mail out of the inbox). Opens the account; no
+     * network of its own (the server's folders as last listed: `labels` lists them).
+     */
+    func roleFolders(accountId: String) throws  -> [RoleFolder]
+    
+    /**
+     * Sets the addresses every message the account sends gets as Bcc (Always Bcc): each
+     * trimmed, kept only when it is an address and once (case aside), in the order given;
+     * none turns it off. The app puts them in Bcc as a message from the account starts
+     * (`Account::always_bcc`), where they can still be taken out, as on the Mac. The
+     * addresses kept. Disk.
+     */
+    func setAlwaysBcc(accountId: String, addresses: [String]) throws  -> [String]
+    
+    /**
+     * Picks the colour of the avatar of `address` where no picture shows: one of
+     * `color_palette()`'s (any case), or `None` (or any other colour) for the one its
+     * address gives. Shared with the Mac and a settings backup. Disk.
+     */
+    func setAvatarColor(address: String, color: String?) throws 
+    
+    /**
+     * Chooses the folder (`label_id`, one of the account's `labels`) the account uses for
+     * `role`, or the server's own with `None`. A folder chosen for another role is taken
+     * off it: one folder does one job. Gmail takes only Archive (`unsupported` for the
+     * rest). The account connects again to use it, as on the Mac: the next call opens it.
+     * Disk.
+     */
+    func setRoleFolder(accountId: String, role: FolderRole, labelId: String?) throws 
+    
+    /**
+     * Turns an account off: it stays with its sign-in, kept mail and settings
+     * (`Account::off`), but is no longer checked, listed, counted, notified about or sent
+     * from until it is turned on again: every call that opens it is refused (`invalid`,
+     * "This account is turned off..."), the every-account mailboxes and the badge leave it
+     * out, and it is no longer the default account. Its connection is closed; changes and
+     * messages waiting for the connection stay in its store until it is on again. Refused
+     * (`invalid`) while a message from it is still on its way (held for its undo time or
+     * out): try again once it went. The last account on stays on: then `false`, else
+     * whether it was turned off. Disk.
+     */
+    func turnAccountOff(accountId: String) throws  -> Bool
+    
+    /**
+     * Turns an account that was off on again, in its place. Whether it was off. Disk.
+     */
+    func turnAccountOn(accountId: String) throws  -> Bool
+    
+    /**
      * The backup of what is set up here, as the file's bytes (JSON) for the app to write
      * where the user picks (`settings_backup_file_name`): the preferences this app has,
      * and for each account how it is reached (Gmail, its servers, its JMAP server: never
@@ -1249,8 +1357,9 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * The app icon's number: unread threads in every account's inbox, as last counted
      * (each account once), and while Preferences count all folders
      * (`badge_all_folders`) each account's unread in its own folders and labels as
-     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Every Space's
-     * accounts count but a muted Space's. Disk.
+     * `count_unread_elsewhere` last counted it; 0 when the badge is off. As on the Mac,
+     * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
+     * muted or kept off the badge (`hide_space_from_badge`). Disk.
      */
     func badgeCount() throws  -> UInt32
     
@@ -1321,7 +1430,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * the inbox's while they notify about all folders (`new_unread_elsewhere`). On the
      * first look (no cursor) the account is swept: the Blocked label's newest senders are
      * learnt, and blocked mail left in the inbox meanwhile (also mail that arrived already
-     * read) is put away. Network.
+     * read) is put away. `SyncResult::notify` is false for an account muted on its own
+     * (`mute_account`) or in a muted Space, and for one turned off. Network.
      */
     func checkForChanges(accountId: String, cursor: String?) throws  -> SyncResult
     
@@ -1949,6 +2059,35 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func refreshMailbox(accountId: String, mailbox: Mailbox) throws  -> ThreadPage
     
     /**
+     * Finds the email a Nimbra link names (`message_id`, as `parse_message_link` gives it),
+     * asking each account that is on, the default first, until one has it: its account and
+     * conversation, to open with `read_thread`. `None` when no account has it (or it is no
+     * Message-ID). An account that cannot be asked (offline, signed out) is passed over.
+     * Only finds, never changes anything. Network (Gmail: one search; IMAP: a search in
+     * All Mail or folder by folder; JMAP: one query).
+     */
+    func findLinkedMessage(messageId: String) throws  -> LinkedMessage?
+    
+    /**
+     * A page of a mailbox's messages, one row each, newest first, for a list with
+     * conversations off (`Preferences::conversations` false), and where the next page
+     * starts (`page` is the last `next_page`; `None` for the first). Each row's `id` is its
+     * message's row id (`ThreadRow::message_key` is the message's own): `apply` and
+     * `relabel` given it change only that message, and `read_message` opens it. Not kept
+     * on the device. Snoozed, Reminders and Scheduled list conversations
+     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100.
+     * Network (Gmail: a message list and each message's metadata in batches; IMAP from its
+     * index; JMAP one query).
+     */
+    func messagesPage(accountId: String, mailbox: Mailbox, page: String?, limit: UInt32) throws  -> ThreadPage
+    
+    /**
+     * The message a row of `messages_page` lists (`row_id`, the row's `id`), as a
+     * conversation of it alone. Not kept on the device. Network.
+     */
+    func readMessage(accountId: String, rowId: String) throws  -> MailThread
+    
+    /**
      * Add key, under a message with a key attached (`is_openpgp_key_file`): downloads the
      * attachment and adds its keys to the book, trusted on first use (`attached`). What
      * was added. Network (the attachment) and disk.
@@ -2125,6 +2264,15 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func registerPushDevice(server: PushServer, apnsToken: String, environment: PushEnvironment, gmailMode: GmailPushMode) throws 
     
     /**
+     * Tells the push server to push to this Android device through Firebase Cloud
+     * Messaging (`fcm_token`, its FCM registration token): data-only pushes, so no
+     * environment or Gmail mode. Refused (`failed`) for a token that is not one. The same
+     * 30 registrations a day as `register_push_device`: call it only when the token
+     * changed, or about once a day, never at every launch. Network (the push server only).
+     */
+    func registerPushDeviceFcm(server: PushServer, fcmToken: String) throws 
+    
+    /**
      * Renews an account's push before it ends (`registration.expires_at_ms`, or when a
      * renew push comes in), and after Preferences' `notify_all_folders` changed: the Gmail
      * watch is made again for what the push server asks, the Graph subscriptions made to
@@ -2243,7 +2391,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * What an earlier run left unsent for this account, as the Mac picks it up: what never
      * left comes back to be sent (`deliver`); what may have gone, was refused, was still
      * being written or was not scheduled goes to Drafts (listed, to say so); what was
-     * discarded is deleted. Network.
+     * discarded is deleted. `incomplete` when some could not be looked at: ask again later.
+     * Network.
      */
     func unsent(accountId: String) throws  -> UnsentReport
     
@@ -2467,6 +2616,221 @@ public convenience init(config: EngineConfig, dataDir: String, cacheDir: String,
 
     
 
+    
+    /**
+     * Gives a newly added account its first signature, as the Mac does: `line` (the app's
+     * translation of "Sent with Nimbra"), with the word "Nimbra" a link to nimbra.me. Only
+     * when the account has no signature yet (a shared one counts): call it once, right
+     * after the account is added, never again, so one the user edits or deletes is never
+     * put back. Disk.
+     */
+open func addSentWithSignature(accountId: String, line: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_add_sent_with_signature(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(line),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Adds a Microsoft 365 shared mailbox to a Microsoft account, once Microsoft lets the
+     * account's user into it: an IMAP sign-in with the account's own sign-in and the
+     * mailbox's address (`accounts::check_shared_mailbox`). Refused (`invalid`, with words
+     * to show) before Microsoft is asked when it is not an address, is the account's own
+     * address or an alias, is there already, the account is not Microsoft's or has as many
+     * as it opens; then `failed` when the user has no Full Access to it or IMAP is off for
+     * it (Exchange does not tell them apart), `signed_out` or `offline`. The account
+     * connects again with it: its folders come with `labels` (`Label::shared`). Network.
+     */
+open func addSharedMailbox(accountId: String, address: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_add_shared_mailbox(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The colour picked for the avatar of `address` (any case) where no picture shows
+     * (`#rrggbb`, one of `color_palette()`), if one was; the user's own addresses too.
+     * Memory only.
+     */
+open func avatarColor(address: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_avatar_color(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Keeps a Space's accounts' unread off the badge, or counts it again
+     * (`Space::hidden_from_badge`); their new mail still notifies. Disk.
+     */
+open func hideSpaceFromBadge(spaceId: String, hidden: Bool)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_hide_space_from_badge(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(spaceId),
+        FfiConverterBool.lower(hidden),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Mutes an account's new mail, or not (`Account::muted`), as Settings › Notifications
+     * does on the Mac: it still syncs and shows its unread in the app, but sends no
+     * notification (`SyncResult::notify` is false), even in All inboxes, and is left off
+     * the badge. The Mac and a settings backup share it. Disk.
+     */
+open func muteAccount(accountId: String, muted: Bool)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_mute_account(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterBool.lower(muted),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Whether new mail of the account notifies, as `check_for_changes` decides it:
+     * notifications on, the account neither muted nor turned off, and its Space not muted.
+     * For a push that arrives while the app runs (the Notification Service Extension reads
+     * no settings: the app shares this with it, as it shares the blocked senders). Memory
+     * only.
+     */
+open func notifiesAccount(accountId: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_notifies_account(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Takes a shared mailbox (by address, any case) off an account; the account connects
+     * again without it. Whether it had it. Disk.
+     */
+open func removeSharedMailbox(accountId: String, address: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_remove_shared_mailbox(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The folders the account uses for Archive, Trash, Spam, Sent and Drafts, in the order
+     * Settings lists them: each the one chosen, and the server's own. Gmail has only
+     * Archive (a label Done adds as it takes mail out of the inbox). Opens the account; no
+     * network of its own (the server's folders as last listed: `labels` lists them).
+     */
+open func roleFolders(accountId: String)throws  -> [RoleFolder]  {
+    return try  FfiConverterSequenceTypeRoleFolder.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_role_folders(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Sets the addresses every message the account sends gets as Bcc (Always Bcc): each
+     * trimmed, kept only when it is an address and once (case aside), in the order given;
+     * none turns it off. The app puts them in Bcc as a message from the account starts
+     * (`Account::always_bcc`), where they can still be taken out, as on the Mac. The
+     * addresses kept. Disk.
+     */
+open func setAlwaysBcc(accountId: String, addresses: [String])throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_always_bcc(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterSequenceString.lower(addresses),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Picks the colour of the avatar of `address` where no picture shows: one of
+     * `color_palette()`'s (any case), or `None` (or any other colour) for the one its
+     * address gives. Shared with the Mac and a settings backup. Disk.
+     */
+open func setAvatarColor(address: String, color: String?)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_avatar_color(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(address),
+        FfiConverterOptionString.lower(color),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Chooses the folder (`label_id`, one of the account's `labels`) the account uses for
+     * `role`, or the server's own with `None`. A folder chosen for another role is taken
+     * off it: one folder does one job. Gmail takes only Archive (`unsupported` for the
+     * rest). The account connects again to use it, as on the Mac: the next call opens it.
+     * Disk.
+     */
+open func setRoleFolder(accountId: String, role: FolderRole, labelId: String?)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_role_folder(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterTypeFolderRole_lower(role),
+        FfiConverterOptionString.lower(labelId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Turns an account off: it stays with its sign-in, kept mail and settings
+     * (`Account::off`), but is no longer checked, listed, counted, notified about or sent
+     * from until it is turned on again: every call that opens it is refused (`invalid`,
+     * "This account is turned off..."), the every-account mailboxes and the badge leave it
+     * out, and it is no longer the default account. Its connection is closed; changes and
+     * messages waiting for the connection stay in its store until it is on again. Refused
+     * (`invalid`) while a message from it is still on its way (held for its undo time or
+     * out): try again once it went. The last account on stays on: then `false`, else
+     * whether it was turned off. Disk.
+     */
+open func turnAccountOff(accountId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_turn_account_off(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Turns an account that was off on again, in its place. Whether it was off. Disk.
+     */
+open func turnAccountOn(accountId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_turn_account_on(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
     
     /**
      * The backup of what is set up here, as the file's bytes (JSON) for the app to write
@@ -2742,8 +3106,9 @@ open func avatarSources() -> [AvatarSource]  {
      * The app icon's number: unread threads in every account's inbox, as last counted
      * (each account once), and while Preferences count all folders
      * (`badge_all_folders`) each account's unread in its own folders and labels as
-     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Every Space's
-     * accounts count but a muted Space's. Disk.
+     * `count_unread_elsewhere` last counted it; 0 when the badge is off. As on the Mac,
+     * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
+     * muted or kept off the badge (`hide_space_from_badge`). Disk.
      */
 open func badgeCount()throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -2882,7 +3247,8 @@ open func cancelSignIn(requestId: String)  {try! rustCall() {
      * the inbox's while they notify about all folders (`new_unread_elsewhere`). On the
      * first look (no cursor) the account is swept: the Blocked label's newest senders are
      * learnt, and blocked mail left in the inbox meanwhile (also mail that arrived already
-     * read) is put away. Network.
+     * read) is put away. `SyncResult::notify` is false for an account muted on its own
+     * (`mute_account`) or in a muted Space, and for one turned off. Network.
      */
 open func checkForChanges(accountId: String, cursor: String?)throws  -> SyncResult  {
     return try  FfiConverterTypeSyncResult_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -4204,6 +4570,63 @@ open func refreshMailbox(accountId: String, mailbox: Mailbox)throws  -> ThreadPa
 }
     
     /**
+     * Finds the email a Nimbra link names (`message_id`, as `parse_message_link` gives it),
+     * asking each account that is on, the default first, until one has it: its account and
+     * conversation, to open with `read_thread`. `None` when no account has it (or it is no
+     * Message-ID). An account that cannot be asked (offline, signed out) is passed over.
+     * Only finds, never changes anything. Network (Gmail: one search; IMAP: a search in
+     * All Mail or folder by folder; JMAP: one query).
+     */
+open func findLinkedMessage(messageId: String)throws  -> LinkedMessage?  {
+    return try  FfiConverterOptionTypeLinkedMessage.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_find_linked_message(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(messageId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * A page of a mailbox's messages, one row each, newest first, for a list with
+     * conversations off (`Preferences::conversations` false), and where the next page
+     * starts (`page` is the last `next_page`; `None` for the first). Each row's `id` is its
+     * message's row id (`ThreadRow::message_key` is the message's own): `apply` and
+     * `relabel` given it change only that message, and `read_message` opens it. Not kept
+     * on the device. Snoozed, Reminders and Scheduled list conversations
+     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100.
+     * Network (Gmail: a message list and each message's metadata in batches; IMAP from its
+     * index; JMAP one query).
+     */
+open func messagesPage(accountId: String, mailbox: Mailbox, page: String?, limit: UInt32)throws  -> ThreadPage  {
+    return try  FfiConverterTypeThreadPage_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_messages_page(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterTypeMailbox_lower(mailbox),
+        FfiConverterOptionString.lower(page),
+        FfiConverterUInt32.lower(limit),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The message a row of `messages_page` lists (`row_id`, the row's `id`), as a
+     * conversation of it alone. Not kept on the device. Network.
+     */
+open func readMessage(accountId: String, rowId: String)throws  -> MailThread  {
+    return try  FfiConverterTypeMailThread_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_read_message(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(rowId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Add key, under a message with a key attached (`is_openpgp_key_file`): downloads the
      * attachment and adds its keys to the book, trusted on first use (`attached`). What
      * was added. Network (the attachment) and disk.
@@ -4569,6 +4992,23 @@ open func registerPushDevice(server: PushServer, apnsToken: String, environment:
 }
     
     /**
+     * Tells the push server to push to this Android device through Firebase Cloud
+     * Messaging (`fcm_token`, its FCM registration token): data-only pushes, so no
+     * environment or Gmail mode. Refused (`failed`) for a token that is not one. The same
+     * 30 registrations a day as `register_push_device`: call it only when the token
+     * changed, or about once a day, never at every launch. Network (the push server only).
+     */
+open func registerPushDeviceFcm(server: PushServer, fcmToken: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_register_push_device_fcm(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePushServer_lower(server),
+        FfiConverterString.lower(fcmToken),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Renews an account's push before it ends (`registration.expires_at_ms`, or when a
      * renew push comes in), and after Preferences' `notify_all_folders` changed: the Gmail
      * watch is made again for what the push server asks, the Graph subscriptions made to
@@ -4817,7 +5257,8 @@ open func sendDueWithReport(accountId: String)throws  -> [ScheduledReport]  {
      * What an earlier run left unsent for this account, as the Mac picks it up: what never
      * left comes back to be sent (`deliver`); what may have gone, was refused, was still
      * being written or was not scheduled goes to Drafts (listed, to say so); what was
-     * discarded is deleted. Network.
+     * discarded is deleted. `incomplete` when some could not be looked at: ask again later.
+     * Network.
      */
 open func unsent(accountId: String)throws  -> UnsentReport  {
     return try  FfiConverterTypeUnsentReport_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -6212,6 +6653,26 @@ public struct Account: Equatable, Hashable {
      * Spaces. Set with `Engine::set_account_space`.
      */
     public var space: String
+    /**
+     * Turned off (`Engine::turn_account_off`): kept with its sign-in, mail and settings,
+     * but not checked, listed, counted, notified about or sent from. Never the default.
+     */
+    public var off: Bool
+    /**
+     * Its new mail stays silent (`Engine::mute_account`), even in All inboxes, and its
+     * unread is left off the badge, as on the Mac.
+     */
+    public var muted: Bool
+    /**
+     * The addresses every message it sends gets as Bcc (Always Bcc,
+     * `Engine::set_always_bcc`): a new message from it starts with them in Bcc.
+     */
+    public var alwaysBcc: [String]
+    /**
+     * The Microsoft 365 shared mailboxes it opens (`Engine::add_shared_mailbox`), by
+     * address, in the order added. Empty for any other kind of account.
+     */
+    public var sharedMailboxes: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6252,7 +6713,23 @@ public struct Account: Equatable, Hashable {
         /**
          * The id of the Space the account is in (`Engine::spaces`); empty when there are no
          * Spaces. Set with `Engine::set_account_space`.
-         */space: String = "") {
+         */space: String = "", 
+        /**
+         * Turned off (`Engine::turn_account_off`): kept with its sign-in, mail and settings,
+         * but not checked, listed, counted, notified about or sent from. Never the default.
+         */off: Bool = false, 
+        /**
+         * Its new mail stays silent (`Engine::mute_account`), even in All inboxes, and its
+         * unread is left off the badge, as on the Mac.
+         */muted: Bool = false, 
+        /**
+         * The addresses every message it sends gets as Bcc (Always Bcc,
+         * `Engine::set_always_bcc`): a new message from it starts with them in Bcc.
+         */alwaysBcc: [String] = [], 
+        /**
+         * The Microsoft 365 shared mailboxes it opens (`Engine::add_shared_mailbox`), by
+         * address, in the order added. Empty for any other kind of account.
+         */sharedMailboxes: [String] = []) {
         self.id = id
         self.email = email
         self.kind = kind
@@ -6265,6 +6742,10 @@ public struct Account: Equatable, Hashable {
         self.nickname = nickname
         self.color = color
         self.space = space
+        self.off = off
+        self.muted = muted
+        self.alwaysBcc = alwaysBcc
+        self.sharedMailboxes = sharedMailboxes
     }
 
     
@@ -6294,7 +6775,11 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
                 gmailSignature: FfiConverterBool.read(from: &buf), 
                 nickname: FfiConverterString.read(from: &buf), 
                 color: FfiConverterOptionString.read(from: &buf), 
-                space: FfiConverterString.read(from: &buf)
+                space: FfiConverterString.read(from: &buf), 
+                off: FfiConverterBool.read(from: &buf), 
+                muted: FfiConverterBool.read(from: &buf), 
+                alwaysBcc: FfiConverterSequenceString.read(from: &buf), 
+                sharedMailboxes: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -6311,6 +6796,10 @@ public struct FfiConverterTypeAccount: FfiConverterRustBuffer {
         FfiConverterString.write(value.nickname, into: &buf)
         FfiConverterOptionString.write(value.color, into: &buf)
         FfiConverterString.write(value.space, into: &buf)
+        FfiConverterBool.write(value.off, into: &buf)
+        FfiConverterBool.write(value.muted, into: &buf)
+        FfiConverterSequenceString.write(value.alwaysBcc, into: &buf)
+        FfiConverterSequenceString.write(value.sharedMailboxes, into: &buf)
     }
 }
 
@@ -7064,6 +7553,67 @@ public func FfiConverterTypeBackupReview_lift(_ buf: RustBuffer) throws -> Backu
 #endif
 @Sendable public func FfiConverterTypeBackupReview_lower(_ value: BackupReview) -> RustBuffer {
     return FfiConverterTypeBackupReview.lower(value)
+}
+
+
+/**
+ * A day, in the device's calendar.
+ */
+public struct CalendarDay: Equatable, Hashable {
+    public var year: Int32
+    public var month: UInt32
+    public var day: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(year: Int32, month: UInt32, day: UInt32) {
+        self.year = year
+        self.month = month
+        self.day = day
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CalendarDay: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCalendarDay: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CalendarDay {
+        return
+            try CalendarDay(
+                year: FfiConverterInt32.read(from: &buf), 
+                month: FfiConverterUInt32.read(from: &buf), 
+                day: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CalendarDay, into buf: inout [UInt8]) {
+        FfiConverterInt32.write(value.year, into: &buf)
+        FfiConverterUInt32.write(value.month, into: &buf)
+        FfiConverterUInt32.write(value.day, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCalendarDay_lift(_ buf: RustBuffer) throws -> CalendarDay {
+    return try FfiConverterTypeCalendarDay.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCalendarDay_lower(_ value: CalendarDay) -> RustBuffer {
+    return FfiConverterTypeCalendarDay.lower(value)
 }
 
 
@@ -7846,6 +8396,89 @@ public func FfiConverterTypeJmapDiscovery_lift(_ buf: RustBuffer) throws -> Jmap
 
 
 /**
+ * A picture kept for signatures (`add_signature_picture`).
+ */
+public struct KeptSignaturePicture: Equatable, Hashable {
+    /**
+     * Its name (the SHA-256 of its bytes).
+     */
+    public var id: String
+    /**
+     * What a signature's `<img src>` is for it (`nimbra-sig:` and its id).
+     */
+    public var src: String
+    /**
+     * Its size in pixels, as kept (at most 600 × 192).
+     */
+    public var width: UInt32
+    public var height: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Its name (the SHA-256 of its bytes).
+         */id: String, 
+        /**
+         * What a signature's `<img src>` is for it (`nimbra-sig:` and its id).
+         */src: String, 
+        /**
+         * Its size in pixels, as kept (at most 600 × 192).
+         */width: UInt32, height: UInt32) {
+        self.id = id
+        self.src = src
+        self.width = width
+        self.height = height
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension KeptSignaturePicture: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeKeptSignaturePicture: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> KeptSignaturePicture {
+        return
+            try KeptSignaturePicture(
+                id: FfiConverterString.read(from: &buf), 
+                src: FfiConverterString.read(from: &buf), 
+                width: FfiConverterUInt32.read(from: &buf), 
+                height: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: KeptSignaturePicture, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.src, into: &buf)
+        FfiConverterUInt32.write(value.width, into: &buf)
+        FfiConverterUInt32.write(value.height, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKeptSignaturePicture_lift(_ buf: RustBuffer) throws -> KeptSignaturePicture {
+    return try FfiConverterTypeKeptSignaturePicture.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeKeptSignaturePicture_lower(_ value: KeptSignaturePicture) -> RustBuffer {
+    return FfiConverterTypeKeptSignaturePicture.lower(value)
+}
+
+
+/**
  * A public key in the key book.
  */
 public struct KnownOpenPgpKey: Equatable, Hashable {
@@ -8096,6 +8729,69 @@ public func FfiConverterTypeLabelCount_lift(_ buf: RustBuffer) throws -> LabelCo
 }
 
 
+/**
+ * The email a Nimbra link names, found in one of the accounts (`Engine::find_linked_message`).
+ */
+public struct LinkedMessage: Equatable, Hashable {
+    public var accountId: String
+    /**
+     * Its conversation, as `read_thread` takes it.
+     */
+    public var threadId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(accountId: String, 
+        /**
+         * Its conversation, as `read_thread` takes it.
+         */threadId: String) {
+        self.accountId = accountId
+        self.threadId = threadId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LinkedMessage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLinkedMessage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LinkedMessage {
+        return
+            try LinkedMessage(
+                accountId: FfiConverterString.read(from: &buf), 
+                threadId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LinkedMessage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.accountId, into: &buf)
+        FfiConverterString.write(value.threadId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinkedMessage_lift(_ buf: RustBuffer) throws -> LinkedMessage {
+    return try FfiConverterTypeLinkedMessage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLinkedMessage_lower(_ value: LinkedMessage) -> RustBuffer {
+    return FfiConverterTypeLinkedMessage.lower(value)
+}
+
+
 public struct MailMessage: Equatable, Hashable {
     /**
      * The provider's id of the message (Gmail's message id, the IMAP or JMAP key), as its
@@ -8178,6 +8874,12 @@ public struct MailMessage: Equatable, Hashable {
      * one (often "..."); thread rows show it already.
      */
     public var protectedSubject: String?
+    /**
+     * Written but not sent, whoever wrote it (Nimbra, an assistant, another mail app):
+     * show it as a draft to edit, not as mail that went out. False for a message kept
+     * before it said, until its thread is read again.
+     */
+    public var draft: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -8239,7 +8941,12 @@ public struct MailMessage: Equatable, Hashable {
         /**
          * The Subject its encryption hid (protected headers), to show in place of the outer
          * one (often "..."); thread rows show it already.
-         */protectedSubject: String? = nil) {
+         */protectedSubject: String? = nil, 
+        /**
+         * Written but not sent, whoever wrote it (Nimbra, an assistant, another mail app):
+         * show it as a draft to edit, not as mail that went out. False for a message kept
+         * before it said, until its thread is read again.
+         */draft: Bool = false) {
         self.key = key
         self.from = from
         self.to = to
@@ -8263,6 +8970,7 @@ public struct MailMessage: Equatable, Hashable {
         self.unread = unread
         self.security = security
         self.protectedSubject = protectedSubject
+        self.draft = draft
     }
 
     
@@ -8303,7 +9011,8 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
                 bin: FfiConverterOptionTypeMessageBin.read(from: &buf), 
                 unread: FfiConverterBool.read(from: &buf), 
                 security: FfiConverterOptionTypeMessageSecurity.read(from: &buf), 
-                protectedSubject: FfiConverterOptionString.read(from: &buf)
+                protectedSubject: FfiConverterOptionString.read(from: &buf), 
+                draft: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -8331,6 +9040,7 @@ public struct FfiConverterTypeMailMessage: FfiConverterRustBuffer {
         FfiConverterBool.write(value.unread, into: &buf)
         FfiConverterOptionTypeMessageSecurity.write(value.security, into: &buf)
         FfiConverterOptionString.write(value.protectedSubject, into: &buf)
+        FfiConverterBool.write(value.draft, into: &buf)
     }
 }
 
@@ -8620,15 +9330,27 @@ public struct MailtoDraft: Equatable, Hashable {
     public var bcc: [String]
     public var subject: String
     public var body: String
+    /**
+     * The address `from=` asks to write from (not in RFC 6068), as it is given: the app
+     * starts the message from that account or alias only when it is one of the user's
+     * own, and otherwise leaves From as it would be.
+     */
+    public var from: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(to: [String], cc: [String], bcc: [String], subject: String, body: String) {
+    public init(to: [String], cc: [String], bcc: [String], subject: String, body: String, 
+        /**
+         * The address `from=` asks to write from (not in RFC 6068), as it is given: the app
+         * starts the message from that account or alias only when it is one of the user's
+         * own, and otherwise leaves From as it would be.
+         */from: String? = nil) {
         self.to = to
         self.cc = cc
         self.bcc = bcc
         self.subject = subject
         self.body = body
+        self.from = from
     }
 
     
@@ -8651,7 +9373,8 @@ public struct FfiConverterTypeMailtoDraft: FfiConverterRustBuffer {
                 cc: FfiConverterSequenceString.read(from: &buf), 
                 bcc: FfiConverterSequenceString.read(from: &buf), 
                 subject: FfiConverterString.read(from: &buf), 
-                body: FfiConverterString.read(from: &buf)
+                body: FfiConverterString.read(from: &buf), 
+                from: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -8661,6 +9384,7 @@ public struct FfiConverterTypeMailtoDraft: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.bcc, into: &buf)
         FfiConverterString.write(value.subject, into: &buf)
         FfiConverterString.write(value.body, into: &buf)
+        FfiConverterOptionString.write(value.from, into: &buf)
     }
 }
 
@@ -9708,6 +10432,12 @@ public struct Preferences: Equatable, Hashable {
      * out and fetches none, for plain reading.
      */
     public var readerImages: Bool
+    /**
+     * Lists group messages into conversations, one row a thread. Off, each message is a
+     * row of its own: list with `Engine::messages_page` instead (Gmail's "Conversation
+     * view: off"). On unless turned off.
+     */
+    public var conversations: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -9772,7 +10502,12 @@ public struct Preferences: Equatable, Hashable {
         /**
          * The reader (the native view) shows the images in mail. Off, it leaves every image
          * out and fetches none, for plain reading.
-         */readerImages: Bool = true) {
+         */readerImages: Bool = true, 
+        /**
+         * Lists group messages into conversations, one row a thread. Off, each message is a
+         * row of its own: list with `Engine::messages_page` instead (Gmail's "Conversation
+         * view: off"). On unless turned off.
+         */conversations: Bool = true) {
         self.notifications = notifications
         self.originalView = originalView
         self.loadImages = loadImages
@@ -9793,6 +10528,7 @@ public struct Preferences: Equatable, Hashable {
         self.badgeAllFolders = badgeAllFolders
         self.notifyAllFolders = notifyAllFolders
         self.readerImages = readerImages
+        self.conversations = conversations
     }
 
     
@@ -9830,7 +10566,8 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
                 secureDns: FfiConverterBool.read(from: &buf), 
                 badgeAllFolders: FfiConverterBool.read(from: &buf), 
                 notifyAllFolders: FfiConverterBool.read(from: &buf), 
-                readerImages: FfiConverterBool.read(from: &buf)
+                readerImages: FfiConverterBool.read(from: &buf), 
+                conversations: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -9855,6 +10592,7 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
         FfiConverterBool.write(value.badgeAllFolders, into: &buf)
         FfiConverterBool.write(value.notifyAllFolders, into: &buf)
         FfiConverterBool.write(value.readerImages, into: &buf)
+        FfiConverterBool.write(value.conversations, into: &buf)
     }
 }
 
@@ -10393,6 +11131,95 @@ public func FfiConverterTypeReplyRef_lift(_ buf: RustBuffer) throws -> ReplyRef 
 #endif
 @Sendable public func FfiConverterTypeReplyRef_lower(_ value: ReplyRef) -> RustBuffer {
     return FfiConverterTypeReplyRef.lower(value)
+}
+
+
+/**
+ * Which folder does one job for an account (`Engine::role_folders`).
+ */
+public struct RoleFolder: Equatable, Hashable {
+    public var role: FolderRole
+    /**
+     * The label id chosen for it in Settings (`Engine::set_role_folder`); `None` for the
+     * server's own.
+     */
+    public var chosen: String?
+    /**
+     * The server's own folder for it, as one of the account's labels (its id, as `chosen`
+     * takes it), when known: `None` before the folders were first listed, and where the job
+     * is the server's own (Gmail).
+     */
+    public var serverLabelId: String?
+    /**
+     * That folder's name (its path), to show as "Server default (Archive)".
+     */
+    public var serverLabelName: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(role: FolderRole, 
+        /**
+         * The label id chosen for it in Settings (`Engine::set_role_folder`); `None` for the
+         * server's own.
+         */chosen: String?, 
+        /**
+         * The server's own folder for it, as one of the account's labels (its id, as `chosen`
+         * takes it), when known: `None` before the folders were first listed, and where the job
+         * is the server's own (Gmail).
+         */serverLabelId: String?, 
+        /**
+         * That folder's name (its path), to show as "Server default (Archive)".
+         */serverLabelName: String?) {
+        self.role = role
+        self.chosen = chosen
+        self.serverLabelId = serverLabelId
+        self.serverLabelName = serverLabelName
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RoleFolder: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRoleFolder: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RoleFolder {
+        return
+            try RoleFolder(
+                role: FfiConverterTypeFolderRole.read(from: &buf), 
+                chosen: FfiConverterOptionString.read(from: &buf), 
+                serverLabelId: FfiConverterOptionString.read(from: &buf), 
+                serverLabelName: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RoleFolder, into buf: inout [UInt8]) {
+        FfiConverterTypeFolderRole.write(value.role, into: &buf)
+        FfiConverterOptionString.write(value.chosen, into: &buf)
+        FfiConverterOptionString.write(value.serverLabelId, into: &buf)
+        FfiConverterOptionString.write(value.serverLabelName, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRoleFolder_lift(_ buf: RustBuffer) throws -> RoleFolder {
+    return try FfiConverterTypeRoleFolder.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRoleFolder_lower(_ value: RoleFolder) -> RustBuffer {
+    return FfiConverterTypeRoleFolder.lower(value)
 }
 
 
@@ -11081,6 +11908,69 @@ public func FfiConverterTypeSignatureInfo_lift(_ buf: RustBuffer) throws -> Sign
 }
 
 
+/**
+ * A snooze or send-later time typed in words or shorthand (`parse_snooze_text`).
+ */
+public struct SnoozeGuess: Equatable, Hashable {
+    /**
+     * When, in ms since 1970: always after `now_ms`.
+     */
+    public var atMs: Int64
+    public var label: SnoozeLabel
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * When, in ms since 1970: always after `now_ms`.
+         */atMs: Int64, label: SnoozeLabel) {
+        self.atMs = atMs
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SnoozeGuess: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSnoozeGuess: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SnoozeGuess {
+        return
+            try SnoozeGuess(
+                atMs: FfiConverterInt64.read(from: &buf), 
+                label: FfiConverterTypeSnoozeLabel.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SnoozeGuess, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.atMs, into: &buf)
+        FfiConverterTypeSnoozeLabel.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSnoozeGuess_lift(_ buf: RustBuffer) throws -> SnoozeGuess {
+    return try FfiConverterTypeSnoozeGuess.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSnoozeGuess_lower(_ value: SnoozeGuess) -> RustBuffer {
+    return FfiConverterTypeSnoozeGuess.lower(value)
+}
+
+
 public struct SnoozeTime: Equatable, Hashable {
     public var kind: SnoozeKind
     public var untilMs: Int64
@@ -11257,6 +12147,11 @@ public struct Space: Equatable, Hashable {
      * (`Engine::mute_space`).
      */
     public var muted: Bool
+    /**
+     * Its accounts' unread is left off the badge, though their new mail still notifies
+     * (`Engine::hide_space_from_badge`). A muted Space is off the badge anyway.
+     */
+    public var hiddenFromBadge: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -11277,12 +12172,17 @@ public struct Space: Equatable, Hashable {
         /**
          * Its accounts' new mail sends no notification and is left off the badge
          * (`Engine::mute_space`).
-         */muted: Bool) {
+         */muted: Bool, 
+        /**
+         * Its accounts' unread is left off the badge, though their new mail still notifies
+         * (`Engine::hide_space_from_badge`). A muted Space is off the badge anyway.
+         */hiddenFromBadge: Bool = false) {
         self.id = id
         self.name = name
         self.icon = icon
         self.color = color
         self.muted = muted
+        self.hiddenFromBadge = hiddenFromBadge
     }
 
     
@@ -11305,7 +12205,8 @@ public struct FfiConverterTypeSpace: FfiConverterRustBuffer {
                 name: FfiConverterString.read(from: &buf), 
                 icon: FfiConverterOptionString.read(from: &buf), 
                 color: FfiConverterOptionString.read(from: &buf), 
-                muted: FfiConverterBool.read(from: &buf)
+                muted: FfiConverterBool.read(from: &buf), 
+                hiddenFromBadge: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -11315,6 +12216,7 @@ public struct FfiConverterTypeSpace: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.icon, into: &buf)
         FfiConverterOptionString.write(value.color, into: &buf)
         FfiConverterBool.write(value.muted, into: &buf)
+        FfiConverterBool.write(value.hiddenFromBadge, into: &buf)
     }
 }
 
@@ -11863,6 +12765,25 @@ public struct ThreadRow: Equatable, Hashable {
      * `None` when not known, as `has_attachments` is.
      */
     public var hasInvite: Bool?
+    /**
+     * The latest message it shows was written but never sent (a draft in the
+     * conversation, by Nimbra or another app): "Draft" on the row, as the Mac shows it
+     * outside Drafts.
+     */
+    public var draft: Bool
+    /**
+     * Who the row can name (`ThreadRow::sender` stays the one name): its messages'
+     * senders, newest first, and the recipients of the latest message the account sent
+     * (else of the latest), for Sent and Drafts. Empty for a row kept before it was.
+     */
+    public var senders: [Person]
+    public var recipients: [Person]
+    /**
+     * A message listed on its own (`Engine::messages_page`, conversations off): the
+     * provider's id of the message; its `id` is then the row's (`message_row_id`), which
+     * `apply` and the like take to change only that message. `None` for a conversation.
+     */
+    public var messageKey: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -11906,7 +12827,22 @@ public struct ThreadRow: Equatable, Hashable {
          * Whether any of its messages carries a calendar invitation (an `.ics` file, or a
          * nameless `text/calendar` part as Outlook sends one), for a calendar on the row.
          * `None` when not known, as `has_attachments` is.
-         */hasInvite: Bool? = nil) {
+         */hasInvite: Bool? = nil, 
+        /**
+         * The latest message it shows was written but never sent (a draft in the
+         * conversation, by Nimbra or another app): "Draft" on the row, as the Mac shows it
+         * outside Drafts.
+         */draft: Bool = false, 
+        /**
+         * Who the row can name (`ThreadRow::sender` stays the one name): its messages'
+         * senders, newest first, and the recipients of the latest message the account sent
+         * (else of the latest), for Sent and Drafts. Empty for a row kept before it was.
+         */senders: [Person] = [], recipients: [Person] = [], 
+        /**
+         * A message listed on its own (`Engine::messages_page`, conversations off): the
+         * provider's id of the message; its `id` is then the row's (`message_row_id`), which
+         * `apply` and the like take to change only that message. `None` for a conversation.
+         */messageKey: String? = nil) {
         self.id = id
         self.accountId = accountId
         self.sender = sender
@@ -11924,6 +12860,10 @@ public struct ThreadRow: Equatable, Hashable {
         self.authenticity = authenticity
         self.hasAttachments = hasAttachments
         self.hasInvite = hasInvite
+        self.draft = draft
+        self.senders = senders
+        self.recipients = recipients
+        self.messageKey = messageKey
     }
 
     
@@ -11958,7 +12898,11 @@ public struct FfiConverterTypeThreadRow: FfiConverterRustBuffer {
                 brandDomain: FfiConverterOptionString.read(from: &buf), 
                 authenticity: FfiConverterTypeAuthenticity.read(from: &buf), 
                 hasAttachments: FfiConverterOptionBool.read(from: &buf), 
-                hasInvite: FfiConverterOptionBool.read(from: &buf)
+                hasInvite: FfiConverterOptionBool.read(from: &buf), 
+                draft: FfiConverterBool.read(from: &buf), 
+                senders: FfiConverterSequenceTypePerson.read(from: &buf), 
+                recipients: FfiConverterSequenceTypePerson.read(from: &buf), 
+                messageKey: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -11980,6 +12924,10 @@ public struct FfiConverterTypeThreadRow: FfiConverterRustBuffer {
         FfiConverterTypeAuthenticity.write(value.authenticity, into: &buf)
         FfiConverterOptionBool.write(value.hasAttachments, into: &buf)
         FfiConverterOptionBool.write(value.hasInvite, into: &buf)
+        FfiConverterBool.write(value.draft, into: &buf)
+        FfiConverterSequenceTypePerson.write(value.senders, into: &buf)
+        FfiConverterSequenceTypePerson.write(value.recipients, into: &buf)
+        FfiConverterOptionString.write(value.messageKey, into: &buf)
     }
 }
 
@@ -12065,15 +13013,25 @@ public struct UnsentReport {
      */
     public var toSend: [OutgoingSend]
     public var movedToDrafts: [MovedToDrafts]
+    /**
+     * Some of what was left could not be looked at (the store was busy or could not be
+     * read): ask again later. Says nothing of whether any one message went.
+     */
+    public var incomplete: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(
         /**
          * Never left: send these (`deliver`).
-         */toSend: [OutgoingSend], movedToDrafts: [MovedToDrafts]) {
+         */toSend: [OutgoingSend], movedToDrafts: [MovedToDrafts], 
+        /**
+         * Some of what was left could not be looked at (the store was busy or could not be
+         * read): ask again later. Says nothing of whether any one message went.
+         */incomplete: Bool = false) {
         self.toSend = toSend
         self.movedToDrafts = movedToDrafts
+        self.incomplete = incomplete
     }
 
     
@@ -12093,13 +13051,15 @@ public struct FfiConverterTypeUnsentReport: FfiConverterRustBuffer {
         return
             try UnsentReport(
                 toSend: FfiConverterSequenceTypeOutgoingSend.read(from: &buf), 
-                movedToDrafts: FfiConverterSequenceTypeMovedToDrafts.read(from: &buf)
+                movedToDrafts: FfiConverterSequenceTypeMovedToDrafts.read(from: &buf), 
+                incomplete: FfiConverterBool.read(from: &buf)
         )
     }
 
     public static func write(_ value: UnsentReport, into buf: inout [UInt8]) {
         FfiConverterSequenceTypeOutgoingSend.write(value.toSend, into: &buf)
         FfiConverterSequenceTypeMovedToDrafts.write(value.movedToDrafts, into: &buf)
+        FfiConverterBool.write(value.incomplete, into: &buf)
     }
 }
 
@@ -13197,6 +14157,97 @@ public func FfiConverterTypeEncryptionState_lift(_ buf: RustBuffer) throws -> En
 #endif
 @Sendable public func FfiConverterTypeEncryptionState_lower(_ value: EncryptionState) -> RustBuffer {
     return FfiConverterTypeEncryptionState.lower(value)
+}
+
+
+
+/**
+ * A job an account's folder does that Settings can give another folder
+ * (`Engine::role_folders`).
+ */
+
+public enum FolderRole: Equatable, Hashable {
+    
+    case archive
+    case trash
+    case spam
+    case sent
+    case drafts
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FolderRole: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFolderRole: FfiConverterRustBuffer {
+    typealias SwiftType = FolderRole
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FolderRole {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .archive
+        
+        case 2: return .trash
+        
+        case 3: return .spam
+        
+        case 4: return .sent
+        
+        case 5: return .drafts
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FolderRole, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .archive:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .trash:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .spam:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .sent:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .drafts:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFolderRole_lift(_ buf: RustBuffer) throws -> FolderRole {
+    return try FfiConverterTypeFolderRole.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFolderRole_lower(_ value: FolderRole) -> RustBuffer {
+    return FfiConverterTypeFolderRole.lower(value)
 }
 
 
@@ -15695,6 +16746,158 @@ public func FfiConverterTypeSharedRole_lift(_ buf: RustBuffer) throws -> SharedR
 
 
 /**
+ * Where a signature's picture goes beside its text (`signature_picture_html`).
+ */
+
+public enum SignaturePicturePlacement: Equatable, Hashable {
+    
+    /**
+     * To the left of the text, centred on it.
+     */
+    case beside
+    /**
+     * On a line of its own above the text.
+     */
+    case above
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SignaturePicturePlacement: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSignaturePicturePlacement: FfiConverterRustBuffer {
+    typealias SwiftType = SignaturePicturePlacement
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SignaturePicturePlacement {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .beside
+        
+        case 2: return .above
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SignaturePicturePlacement, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .beside:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .above:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignaturePicturePlacement_lift(_ buf: RustBuffer) throws -> SignaturePicturePlacement {
+    return try FfiConverterTypeSignaturePicturePlacement.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSignaturePicturePlacement_lower(_ value: SignaturePicturePlacement) -> RustBuffer {
+    return FfiConverterTypeSignaturePicturePlacement.lower(value)
+}
+
+
+
+/**
+ * How tall a signature's picture is shown: 40, 64 or 96 points, never taller than the
+ * picture itself.
+ */
+
+public enum SignaturePictureSize: Equatable, Hashable {
+    
+    case small
+    case medium
+    case large
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SignaturePictureSize: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSignaturePictureSize: FfiConverterRustBuffer {
+    typealias SwiftType = SignaturePictureSize
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SignaturePictureSize {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .small
+        
+        case 2: return .medium
+        
+        case 3: return .large
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SignaturePictureSize, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .small:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .medium:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .large:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignaturePictureSize_lift(_ buf: RustBuffer) throws -> SignaturePictureSize {
+    return try FfiConverterTypeSignaturePictureSize.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSignaturePictureSize_lower(_ value: SignaturePictureSize) -> RustBuffer {
+    return FfiConverterTypeSignaturePictureSize.lower(value)
+}
+
+
+
+/**
  * What a message's signature says, the same four for both standards.
  */
 
@@ -15905,6 +17108,371 @@ public func FfiConverterTypeSnoozeKind_lift(_ buf: RustBuffer) throws -> SnoozeK
 #endif
 @Sendable public func FfiConverterTypeSnoozeKind_lower(_ value: SnoozeKind) -> RustBuffer {
     return FfiConverterTypeSnoozeKind.lower(value)
+}
+
+
+
+/**
+ * What a typed snooze time was understood as (`parse_snooze_text`), for the app to say in
+ * its own words and language, as the Mac's Snooze menu says it.
+ */
+
+public enum SnoozeLabel: Equatable, Hashable {
+    
+    /**
+     * "In 10 minutes".
+     */
+    case inMinutes(minutes: Int64
+    )
+    /**
+     * "In 2 hours".
+     */
+    case inHours(hours: Int64
+    )
+    /**
+     * "In 1h 30min".
+     */
+    case inHoursMinutes(hours: Int64, minutes: Int64
+    )
+    /**
+     * "In 7 days".
+     */
+    case inDays(days: Int64
+    )
+    /**
+     * "In 2 weeks".
+     */
+    case inWeeks(weeks: UInt32
+    )
+    /**
+     * "In 10 months".
+     */
+    case inMonths(months: UInt32
+    )
+    /**
+     * "In 1 year".
+     */
+    case inYears(years: UInt32
+    )
+    /**
+     * "Later today".
+     */
+    case laterToday
+    /**
+     * "In three hours".
+     */
+    case inThreeHours
+    /**
+     * "Today, 4:00 PM".
+     */
+    case todayAt(time: TimeOfDay
+    )
+    /**
+     * "Tomorrow, 4:00 PM".
+     */
+    case tomorrowAt(time: TimeOfDay
+    )
+    /**
+     * "Tomorrow".
+     */
+    case tomorrow
+    /**
+     * "Tomorrow evening".
+     */
+    case tomorrowEvening
+    /**
+     * "This afternoon".
+     */
+    case thisAfternoon
+    /**
+     * "This evening".
+     */
+    case thisEvening
+    /**
+     * "Tonight".
+     */
+    case tonight
+    /**
+     * "End of day".
+     */
+    case endOfDay
+    /**
+     * "End of week".
+     */
+    case endOfWeek
+    /**
+     * "End of month".
+     */
+    case endOfMonth
+    /**
+     * "This weekend".
+     */
+    case thisWeekend
+    /**
+     * "Next weekend".
+     */
+    case nextWeekend
+    /**
+     * "Next week".
+     */
+    case nextWeek
+    /**
+     * "Next month".
+     */
+    case nextMonth
+    /**
+     * "Next year".
+     */
+    case nextYear
+    /**
+     * The weekday of `day` next week: "Monday next week".
+     */
+    case nextWeekday(day: CalendarDay
+    )
+    /**
+     * The weekday of `day`, this week: "Friday".
+     */
+    case weekday(day: CalendarDay
+    )
+    /**
+     * A calendar date: its weekday and date ("Fri, Jan 15"), with the year when
+     * `with_year` (another year than now's).
+     */
+    case date(day: CalendarDay, withYear: Bool
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SnoozeLabel: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSnoozeLabel: FfiConverterRustBuffer {
+    typealias SwiftType = SnoozeLabel
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SnoozeLabel {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .inMinutes(minutes: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 2: return .inHours(hours: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 3: return .inHoursMinutes(hours: try FfiConverterInt64.read(from: &buf), minutes: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 4: return .inDays(days: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 5: return .inWeeks(weeks: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 6: return .inMonths(months: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 7: return .inYears(years: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 8: return .laterToday
+        
+        case 9: return .inThreeHours
+        
+        case 10: return .todayAt(time: try FfiConverterTypeTimeOfDay.read(from: &buf)
+        )
+        
+        case 11: return .tomorrowAt(time: try FfiConverterTypeTimeOfDay.read(from: &buf)
+        )
+        
+        case 12: return .tomorrow
+        
+        case 13: return .tomorrowEvening
+        
+        case 14: return .thisAfternoon
+        
+        case 15: return .thisEvening
+        
+        case 16: return .tonight
+        
+        case 17: return .endOfDay
+        
+        case 18: return .endOfWeek
+        
+        case 19: return .endOfMonth
+        
+        case 20: return .thisWeekend
+        
+        case 21: return .nextWeekend
+        
+        case 22: return .nextWeek
+        
+        case 23: return .nextMonth
+        
+        case 24: return .nextYear
+        
+        case 25: return .nextWeekday(day: try FfiConverterTypeCalendarDay.read(from: &buf)
+        )
+        
+        case 26: return .weekday(day: try FfiConverterTypeCalendarDay.read(from: &buf)
+        )
+        
+        case 27: return .date(day: try FfiConverterTypeCalendarDay.read(from: &buf), withYear: try FfiConverterBool.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SnoozeLabel, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .inMinutes(minutes):
+            writeInt(&buf, Int32(1))
+            FfiConverterInt64.write(minutes, into: &buf)
+            
+        
+        case let .inHours(hours):
+            writeInt(&buf, Int32(2))
+            FfiConverterInt64.write(hours, into: &buf)
+            
+        
+        case let .inHoursMinutes(hours,minutes):
+            writeInt(&buf, Int32(3))
+            FfiConverterInt64.write(hours, into: &buf)
+            FfiConverterInt64.write(minutes, into: &buf)
+            
+        
+        case let .inDays(days):
+            writeInt(&buf, Int32(4))
+            FfiConverterInt64.write(days, into: &buf)
+            
+        
+        case let .inWeeks(weeks):
+            writeInt(&buf, Int32(5))
+            FfiConverterUInt32.write(weeks, into: &buf)
+            
+        
+        case let .inMonths(months):
+            writeInt(&buf, Int32(6))
+            FfiConverterUInt32.write(months, into: &buf)
+            
+        
+        case let .inYears(years):
+            writeInt(&buf, Int32(7))
+            FfiConverterUInt32.write(years, into: &buf)
+            
+        
+        case .laterToday:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .inThreeHours:
+            writeInt(&buf, Int32(9))
+        
+        
+        case let .todayAt(time):
+            writeInt(&buf, Int32(10))
+            FfiConverterTypeTimeOfDay.write(time, into: &buf)
+            
+        
+        case let .tomorrowAt(time):
+            writeInt(&buf, Int32(11))
+            FfiConverterTypeTimeOfDay.write(time, into: &buf)
+            
+        
+        case .tomorrow:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .tomorrowEvening:
+            writeInt(&buf, Int32(13))
+        
+        
+        case .thisAfternoon:
+            writeInt(&buf, Int32(14))
+        
+        
+        case .thisEvening:
+            writeInt(&buf, Int32(15))
+        
+        
+        case .tonight:
+            writeInt(&buf, Int32(16))
+        
+        
+        case .endOfDay:
+            writeInt(&buf, Int32(17))
+        
+        
+        case .endOfWeek:
+            writeInt(&buf, Int32(18))
+        
+        
+        case .endOfMonth:
+            writeInt(&buf, Int32(19))
+        
+        
+        case .thisWeekend:
+            writeInt(&buf, Int32(20))
+        
+        
+        case .nextWeekend:
+            writeInt(&buf, Int32(21))
+        
+        
+        case .nextWeek:
+            writeInt(&buf, Int32(22))
+        
+        
+        case .nextMonth:
+            writeInt(&buf, Int32(23))
+        
+        
+        case .nextYear:
+            writeInt(&buf, Int32(24))
+        
+        
+        case let .nextWeekday(day):
+            writeInt(&buf, Int32(25))
+            FfiConverterTypeCalendarDay.write(day, into: &buf)
+            
+        
+        case let .weekday(day):
+            writeInt(&buf, Int32(26))
+            FfiConverterTypeCalendarDay.write(day, into: &buf)
+            
+        
+        case let .date(day,withYear):
+            writeInt(&buf, Int32(27))
+            FfiConverterTypeCalendarDay.write(day, into: &buf)
+            FfiConverterBool.write(withYear, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSnoozeLabel_lift(_ buf: RustBuffer) throws -> SnoozeLabel {
+    return try FfiConverterTypeSnoozeLabel.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSnoozeLabel_lower(_ value: SnoozeLabel) -> RustBuffer {
+    return FfiConverterTypeSnoozeLabel.lower(value)
 }
 
 
@@ -16667,6 +18235,30 @@ fileprivate struct FfiConverterOptionTypeKnownOpenPgpKey: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeLinkedMessage: FfiConverterRustBuffer {
+    typealias SwiftType = LinkedMessage?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLinkedMessage.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLinkedMessage.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeMailMessage: FfiConverterRustBuffer {
     typealias SwiftType = MailMessage?
 
@@ -17043,6 +18635,30 @@ fileprivate struct FfiConverterOptionTypeSignatureInfo: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeSignatureInfo.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSnoozeGuess: FfiConverterRustBuffer {
+    typealias SwiftType = SnoozeGuess?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSnoozeGuess.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSnoozeGuess.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -17865,6 +19481,31 @@ fileprivate struct FfiConverterSequenceTypePushItem: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeRoleFolder: FfiConverterRustBuffer {
+    typealias SwiftType = [RoleFolder]
+
+    public static func write(_ value: [RoleFolder], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRoleFolder.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RoleFolder] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RoleFolder]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRoleFolder.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeScheduledReport: FfiConverterRustBuffer {
     typealias SwiftType = [ScheduledReport]
 
@@ -18586,12 +20227,51 @@ public func fetchRemoteImage(url: String)throws  -> Data  {
 })
 }
 /**
+ * Whether `text` is a Nimbra link at all (`nimbra:`), understood or not: one
+ * `parse_message_link` does not read is then from a newer version. Memory only.
+ */
+public func isNimbraLink(text: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_is_nimbra_link(
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+/**
+ * The `nimbra://message/…` link to the email with this Message-ID (with or without its
+ * angle brackets), to copy and open again in Nimbra on any device that has it; `None`
+ * when it is not a Message-ID. The link names the email only: opening one only ever shows
+ * it. Memory only.
+ */
+public func messageLink(messageId: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_message_link(
+        FfiConverterString.lower(messageId),uniffiCallStatus
+    )
+})
+}
+/**
  * A `mailto:` link as a new message, or `None` when it is not one. Memory only.
  */
 public func parseMailto(link: String) -> MailtoDraft?  {
     return try!  FfiConverterOptionTypeMailtoDraft.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_nimbra_ffi_fn_func_parse_mailto(
+        FfiConverterString.lower(link),uniffiCallStatus
+    )
+})
+}
+/**
+ * The Message-ID (in angle brackets) a Nimbra link names, for `Engine::find_linked_message`;
+ * `None` when it is not one this version understands (another scheme, another kind, too
+ * long, or not a Message-ID). Memory only.
+ */
+public func parseMessageLink(link: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_parse_message_link(
         FfiConverterString.lower(link),uniffiCallStatus
     )
 })
@@ -18605,6 +20285,69 @@ public func unsubscribeAction(link: String) -> Unsubscribe?  {
         uniffiCallStatus in
     uniffi_nimbra_ffi_fn_func_unsubscribe_action(
         FfiConverterString.lower(link),uniffiCallStatus
+    )
+})
+}
+/**
+ * When `time` next comes, in ms since 1970, in the device's time zone: today, or tomorrow
+ * when it has gone by today. `None` for a time that is not one. Memory only.
+ */
+public func nextTimeOfDay(time: TimeOfDay) -> Int64?  {
+    return try!  FfiConverterOptionInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_next_time_of_day(
+        FfiConverterTypeTimeOfDay_lower(time),uniffiCallStatus
+    )
+})
+}
+/**
+ * Reads a snooze (or send later) time typed in the Snooze menu's field, as the Mac reads
+ * it, from `now_ms` (ms since 1970) in the device's time zone: weekdays (`mon`,
+ * `next fri`, `mon 4pm`), shortcuts (`t`, `tod`, `we`, `nw`, `nm`, `ny`, `eod`, `eow`,
+ * `eom`, `tonight`, `noon`), clock times (`4pm`: today if still ahead, else tomorrow;
+ * `16:30`), durations (`30min`, `1h30m`, `1.5h`, `7d`, `2w`, `10mo`, `1y`, `in 2 weeks at
+ * 3pm`) and dates (`jan 5`, `5 jan`, `dec 25 2027`, `12/25`, `2027-01-15`, `15th`). The
+ * words are English; numbers with a unit, 24-hour times and ISO dates read the same in
+ * every language. `month_first`: a slash date is month then day, as in the app's language
+ * (English, Japanese, Korean, Chinese, Hungarian), else day then month. `None` when it is
+ * not a time, is past, or is longer than 64 characters. Memory only.
+ */
+public func parseSnoozeText(text: String, nowMs: Int64, monthFirst: Bool) -> SnoozeGuess?  {
+    return try!  FfiConverterOptionTypeSnoozeGuess.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_parse_snooze_text(
+        FfiConverterString.lower(text),
+        FfiConverterInt64.lower(nowMs),
+        FfiConverterBool.lower(monthFirst),uniffiCallStatus
+    )
+})
+}
+/**
+ * A typed time of day for a snooze or a send later ("4:30 PM", "4:30pm", "16:30", "430p",
+ * "4", "noon"), as the Mac reads it: without AM or PM, 1 to 7 is the afternoon unless it is
+ * written with a leading zero ("07:00"). `None` when it is not a time. Pass it to
+ * `next_time_of_day`, or with a day to `day_time`. Memory only.
+ */
+public func parseTimeOfDay(text: String) -> TimeOfDay?  {
+    return try!  FfiConverterOptionTypeTimeOfDay.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_parse_time_of_day(
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+/**
+ * Forms to type, for the Snooze menu field's placeholder (`short`) and the hint under it,
+ * as the Mac shows them: with English's words when the app is in English (`english`),
+ * else only forms every language reads ("7d, 2w, 1h, 30min, 16:30, 2028-01-15"). Memory
+ * only.
+ */
+public func snoozeTextExamples(english: Bool, short: Bool) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_snooze_text_examples(
+        FfiConverterBool.lower(english),
+        FfiConverterBool.lower(short),uniffiCallStatus
     )
 })
 }
@@ -18642,6 +20385,65 @@ public func sendLaterTimes() -> [SendLaterTime]  {
     return try!  FfiConverterSequenceTypeSendLaterTime.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_nimbra_ffi_fn_func_send_later_times(uniffiCallStatus
+    )
+})
+}
+/**
+ * Prepares a picture the user chose for a signature (PNG, JPEG, GIF or WebP, up to 10 MB)
+ * and keeps it: turned upright, made small enough for a signature and written again as
+ * PNG or JPEG of at most 100 KB, which also leaves out what else the file carried (where
+ * and when a photo was taken). Refused (`invalid`, with words to show) when it is too
+ * large, not a picture, or too detailed to fit; `failed` when it could not be kept. The
+ * same picture is kept once. Disk.
+ */
+public func addSignaturePicture(bytes: Data)throws  -> KeptSignaturePicture  {
+    return try  FfiConverterTypeKeptSignaturePicture_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_add_signature_picture(
+        FfiConverterData.lower(bytes),uniffiCallStatus
+    )
+})
+}
+/**
+ * A signature's HTML as a web view shows it: each kept picture as a `data:` image, and one
+ * no longer kept left out. Show it, never save it (save the HTML with `nimbra-sig:`). Disk.
+ */
+public func signatureHtmlShown(html: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_signature_html_shown(
+        FfiConverterString.lower(html),uniffiCallStatus
+    )
+})
+}
+/**
+ * The kept picture a signature's `<img src>` points to (`nimbra-sig:…`), as a `data:`
+ * address for a web view or an image view; `None` when it is not one, or is no longer
+ * kept. Disk.
+ */
+public func signaturePictureDataUri(src: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_signature_picture_data_uri(
+        FfiConverterString.lower(src),uniffiCallStatus
+    )
+})
+}
+/**
+ * A signature's HTML (`text_html`, may be empty) with a kept picture put in where
+ * `placement` says, at `size`, described by `alt` (for those who cannot see it, and for
+ * the text part of a message): what to hand `update_signature`. The text as it is when
+ * `picture` is not a kept one. Memory only.
+ */
+public func signaturePictureHtml(textHtml: String, picture: KeptSignaturePicture, alt: String, placement: SignaturePicturePlacement, size: SignaturePictureSize) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_signature_picture_html(
+        FfiConverterString.lower(textHtml),
+        FfiConverterTypeKeptSignaturePicture_lower(picture),
+        FfiConverterString.lower(alt),
+        FfiConverterTypeSignaturePicturePlacement_lower(placement),
+        FfiConverterTypeSignaturePictureSize_lower(size),uniffiCallStatus
     )
 })
 }
@@ -18740,10 +20542,31 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_func_fetch_remote_image() != 62596) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_func_is_nimbra_link() != 62243) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_message_link() != 60545) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_func_parse_mailto() != 14637) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_func_parse_message_link() != 51954) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_func_unsubscribe_action() != 44116) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_next_time_of_day() != 39838) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_parse_snooze_text() != 5188) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_parse_time_of_day() != 51309) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_snooze_text_examples() != 33182) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_is_openpgp_key_file() != 37096) {
@@ -18755,6 +20578,18 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_func_send_later_times() != 41834) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_func_add_signature_picture() != 47127) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_signature_html_shown() != 43864) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_signature_picture_data_uri() != 43346) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_signature_picture_html() != 18219) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_func_space_name_chars() != 9970) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -18762,6 +20597,45 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_dnsresolver_txt() != 24438) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_add_sent_with_signature() != 58502) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_add_shared_mailbox() != 48882) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_avatar_color() != 15334) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_hide_space_from_badge() != 5850) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_mute_account() != 59154) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_notifies_account() != 23392) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_remove_shared_mailbox() != 54726) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_role_folders() != 51350) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_always_bcc() != 13976) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_avatar_color() != 45859) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_role_folder() != 56920) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_turn_account_off() != 15681) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_turn_account_on() != 18276) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_export_settings() != 57551) {
@@ -18809,7 +20683,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_avatar_sources() != 27559) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_badge_count() != 9347) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_badge_count() != 51018) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_begin_google_sign_in() != 22136) {
@@ -18833,7 +20707,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_cancel_sign_in() != 46164) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() != 42300) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() != 10140) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_chosen_account_picture() != 17557) {
@@ -19076,6 +20950,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() != 61458) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_find_linked_message() != 31941) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_messages_page() != 1646) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_read_message() != 37646) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_add_attached_openpgp_key() != 41589) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -19145,6 +21028,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_register_push_device() != 27910) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_engine_register_push_device_fcm() != 64148) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_engine_renew_push() != 41384) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -19190,7 +21076,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_send_due_with_report() != 50095) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_unsent() != 21657) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_unsent() != 56495) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_wait_for_connection() != 47733) {

@@ -24,6 +24,9 @@ use crate::error::{NimbraError, Result};
 use crate::secrets::{self, SecretStore};
 use crate::types::*;
 
+/// Why an account turned off is not opened (`connect`).
+pub(crate) const OFF: &str = "This account is turned off. Turn it on in Settings to use it.";
+
 /// The account store's record of `count_unread_elsewhere`'s last number.
 const UNREAD_ELSEWHERE: &str = "unread-elsewhere";
 
@@ -64,12 +67,15 @@ pub struct Engine {
     google: Option<gmail::Config>,
     microsoft: Option<microsoft::Config>,
     pub(crate) settings: Mutex<Settings>,
-    open: Mutex<HashMap<String, Arc<Open>>>,
+    pub(crate) open: Mutex<HashMap<String, Arc<Open>>>,
     pending: Mutex<HashMap<String, Pending>>,
     /// Numbers the messages handed to `queue_send` (the core's "composer").
     pub(crate) sends: Mutex<u64>,
     /// Messages that wait for the connection, by account: sent by `catch_up`.
     pub(crate) waiting: Mutex<HashMap<String, Vec<Arc<sending::Job>>>>,
+    /// The messages handed out to send (`queue_send`, `unsent`), while the app holds them:
+    /// one still held or out keeps its account from being turned off.
+    pub(crate) in_flight: Mutex<Vec<std::sync::Weak<sending::Job>>>,
     /// Each account's catch-ups that stopped while its server answered (`outbox::Stuck`).
     pub(crate) stuck: Mutex<HashMap<String, nimbra_core::outbox::Stuck>>,
     /// Brand logos, kept once for every account (`Store::open_shared`), opened on first use.
@@ -117,6 +123,7 @@ impl Engine {
             pending: Mutex::new(HashMap::new()),
             sends: Mutex::new(0),
             waiting: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(Vec::new()),
             stuck: Mutex::new(HashMap::new()),
             brands: Mutex::new(None),
             avatars: Mutex::new(None),
@@ -907,7 +914,11 @@ impl Engine {
             open.client
                 .threads_page(mail::View::Search, Some(query), limit, page.as_deref())?;
         Ok(ThreadPage {
-            threads: threads.iter().map(ThreadRow::from).collect(),
+            threads: self.shown_rows(
+                Some(&account_id),
+                mail::View::Search,
+                threads.iter().map(ThreadRow::from).collect(),
+            ),
             next_page,
         })
     }
@@ -947,7 +958,8 @@ impl Engine {
     /// the inbox's while they notify about all folders (`new_unread_elsewhere`). On the
     /// first look (no cursor) the account is swept: the Blocked label's newest senders are
     /// learnt, and blocked mail left in the inbox meanwhile (also mail that arrived already
-    /// read) is put away. Network.
+    /// read) is put away. `SyncResult::notify` is false for an account muted on its own
+    /// (`mute_account`) or in a muted Space, and for one turned off. Network.
     pub fn check_for_changes(
         &self,
         account_id: String,
@@ -955,8 +967,11 @@ impl Engine {
     ) -> Result<SyncResult> {
         let open = self.connect(&account_id)?;
         let preferences = self.preferences();
-        let notify = preferences.notifications
-            && !crate::spaces::space_muted(&locked(&self.settings), &account_id);
+        // As the Mac: silent for a muted account or Space, and for one turned off.
+        let notify = {
+            let settings = locked(&self.settings);
+            settings.notifies_account(&account_id) && !settings.is_off(&account_id)
+        };
         let notify_filed = notify && preferences.notify_all_folders;
         let screen_filed = notify_filed || (preferences.badge && preferences.badge_all_folders);
         let fresh = |expired: bool| -> Result<SyncResult> {
@@ -1024,8 +1039,9 @@ impl Engine {
     /// The app icon's number: unread threads in every account's inbox, as last counted
     /// (each account once), and while Preferences count all folders
     /// (`badge_all_folders`) each account's unread in its own folders and labels as
-    /// `count_unread_elsewhere` last counted it; 0 when the badge is off. Every Space's
-    /// accounts count but a muted Space's. Disk.
+    /// `count_unread_elsewhere` last counted it; 0 when the badge is off. As on the Mac,
+    /// accounts turned off or muted (`mute_account`) do not count, nor those of a Space
+    /// muted or kept off the badge (`hide_space_from_badge`). Disk.
     pub fn badge_count(&self) -> Result<u32> {
         let preferences = self.preferences();
         if !preferences.badge {
@@ -1036,7 +1052,7 @@ impl Engine {
         let accounts = {
             let settings = locked(&self.settings);
             let mut accounts = accounts_of(&settings);
-            accounts.retain(|a| !crate::spaces::space_muted(&settings, &a.id));
+            accounts.retain(|a| crate::account_settings::badges(&settings, &a.id));
             accounts
         };
         for account in accounts {
@@ -1885,7 +1901,8 @@ impl Engine {
     /// out. Disk (and the Keychain for a store not opened yet).
     pub fn clear_kept_mail(&self) {
         for account in self.accounts() {
-            if let Ok(open) = self.connect(&account.id) {
+            // Those turned off too: what they keep is mail on this device as well.
+            if let Ok(open) = self.connect_even_off(&account.id) {
                 Self::clear_kept(&open);
             }
         }
@@ -1927,7 +1944,7 @@ impl Engine {
     /// `storage` again after for the space freed. A signed-out account fails with
     /// `SignedOut`. Disk.
     pub fn clear_account_mail(&self, account_id: String) -> Result<()> {
-        let open = self.connect(&account_id)?;
+        let open = self.connect_even_off(&account_id)?;
         Self::clear_kept(&open);
         Ok(())
     }
@@ -2066,6 +2083,14 @@ pub(crate) fn accounts_of(settings: &Settings) -> Vec<Account> {
             nickname: account.nickname.clone(),
             color: account.color.clone(),
             space: settings.space_of(&account.id).to_string(),
+            off: settings.is_off(&account.id),
+            muted: settings.muted_accounts.contains(&account.id),
+            always_bcc: settings.always_bcc_of(&account.id).to_vec(),
+            shared_mailboxes: account
+                .shared_mailboxes
+                .iter()
+                .map(|m| m.address.clone())
+                .collect(),
         })
         .collect()
 }
@@ -2349,8 +2374,17 @@ impl Engine {
     }
 
     /// The account's connection and store, opened on first use with its sign-in from the
-    /// Keychain.
+    /// Keychain. An account turned off is refused (`invalid`): it is not checked, listed or
+    /// sent from until it is on again.
     pub(crate) fn connect(&self, account_id: &str) -> Result<Arc<Open>> {
+        if locked(&self.settings).is_off(account_id) {
+            return Err(NimbraError::invalid(OFF));
+        }
+        self.connect_even_off(account_id)
+    }
+
+    /// `connect`, also for an account turned off: only to clear what it keeps.
+    pub(crate) fn connect_even_off(&self, account_id: &str) -> Result<Arc<Open>> {
         if let Some(open) = locked(&self.open).get(account_id) {
             return Ok(open.clone());
         }
@@ -2433,6 +2467,7 @@ pub(crate) mod tests {
             pending: Mutex::new(HashMap::new()),
             sends: Mutex::new(0),
             waiting: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(Vec::new()),
             stuck: Mutex::new(HashMap::new()),
             brands: Mutex::new(None),
             avatars: Mutex::new(None),

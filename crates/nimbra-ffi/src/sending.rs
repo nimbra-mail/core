@@ -172,6 +172,7 @@ impl Engine {
         )?;
         // Not kept: it can still be sent, but quitting before then loses it (`is_kept`).
         job.keep_asking();
+        self.track_send(&job);
         let undo = outbox::undo_delay(self.preferences().undo_send_seconds);
         Ok(OutgoingSend::new(
             job,
@@ -182,16 +183,22 @@ impl Engine {
     /// What an earlier run left unsent for this account, as the Mac picks it up: what never
     /// left comes back to be sent (`deliver`); what may have gone, was refused, was still
     /// being written or was not scheduled goes to Drafts (listed, to say so); what was
-    /// discarded is deleted. Network.
+    /// discarded is deleted. `incomplete` when some could not be looked at: ask again later.
+    /// Network.
     pub fn unsent(&self, account_id: String) -> Result<UnsentReport> {
         let open = self.connect(&account_id)?;
+        let recovery = Job::recover(&account_id, &open.client, &open.store);
         let mut report = UnsentReport {
             to_send: Vec::new(),
             moved_to_drafts: Vec::new(),
+            incomplete: recovery.incomplete,
         };
-        for job in Job::left_behind(&account_id, &open.client, &open.store) {
+        for job in recovery.jobs {
             match outbox::pick_up(job.stage()) {
-                PickUp::Send => report.to_send.push(OutgoingSend::new(job, now_ms())),
+                PickUp::Send => {
+                    self.track_send(&job);
+                    report.to_send.push(OutgoingSend::new(job, now_ms()));
+                }
                 PickUp::MaybeSent => report
                     .moved_to_drafts
                     .push(moved(&job, LeftBehind::MaybeSent)),

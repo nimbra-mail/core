@@ -841,9 +841,23 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_fetch_remote_image(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_is_nimbra_link(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_message_link(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_func_parse_mailto(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_parse_message_link(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_func_unsubscribe_action(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_next_time_of_day(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_parse_snooze_text(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_parse_time_of_day(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_snooze_text_examples(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_is_openpgp_key_file(
     ): Int
@@ -851,11 +865,45 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_send_later_times(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_add_signature_picture(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_signature_html_shown(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_signature_picture_data_uri(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_signature_picture_html(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_func_space_name_chars(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_dnsresolver_mx(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_dnsresolver_txt(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_add_sent_with_signature(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_add_shared_mailbox(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_avatar_color(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_hide_space_from_badge(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_mute_account(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_notifies_account(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_remove_shared_mailbox(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_role_folders(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_always_bcc(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_avatar_color(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_role_folder(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_turn_account_off(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_turn_account_on(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_export_settings(
     ): Int
@@ -1065,6 +1113,12 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_find_linked_message(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_messages_page(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_read_message(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_add_attached_openpgp_key(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_discover_openpgp_key(
@@ -1110,6 +1164,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nimbra_ffi_checksum_method_engine_forget_push_device(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_register_push_device(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_register_push_device_fcm(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_renew_push(
     ): Int
@@ -1270,6 +1326,32 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nimbra_ffi_fn_constructor_engine_new(`config`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`secrets`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_nimbra_ffi_fn_method_engine_add_sent_with_signature(`ptr`: Long,`accountId`: RustBuffer.ByValue,`line`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_add_shared_mailbox(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_avatar_color(`ptr`: Long,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_hide_space_from_badge(`ptr`: Long,`spaceId`: RustBuffer.ByValue,`hidden`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_mute_account(`ptr`: Long,`accountId`: RustBuffer.ByValue,`muted`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_notifies_account(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_nimbra_ffi_fn_method_engine_remove_shared_mailbox(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_nimbra_ffi_fn_method_engine_role_folders(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_always_bcc(`ptr`: Long,`accountId`: RustBuffer.ByValue,`addresses`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_avatar_color(`ptr`: Long,`address`: RustBuffer.ByValue,`color`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_role_folder(`ptr`: Long,`accountId`: RustBuffer.ByValue,`role`: RustBuffer.ByValue,`labelId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_turn_account_off(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_nimbra_ffi_fn_method_engine_turn_account_on(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_nimbra_ffi_fn_method_engine_export_settings(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_import_settings_backup(`ptr`: Long,`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1478,6 +1560,12 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_refresh_mailbox(`ptr`: Long,`accountId`: RustBuffer.ByValue,`mailbox`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_find_linked_message(`ptr`: Long,`messageId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_messages_page(`ptr`: Long,`accountId`: RustBuffer.ByValue,`mailbox`: RustBuffer.ByValue,`page`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_read_message(`ptr`: Long,`accountId`: RustBuffer.ByValue,`rowId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_add_attached_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`attachmentId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_discover_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1523,6 +1611,8 @@ internal object UniffiLib {
     external fun uniffi_nimbra_ffi_fn_method_engine_forget_push_device(`ptr`: Long,`server`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_register_push_device(`ptr`: Long,`server`: RustBuffer.ByValue,`apnsToken`: RustBuffer.ByValue,`environment`: RustBuffer.ByValue,`gmailMode`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_register_push_device_fcm(`ptr`: Long,`server`: RustBuffer.ByValue,`fcmToken`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_renew_push(`ptr`: Long,`accountId`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`registration`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1710,15 +1800,37 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nimbra_ffi_fn_func_fetch_remote_image(`url`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_is_nimbra_link(`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_nimbra_ffi_fn_func_message_link(`messageId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_parse_mailto(`link`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_parse_message_link(`link`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_unsubscribe_action(`link`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_next_time_of_day(`time`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_parse_snooze_text(`text`: RustBuffer.ByValue,`nowMs`: Long,`monthFirst`: Byte,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_parse_time_of_day(`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_snooze_text_examples(`english`: Byte,`short`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_is_openpgp_key_file(`mime`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_nimbra_ffi_fn_func_use_shared_folder(`folder`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_func_send_later_times(uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_add_signature_picture(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_signature_html_shown(`html`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_signature_picture_data_uri(`src`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_signature_picture_html(`textHtml`: RustBuffer.ByValue,`picture`: RustBuffer.ByValue,`alt`: RustBuffer.ByValue,`placement`: RustBuffer.ByValue,`size`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_space_name_chars(uniffi_out_err: Pointer, 
     ): Int
@@ -1910,10 +2022,31 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_func_fetch_remote_image() and 0xFFFF) != 62596) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_is_nimbra_link() and 0xFFFF) != 62243) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_message_link() and 0xFFFF) != 60545) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_func_parse_mailto() and 0xFFFF) != 14637) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_parse_message_link() and 0xFFFF) != 51954) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_func_unsubscribe_action() and 0xFFFF) != 44116) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_next_time_of_day() and 0xFFFF) != 39838) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_parse_snooze_text() and 0xFFFF) != 5188) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_parse_time_of_day() and 0xFFFF) != 51309) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_snooze_text_examples() and 0xFFFF) != 33182) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_func_is_openpgp_key_file() and 0xFFFF) != 37096) {
@@ -1925,6 +2058,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_func_send_later_times() and 0xFFFF) != 41834) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_add_signature_picture() and 0xFFFF) != 47127) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_signature_html_shown() and 0xFFFF) != 43864) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_signature_picture_data_uri() and 0xFFFF) != 43346) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_signature_picture_html() and 0xFFFF) != 18219) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_func_space_name_chars() and 0xFFFF) != 9970) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1932,6 +2077,45 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_dnsresolver_txt() and 0xFFFF) != 24438) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_sent_with_signature() and 0xFFFF) != 58502) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_shared_mailbox() and 0xFFFF) != 48882) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_avatar_color() and 0xFFFF) != 15334) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_hide_space_from_badge() and 0xFFFF) != 5850) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_mute_account() and 0xFFFF) != 59154) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_notifies_account() and 0xFFFF) != 23392) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_remove_shared_mailbox() and 0xFFFF) != 54726) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_role_folders() and 0xFFFF) != 51350) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_always_bcc() and 0xFFFF) != 13976) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_avatar_color() and 0xFFFF) != 45859) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_role_folder() and 0xFFFF) != 56920) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_turn_account_off() and 0xFFFF) != 15681) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_turn_account_on() and 0xFFFF) != 18276) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_export_settings() and 0xFFFF) != 57551) {
@@ -1979,7 +2163,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_avatar_sources() and 0xFFFF) != 27559) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_badge_count() and 0xFFFF) != 9347) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_badge_count() and 0xFFFF) != 51018) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_begin_google_sign_in() and 0xFFFF) != 22136) {
@@ -2003,7 +2187,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cancel_sign_in() and 0xFFFF) != 46164) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() and 0xFFFF) != 42300) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() and 0xFFFF) != 10140) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_chosen_account_picture() and 0xFFFF) != 17557) {
@@ -2246,6 +2430,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() and 0xFFFF) != 61458) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_find_linked_message() and 0xFFFF) != 31941) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_messages_page() and 0xFFFF) != 1646) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_read_message() and 0xFFFF) != 37646) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_attached_openpgp_key() and 0xFFFF) != 41589) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2315,6 +2508,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_register_push_device() and 0xFFFF) != 27910) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_register_push_device_fcm() and 0xFFFF) != 64148) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_renew_push() and 0xFFFF) != 41384) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2360,7 +2556,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_send_due_with_report() and 0xFFFF) != 50095) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_unsent() and 0xFFFF) != 21657) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_unsent() and 0xFFFF) != 56495) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_wait_for_connection() and 0xFFFF) != 47733) {
@@ -3720,6 +3916,114 @@ public object FfiConverterTypeDnsResolver: FfiConverter<DnsResolver, Long> {
 public interface EngineInterface {
     
     /**
+     * Gives a newly added account its first signature, as the Mac does: `line` (the app's
+     * translation of "Sent with Nimbra"), with the word "Nimbra" a link to nimbra.me. Only
+     * when the account has no signature yet (a shared one counts): call it once, right
+     * after the account is added, never again, so one the user edits or deletes is never
+     * put back. Disk.
+     */
+    fun `addSentWithSignature`(`accountId`: kotlin.String, `line`: kotlin.String)
+    
+    /**
+     * Adds a Microsoft 365 shared mailbox to a Microsoft account, once Microsoft lets the
+     * account's user into it: an IMAP sign-in with the account's own sign-in and the
+     * mailbox's address (`accounts::check_shared_mailbox`). Refused (`invalid`, with words
+     * to show) before Microsoft is asked when it is not an address, is the account's own
+     * address or an alias, is there already, the account is not Microsoft's or has as many
+     * as it opens; then `failed` when the user has no Full Access to it or IMAP is off for
+     * it (Exchange does not tell them apart), `signed_out` or `offline`. The account
+     * connects again with it: its folders come with `labels` (`Label::shared`). Network.
+     */
+    fun `addSharedMailbox`(`accountId`: kotlin.String, `address`: kotlin.String)
+    
+    /**
+     * The colour picked for the avatar of `address` (any case) where no picture shows
+     * (`#rrggbb`, one of `color_palette()`), if one was; the user's own addresses too.
+     * Memory only.
+     */
+    fun `avatarColor`(`address`: kotlin.String): kotlin.String?
+    
+    /**
+     * Keeps a Space's accounts' unread off the badge, or counts it again
+     * (`Space::hidden_from_badge`); their new mail still notifies. Disk.
+     */
+    fun `hideSpaceFromBadge`(`spaceId`: kotlin.String, `hidden`: kotlin.Boolean)
+    
+    /**
+     * Mutes an account's new mail, or not (`Account::muted`), as Settings › Notifications
+     * does on the Mac: it still syncs and shows its unread in the app, but sends no
+     * notification (`SyncResult::notify` is false), even in All inboxes, and is left off
+     * the badge. The Mac and a settings backup share it. Disk.
+     */
+    fun `muteAccount`(`accountId`: kotlin.String, `muted`: kotlin.Boolean)
+    
+    /**
+     * Whether new mail of the account notifies, as `check_for_changes` decides it:
+     * notifications on, the account neither muted nor turned off, and its Space not muted.
+     * For a push that arrives while the app runs (the Notification Service Extension reads
+     * no settings: the app shares this with it, as it shares the blocked senders). Memory
+     * only.
+     */
+    fun `notifiesAccount`(`accountId`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * Takes a shared mailbox (by address, any case) off an account; the account connects
+     * again without it. Whether it had it. Disk.
+     */
+    fun `removeSharedMailbox`(`accountId`: kotlin.String, `address`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * The folders the account uses for Archive, Trash, Spam, Sent and Drafts, in the order
+     * Settings lists them: each the one chosen, and the server's own. Gmail has only
+     * Archive (a label Done adds as it takes mail out of the inbox). Opens the account; no
+     * network of its own (the server's folders as last listed: `labels` lists them).
+     */
+    fun `roleFolders`(`accountId`: kotlin.String): List<RoleFolder>
+    
+    /**
+     * Sets the addresses every message the account sends gets as Bcc (Always Bcc): each
+     * trimmed, kept only when it is an address and once (case aside), in the order given;
+     * none turns it off. The app puts them in Bcc as a message from the account starts
+     * (`Account::always_bcc`), where they can still be taken out, as on the Mac. The
+     * addresses kept. Disk.
+     */
+    fun `setAlwaysBcc`(`accountId`: kotlin.String, `addresses`: List<kotlin.String>): List<kotlin.String>
+    
+    /**
+     * Picks the colour of the avatar of `address` where no picture shows: one of
+     * `color_palette()`'s (any case), or `None` (or any other colour) for the one its
+     * address gives. Shared with the Mac and a settings backup. Disk.
+     */
+    fun `setAvatarColor`(`address`: kotlin.String, `color`: kotlin.String?)
+    
+    /**
+     * Chooses the folder (`label_id`, one of the account's `labels`) the account uses for
+     * `role`, or the server's own with `None`. A folder chosen for another role is taken
+     * off it: one folder does one job. Gmail takes only Archive (`unsupported` for the
+     * rest). The account connects again to use it, as on the Mac: the next call opens it.
+     * Disk.
+     */
+    fun `setRoleFolder`(`accountId`: kotlin.String, `role`: FolderRole, `labelId`: kotlin.String?)
+    
+    /**
+     * Turns an account off: it stays with its sign-in, kept mail and settings
+     * (`Account::off`), but is no longer checked, listed, counted, notified about or sent
+     * from until it is turned on again: every call that opens it is refused (`invalid`,
+     * "This account is turned off..."), the every-account mailboxes and the badge leave it
+     * out, and it is no longer the default account. Its connection is closed; changes and
+     * messages waiting for the connection stay in its store until it is on again. Refused
+     * (`invalid`) while a message from it is still on its way (held for its undo time or
+     * out): try again once it went. The last account on stays on: then `false`, else
+     * whether it was turned off. Disk.
+     */
+    fun `turnAccountOff`(`accountId`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * Turns an account that was off on again, in its place. Whether it was off. Disk.
+     */
+    fun `turnAccountOn`(`accountId`: kotlin.String): kotlin.Boolean
+    
+    /**
      * The backup of what is set up here, as the file's bytes (JSON) for the app to write
      * where the user picks (`settings_backup_file_name`): the preferences this app has,
      * and for each account how it is reached (Gmail, its servers, its JMAP server: never
@@ -3860,8 +4164,9 @@ public interface EngineInterface {
      * The app icon's number: unread threads in every account's inbox, as last counted
      * (each account once), and while Preferences count all folders
      * (`badge_all_folders`) each account's unread in its own folders and labels as
-     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Every Space's
-     * accounts count but a muted Space's. Disk.
+     * `count_unread_elsewhere` last counted it; 0 when the badge is off. As on the Mac,
+     * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
+     * muted or kept off the badge (`hide_space_from_badge`). Disk.
      */
     fun `badgeCount`(): kotlin.UInt
     
@@ -3932,7 +4237,8 @@ public interface EngineInterface {
      * the inbox's while they notify about all folders (`new_unread_elsewhere`). On the
      * first look (no cursor) the account is swept: the Blocked label's newest senders are
      * learnt, and blocked mail left in the inbox meanwhile (also mail that arrived already
-     * read) is put away. Network.
+     * read) is put away. `SyncResult::notify` is false for an account muted on its own
+     * (`mute_account`) or in a muted Space, and for one turned off. Network.
      */
     fun `checkForChanges`(`accountId`: kotlin.String, `cursor`: kotlin.String?): SyncResult
     
@@ -4560,6 +4866,35 @@ public interface EngineInterface {
     fun `refreshMailbox`(`accountId`: kotlin.String, `mailbox`: Mailbox): ThreadPage
     
     /**
+     * Finds the email a Nimbra link names (`message_id`, as `parse_message_link` gives it),
+     * asking each account that is on, the default first, until one has it: its account and
+     * conversation, to open with `read_thread`. `None` when no account has it (or it is no
+     * Message-ID). An account that cannot be asked (offline, signed out) is passed over.
+     * Only finds, never changes anything. Network (Gmail: one search; IMAP: a search in
+     * All Mail or folder by folder; JMAP: one query).
+     */
+    fun `findLinkedMessage`(`messageId`: kotlin.String): LinkedMessage?
+    
+    /**
+     * A page of a mailbox's messages, one row each, newest first, for a list with
+     * conversations off (`Preferences::conversations` false), and where the next page
+     * starts (`page` is the last `next_page`; `None` for the first). Each row's `id` is its
+     * message's row id (`ThreadRow::message_key` is the message's own): `apply` and
+     * `relabel` given it change only that message, and `read_message` opens it. Not kept
+     * on the device. Snoozed, Reminders and Scheduled list conversations
+     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100.
+     * Network (Gmail: a message list and each message's metadata in batches; IMAP from its
+     * index; JMAP one query).
+     */
+    fun `messagesPage`(`accountId`: kotlin.String, `mailbox`: Mailbox, `page`: kotlin.String?, `limit`: kotlin.UInt): ThreadPage
+    
+    /**
+     * The message a row of `messages_page` lists (`row_id`, the row's `id`), as a
+     * conversation of it alone. Not kept on the device. Network.
+     */
+    fun `readMessage`(`accountId`: kotlin.String, `rowId`: kotlin.String): MailThread
+    
+    /**
      * Add key, under a message with a key attached (`is_openpgp_key_file`): downloads the
      * attachment and adds its keys to the book, trusted on first use (`attached`). What
      * was added. Network (the attachment) and disk.
@@ -4736,6 +5071,15 @@ public interface EngineInterface {
     fun `registerPushDevice`(`server`: PushServer, `apnsToken`: kotlin.String, `environment`: PushEnvironment, `gmailMode`: GmailPushMode)
     
     /**
+     * Tells the push server to push to this Android device through Firebase Cloud
+     * Messaging (`fcm_token`, its FCM registration token): data-only pushes, so no
+     * environment or Gmail mode. Refused (`failed`) for a token that is not one. The same
+     * 30 registrations a day as `register_push_device`: call it only when the token
+     * changed, or about once a day, never at every launch. Network (the push server only).
+     */
+    fun `registerPushDeviceFcm`(`server`: PushServer, `fcmToken`: kotlin.String)
+    
+    /**
      * Renews an account's push before it ends (`registration.expires_at_ms`, or when a
      * renew push comes in), and after Preferences' `notify_all_folders` changed: the Gmail
      * watch is made again for what the push server asks, the Graph subscriptions made to
@@ -4854,7 +5198,8 @@ public interface EngineInterface {
      * What an earlier run left unsent for this account, as the Mac picks it up: what never
      * left comes back to be sent (`deliver`); what may have gone, was refused, was still
      * being written or was not scheduled goes to Drafts (listed, to say so); what was
-     * discarded is deleted. Network.
+     * discarded is deleted. `incomplete` when some could not be looked at: ask again later.
+     * Network.
      */
     fun `unsent`(`accountId`: kotlin.String): UnsentReport
     
@@ -5133,6 +5478,284 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
             }
         }
     }
+
+    
+    /**
+     * Gives a newly added account its first signature, as the Mac does: `line` (the app's
+     * translation of "Sent with Nimbra"), with the word "Nimbra" a link to nimbra.me. Only
+     * when the account has no signature yet (a shared one counts): call it once, right
+     * after the account is added, never again, so one the user edits or deletes is never
+     * put back. Disk.
+     */
+    @Throws(NimbraException::class)override fun `addSentWithSignature`(`accountId`: kotlin.String, `line`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_add_sent_with_signature(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`line`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Adds a Microsoft 365 shared mailbox to a Microsoft account, once Microsoft lets the
+     * account's user into it: an IMAP sign-in with the account's own sign-in and the
+     * mailbox's address (`accounts::check_shared_mailbox`). Refused (`invalid`, with words
+     * to show) before Microsoft is asked when it is not an address, is the account's own
+     * address or an alias, is there already, the account is not Microsoft's or has as many
+     * as it opens; then `failed` when the user has no Full Access to it or IMAP is off for
+     * it (Exchange does not tell them apart), `signed_out` or `offline`. The account
+     * connects again with it: its folders come with `labels` (`Label::shared`). Network.
+     */
+    @Throws(NimbraException::class)override fun `addSharedMailbox`(`accountId`: kotlin.String, `address`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_add_shared_mailbox(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The colour picked for the avatar of `address` (any case) where no picture shows
+     * (`#rrggbb`, one of `color_palette()`), if one was; the user's own addresses too.
+     * Memory only.
+     */override fun `avatarColor`(`address`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_avatar_color(
+        it,
+        
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Keeps a Space's accounts' unread off the badge, or counts it again
+     * (`Space::hidden_from_badge`); their new mail still notifies. Disk.
+     */
+    @Throws(NimbraException::class)override fun `hideSpaceFromBadge`(`spaceId`: kotlin.String, `hidden`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_hide_space_from_badge(
+        it,
+        
+        FfiConverterString.lower(`spaceId`),
+        FfiConverterBoolean.lower(`hidden`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Mutes an account's new mail, or not (`Account::muted`), as Settings › Notifications
+     * does on the Mac: it still syncs and shows its unread in the app, but sends no
+     * notification (`SyncResult::notify` is false), even in All inboxes, and is left off
+     * the badge. The Mac and a settings backup share it. Disk.
+     */
+    @Throws(NimbraException::class)override fun `muteAccount`(`accountId`: kotlin.String, `muted`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_mute_account(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterBoolean.lower(`muted`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Whether new mail of the account notifies, as `check_for_changes` decides it:
+     * notifications on, the account neither muted nor turned off, and its Space not muted.
+     * For a push that arrives while the app runs (the Notification Service Extension reads
+     * no settings: the app shares this with it, as it shares the blocked senders). Memory
+     * only.
+     */override fun `notifiesAccount`(`accountId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_notifies_account(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Takes a shared mailbox (by address, any case) off an account; the account connects
+     * again without it. Whether it had it. Disk.
+     */
+    @Throws(NimbraException::class)override fun `removeSharedMailbox`(`accountId`: kotlin.String, `address`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_remove_shared_mailbox(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The folders the account uses for Archive, Trash, Spam, Sent and Drafts, in the order
+     * Settings lists them: each the one chosen, and the server's own. Gmail has only
+     * Archive (a label Done adds as it takes mail out of the inbox). Opens the account; no
+     * network of its own (the server's folders as last listed: `labels` lists them).
+     */
+    @Throws(NimbraException::class)override fun `roleFolders`(`accountId`: kotlin.String): List<RoleFolder> {
+            return FfiConverterSequenceTypeRoleFolder.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_role_folders(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Sets the addresses every message the account sends gets as Bcc (Always Bcc): each
+     * trimmed, kept only when it is an address and once (case aside), in the order given;
+     * none turns it off. The app puts them in Bcc as a message from the account starts
+     * (`Account::always_bcc`), where they can still be taken out, as on the Mac. The
+     * addresses kept. Disk.
+     */
+    @Throws(NimbraException::class)override fun `setAlwaysBcc`(`accountId`: kotlin.String, `addresses`: List<kotlin.String>): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_always_bcc(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterSequenceString.lower(`addresses`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Picks the colour of the avatar of `address` where no picture shows: one of
+     * `color_palette()`'s (any case), or `None` (or any other colour) for the one its
+     * address gives. Shared with the Mac and a settings backup. Disk.
+     */
+    @Throws(NimbraException::class)override fun `setAvatarColor`(`address`: kotlin.String, `color`: kotlin.String?)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_avatar_color(
+        it,
+        
+        FfiConverterString.lower(`address`),
+        FfiConverterOptionalString.lower(`color`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Chooses the folder (`label_id`, one of the account's `labels`) the account uses for
+     * `role`, or the server's own with `None`. A folder chosen for another role is taken
+     * off it: one folder does one job. Gmail takes only Archive (`unsupported` for the
+     * rest). The account connects again to use it, as on the Mac: the next call opens it.
+     * Disk.
+     */
+    @Throws(NimbraException::class)override fun `setRoleFolder`(`accountId`: kotlin.String, `role`: FolderRole, `labelId`: kotlin.String?)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_role_folder(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterTypeFolderRole.lower(`role`),
+        FfiConverterOptionalString.lower(`labelId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Turns an account off: it stays with its sign-in, kept mail and settings
+     * (`Account::off`), but is no longer checked, listed, counted, notified about or sent
+     * from until it is turned on again: every call that opens it is refused (`invalid`,
+     * "This account is turned off..."), the every-account mailboxes and the badge leave it
+     * out, and it is no longer the default account. Its connection is closed; changes and
+     * messages waiting for the connection stay in its store until it is on again. Refused
+     * (`invalid`) while a message from it is still on its way (held for its undo time or
+     * out): try again once it went. The last account on stays on: then `false`, else
+     * whether it was turned off. Disk.
+     */
+    @Throws(NimbraException::class)override fun `turnAccountOff`(`accountId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_turn_account_off(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Turns an account that was off on again, in its place. Whether it was off. Disk.
+     */
+    @Throws(NimbraException::class)override fun `turnAccountOn`(`accountId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_turn_account_on(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
 
     
     /**
@@ -5481,8 +6104,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * The app icon's number: unread threads in every account's inbox, as last counted
      * (each account once), and while Preferences count all folders
      * (`badge_all_folders`) each account's unread in its own folders and labels as
-     * `count_unread_elsewhere` last counted it; 0 when the badge is off. Every Space's
-     * accounts count but a muted Space's. Disk.
+     * `count_unread_elsewhere` last counted it; 0 when the badge is off. As on the Mac,
+     * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
+     * muted or kept off the badge (`hide_space_from_badge`). Disk.
      */
     @Throws(NimbraException::class)override fun `badgeCount`(): kotlin.UInt {
             return FfiConverterUInt.lift(
@@ -5659,7 +6283,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * the inbox's while they notify about all folders (`new_unread_elsewhere`). On the
      * first look (no cursor) the account is swept: the Blocked label's newest senders are
      * learnt, and blocked mail left in the inbox meanwhile (also mail that arrived already
-     * read) is put away. Network.
+     * read) is put away. `SyncResult::notify` is false for an account muted on its own
+     * (`mute_account`) or in a muted Space, and for one turned off. Network.
      */
     @Throws(NimbraException::class)override fun `checkForChanges`(`accountId`: kotlin.String, `cursor`: kotlin.String?): SyncResult {
             return FfiConverterTypeSyncResult.lift(
@@ -7378,6 +8003,78 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Finds the email a Nimbra link names (`message_id`, as `parse_message_link` gives it),
+     * asking each account that is on, the default first, until one has it: its account and
+     * conversation, to open with `read_thread`. `None` when no account has it (or it is no
+     * Message-ID). An account that cannot be asked (offline, signed out) is passed over.
+     * Only finds, never changes anything. Network (Gmail: one search; IMAP: a search in
+     * All Mail or folder by folder; JMAP: one query).
+     */
+    @Throws(NimbraException::class)override fun `findLinkedMessage`(`messageId`: kotlin.String): LinkedMessage? {
+            return FfiConverterOptionalTypeLinkedMessage.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_find_linked_message(
+        it,
+        
+        FfiConverterString.lower(`messageId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * A page of a mailbox's messages, one row each, newest first, for a list with
+     * conversations off (`Preferences::conversations` false), and where the next page
+     * starts (`page` is the last `next_page`; `None` for the first). Each row's `id` is its
+     * message's row id (`ThreadRow::message_key` is the message's own): `apply` and
+     * `relabel` given it change only that message, and `read_message` opens it. Not kept
+     * on the device. Snoozed, Reminders and Scheduled list conversations
+     * (`refresh_mailbox`): `invalid`. `limit` is 1 to 100.
+     * Network (Gmail: a message list and each message's metadata in batches; IMAP from its
+     * index; JMAP one query).
+     */
+    @Throws(NimbraException::class)override fun `messagesPage`(`accountId`: kotlin.String, `mailbox`: Mailbox, `page`: kotlin.String?, `limit`: kotlin.UInt): ThreadPage {
+            return FfiConverterTypeThreadPage.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_messages_page(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterTypeMailbox.lower(`mailbox`),
+        FfiConverterOptionalString.lower(`page`),
+        FfiConverterUInt.lower(`limit`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The message a row of `messages_page` lists (`row_id`, the row's `id`), as a
+     * conversation of it alone. Not kept on the device. Network.
+     */
+    @Throws(NimbraException::class)override fun `readMessage`(`accountId`: kotlin.String, `rowId`: kotlin.String): MailThread {
+            return FfiConverterTypeMailThread.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_read_message(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`rowId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Add key, under a message with a key attached (`is_openpgp_key_file`): downloads the
      * attachment and adds its keys to the book, trusted on first use (`attached`). What
      * was added. Network (the attachment) and disk.
@@ -7852,6 +8549,28 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Tells the push server to push to this Android device through Firebase Cloud
+     * Messaging (`fcm_token`, its FCM registration token): data-only pushes, so no
+     * environment or Gmail mode. Refused (`failed`) for a token that is not one. The same
+     * 30 registrations a day as `register_push_device`: call it only when the token
+     * changed, or about once a day, never at every launch. Network (the push server only).
+     */
+    @Throws(NimbraException::class)override fun `registerPushDeviceFcm`(`server`: PushServer, `fcmToken`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_register_push_device_fcm(
+        it,
+        
+        FfiConverterTypePushServer.lower(`server`),
+        FfiConverterString.lower(`fcmToken`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Renews an account's push before it ends (`registration.expires_at_ms`, or when a
      * renew push comes in), and after Preferences' `notify_all_folders` changed: the Gmail
      * watch is made again for what the push server asks, the Graph subscriptions made to
@@ -8175,7 +8894,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * What an earlier run left unsent for this account, as the Mac picks it up: what never
      * left comes back to be sent (`deliver`); what may have gone, was refused, was still
      * being written or was not scheduled goes to Drafts (listed, to say so); what was
-     * discarded is deleted. Network.
+     * discarded is deleted. `incomplete` when some could not be looked at: ask again later.
+     * Network.
      */
     @Throws(NimbraException::class)override fun `unsent`(`accountId`: kotlin.String): UnsentReport {
             return FfiConverterTypeUnsentReport.lift(
@@ -10259,6 +10979,30 @@ data class Account (
      * Spaces. Set with `Engine::set_account_space`.
      */
     var `space`: kotlin.String = "" 
+    , 
+    /**
+     * Turned off (`Engine::turn_account_off`): kept with its sign-in, mail and settings,
+     * but not checked, listed, counted, notified about or sent from. Never the default.
+     */
+    var `off`: kotlin.Boolean = false 
+    , 
+    /**
+     * Its new mail stays silent (`Engine::mute_account`), even in All inboxes, and its
+     * unread is left off the badge, as on the Mac.
+     */
+    var `muted`: kotlin.Boolean = false 
+    , 
+    /**
+     * The addresses every message it sends gets as Bcc (Always Bcc,
+     * `Engine::set_always_bcc`): a new message from it starts with them in Bcc.
+     */
+    var `alwaysBcc`: List<kotlin.String> = listOf() 
+    , 
+    /**
+     * The Microsoft 365 shared mailboxes it opens (`Engine::add_shared_mailbox`), by
+     * address, in the order added. Empty for any other kind of account.
+     */
+    var `sharedMailboxes`: List<kotlin.String> = listOf() 
     
 ){
     
@@ -10287,6 +11031,10 @@ public object FfiConverterTypeAccount: FfiConverterRustBuffer<Account> {
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
         )
     }
 
@@ -10302,7 +11050,11 @@ public object FfiConverterTypeAccount: FfiConverterRustBuffer<Account> {
             FfiConverterBoolean.allocationSize(value.`gmailSignature`) +
             FfiConverterString.allocationSize(value.`nickname`) +
             FfiConverterOptionalString.allocationSize(value.`color`) +
-            FfiConverterString.allocationSize(value.`space`)
+            FfiConverterString.allocationSize(value.`space`) +
+            FfiConverterBoolean.allocationSize(value.`off`) +
+            FfiConverterBoolean.allocationSize(value.`muted`) +
+            FfiConverterSequenceString.allocationSize(value.`alwaysBcc`) +
+            FfiConverterSequenceString.allocationSize(value.`sharedMailboxes`)
     )
 
     override fun write(value: Account, buf: ByteBuffer) {
@@ -10318,6 +11070,10 @@ public object FfiConverterTypeAccount: FfiConverterRustBuffer<Account> {
             FfiConverterString.write(value.`nickname`, buf)
             FfiConverterOptionalString.write(value.`color`, buf)
             FfiConverterString.write(value.`space`, buf)
+            FfiConverterBoolean.write(value.`off`, buf)
+            FfiConverterBoolean.write(value.`muted`, buf)
+            FfiConverterSequenceString.write(value.`alwaysBcc`, buf)
+            FfiConverterSequenceString.write(value.`sharedMailboxes`, buf)
     }
 }
 
@@ -10845,6 +11601,52 @@ public object FfiConverterTypeBackupReview: FfiConverterRustBuffer<BackupReview>
             FfiConverterSequenceString.write(value.`added`, buf)
             FfiConverterSequenceString.write(value.`missing`, buf)
             FfiConverterUInt.write(value.`spaces`, buf)
+    }
+}
+
+
+
+/**
+ * A day, in the device's calendar.
+ */
+data class CalendarDay (
+    var `year`: kotlin.Int
+    , 
+    var `month`: kotlin.UInt
+    , 
+    var `day`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCalendarDay: FfiConverterRustBuffer<CalendarDay> {
+    override fun read(buf: ByteBuffer): CalendarDay {
+        return CalendarDay(
+            FfiConverterInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CalendarDay) = (
+            FfiConverterInt.allocationSize(value.`year`) +
+            FfiConverterUInt.allocationSize(value.`month`) +
+            FfiConverterUInt.allocationSize(value.`day`)
+    )
+
+    override fun write(value: CalendarDay, buf: ByteBuffer) {
+            FfiConverterInt.write(value.`year`, buf)
+            FfiConverterUInt.write(value.`month`, buf)
+            FfiConverterUInt.write(value.`day`, buf)
     }
 }
 
@@ -11431,6 +12233,66 @@ public object FfiConverterTypeJmapDiscovery: FfiConverterRustBuffer<JmapDiscover
 
 
 /**
+ * A picture kept for signatures (`add_signature_picture`).
+ */
+data class KeptSignaturePicture (
+    /**
+     * Its name (the SHA-256 of its bytes).
+     */
+    var `id`: kotlin.String
+    , 
+    /**
+     * What a signature's `<img src>` is for it (`nimbra-sig:` and its id).
+     */
+    var `src`: kotlin.String
+    , 
+    /**
+     * Its size in pixels, as kept (at most 600 × 192).
+     */
+    var `width`: kotlin.UInt
+    , 
+    var `height`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeKeptSignaturePicture: FfiConverterRustBuffer<KeptSignaturePicture> {
+    override fun read(buf: ByteBuffer): KeptSignaturePicture {
+        return KeptSignaturePicture(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: KeptSignaturePicture) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`src`) +
+            FfiConverterUInt.allocationSize(value.`width`) +
+            FfiConverterUInt.allocationSize(value.`height`)
+    )
+
+    override fun write(value: KeptSignaturePicture, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`src`, buf)
+            FfiConverterUInt.write(value.`width`, buf)
+            FfiConverterUInt.write(value.`height`, buf)
+    }
+}
+
+
+
+/**
  * A public key in the key book.
  */
 data class KnownOpenPgpKey (
@@ -11617,6 +12479,50 @@ public object FfiConverterTypeLabelCount: FfiConverterRustBuffer<LabelCount> {
 
 
 
+/**
+ * The email a Nimbra link names, found in one of the accounts (`Engine::find_linked_message`).
+ */
+data class LinkedMessage (
+    var `accountId`: kotlin.String
+    , 
+    /**
+     * Its conversation, as `read_thread` takes it.
+     */
+    var `threadId`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLinkedMessage: FfiConverterRustBuffer<LinkedMessage> {
+    override fun read(buf: ByteBuffer): LinkedMessage {
+        return LinkedMessage(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LinkedMessage) = (
+            FfiConverterString.allocationSize(value.`accountId`) +
+            FfiConverterString.allocationSize(value.`threadId`)
+    )
+
+    override fun write(value: LinkedMessage, buf: ByteBuffer) {
+            FfiConverterString.write(value.`accountId`, buf)
+            FfiConverterString.write(value.`threadId`, buf)
+    }
+}
+
+
+
 data class MailMessage (
     /**
      * The provider's id of the message (Gmail's message id, the IMAP or JMAP key), as its
@@ -11721,6 +12627,13 @@ data class MailMessage (
      * one (often "..."); thread rows show it already.
      */
     var `protectedSubject`: kotlin.String? = null 
+    , 
+    /**
+     * Written but not sent, whoever wrote it (Nimbra, an assistant, another mail app):
+     * show it as a draft to edit, not as mail that went out. False for a message kept
+     * before it said, until its thread is read again.
+     */
+    var `draft`: kotlin.Boolean = false 
     
 ){
     
@@ -11760,6 +12673,7 @@ public object FfiConverterTypeMailMessage: FfiConverterRustBuffer<MailMessage> {
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalTypeMessageSecurity.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -11786,7 +12700,8 @@ public object FfiConverterTypeMailMessage: FfiConverterRustBuffer<MailMessage> {
             FfiConverterOptionalTypeMessageBin.allocationSize(value.`bin`) +
             FfiConverterBoolean.allocationSize(value.`unread`) +
             FfiConverterOptionalTypeMessageSecurity.allocationSize(value.`security`) +
-            FfiConverterOptionalString.allocationSize(value.`protectedSubject`)
+            FfiConverterOptionalString.allocationSize(value.`protectedSubject`) +
+            FfiConverterBoolean.allocationSize(value.`draft`)
     )
 
     override fun write(value: MailMessage, buf: ByteBuffer) {
@@ -11813,6 +12728,7 @@ public object FfiConverterTypeMailMessage: FfiConverterRustBuffer<MailMessage> {
             FfiConverterBoolean.write(value.`unread`, buf)
             FfiConverterOptionalTypeMessageSecurity.write(value.`security`, buf)
             FfiConverterOptionalString.write(value.`protectedSubject`, buf)
+            FfiConverterBoolean.write(value.`draft`, buf)
     }
 }
 
@@ -12019,6 +12935,13 @@ data class MailtoDraft (
     var `subject`: kotlin.String
     , 
     var `body`: kotlin.String
+    , 
+    /**
+     * The address `from=` asks to write from (not in RFC 6068), as it is given: the app
+     * starts the message from that account or alias only when it is one of the user's
+     * own, and otherwise leaves From as it would be.
+     */
+    var `from`: kotlin.String? = null 
     
 ){
     
@@ -12040,6 +12963,7 @@ public object FfiConverterTypeMailtoDraft: FfiConverterRustBuffer<MailtoDraft> {
             FfiConverterSequenceString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -12048,7 +12972,8 @@ public object FfiConverterTypeMailtoDraft: FfiConverterRustBuffer<MailtoDraft> {
             FfiConverterSequenceString.allocationSize(value.`cc`) +
             FfiConverterSequenceString.allocationSize(value.`bcc`) +
             FfiConverterString.allocationSize(value.`subject`) +
-            FfiConverterString.allocationSize(value.`body`)
+            FfiConverterString.allocationSize(value.`body`) +
+            FfiConverterOptionalString.allocationSize(value.`from`)
     )
 
     override fun write(value: MailtoDraft, buf: ByteBuffer) {
@@ -12057,6 +12982,7 @@ public object FfiConverterTypeMailtoDraft: FfiConverterRustBuffer<MailtoDraft> {
             FfiConverterSequenceString.write(value.`bcc`, buf)
             FfiConverterString.write(value.`subject`, buf)
             FfiConverterString.write(value.`body`, buf)
+            FfiConverterOptionalString.write(value.`from`, buf)
     }
 }
 
@@ -12856,6 +13782,13 @@ data class Preferences (
      * out and fetches none, for plain reading.
      */
     var `readerImages`: kotlin.Boolean = true 
+    , 
+    /**
+     * Lists group messages into conversations, one row a thread. Off, each message is a
+     * row of its own: list with `Engine::messages_page` instead (Gmail's "Conversation
+     * view: off"). On unless turned off.
+     */
+    var `conversations`: kotlin.Boolean = true 
     
 ){
     
@@ -12892,6 +13825,7 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -12915,7 +13849,8 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.allocationSize(value.`secureDns`) +
             FfiConverterBoolean.allocationSize(value.`badgeAllFolders`) +
             FfiConverterBoolean.allocationSize(value.`notifyAllFolders`) +
-            FfiConverterBoolean.allocationSize(value.`readerImages`)
+            FfiConverterBoolean.allocationSize(value.`readerImages`) +
+            FfiConverterBoolean.allocationSize(value.`conversations`)
     )
 
     override fun write(value: Preferences, buf: ByteBuffer) {
@@ -12939,6 +13874,7 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.write(value.`badgeAllFolders`, buf)
             FfiConverterBoolean.write(value.`notifyAllFolders`, buf)
             FfiConverterBoolean.write(value.`readerImages`, buf)
+            FfiConverterBoolean.write(value.`conversations`, buf)
     }
 }
 
@@ -13317,6 +14253,69 @@ public object FfiConverterTypeReplyRef: FfiConverterRustBuffer<ReplyRef> {
             FfiConverterString.write(value.`threadId`, buf)
             FfiConverterString.write(value.`messageId`, buf)
             FfiConverterSequenceString.write(value.`references`, buf)
+    }
+}
+
+
+
+/**
+ * Which folder does one job for an account (`Engine::role_folders`).
+ */
+data class RoleFolder (
+    var `role`: FolderRole
+    , 
+    /**
+     * The label id chosen for it in Settings (`Engine::set_role_folder`); `None` for the
+     * server's own.
+     */
+    var `chosen`: kotlin.String?
+    , 
+    /**
+     * The server's own folder for it, as one of the account's labels (its id, as `chosen`
+     * takes it), when known: `None` before the folders were first listed, and where the job
+     * is the server's own (Gmail).
+     */
+    var `serverLabelId`: kotlin.String?
+    , 
+    /**
+     * That folder's name (its path), to show as "Server default (Archive)".
+     */
+    var `serverLabelName`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRoleFolder: FfiConverterRustBuffer<RoleFolder> {
+    override fun read(buf: ByteBuffer): RoleFolder {
+        return RoleFolder(
+            FfiConverterTypeFolderRole.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RoleFolder) = (
+            FfiConverterTypeFolderRole.allocationSize(value.`role`) +
+            FfiConverterOptionalString.allocationSize(value.`chosen`) +
+            FfiConverterOptionalString.allocationSize(value.`serverLabelId`) +
+            FfiConverterOptionalString.allocationSize(value.`serverLabelName`)
+    )
+
+    override fun write(value: RoleFolder, buf: ByteBuffer) {
+            FfiConverterTypeFolderRole.write(value.`role`, buf)
+            FfiConverterOptionalString.write(value.`chosen`, buf)
+            FfiConverterOptionalString.write(value.`serverLabelId`, buf)
+            FfiConverterOptionalString.write(value.`serverLabelName`, buf)
     }
 }
 
@@ -13823,6 +14822,50 @@ public object FfiConverterTypeSignatureInfo: FfiConverterRustBuffer<SignatureInf
 
 
 
+/**
+ * A snooze or send-later time typed in words or shorthand (`parse_snooze_text`).
+ */
+data class SnoozeGuess (
+    /**
+     * When, in ms since 1970: always after `now_ms`.
+     */
+    var `atMs`: kotlin.Long
+    , 
+    var `label`: SnoozeLabel
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSnoozeGuess: FfiConverterRustBuffer<SnoozeGuess> {
+    override fun read(buf: ByteBuffer): SnoozeGuess {
+        return SnoozeGuess(
+            FfiConverterLong.read(buf),
+            FfiConverterTypeSnoozeLabel.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SnoozeGuess) = (
+            FfiConverterLong.allocationSize(value.`atMs`) +
+            FfiConverterTypeSnoozeLabel.allocationSize(value.`label`)
+    )
+
+    override fun write(value: SnoozeGuess, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`atMs`, buf)
+            FfiConverterTypeSnoozeLabel.write(value.`label`, buf)
+    }
+}
+
+
+
 data class SnoozeTime (
     var `kind`: SnoozeKind
     , 
@@ -13968,6 +15011,12 @@ data class Space (
      * (`Engine::mute_space`).
      */
     var `muted`: kotlin.Boolean
+    , 
+    /**
+     * Its accounts' unread is left off the badge, though their new mail still notifies
+     * (`Engine::hide_space_from_badge`). A muted Space is off the badge anyway.
+     */
+    var `hiddenFromBadge`: kotlin.Boolean = false 
     
 ){
     
@@ -13989,6 +15038,7 @@ public object FfiConverterTypeSpace: FfiConverterRustBuffer<Space> {
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -13997,7 +15047,8 @@ public object FfiConverterTypeSpace: FfiConverterRustBuffer<Space> {
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`icon`) +
             FfiConverterOptionalString.allocationSize(value.`color`) +
-            FfiConverterBoolean.allocationSize(value.`muted`)
+            FfiConverterBoolean.allocationSize(value.`muted`) +
+            FfiConverterBoolean.allocationSize(value.`hiddenFromBadge`)
     )
 
     override fun write(value: Space, buf: ByteBuffer) {
@@ -14006,6 +15057,7 @@ public object FfiConverterTypeSpace: FfiConverterRustBuffer<Space> {
             FfiConverterOptionalString.write(value.`icon`, buf)
             FfiConverterOptionalString.write(value.`color`, buf)
             FfiConverterBoolean.write(value.`muted`, buf)
+            FfiConverterBoolean.write(value.`hiddenFromBadge`, buf)
     }
 }
 
@@ -14440,6 +15492,29 @@ data class ThreadRow (
      * `None` when not known, as `has_attachments` is.
      */
     var `hasInvite`: kotlin.Boolean? = null 
+    , 
+    /**
+     * The latest message it shows was written but never sent (a draft in the
+     * conversation, by Nimbra or another app): "Draft" on the row, as the Mac shows it
+     * outside Drafts.
+     */
+    var `draft`: kotlin.Boolean = false 
+    , 
+    /**
+     * Who the row can name (`ThreadRow::sender` stays the one name): its messages'
+     * senders, newest first, and the recipients of the latest message the account sent
+     * (else of the latest), for Sent and Drafts. Empty for a row kept before it was.
+     */
+    var `senders`: List<Person> = listOf() 
+    , 
+    var `recipients`: List<Person> = listOf() 
+    , 
+    /**
+     * A message listed on its own (`Engine::messages_page`, conversations off): the
+     * provider's id of the message; its `id` is then the row's (`message_row_id`), which
+     * `apply` and the like take to change only that message. `None` for a conversation.
+     */
+    var `messageKey`: kotlin.String? = null 
     
 ){
     
@@ -14473,6 +15548,10 @@ public object FfiConverterTypeThreadRow: FfiConverterRustBuffer<ThreadRow> {
             FfiConverterTypeAuthenticity.read(buf),
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceTypePerson.read(buf),
+            FfiConverterSequenceTypePerson.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -14493,7 +15572,11 @@ public object FfiConverterTypeThreadRow: FfiConverterRustBuffer<ThreadRow> {
             FfiConverterOptionalString.allocationSize(value.`brandDomain`) +
             FfiConverterTypeAuthenticity.allocationSize(value.`authenticity`) +
             FfiConverterOptionalBoolean.allocationSize(value.`hasAttachments`) +
-            FfiConverterOptionalBoolean.allocationSize(value.`hasInvite`)
+            FfiConverterOptionalBoolean.allocationSize(value.`hasInvite`) +
+            FfiConverterBoolean.allocationSize(value.`draft`) +
+            FfiConverterSequenceTypePerson.allocationSize(value.`senders`) +
+            FfiConverterSequenceTypePerson.allocationSize(value.`recipients`) +
+            FfiConverterOptionalString.allocationSize(value.`messageKey`)
     )
 
     override fun write(value: ThreadRow, buf: ByteBuffer) {
@@ -14514,6 +15597,10 @@ public object FfiConverterTypeThreadRow: FfiConverterRustBuffer<ThreadRow> {
             FfiConverterTypeAuthenticity.write(value.`authenticity`, buf)
             FfiConverterOptionalBoolean.write(value.`hasAttachments`, buf)
             FfiConverterOptionalBoolean.write(value.`hasInvite`, buf)
+            FfiConverterBoolean.write(value.`draft`, buf)
+            FfiConverterSequenceTypePerson.write(value.`senders`, buf)
+            FfiConverterSequenceTypePerson.write(value.`recipients`, buf)
+            FfiConverterOptionalString.write(value.`messageKey`, buf)
     }
 }
 
@@ -14570,6 +15657,12 @@ data class UnsentReport (
     var `toSend`: List<OutgoingSend>
     , 
     var `movedToDrafts`: List<MovedToDrafts>
+    , 
+    /**
+     * Some of what was left could not be looked at (the store was busy or could not be
+     * read): ask again later. Says nothing of whether any one message went.
+     */
+    var `incomplete`: kotlin.Boolean = false 
     
 ): Disposable{
     
@@ -14582,7 +15675,8 @@ data class UnsentReport (
         
     Disposable.destroy(
         this.`toSend`,
-        this.`movedToDrafts`
+        this.`movedToDrafts`,
+        this.`incomplete`
     )
     }
     
@@ -14597,17 +15691,20 @@ public object FfiConverterTypeUnsentReport: FfiConverterRustBuffer<UnsentReport>
         return UnsentReport(
             FfiConverterSequenceTypeOutgoingSend.read(buf),
             FfiConverterSequenceTypeMovedToDrafts.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: UnsentReport) = (
             FfiConverterSequenceTypeOutgoingSend.allocationSize(value.`toSend`) +
-            FfiConverterSequenceTypeMovedToDrafts.allocationSize(value.`movedToDrafts`)
+            FfiConverterSequenceTypeMovedToDrafts.allocationSize(value.`movedToDrafts`) +
+            FfiConverterBoolean.allocationSize(value.`incomplete`)
     )
 
     override fun write(value: UnsentReport, buf: ByteBuffer) {
             FfiConverterSequenceTypeOutgoingSend.write(value.`toSend`, buf)
             FfiConverterSequenceTypeMovedToDrafts.write(value.`movedToDrafts`, buf)
+            FfiConverterBoolean.write(value.`incomplete`, buf)
     }
 }
 
@@ -15455,6 +16552,47 @@ public object FfiConverterTypeEncryptionState: FfiConverterRustBuffer<Encryption
     override fun allocationSize(value: EncryptionState) = 4UL
 
     override fun write(value: EncryptionState, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * A job an account's folder does that Settings can give another folder
+ * (`Engine::role_folders`).
+ */
+
+enum class FolderRole {
+    
+    ARCHIVE,
+    TRASH,
+    SPAM,
+    SENT,
+    DRAFTS;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFolderRole: FfiConverterRustBuffer<FolderRole> {
+    override fun read(buf: ByteBuffer) = try {
+        FolderRole.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FolderRole) = 4UL
+
+    override fun write(value: FolderRole, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -17555,6 +18693,88 @@ public object FfiConverterTypeSharedRole: FfiConverterRustBuffer<SharedRole> {
 
 
 /**
+ * Where a signature's picture goes beside its text (`signature_picture_html`).
+ */
+
+enum class SignaturePicturePlacement {
+    
+    /**
+     * To the left of the text, centred on it.
+     */
+    BESIDE,
+    /**
+     * On a line of its own above the text.
+     */
+    ABOVE;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSignaturePicturePlacement: FfiConverterRustBuffer<SignaturePicturePlacement> {
+    override fun read(buf: ByteBuffer) = try {
+        SignaturePicturePlacement.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: SignaturePicturePlacement) = 4UL
+
+    override fun write(value: SignaturePicturePlacement, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * How tall a signature's picture is shown: 40, 64 or 96 points, never taller than the
+ * picture itself.
+ */
+
+enum class SignaturePictureSize {
+    
+    SMALL,
+    MEDIUM,
+    LARGE;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSignaturePictureSize: FfiConverterRustBuffer<SignaturePictureSize> {
+    override fun read(buf: ByteBuffer) = try {
+        SignaturePictureSize.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: SignaturePictureSize) = 4UL
+
+    override fun write(value: SignaturePictureSize, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * What a message's signature says, the same four for both standards.
  */
 
@@ -17650,6 +18870,633 @@ public object FfiConverterTypeSnoozeKind: FfiConverterRustBuffer<SnoozeKind> {
 
     override fun write(value: SnoozeKind, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * What a typed snooze time was understood as (`parse_snooze_text`), for the app to say in
+ * its own words and language, as the Mac's Snooze menu says it.
+ */
+sealed class SnoozeLabel {
+    
+    /**
+     * "In 10 minutes".
+     */
+    data class InMinutes(
+        val `minutes`: kotlin.Long) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * "In 2 hours".
+     */
+    data class InHours(
+        val `hours`: kotlin.Long) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * "In 1h 30min".
+     */
+    data class InHoursMinutes(
+        val `hours`: kotlin.Long, 
+        val `minutes`: kotlin.Long) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * "In 7 days".
+     */
+    data class InDays(
+        val `days`: kotlin.Long) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * "In 2 weeks".
+     */
+    data class InWeeks(
+        val `weeks`: kotlin.UInt) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * "In 10 months".
+     */
+    data class InMonths(
+        val `months`: kotlin.UInt) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * "In 1 year".
+     */
+    data class InYears(
+        val `years`: kotlin.UInt) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * "Later today".
+     */
+    object LaterToday : SnoozeLabel()
+    
+    
+    /**
+     * "In three hours".
+     */
+    object InThreeHours : SnoozeLabel()
+    
+    
+    /**
+     * "Today, 4:00 PM".
+     */
+    data class TodayAt(
+        val `time`: com.riangle.nimbra.core.TimeOfDay) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * "Tomorrow, 4:00 PM".
+     */
+    data class TomorrowAt(
+        val `time`: com.riangle.nimbra.core.TimeOfDay) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * "Tomorrow".
+     */
+    object Tomorrow : SnoozeLabel()
+    
+    
+    /**
+     * "Tomorrow evening".
+     */
+    object TomorrowEvening : SnoozeLabel()
+    
+    
+    /**
+     * "This afternoon".
+     */
+    object ThisAfternoon : SnoozeLabel()
+    
+    
+    /**
+     * "This evening".
+     */
+    object ThisEvening : SnoozeLabel()
+    
+    
+    /**
+     * "Tonight".
+     */
+    object Tonight : SnoozeLabel()
+    
+    
+    /**
+     * "End of day".
+     */
+    object EndOfDay : SnoozeLabel()
+    
+    
+    /**
+     * "End of week".
+     */
+    object EndOfWeek : SnoozeLabel()
+    
+    
+    /**
+     * "End of month".
+     */
+    object EndOfMonth : SnoozeLabel()
+    
+    
+    /**
+     * "This weekend".
+     */
+    object ThisWeekend : SnoozeLabel()
+    
+    
+    /**
+     * "Next weekend".
+     */
+    object NextWeekend : SnoozeLabel()
+    
+    
+    /**
+     * "Next week".
+     */
+    object NextWeek : SnoozeLabel()
+    
+    
+    /**
+     * "Next month".
+     */
+    object NextMonth : SnoozeLabel()
+    
+    
+    /**
+     * "Next year".
+     */
+    object NextYear : SnoozeLabel()
+    
+    
+    /**
+     * The weekday of `day` next week: "Monday next week".
+     */
+    data class NextWeekday(
+        val `day`: com.riangle.nimbra.core.CalendarDay) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * The weekday of `day`, this week: "Friday".
+     */
+    data class Weekday(
+        val `day`: com.riangle.nimbra.core.CalendarDay) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * A calendar date: its weekday and date ("Fri, Jan 15"), with the year when
+     * `with_year` (another year than now's).
+     */
+    data class Date(
+        val `day`: com.riangle.nimbra.core.CalendarDay, 
+        val `withYear`: kotlin.Boolean) : SnoozeLabel()
+        
+    {
+        
+
+        companion object
+    }
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSnoozeLabel : FfiConverterRustBuffer<SnoozeLabel>{
+    override fun read(buf: ByteBuffer): SnoozeLabel {
+        return when(buf.getInt()) {
+            1 -> SnoozeLabel.InMinutes(
+                FfiConverterLong.read(buf),
+                )
+            2 -> SnoozeLabel.InHours(
+                FfiConverterLong.read(buf),
+                )
+            3 -> SnoozeLabel.InHoursMinutes(
+                FfiConverterLong.read(buf),
+                FfiConverterLong.read(buf),
+                )
+            4 -> SnoozeLabel.InDays(
+                FfiConverterLong.read(buf),
+                )
+            5 -> SnoozeLabel.InWeeks(
+                FfiConverterUInt.read(buf),
+                )
+            6 -> SnoozeLabel.InMonths(
+                FfiConverterUInt.read(buf),
+                )
+            7 -> SnoozeLabel.InYears(
+                FfiConverterUInt.read(buf),
+                )
+            8 -> SnoozeLabel.LaterToday
+            9 -> SnoozeLabel.InThreeHours
+            10 -> SnoozeLabel.TodayAt(
+                FfiConverterTypeTimeOfDay.read(buf),
+                )
+            11 -> SnoozeLabel.TomorrowAt(
+                FfiConverterTypeTimeOfDay.read(buf),
+                )
+            12 -> SnoozeLabel.Tomorrow
+            13 -> SnoozeLabel.TomorrowEvening
+            14 -> SnoozeLabel.ThisAfternoon
+            15 -> SnoozeLabel.ThisEvening
+            16 -> SnoozeLabel.Tonight
+            17 -> SnoozeLabel.EndOfDay
+            18 -> SnoozeLabel.EndOfWeek
+            19 -> SnoozeLabel.EndOfMonth
+            20 -> SnoozeLabel.ThisWeekend
+            21 -> SnoozeLabel.NextWeekend
+            22 -> SnoozeLabel.NextWeek
+            23 -> SnoozeLabel.NextMonth
+            24 -> SnoozeLabel.NextYear
+            25 -> SnoozeLabel.NextWeekday(
+                FfiConverterTypeCalendarDay.read(buf),
+                )
+            26 -> SnoozeLabel.Weekday(
+                FfiConverterTypeCalendarDay.read(buf),
+                )
+            27 -> SnoozeLabel.Date(
+                FfiConverterTypeCalendarDay.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: SnoozeLabel): ULong = when(value) {
+        is SnoozeLabel.InMinutes -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`minutes`)
+            )
+        }
+        is SnoozeLabel.InHours -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`hours`)
+            )
+        }
+        is SnoozeLabel.InHoursMinutes -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`hours`)
+                + FfiConverterLong.allocationSize(value.`minutes`)
+            )
+        }
+        is SnoozeLabel.InDays -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`days`)
+            )
+        }
+        is SnoozeLabel.InWeeks -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`weeks`)
+            )
+        }
+        is SnoozeLabel.InMonths -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`months`)
+            )
+        }
+        is SnoozeLabel.InYears -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`years`)
+            )
+        }
+        is SnoozeLabel.LaterToday -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.InThreeHours -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.TodayAt -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeTimeOfDay.allocationSize(value.`time`)
+            )
+        }
+        is SnoozeLabel.TomorrowAt -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeTimeOfDay.allocationSize(value.`time`)
+            )
+        }
+        is SnoozeLabel.Tomorrow -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.TomorrowEvening -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.ThisAfternoon -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.ThisEvening -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.Tonight -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.EndOfDay -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.EndOfWeek -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.EndOfMonth -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.ThisWeekend -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.NextWeekend -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.NextWeek -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.NextMonth -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.NextYear -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is SnoozeLabel.NextWeekday -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCalendarDay.allocationSize(value.`day`)
+            )
+        }
+        is SnoozeLabel.Weekday -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCalendarDay.allocationSize(value.`day`)
+            )
+        }
+        is SnoozeLabel.Date -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCalendarDay.allocationSize(value.`day`)
+                + FfiConverterBoolean.allocationSize(value.`withYear`)
+            )
+        }
+    }
+
+    override fun write(value: SnoozeLabel, buf: ByteBuffer) {
+        when(value) {
+            is SnoozeLabel.InMinutes -> {
+                buf.putInt(1)
+                FfiConverterLong.write(value.`minutes`, buf)
+                Unit
+            }
+            is SnoozeLabel.InHours -> {
+                buf.putInt(2)
+                FfiConverterLong.write(value.`hours`, buf)
+                Unit
+            }
+            is SnoozeLabel.InHoursMinutes -> {
+                buf.putInt(3)
+                FfiConverterLong.write(value.`hours`, buf)
+                FfiConverterLong.write(value.`minutes`, buf)
+                Unit
+            }
+            is SnoozeLabel.InDays -> {
+                buf.putInt(4)
+                FfiConverterLong.write(value.`days`, buf)
+                Unit
+            }
+            is SnoozeLabel.InWeeks -> {
+                buf.putInt(5)
+                FfiConverterUInt.write(value.`weeks`, buf)
+                Unit
+            }
+            is SnoozeLabel.InMonths -> {
+                buf.putInt(6)
+                FfiConverterUInt.write(value.`months`, buf)
+                Unit
+            }
+            is SnoozeLabel.InYears -> {
+                buf.putInt(7)
+                FfiConverterUInt.write(value.`years`, buf)
+                Unit
+            }
+            is SnoozeLabel.LaterToday -> {
+                buf.putInt(8)
+                Unit
+            }
+            is SnoozeLabel.InThreeHours -> {
+                buf.putInt(9)
+                Unit
+            }
+            is SnoozeLabel.TodayAt -> {
+                buf.putInt(10)
+                FfiConverterTypeTimeOfDay.write(value.`time`, buf)
+                Unit
+            }
+            is SnoozeLabel.TomorrowAt -> {
+                buf.putInt(11)
+                FfiConverterTypeTimeOfDay.write(value.`time`, buf)
+                Unit
+            }
+            is SnoozeLabel.Tomorrow -> {
+                buf.putInt(12)
+                Unit
+            }
+            is SnoozeLabel.TomorrowEvening -> {
+                buf.putInt(13)
+                Unit
+            }
+            is SnoozeLabel.ThisAfternoon -> {
+                buf.putInt(14)
+                Unit
+            }
+            is SnoozeLabel.ThisEvening -> {
+                buf.putInt(15)
+                Unit
+            }
+            is SnoozeLabel.Tonight -> {
+                buf.putInt(16)
+                Unit
+            }
+            is SnoozeLabel.EndOfDay -> {
+                buf.putInt(17)
+                Unit
+            }
+            is SnoozeLabel.EndOfWeek -> {
+                buf.putInt(18)
+                Unit
+            }
+            is SnoozeLabel.EndOfMonth -> {
+                buf.putInt(19)
+                Unit
+            }
+            is SnoozeLabel.ThisWeekend -> {
+                buf.putInt(20)
+                Unit
+            }
+            is SnoozeLabel.NextWeekend -> {
+                buf.putInt(21)
+                Unit
+            }
+            is SnoozeLabel.NextWeek -> {
+                buf.putInt(22)
+                Unit
+            }
+            is SnoozeLabel.NextMonth -> {
+                buf.putInt(23)
+                Unit
+            }
+            is SnoozeLabel.NextYear -> {
+                buf.putInt(24)
+                Unit
+            }
+            is SnoozeLabel.NextWeekday -> {
+                buf.putInt(25)
+                FfiConverterTypeCalendarDay.write(value.`day`, buf)
+                Unit
+            }
+            is SnoozeLabel.Weekday -> {
+                buf.putInt(26)
+                FfiConverterTypeCalendarDay.write(value.`day`, buf)
+                Unit
+            }
+            is SnoozeLabel.Date -> {
+                buf.putInt(27)
+                FfiConverterTypeCalendarDay.write(value.`day`, buf)
+                FfiConverterBoolean.write(value.`withYear`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 }
 
@@ -18311,6 +20158,38 @@ public object FfiConverterOptionalTypeKnownOpenPgpKey: FfiConverterRustBuffer<Kn
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeLinkedMessage: FfiConverterRustBuffer<LinkedMessage?> {
+    override fun read(buf: ByteBuffer): LinkedMessage? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeLinkedMessage.read(buf)
+    }
+
+    override fun allocationSize(value: LinkedMessage?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeLinkedMessage.allocationSize(value)
+        }
+    }
+
+    override fun write(value: LinkedMessage?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeLinkedMessage.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeMailMessage: FfiConverterRustBuffer<MailMessage?> {
     override fun read(buf: ByteBuffer): MailMessage? {
         if (buf.get().toInt() == 0) {
@@ -18813,6 +20692,38 @@ public object FfiConverterOptionalTypeSignatureInfo: FfiConverterRustBuffer<Sign
         } else {
             buf.put(1)
             FfiConverterTypeSignatureInfo.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeSnoozeGuess: FfiConverterRustBuffer<SnoozeGuess?> {
+    override fun read(buf: ByteBuffer): SnoozeGuess? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeSnoozeGuess.read(buf)
+    }
+
+    override fun allocationSize(value: SnoozeGuess?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeSnoozeGuess.allocationSize(value)
+        }
+    }
+
+    override fun write(value: SnoozeGuess?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeSnoozeGuess.write(value, buf)
         }
     }
 }
@@ -19791,6 +21702,34 @@ public object FfiConverterSequenceTypePushItem: FfiConverterRustBuffer<List<Push
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeRoleFolder: FfiConverterRustBuffer<List<RoleFolder>> {
+    override fun read(buf: ByteBuffer): List<RoleFolder> {
+        val len = buf.getInt()
+        return List<RoleFolder>(len) {
+            FfiConverterTypeRoleFolder.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<RoleFolder>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeRoleFolder.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<RoleFolder>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeRoleFolder.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeScheduledReport: FfiConverterRustBuffer<List<ScheduledReport>> {
     override fun read(buf: ByteBuffer): List<ScheduledReport> {
         val len = buf.getInt()
@@ -20631,11 +22570,59 @@ public object FfiConverterSequenceOptionalTypeThreadRow: FfiConverterRustBuffer<
     
 
         /**
+         * Whether `text` is a Nimbra link at all (`nimbra:`), understood or not: one
+         * `parse_message_link` does not read is then from a newer version. Memory only.
+         */ fun `isNimbraLink`(`text`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_is_nimbra_link(
+    
+        
+        FfiConverterString.lower(`text`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The `nimbra://message/…` link to the email with this Message-ID (with or without its
+         * angle brackets), to copy and open again in Nimbra on any device that has it; `None`
+         * when it is not a Message-ID. The link names the email only: opening one only ever shows
+         * it. Memory only.
+         */ fun `messageLink`(`messageId`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_message_link(
+    
+        
+        FfiConverterString.lower(`messageId`),_status)
+}
+    )
+    }
+    
+
+        /**
          * A `mailto:` link as a new message, or `None` when it is not one. Memory only.
          */ fun `parseMailto`(`link`: kotlin.String): MailtoDraft? {
             return FfiConverterOptionalTypeMailtoDraft.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_nimbra_ffi_fn_func_parse_mailto(
+    
+        
+        FfiConverterString.lower(`link`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The Message-ID (in angle brackets) a Nimbra link names, for `Engine::find_linked_message`;
+         * `None` when it is not one this version understands (another scheme, another kind, too
+         * long, or not a Message-ID). Memory only.
+         */ fun `parseMessageLink`(`link`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_parse_message_link(
     
         
         FfiConverterString.lower(`link`),_status)
@@ -20654,6 +22641,81 @@ public object FfiConverterSequenceOptionalTypeThreadRow: FfiConverterRustBuffer<
     
         
         FfiConverterString.lower(`link`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * When `time` next comes, in ms since 1970, in the device's time zone: today, or tomorrow
+         * when it has gone by today. `None` for a time that is not one. Memory only.
+         */ fun `nextTimeOfDay`(`time`: TimeOfDay): kotlin.Long? {
+            return FfiConverterOptionalLong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_next_time_of_day(
+    
+        
+        FfiConverterTypeTimeOfDay.lower(`time`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Reads a snooze (or send later) time typed in the Snooze menu's field, as the Mac reads
+         * it, from `now_ms` (ms since 1970) in the device's time zone: weekdays (`mon`,
+         * `next fri`, `mon 4pm`), shortcuts (`t`, `tod`, `we`, `nw`, `nm`, `ny`, `eod`, `eow`,
+         * `eom`, `tonight`, `noon`), clock times (`4pm`: today if still ahead, else tomorrow;
+         * `16:30`), durations (`30min`, `1h30m`, `1.5h`, `7d`, `2w`, `10mo`, `1y`, `in 2 weeks at
+         * 3pm`) and dates (`jan 5`, `5 jan`, `dec 25 2027`, `12/25`, `2027-01-15`, `15th`). The
+         * words are English; numbers with a unit, 24-hour times and ISO dates read the same in
+         * every language. `month_first`: a slash date is month then day, as in the app's language
+         * (English, Japanese, Korean, Chinese, Hungarian), else day then month. `None` when it is
+         * not a time, is past, or is longer than 64 characters. Memory only.
+         */ fun `parseSnoozeText`(`text`: kotlin.String, `nowMs`: kotlin.Long, `monthFirst`: kotlin.Boolean): SnoozeGuess? {
+            return FfiConverterOptionalTypeSnoozeGuess.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_parse_snooze_text(
+    
+        
+        FfiConverterString.lower(`text`),
+        FfiConverterLong.lower(`nowMs`),
+        FfiConverterBoolean.lower(`monthFirst`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * A typed time of day for a snooze or a send later ("4:30 PM", "4:30pm", "16:30", "430p",
+         * "4", "noon"), as the Mac reads it: without AM or PM, 1 to 7 is the afternoon unless it is
+         * written with a leading zero ("07:00"). `None` when it is not a time. Pass it to
+         * `next_time_of_day`, or with a day to `day_time`. Memory only.
+         */ fun `parseTimeOfDay`(`text`: kotlin.String): TimeOfDay? {
+            return FfiConverterOptionalTypeTimeOfDay.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_parse_time_of_day(
+    
+        
+        FfiConverterString.lower(`text`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Forms to type, for the Snooze menu field's placeholder (`short`) and the hint under it,
+         * as the Mac shows them: with English's words when the app is in English (`english`),
+         * else only forms every language reads ("7d, 2w, 1h, 30min, 16:30, 2028-01-15"). Memory
+         * only.
+         */ fun `snoozeTextExamples`(`english`: kotlin.Boolean, `short`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_snooze_text_examples(
+    
+        
+        FfiConverterBoolean.lower(`english`),
+        FfiConverterBoolean.lower(`short`),_status)
 }
     )
     }
@@ -20701,6 +22763,78 @@ public object FfiConverterSequenceOptionalTypeThreadRow: FfiConverterRustBuffer<
     UniffiLib.uniffi_nimbra_ffi_fn_func_send_later_times(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * Prepares a picture the user chose for a signature (PNG, JPEG, GIF or WebP, up to 10 MB)
+         * and keeps it: turned upright, made small enough for a signature and written again as
+         * PNG or JPEG of at most 100 KB, which also leaves out what else the file carried (where
+         * and when a photo was taken). Refused (`invalid`, with words to show) when it is too
+         * large, not a picture, or too detailed to fit; `failed` when it could not be kept. The
+         * same picture is kept once. Disk.
+         */
+    @Throws(NimbraException::class) fun `addSignaturePicture`(`bytes`: kotlin.ByteArray): KeptSignaturePicture {
+            return FfiConverterTypeKeptSignaturePicture.lift(
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_add_signature_picture(
+    
+        
+        FfiConverterByteArray.lower(`bytes`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * A signature's HTML as a web view shows it: each kept picture as a `data:` image, and one
+         * no longer kept left out. Show it, never save it (save the HTML with `nimbra-sig:`). Disk.
+         */ fun `signatureHtmlShown`(`html`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_signature_html_shown(
+    
+        
+        FfiConverterString.lower(`html`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The kept picture a signature's `<img src>` points to (`nimbra-sig:…`), as a `data:`
+         * address for a web view or an image view; `None` when it is not one, or is no longer
+         * kept. Disk.
+         */ fun `signaturePictureDataUri`(`src`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_signature_picture_data_uri(
+    
+        
+        FfiConverterString.lower(`src`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * A signature's HTML (`text_html`, may be empty) with a kept picture put in where
+         * `placement` says, at `size`, described by `alt` (for those who cannot see it, and for
+         * the text part of a message): what to hand `update_signature`. The text as it is when
+         * `picture` is not a kept one. Memory only.
+         */ fun `signaturePictureHtml`(`textHtml`: kotlin.String, `picture`: KeptSignaturePicture, `alt`: kotlin.String, `placement`: SignaturePicturePlacement, `size`: SignaturePictureSize): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_signature_picture_html(
+    
+        
+        FfiConverterString.lower(`textHtml`),
+        FfiConverterTypeKeptSignaturePicture.lower(`picture`),
+        FfiConverterString.lower(`alt`),
+        FfiConverterTypeSignaturePicturePlacement.lower(`placement`),
+        FfiConverterTypeSignaturePictureSize.lower(`size`),_status)
 }
     )
     }

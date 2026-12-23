@@ -15,6 +15,7 @@
 
 uniffi::setup_scaffolding!();
 
+mod account_settings;
 mod backup;
 mod composing;
 mod dns;
@@ -22,17 +23,20 @@ mod engine;
 mod error;
 mod links;
 mod mailboxes;
+mod messages;
 mod openpgp;
 mod push;
 mod secrets;
 mod security;
 mod sending;
+mod signature_pictures;
 mod smime;
 mod spaces;
 mod system_contacts;
 mod types;
 mod watching;
 
+pub use account_settings::{FolderRole, RoleFolder};
 pub use backup::{BackupReview, settings_backup_file_name};
 pub use composing::{
     draft_parts, message_html, message_html_quoting, split_draft_html, text_to_html,
@@ -40,7 +44,14 @@ pub use composing::{
 pub use dns::{DnsError, DnsResolver, MxRecord, use_dns_resolver};
 pub use engine::Engine;
 pub use error::{AppPasswordProvider, NimbraError};
-pub use links::{MailtoDraft, Unsubscribe, fetch_remote_image, parse_mailto, unsubscribe_action};
+pub use links::{
+    MailtoDraft, Unsubscribe, fetch_remote_image, is_nimbra_link, message_link, parse_mailto,
+    parse_message_link, unsubscribe_action,
+};
+pub use messages::{
+    CalendarDay, LinkedMessage, SnoozeGuess, SnoozeLabel, next_time_of_day, parse_snooze_text,
+    parse_time_of_day, snooze_text_examples,
+};
 pub use openpgp::{
     KnownOpenPgpKey, OpenPgpKey, OpenPgpKeyOrigin, OpenPgpKeyTrust, is_openpgp_key_file,
 };
@@ -54,6 +65,10 @@ pub use security::{
     MessageSignature, ProtectionProblem, SecurityCertificate, SecurityScheme, SignatureVerdict,
 };
 pub use sending::{OutgoingSend, send_later_times};
+pub use signature_pictures::{
+    KeptSignaturePicture, SignaturePicturePlacement, SignaturePictureSize, add_signature_picture,
+    signature_html_shown, signature_picture_data_uri, signature_picture_html,
+};
 pub use system_contacts::{ContactEmail, FoundPerson, SystemContact};
 pub use types::*;
 pub use watching::ChangeWatch;

@@ -16,6 +16,13 @@ fn rows(rows: &[Row]) -> Vec<ThreadRow> {
     rows.iter().map(ThreadRow::from).collect()
 }
 
+impl Engine {
+    /// `rows` of `view` as a list shows them (`Engine::shown_rows`).
+    fn rows_in(&self, account: Option<&str>, view: View, list: &[Row]) -> Vec<ThreadRow> {
+        self.shown_rows(account, view, rows(list))
+    }
+}
+
 #[uniffi::export]
 impl Engine {
     /// The mailboxes an account lists, in order: the Split Inbox (Gmail's inbox and its
@@ -93,7 +100,11 @@ impl Engine {
     pub fn cached_threads(&self, account_id: String, mailbox: Mailbox) -> Result<Vec<ThreadRow>> {
         let open = self.connect(&account_id)?;
         let (view, label) = mailbox.view();
-        Ok(rows(&listing::stored(&open.store, view, label)))
+        Ok(self.rows_in(
+            Some(&account_id),
+            view,
+            &listing::stored(&open.store, view, label),
+        ))
     }
 
     /// Brings a mailbox up to date and keeps it: from the change feed when the device
@@ -136,7 +147,7 @@ impl Engine {
             }
         }
         Ok(ThreadPage {
-            threads: rows(&list),
+            threads: self.rows_in(Some(&account_id), view, &list),
             next_page: refreshed.next_page,
         })
     }
@@ -155,7 +166,7 @@ impl Engine {
         let (view, label) = mailbox.view();
         let (fresh, next_page) = listing::more(&*open.client, &open.store, view, label, &page)?;
         Ok(ThreadPage {
-            threads: rows(&fresh),
+            threads: self.rows_in(Some(&account_id), view, &fresh),
             next_page,
         })
     }
@@ -236,7 +247,7 @@ impl Engine {
             );
         }
         listing::sort_newest_first(&mut all);
-        Ok(rows(&all))
+        Ok(self.rows_in(None, view, &all))
     }
 
     /// All inboxes: the newest `per_account` inbox threads of every account (in whole
@@ -308,7 +319,7 @@ impl Engine {
             .collect();
         unread.sort_by(|a, b| a.label_id.cmp(&b.label_id));
         Ok(AllInboxesPage {
-            threads: rows(&all.rows),
+            threads: self.rows_in(None, view, &all.rows),
             unread,
             failed_accounts: all.failed as u32,
         })

@@ -99,6 +99,7 @@ pub mod signin_page;
 pub mod smime;
 pub mod smtp;
 pub mod snooze;
+pub mod snooze_text;
 pub mod store;
 pub mod svg;
 pub mod system_contacts;
