@@ -174,6 +174,11 @@ pub struct Settings {
     /// Read and change it through `scheme_of` and `set_scheme_of`.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub scheme: std::collections::HashMap<String, crate::protection::Scheme>,
+    /// "Always Bcc": addresses every message an account sends gets as Bcc, its aliases'
+    /// too, by account id, only accounts with some. Read and change it through
+    /// `always_bcc_of` and `set_always_bcc_of`. An older version passes over the field.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub always_bcc: std::collections::HashMap<String, Vec<String>>,
     /// Where sender pictures come from, in the order they are asked (`avatars::Source`), each
     /// on or off. Always whole (`avatars::normalize`): read it as is, change it through
     /// `set_avatar_sources`.
@@ -1293,6 +1298,7 @@ impl Default for Settings {
             smime: Default::default(),
             openpgp: Default::default(),
             scheme: Default::default(),
+            always_bcc: Default::default(),
             avatar_sources: crate::avatars::normalize(&[]),
             notification_pictures: true,
             notification_actions: vec![NotificationAction::Archive, NotificationAction::MarkRead],
@@ -2047,6 +2053,35 @@ impl Settings {
             self.smime.remove(account);
         }
         before != protection
+    }
+
+    /// The addresses every message `account` sends gets as Bcc (`always_bcc`): none unless
+    /// chosen.
+    pub fn always_bcc_of(&self, account: &str) -> &[String] {
+        self.always_bcc.get(account).map_or(&[], Vec::as_slice)
+    }
+
+    /// Chooses the addresses every message `account` sends gets as Bcc: each trimmed, kept
+    /// only when it is an address (`mail::is_address`) and once, case aside, in the order
+    /// given. None leaves the account out. Returns whether it changed.
+    pub fn set_always_bcc_of(&mut self, account: &str, addresses: &[String]) -> bool {
+        let mut kept: Vec<String> = Vec::new();
+        for address in addresses.iter().map(|a| a.trim()) {
+            if crate::mail::is_address(address)
+                && !kept.iter().any(|k| k.eq_ignore_ascii_case(address))
+            {
+                kept.push(address.to_string());
+            }
+        }
+        if kept.as_slice() == self.always_bcc_of(account) {
+            return false;
+        }
+        if kept.is_empty() {
+            self.always_bcc.remove(account);
+        } else {
+            self.always_bcc.insert(account.to_string(), kept);
+        }
+        true
     }
 
     /// What new mail from `account` asks for by default with OpenPGP (`openpgp`): nothing
@@ -3063,6 +3098,40 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn always_bcc_keeps_each_address_once_and_drops_the_rest() {
+        let mut settings = Settings::default();
+        assert!(settings.always_bcc_of("a").is_empty());
+        let typed = [
+            " crm@example.com ".to_string(),
+            "not an address".to_string(),
+            "CRM@example.com".to_string(),
+            "me@example.org".to_string(),
+        ];
+        assert!(settings.set_always_bcc_of("a", &typed));
+        assert_eq!(
+            settings.always_bcc_of("a"),
+            ["crm@example.com", "me@example.org"]
+        );
+        // The same again changes nothing; another account has its own.
+        assert!(!settings.set_always_bcc_of("a", &typed));
+        assert!(settings.always_bcc_of("b").is_empty());
+        // Kept across a save, and gone from the file once emptied.
+        let saved = serde_json::to_string(&settings).unwrap();
+        let read: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            read.always_bcc_of("a"),
+            ["crm@example.com", "me@example.org"]
+        );
+        assert!(settings.set_always_bcc_of("a", &[]));
+        assert!(settings.always_bcc.is_empty());
+        assert!(
+            !serde_json::to_string(&settings)
+                .unwrap()
+                .contains("always_bcc")
+        );
+    }
 
     #[test]
     fn an_account_is_listed_by_its_nickname_else_its_address() {

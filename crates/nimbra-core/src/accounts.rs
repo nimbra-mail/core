@@ -430,7 +430,7 @@ pub fn clear_kept_mail(store: &Arc<store::Store>, client: &mail::Client) {
 
 /// Takes an account out of the settings: its entry, its signatures, its label colours, its
 /// own "Keep mail on this Mac for", its S/MIME and OpenPGP defaults and chosen standard,
-/// and its place as the default account. The last account on going, the first one turned off comes on.
+/// its Always Bcc, and its place as the default account. The last account on going, the first one turned off comes on.
 pub fn remove(settings: &mut Settings, id: &str) {
     settings.accounts.retain(|a| a.id != id);
     settings.off_accounts.remove(id);
@@ -442,6 +442,7 @@ pub fn remove(settings: &mut Settings, id: &str) {
     settings.smime.remove(id);
     settings.openpgp.remove(id);
     settings.scheme.remove(id);
+    settings.always_bcc.remove(id);
     if settings.default_account.as_deref() == Some(id) {
         settings.default_account = None;
     }
@@ -553,6 +554,7 @@ mod tests {
         let id = settings.add_signature("c1").unwrap();
         settings.set_scheme_of("c1", Some(crate::protection::Scheme::OpenPgp));
         settings.set_scheme_of("b1", Some(crate::protection::Scheme::Smime));
+        settings.set_always_bcc_of("c1", &["crm@example.com".to_string()]);
         assert!(turn_off(&mut settings, "b1"));
         assert!(turn_off(&mut settings, "c1"));
         // Removed while off, it goes for good.
@@ -560,6 +562,7 @@ mod tests {
         assert!(!settings.is_off("c1"));
         assert!(settings.signature(&id).is_none());
         assert_eq!(settings.scheme_of("c1"), None);
+        assert!(settings.always_bcc_of("c1").is_empty());
         assert_eq!(
             settings.scheme_of("b1"),
             Some(crate::protection::Scheme::Smime)
