@@ -129,7 +129,13 @@ pub(crate) fn plan(
             if folders_only && !own(email) {
                 if let Some(first) = add_ids.first() {
                     new = vec![first.clone()];
-                } else if new.is_empty() {
+                } else if new.is_empty()
+                    && !inbox
+                        .as_ref()
+                        .is_some_and(|inbox| remove_ids.contains(inbox))
+                {
+                    // Out of a label's mailbox, back to the inbox; out of the inbox (Done),
+                    // to Archive below.
                     new.extend(inbox.clone());
                 }
             }

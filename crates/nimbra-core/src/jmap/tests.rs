@@ -1508,6 +1508,11 @@ fn a_server_that_keeps_mail_in_one_mailbox_moves_it_for_a_label() {
     assert!(mailboxes_of(&fake, &ana).iter().all(|m| m == &["Work"]));
     client.remove_label(&ana, &work.id).unwrap();
     assert!(mailboxes_of(&fake, &ana).iter().all(|m| m == &["Inbox"]));
+    // Done files it in Archive, and it comes back from there.
+    client.change(&ana, Change::Archive).unwrap();
+    assert!(mailboxes_of(&fake, &ana).iter().all(|m| m == &["Archive"]));
+    client.change(&ana, Change::Unarchive).unwrap();
+    assert!(mailboxes_of(&fake, &ana).iter().all(|m| m == &["Inbox"]));
     let fake = Fake::start();
     let client = fake.client();
     client.profile().unwrap();
