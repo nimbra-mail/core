@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+- **Four more colour sets.** `ThemeColors` has `Catppuccin`, `TokyoNight`, `Gruvbox` and `RosePine`, before `Custom` in `ALL`. A version without them reads their names as Nimbra. Thanks, [MDrueke](https://github.com/MDrueke).
+
 ## [0.1.123] - 2026-12-24
 
 ### Added

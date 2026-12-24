@@ -1239,6 +1239,10 @@ pub enum ThemeColors {
     Nord,
     JetBrains,
     Meridian,
+    Catppuccin,
+    TokyoNight,
+    Gruvbox,
+    RosePine,
     /// The user's own (`Settings::custom_colors`).
     Custom,
     // Last, for `serde(other)`.
@@ -1249,13 +1253,17 @@ pub enum ThemeColors {
 
 impl ThemeColors {
     /// Every set, in the order they are offered.
-    pub const ALL: [ThemeColors; 7] = [
+    pub const ALL: [ThemeColors; 11] = [
         ThemeColors::Nimbra,
         ThemeColors::Mono,
         ThemeColors::One,
         ThemeColors::Nord,
         ThemeColors::JetBrains,
         ThemeColors::Meridian,
+        ThemeColors::Catppuccin,
+        ThemeColors::TokyoNight,
+        ThemeColors::Gruvbox,
+        ThemeColors::RosePine,
         ThemeColors::Custom,
     ];
 
@@ -1267,6 +1275,10 @@ impl ThemeColors {
             ThemeColors::Nord => "Nord",
             ThemeColors::JetBrains => "JetBrains",
             ThemeColors::Meridian => "Meridian",
+            ThemeColors::Catppuccin => "Catppuccin",
+            ThemeColors::TokyoNight => "Tokyo Night",
+            ThemeColors::Gruvbox => "Gruvbox",
+            ThemeColors::RosePine => "Rosé Pine",
             ThemeColors::Custom => "Custom",
         }
     }
@@ -3496,6 +3508,19 @@ mod tests {
         assert_eq!(settings.theme_colors, ThemeColors::Nimbra);
         let nord: Settings = serde_json::from_str(r#"{"theme_colors":"nord"}"#).unwrap();
         assert_eq!(nord.theme_colors, ThemeColors::Nord);
+        for (name, colors) in [
+            ("catppuccin", ThemeColors::Catppuccin),
+            ("tokyonight", ThemeColors::TokyoNight),
+            ("gruvbox", ThemeColors::Gruvbox),
+            ("rosepine", ThemeColors::RosePine),
+        ] {
+            assert_eq!(
+                serde_json::to_string(&colors).unwrap(),
+                format!("\"{name}\"")
+            );
+            let read: ThemeColors = serde_json::from_str(&format!("\"{name}\"")).unwrap();
+            assert_eq!(read, colors);
+        }
         let newer: Settings = serde_json::from_str(r#"{"theme_colors":"later"}"#).unwrap();
         assert_eq!(newer.theme_colors, ThemeColors::Nimbra);
         let own: Settings = serde_json::from_str(
