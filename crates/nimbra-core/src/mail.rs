@@ -2811,6 +2811,11 @@ pub trait Provider: Send + Sync {
     /// (`MailStore::listed`): a search of older mail then costs the list alone. Nothing for
     /// a provider whose rows cost nothing more to list.
     fn keep_listed_in(&self, _db: &std::sync::Arc<crate::mailstore::MailStore>) {}
+    /// Connects and signs in ahead of the first request, so that one does not wait for it:
+    /// at launch, after `keep_rows_in`, which brings what is known of the server. A failure
+    /// is let be: the next request tries again and says so. Blocking (network). The default
+    /// does nothing, where there is no connection to keep.
+    fn warm(&self) {}
     /// What changed since a point in the change feed.
     fn history(&self, start: &str) -> Result<Changes>;
     /// Waits up to `timeout` for the server to say something changed, and says whether it
@@ -3108,7 +3113,14 @@ pub trait Provider: Send + Sync {
         }
         Ok(deleted)
     }
+    /// The account's own labels (IMAP: its folders). Asked for again just after they were
+    /// listed, IMAP gives the same ones. Blocking (network).
     fn labels(&self) -> Result<Vec<Label>>;
+    /// `labels`, always as the server lists them now: when the user asks to reload.
+    /// Blocking (network).
+    fn fresh_labels(&self) -> Result<Vec<Label>> {
+        self.labels()
+    }
     /// Whether the account keeps each message in one folder (Zoho, or a server seen to move
     /// a message it was asked to copy): a label is then a folder a conversation moves to,
     /// not one it is added to, so the app offers Move to rather than labels. Not blocking:

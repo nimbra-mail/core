@@ -93,6 +93,10 @@ const SPARE_IDLE: Duration = Duration::from_secs(10 * 60);
 const LOG_KEEP: usize = 5000;
 /// Folders other than the inbox, Sent and Drafts are looked at this often by the feed.
 const SLOW_SYNC: Duration = Duration::from_secs(300);
+/// How long the folders just listed answer `Provider::labels` without a LIST of their own.
+/// At launch three things ask for them in a row, and each LIST is a round trip the first
+/// look at the inbox waits for.
+const FOLDERS_FRESH: Duration = Duration::from_secs(10);
 /// How often a check that changed nothing in the index still saves it (`save_due`), for what
 /// it learned of each folder (where it is up to, when it was last looked at).
 const SAVE_EVERY: Duration = Duration::from_secs(300);
@@ -2120,6 +2124,8 @@ pub struct Client {
     folders: Mutex<Option<Vec<Folder>>>,
     /// The folders as last listed, kept past a dropped connection (`role_folders`).
     listed: Mutex<Vec<Folder>>,
+    /// When the server last listed them (`FOLDERS_FRESH`).
+    listed_at: Mutex<Option<Instant>>,
     /// How the server writes a folder inside another, as the folders were last listed.
     hierarchy: Mutex<Hierarchy>,
     state: Mutex<State>,
@@ -2425,6 +2431,7 @@ impl Client {
             search_totals: Mutex::default(),
             folders: Mutex::new(None),
             listed: Mutex::new(Vec::new()),
+            listed_at: Mutex::new(None),
             hierarchy: Mutex::new(Hierarchy::default()),
             state: Mutex::new(State::default()),
             store: Mutex::new(None),
@@ -3317,6 +3324,7 @@ impl Client {
         *self.hierarchy.lock().unwrap() = hierarchy;
         *self.folders.lock().unwrap() = Some(folders.clone());
         *self.listed.lock().unwrap() = folders.clone();
+        *self.listed_at.lock().unwrap() = Some(Instant::now());
         Ok(folders)
     }
 
@@ -7059,6 +7067,10 @@ impl Provider for Client {
         changed || reset
     }
 
+    fn warm(&self) {
+        let _ = self.with(true, |_| Ok(()));
+    }
+
     fn reset_watch(&self) {
         self.watch.reset();
         *self.inbox_heard.lock().unwrap() = None;
@@ -7788,9 +7800,14 @@ impl Provider for Client {
         self.after_change(id, &touched)
     }
 
+    /// From the folders as listed, for `FOLDERS_FRESH`: a folder made, renamed or deleted
+    /// here, and a connection that broke, forget them at once.
     fn labels(&self) -> Result<Vec<Label>> {
         let folders = self.with(true, |connection| {
-            *self.folders.lock().unwrap() = None;
+            let listed = *self.listed_at.lock().unwrap();
+            if listed.is_none_or(|at| at.elapsed() >= FOLDERS_FRESH) {
+                *self.folders.lock().unwrap() = None;
+            }
             self.folders(connection)
         })?;
         let hierarchy = self.hierarchy.lock().unwrap().clone();
@@ -7810,6 +7827,11 @@ impl Provider for Client {
         }
         crate::listing::sort_labels(&mut labels);
         Ok(labels)
+    }
+
+    fn fresh_labels(&self) -> Result<Vec<Label>> {
+        *self.folders.lock().unwrap() = None;
+        self.labels()
     }
 
     /// Where the server lets a client make its own keywords (the inbox's PERMANENTFLAGS

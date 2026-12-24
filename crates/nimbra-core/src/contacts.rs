@@ -809,6 +809,9 @@ impl<P: Provider> Provider for Learning<P> {
     fn wait_for_change(&self, timeout: Duration) -> bool {
         self.inner.wait_for_change(timeout)
     }
+    fn warm(&self) {
+        self.inner.warm();
+    }
     fn reset_watch(&self) {
         self.inner.reset_watch();
     }
@@ -985,6 +988,9 @@ impl<P: Provider> Provider for Learning<P> {
     }
     fn labels(&self) -> Result<Vec<Label>> {
         self.inner.labels()
+    }
+    fn fresh_labels(&self) -> Result<Vec<Label>> {
+        self.inner.fresh_labels()
     }
     fn folders_only(&self) -> bool {
         self.inner.folders_only()

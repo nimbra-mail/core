@@ -801,7 +801,8 @@ impl Engine {
     /// The account's own labels (IMAP: its folders), each with its colour. Network.
     pub fn labels(&self, account_id: String) -> Result<Vec<Label>> {
         let open = self.connect(&account_id)?;
-        let mut labels = open.client.labels()?;
+        // The app asks when its mailboxes are shown or pulled down: as they are now.
+        let mut labels = open.client.fresh_labels()?;
         listing::sort_labels(&mut labels);
         Self::keep_labels(&open, |kept| *kept = labels.clone())?;
         Ok(labels

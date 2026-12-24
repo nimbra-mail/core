@@ -504,13 +504,40 @@ impl Dove {
                     return format!("* LIST (\\Noselect) \"/\" \"\"\r\n{tag} OK done.\r\n");
                 }
                 let mut out = String::new();
-                for (attributes, name) in DOVE_FOLDERS {
+                for name in self.folders.lock().unwrap().keys() {
+                    let known = DOVE_FOLDERS.iter().find(|(_, n)| n == name);
+                    let attributes = known.map_or("\\HasNoChildren", |(a, _)| a);
                     out.push_str(&format!(
                         "* LIST ({attributes}) \"/\" {}\r\n",
                         astring(name)
                     ));
                 }
                 out + &format!("{tag} OK done.\r\n")
+            }
+            "CREATE" => {
+                let (folder, _) = mailbox_arg(args);
+                self.folders.lock().unwrap().insert(folder, Vec::new());
+                format!("{tag} OK Create completed.\r\n")
+            }
+            "RENAME" => {
+                let (from, to) = mailbox_arg(args);
+                let (to, _) = mailbox_arg(to);
+                let mut folders = self.folders.lock().unwrap();
+                let Some(mail) = folders.remove(&from) else {
+                    return format!("{tag} NO Mailbox doesn't exist.\r\n");
+                };
+                folders.insert(to, mail);
+                format!("{tag} OK Rename completed.\r\n")
+            }
+            // Only one with no mail in it, as some servers have it.
+            "DELETE" => {
+                let (folder, _) = mailbox_arg(args);
+                let mut folders = self.folders.lock().unwrap();
+                if folders.get(&folder).is_none_or(|mail| !mail.is_empty()) {
+                    return format!("{tag} NO Mailbox cannot be deleted.\r\n");
+                }
+                folders.remove(&folder);
+                format!("{tag} OK Delete completed.\r\n")
             }
             "SELECT" | "EXAMINE" => {
                 let (folder, _) = mailbox_arg(args);
@@ -1150,6 +1177,57 @@ fn a_server_without_star_keeps_no_tags() {
     assert!(client.delete_label(&tag_of("Work")).is_err());
     assert!(client.rename_label(&tag_of("Work"), "Job").is_err());
     assert_eq!(dove.keywords("INBOX", 1), ["Work"]);
+}
+
+/// Client::labels: asked for in a row, as at launch, the folders are listed once. One made,
+/// renamed or deleted here shows at once; one made elsewhere does when they are asked for
+/// afresh (`fresh_labels`), or once the listing is `FOLDERS_FRESH` old.
+#[test]
+fn folders_asked_for_in_a_row_are_listed_once() {
+    let dove = Dove::start(Setup::default(), mailbox());
+    let client = dove.client();
+    let names = |labels: Result<Vec<Label>>| -> Vec<String> {
+        labels.unwrap().into_iter().map(|l| l.name).collect()
+    };
+    let lists = || {
+        let sent = dove.take_commands();
+        sent.iter().filter(|c| c.starts_with("LIST")).count()
+    };
+    client.profile().unwrap();
+    assert_eq!(names(client.labels()), ["Work"]);
+    assert_eq!(crate::blocking::find_label(&client).unwrap(), None);
+    assert_eq!(lists(), 1);
+
+    let trips = client.create_label("Trips").unwrap();
+    assert_eq!(names(client.labels()), ["Trips", "Work"]);
+    client.rename_label(&trips.id, "Travel").unwrap();
+    assert_eq!(names(client.labels()), ["Travel", "Work"]);
+    client.delete_label(&label_id("Travel")).unwrap();
+    assert_eq!(names(client.labels()), ["Work"]);
+
+    let elsewhere = |name: &str| {
+        let mut folders = dove.folders.lock().unwrap();
+        folders.insert(name.to_string(), Vec::new());
+    };
+    elsewhere("Phone");
+    assert_eq!(names(client.labels()), ["Work"]);
+    assert_eq!(names(client.fresh_labels()), ["Phone", "Work"]);
+    elsewhere("Web");
+    *client.listed_at.lock().unwrap() = Instant::now().checked_sub(FOLDERS_FRESH);
+    assert_eq!(names(client.labels()), ["Phone", "Web", "Work"]);
+}
+
+/// Client::warm: signs in and asks for nothing more, and the first request after it goes on
+/// that connection.
+#[test]
+fn a_warmed_connection_is_the_one_the_first_request_uses() {
+    let dove = Dove::start(Setup::default(), mailbox());
+    let client = dove.client();
+    client.warm();
+    let sent = dove.take_commands();
+    assert_eq!(sent, ["CAPABILITY", "CAPABILITY"], "before and after LOGIN");
+    client.profile().unwrap();
+    assert_eq!(dove.take_commands(), ["LIST \"\" *"]);
 }
 
 /// Against a real Dovecot, when asked for (`cargo test -- --ignored live`), as
