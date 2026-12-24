@@ -1007,6 +1007,8 @@ impl State {
 struct Abilities {
     uid_move: bool,
     uidplus: bool,
+    /// UNSELECT (RFC 3691): leaves the folder open without CLOSE (`Client::status`).
+    unselect: bool,
     /// CONDSTORE (or QRESYNC, which includes it): mod-sequences, CHANGEDSINCE.
     condstore: bool,
     /// QRESYNC (RFC 7162), turned on: a look at a folder learns what went (VANISHED) in
@@ -2789,6 +2791,7 @@ impl Client {
             Abilities {
                 uid_move: c("MOVE"),
                 uidplus: c("UIDPLUS"),
+                unselect: c("UNSELECT"),
                 condstore: c("CONDSTORE") || c("QRESYNC"),
                 qresync: false,
                 preview: c("PREVIEW"),
@@ -3346,6 +3349,31 @@ impl Client {
 
     fn select(connection: &mut Connection, folder: &str) -> Result<::imap::types::Mailbox> {
         connection.fetcher().select(folder)
+    }
+
+    /// STATUS `items` of `folder`. It is not for the folder open (RFC 3501), so that one is
+    /// left first or, where the server has no UNSELECT, opened again (a folder left open is
+    /// not up to date: `Fetcher::raw`) and searched for its unread. Never left with CLOSE,
+    /// which erases every message marked \Deleted there, those another client marked too.
+    fn status(
+        connection: &mut Connection,
+        folder: &str,
+        items: &str,
+    ) -> Result<::imap::types::Mailbox> {
+        if connection.selected.as_deref() == Some(folder) {
+            if !connection.abilities.unselect {
+                let mut mailbox = Self::select(connection, folder)?;
+                // What SELECT calls UNSEEN is the first unread message, not how many.
+                if mailbox.exists > 0 && items.contains("UNSEEN") {
+                    let unread = Self::uid_search(connection, "UNSEEN")?;
+                    mailbox.unseen = Some(unread.len() as u32);
+                }
+                return Ok(mailbox);
+            }
+            connection.selected = None;
+            let _ = connection.session.run_command_and_check_ok("UNSELECT");
+        }
+        Ok(connection.session.status(folder, items)?)
     }
 
     // ---------------------------------------------------------------- index
@@ -4333,12 +4361,7 @@ impl Client {
         let next = match listed.and_then(|listed| listed.get(&folder.name)) {
             Some(status) => status.uid_next,
             None => {
-                if connection.selected.as_deref() == Some(folder.name.as_str()) {
-                    // STATUS is not for the selected folder (RFC 3501).
-                    connection.selected = None;
-                    let _ = connection.session.close();
-                }
-                let Ok(status) = connection.session.status(&folder.name, "(UIDNEXT)") else {
+                let Ok(status) = Self::status(connection, &folder.name, "(UIDNEXT)") else {
                     return false;
                 };
                 status.uid_next
@@ -7998,8 +8021,8 @@ impl Provider for Client {
                 )),
             }
             if connection.selected.as_deref() == Some(folder.as_str()) {
-                let _ = connection.session.close();
-                connection.selected = None;
+                // Not with CLOSE (`status`): the server may still refuse the DELETE.
+                let _ = Self::select(connection, "INBOX");
             }
             connection.session.delete(&folder)?;
             *self.folders.lock().unwrap() = None;
@@ -8174,17 +8197,10 @@ impl Client {
                 continue;
             }
             let status = self.with(true, |connection| {
-                if connection.selected.as_deref() == Some(folder.name.as_str()) {
-                    // STATUS is not for the selected folder (RFC 3501).
-                    connection.selected = None;
-                    let _ = connection.session.close();
-                }
-                match connection.session.status(&folder.name, items) {
+                match Self::status(connection, &folder.name, items) {
                     Ok(status) => Ok(Some(status)),
-                    Err(error) => {
-                        let error = anyhow::Error::new(error);
-                        if broken(&error) { Err(error) } else { Ok(None) }
-                    }
+                    Err(error) if broken(&error) => Err(error),
+                    Err(_) => Ok(None),
                 }
             });
             match status {
