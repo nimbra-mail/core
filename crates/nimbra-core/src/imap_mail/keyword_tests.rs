@@ -308,8 +308,6 @@ struct Setup {
     keywords_most: Option<usize>,
     /// UNSELECT (RFC 3691).
     unselect: bool,
-    /// SELECT says UIDNEXT (Courier's does not).
-    says_next: bool,
 }
 
 impl Default for Setup {
@@ -319,7 +317,6 @@ impl Default for Setup {
             condstore: false,
             keywords_most: None,
             unselect: false,
-            says_next: true,
         }
     }
 }
@@ -465,10 +462,11 @@ impl Dove {
         }
         let mut stream = BufReader::new(tls);
         let mut selected: Option<String> = None;
+        let mut read_only = false;
         while let Some(line) = read_line(&mut stream) {
             let (tag, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
             let (tag, rest) = (tag.to_string(), rest.to_string());
-            let reply = self.answer(&mut selected, &tag, &rest);
+            let reply = self.answer(&mut selected, &mut read_only, &tag, &rest);
             let out = stream.get_mut();
             if out
                 .write_all(reply.as_bytes())
@@ -493,7 +491,13 @@ impl Dove {
         format!("* CAPABILITY IMAP4rev1 LITERAL+ UIDPLUS{condstore}{unselect}\r\n")
     }
 
-    fn answer(&self, selected: &mut Option<String>, tag: &str, rest: &str) -> String {
+    fn answer(
+        &self,
+        selected: &mut Option<String>,
+        read_only: &mut bool,
+        tag: &str,
+        rest: &str,
+    ) -> String {
         let (verb, args) = rest.split_once(' ').unwrap_or((rest, ""));
         let verb = verb.to_ascii_uppercase();
         if verb != "LOGIN" {
@@ -537,22 +541,29 @@ impl Dove {
                 let mut out = format!(
                     "* FLAGS ({})\r\n* OK [PERMANENTFLAGS ({}{star})] Flags permitted.\r\n\
                      * {} EXISTS\r\n* 0 RECENT\r\n\
-                     * OK [UIDVALIDITY {}] UIDs valid\r\n",
+                     * OK [UIDVALIDITY {}] UIDs valid\r\n* OK [UIDNEXT {}] Predicted next UID\r\n",
                     flags.join(" "),
                     flags.join(" "),
                     mail.len(),
                     500 + DOVE_FOLDERS.iter().position(|(_, n)| *n == folder).unwrap() as u32,
+                    uid_next(mail),
                 );
-                if self.setup.says_next {
-                    let next = uid_next(mail);
-                    out.push_str(&format!("* OK [UIDNEXT {next}] Predicted next UID\r\n"));
-                }
                 if self.setup.condstore {
                     let highest = mail.iter().map(|m| m.mod_seq).max().unwrap_or(1);
                     out.push_str(&format!("* OK [HIGHESTMODSEQ {highest}] Highest\r\n"));
                 }
+                *read_only = verb == "EXAMINE";
+                let mode = if *read_only {
+                    "READ-ONLY"
+                } else {
+                    "READ-WRITE"
+                };
+                // A server may first tell of flags changed elsewhere (`select_folder`).
+                if *read_only && selected.is_some() {
+                    out.insert_str(0, "* 1 FETCH (FLAGS (\\Deleted))\r\n");
+                }
                 *selected = Some(folder);
-                out + &format!("{tag} OK [READ-WRITE] Select completed.\r\n")
+                out + &format!("{tag} OK [{mode}] {verb} completed.\r\n")
             }
             "STATUS" => {
                 let (folder, _) = mailbox_arg(args);
@@ -572,9 +583,11 @@ impl Dove {
                 *selected = None;
                 format!("{tag} OK done.\r\n")
             }
-            // Erases what is marked \Deleted, without saying so.
+            // Erases what is marked \Deleted, without saying so, unless opened with EXAMINE.
             "CLOSE" => {
-                if let Some(folder) = selected.take() {
+                if let Some(folder) = selected.take()
+                    && !*read_only
+                {
                     self.expunge(&folder, tag);
                 }
                 format!("{tag} OK done.\r\n")
@@ -959,17 +972,16 @@ fn a_tags_mailbox_searches_each_folder_and_lists_its_messages_where_they_are() {
 }
 
 /// Client::counts, unread_elsewhere, mail_came and delete_label with the folder they ask
-/// about open: it is never left with CLOSE, so a message another client marked \Deleted
-/// stays, and the count is the server's now, not as it was when the folder was opened.
+/// about open: it is left without erasing a message another client marked \Deleted, with
+/// UNSELECT or, on a server without it, EXAMINE and CLOSE.
 #[test]
 fn a_folder_open_is_counted_without_erasing_what_another_client_marked_deleted() {
-    for (unselect, says_next) in [(true, true), (false, true), (false, false)] {
+    for unselect in [true, false] {
         let mut folders = mailbox();
         folders[2].1[0].seen = false;
         let dove = Dove::start(
             Setup {
                 unselect,
-                says_next,
                 ..Setup::default()
             },
             folders,
@@ -1011,8 +1023,8 @@ fn a_folder_open_is_counted_without_erasing_what_another_client_marked_deleted()
         open().unwrap();
         assert!(client.delete_label(&work).is_err());
         let sent = dove.take_commands();
-        assert!(!sent.iter().any(|c| c == "CLOSE"), "{sent:?}");
         assert_eq!(sent.iter().any(|c| c == "UNSELECT"), unselect, "{sent:?}");
+        assert_eq!(sent.iter().any(|c| c == "CLOSE"), !unselect, "{sent:?}");
         let kept: Vec<u32> = dove.folders.lock().unwrap()["Work"]
             .iter()
             .map(|m| m.uid)

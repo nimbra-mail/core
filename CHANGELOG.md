@@ -5,7 +5,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ## [Unreleased]
 
 ### Fixed
-- **Mail that another mail program only marked as deleted is no longer erased.** On IMAP and Microsoft accounts, counting a folder's unread mail, looking for mail filed in it or trying to delete it could leave the folder with CLOSE, which makes the server remove every message marked `\Deleted` there for good. The engine no longer sends CLOSE.
+- **Mail that another mail program only marked as deleted is no longer erased.** On IMAP and Microsoft accounts, counting a folder's unread mail, looking for mail filed in it or trying to delete it could leave the folder with CLOSE, which makes the server remove every message marked `\Deleted` there for good. The engine now leaves a folder with UNSELECT or, where the server has none, opens it read-only before CLOSE, so nothing is removed.
 
 ## [0.1.124] - 2026-12-24
 
