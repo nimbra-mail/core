@@ -2113,9 +2113,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
     
     /**
      * The mailboxes an account lists, in order: the Split Inbox (the inbox and its
-     * categories, in the account's style: `inbox_categories`; by default Gmail's, and none
-     * for an account with its own servers), the other mailboxes (with the inbox first when
-     * it has no categories),
+     * categories, in the account's style: `inbox_categories`; none until they
+     * are chosen), the other mailboxes (with the inbox first when it has no categories),
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
      * them), without a shared mailbox's (`Label::shared`). Disk.
      */
@@ -4750,9 +4749,8 @@ open func loadMore(accountId: String, mailbox: Mailbox, page: String)throws  -> 
     
     /**
      * The mailboxes an account lists, in order: the Split Inbox (the inbox and its
-     * categories, in the account's style: `inbox_categories`; by default Gmail's, and none
-     * for an account with its own servers), the other mailboxes (with the inbox first when
-     * it has no categories),
+     * categories, in the account's style: `inbox_categories`; none until they
+     * are chosen), the other mailboxes (with the inbox first when it has no categories),
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
      * them), without a shared mailbox's (`Label::shared`). Disk.
      */
@@ -15478,7 +15476,7 @@ public func FfiConverterTypeMailbox_lift(_ buf: RustBuffer) throws -> Mailbox {
 public enum MailboxSection: Equatable, Hashable {
     
     /**
-     * The Split Inbox: an account whose inbox has categories (Gmail's by default).
+     * The Split Inbox: an account whose inbox has categories (none until they are chosen).
      */
     case split
     case mailboxes
@@ -21601,7 +21599,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_load_more() != 48061) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_mailboxes() != 25454) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_mailboxes() != 61535) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_read_thread() != 31198) {

@@ -2471,7 +2471,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_load_more() and 0xFFFF) != 48061) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_mailboxes() and 0xFFFF) != 25454) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_mailboxes() and 0xFFFF) != 61535) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_read_thread() and 0xFFFF) != 31198) {
@@ -4976,9 +4976,8 @@ public interface EngineInterface {
     
     /**
      * The mailboxes an account lists, in order: the Split Inbox (the inbox and its
-     * categories, in the account's style: `inbox_categories`; by default Gmail's, and none
-     * for an account with its own servers), the other mailboxes (with the inbox first when
-     * it has no categories),
+     * categories, in the account's style: `inbox_categories`; none until they
+     * are chosen), the other mailboxes (with the inbox first when it has no categories),
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
      * them), without a shared mailbox's (`Label::shared`). Disk.
      */
@@ -8254,9 +8253,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
     /**
      * The mailboxes an account lists, in order: the Split Inbox (the inbox and its
-     * categories, in the account's style: `inbox_categories`; by default Gmail's, and none
-     * for an account with its own servers), the other mailboxes (with the inbox first when
-     * it has no categories),
+     * categories, in the account's style: `inbox_categories`; none until they
+     * are chosen), the other mailboxes (with the inbox first when it has no categories),
      * then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
      * them), without a shared mailbox's (`Label::shared`). Disk.
      */
@@ -17729,7 +17727,7 @@ public object FfiConverterTypeMailbox : FfiConverterRustBuffer<Mailbox>{
 enum class MailboxSection {
     
     /**
-     * The Split Inbox: an account whose inbox has categories (Gmail's by default).
+     * The Split Inbox: an account whose inbox has categories (none until they are chosen).
      */
     SPLIT,
     MAILBOXES,
