@@ -615,6 +615,14 @@ impl Contacts {
         found
     }
 
+    /// The name the person at `address` goes by, as learnt from the account's mail: `None`
+    /// when they are not known, or only by their address. Memory only.
+    pub fn name_of(&self, address: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let known = state.book.people.get(&address.trim().to_lowercase())?;
+        (!known.name.is_empty()).then(|| known.name.clone())
+    }
+
     /// One page of the first look through the account's newest sent, then received, mail.
     /// Says whether there is more to read. Blocking, and a network request: off the main
     /// thread, and paced by the caller (`SCAN_PAUSE`). Its requests go in the background.
@@ -1566,6 +1574,23 @@ mod tests {
             addresses(&contacts.suggest("nora")),
             ["new@company.example"]
         );
+    }
+
+    #[test]
+    fn the_name_of_an_address_is_the_one_learnt_for_it() {
+        let contacts = Contacts::new("me@example.com");
+        let now = now_ms();
+        let john = person("", "John@Example.com");
+        contacts.learn(&[met(me(), &[john], now - DAY, true)]);
+        // Written to by their address alone: no name yet.
+        assert_eq!(contacts.name_of("john@example.com"), None);
+        let named = person("John Doe", "john@example.com");
+        contacts.learn(&[met(named, &[me()], now, false)]);
+        assert_eq!(
+            contacts.name_of(" JOHN@example.com ").as_deref(),
+            Some("John Doe")
+        );
+        assert_eq!(contacts.name_of("ana@example.com"), None);
     }
 
     /// A conversation opened from Spam teaches no one, nor does a draft.
