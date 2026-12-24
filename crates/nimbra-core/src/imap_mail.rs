@@ -2124,7 +2124,7 @@ pub struct Client {
     folders: Mutex<Option<Vec<Folder>>>,
     /// The folders as last listed, kept past a dropped connection (`role_folders`).
     listed: Mutex<Vec<Folder>>,
-    /// When the server last listed them (`FOLDERS_FRESH`).
+    /// When the server last listed them (`FOLDERS_FRESH`); `None` once asked for afresh.
     listed_at: Mutex<Option<Instant>>,
     /// How the server writes a folder inside another, as the folders were last listed.
     hierarchy: Mutex<Hierarchy>,
@@ -7067,10 +7067,6 @@ impl Provider for Client {
         changed || reset
     }
 
-    fn warm(&self) {
-        let _ = self.with(true, |_| Ok(()));
-    }
-
     fn reset_watch(&self) {
         self.watch.reset();
         *self.inbox_heard.lock().unwrap() = None;
@@ -7829,8 +7825,10 @@ impl Provider for Client {
         Ok(labels)
     }
 
+    /// The folders stay known until `labels` has the connection: mail is read meanwhile
+    /// (`known_folders`) without waiting for a look at every folder to end.
     fn fresh_labels(&self) -> Result<Vec<Label>> {
-        *self.folders.lock().unwrap() = None;
+        *self.listed_at.lock().unwrap() = None;
         self.labels()
     }
 

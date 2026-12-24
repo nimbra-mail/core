@@ -511,11 +511,6 @@ impl Provider for Delegated {
         self.own.wait_for_change(timeout)
     }
 
-    /// The account's own connection: the first look is at its inbox.
-    fn warm(&self) {
-        self.own.warm();
-    }
-
     fn reset_watch(&self) {
         self.own.reset_watch();
         for share in &self.shares {

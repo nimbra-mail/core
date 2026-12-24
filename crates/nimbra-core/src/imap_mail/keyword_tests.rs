@@ -1217,17 +1217,25 @@ fn folders_asked_for_in_a_row_are_listed_once() {
     assert_eq!(names(client.labels()), ["Phone", "Web", "Work"]);
 }
 
-/// Client::warm: signs in and asks for nothing more, and the first request after it goes on
-/// that connection.
+/// Client::fresh_labels: while it waits for the connection (a look for new mail has it), the
+/// folders stay known, so what is read from the index waits for nothing.
 #[test]
-fn a_warmed_connection_is_the_one_the_first_request_uses() {
+fn folders_asked_for_afresh_stay_known_while_that_waits() {
     let dove = Dove::start(Setup::default(), mailbox());
     let client = dove.client();
-    client.warm();
-    let sent = dove.take_commands();
-    assert_eq!(sent, ["CAPABILITY", "CAPABILITY"], "before and after LOGIN");
     client.profile().unwrap();
-    assert_eq!(dove.take_commands(), ["LIST \"\" *"]);
+    std::thread::scope(|scope| {
+        let busy = client.connection.lock().unwrap();
+        let fresh = scope.spawn(|| client.fresh_labels().unwrap());
+        let known = || client.folders.lock().unwrap().is_some();
+        while client.listed_at.lock().unwrap().is_some() {
+            assert!(known());
+            std::thread::yield_now();
+        }
+        assert!(known());
+        drop(busy);
+        assert_eq!(fresh.join().unwrap().len(), 1);
+    });
 }
 
 /// Against a real Dovecot, when asked for (`cargo test -- --ignored live`), as

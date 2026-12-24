@@ -5,7 +5,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ## [Unreleased]
 
 ### Changed
-- **New mail shows sooner at launch on IMAP and Microsoft accounts.** `Provider::labels` gives the folders again when they were listed in the last 10 seconds, where a launch asked the server for them up to three times; a folder made, renamed or deleted here still shows at once. `fresh_labels` always asks, for when the user reloads, and `warm` connects and signs in ahead of the first request.
+- **New mail shows sooner at launch on IMAP and Microsoft accounts.** `Provider::labels` gives the folders again when they were listed in the last 10 seconds, where a launch asked the server for them up to three times; a folder made, renamed or deleted here still shows at once. `fresh_labels` always asks, for when the user reloads.
 
 ## [0.1.124] - 2026-12-24
 
