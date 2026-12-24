@@ -56,9 +56,8 @@ impl Engine {
 #[uniffi::export]
 impl Engine {
     /// The mailboxes an account lists, in order: the Split Inbox (the inbox and its
-    /// categories, in the account's style: `inbox_categories`; by default Gmail's, and none
-    /// for an account with its own servers), the other mailboxes (with the inbox first when
-    /// it has no categories),
+    /// categories, in the account's style: `inbox_categories`; none until they
+    /// are chosen), the other mailboxes (with the inbox first when it has no categories),
     /// then its labels or folders as last fetched (`refresh_mailbox` and `labels` fetch
     /// them), without a shared mailbox's (`Label::shared`). Disk.
     pub fn mailboxes(&self, account_id: String) -> Result<Vec<MailboxEntry>> {

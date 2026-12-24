@@ -404,6 +404,10 @@ mod tests {
     fn gmail_is_never_sorted_nor_a_sender_moved_until_turned_on() {
         let engine = engine();
         let (id, fake) = fake_account(&engine, "sorted@example.com");
+        assert!(split(&engine, &id).is_empty(), "off until chosen");
+        engine
+            .set_category_style(id.clone(), CategoryStyle::Categories)
+            .unwrap();
         assert_eq!(
             split(&engine, &id),
             [

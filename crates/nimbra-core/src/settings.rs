@@ -1526,16 +1526,13 @@ impl Settings {
         self.accounts.iter().filter(|a| !self.is_off(&a.id))
     }
 
-    /// The account's inbox categories (`inbox_categories`): by default Gmail's own, and
-    /// none for an account that would have them sorted on this device.
+    /// The account's inbox categories (`inbox_categories`): none, on every kind of account,
+    /// until they are chosen.
     pub fn categories(&self, account: &AccountRef) -> CategoryStyle {
         self.inbox_categories
             .get(&account.id)
             .copied()
-            .unwrap_or(match account.kind() {
-                crate::accounts::Kind::Gmail => CategoryStyle::Categories,
-                _ => CategoryStyle::Off,
-            })
+            .unwrap_or(CategoryStyle::Off)
     }
 
     /// Which of the account's inbox mail notifies (`notifying::important`): with
@@ -2602,6 +2599,10 @@ mod tests {
             accounts: vec![gmail.clone()],
             ..Settings::default()
         };
+        assert!(!settings.has_split(&gmail), "no categories until chosen");
+        settings
+            .inbox_categories
+            .insert("a".into(), CategoryStyle::Categories);
         assert!(settings.has_split(&gmail) && !settings.sorts_inbox(&gmail));
         settings.sort_on_gmail.insert("a".into());
         assert!(settings.sorts_inbox(&gmail));
@@ -2620,7 +2621,7 @@ mod tests {
         settings.important_only.insert("b".into());
         settings
             .inbox_categories
-            .insert("b".into(), CategoryStyle::Off);
+            .insert("a".into(), CategoryStyle::Categories);
         let only: Vec<CategoryStyle> = settings
             .accounts
             .iter()

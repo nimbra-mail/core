@@ -2750,6 +2750,9 @@ pub(crate) mod tests {
             engine.refresh_mailbox(id.clone(), Mailbox::Inbox),
             Err(NimbraError::Offline)
         ));
+        engine
+            .set_category_style(id.clone(), crate::categories::CategoryStyle::Categories)
+            .unwrap();
         let entries = engine.mailboxes(id.clone()).unwrap();
         assert_eq!(entries[0].section, MailboxSection::Split);
         assert_eq!(

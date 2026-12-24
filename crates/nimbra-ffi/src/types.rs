@@ -499,7 +499,7 @@ pub struct ThreadPage {
 /// Where a mailbox goes in the list of mailboxes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum MailboxSection {
-    /// The Split Inbox: an account whose inbox has categories (Gmail's by default).
+    /// The Split Inbox: an account whose inbox has categories (none until they are chosen).
     Split,
     Mailboxes,
     /// The account's labels (IMAP: its folders).

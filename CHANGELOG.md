@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+- **Inbox categories are off until they are chosen, on Gmail too.** `Settings::categories` (and `Engine.inboxCategories`) gives `Off` for a Gmail account with no choice saved, where it gave Gmail's own categories. A saved choice stays as it is, and an app that does not set `EngineConfig.inbox_categories` lists Gmail's categories as before.
+
 ## [0.1.121] - 2026-12-23
 
 ### Fixed
