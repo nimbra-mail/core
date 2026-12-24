@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+- **`Settings::html_renderer`, the engine that draws HTML emails in the desktop app's original view** ([desktop#898](https://github.com/nimbra-mail/desktop/discussions/898)). A new public field, so a `Settings` written out field by field needs it (`..Default::default()` covers it). `HtmlRenderer::Default` (the default, and what an unknown name reads as) leaves the engine to the app, per platform and version; `WebView` and `Blitz` are the user's own choice. Kept in backups; a backup made on iOS or Android leaves it out, so importing one keeps the desktop's own.
+
 ## [0.1.124] - 2026-12-24
 
 ### Added
