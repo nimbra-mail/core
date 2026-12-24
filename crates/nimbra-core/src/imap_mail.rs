@@ -1007,6 +1007,8 @@ impl State {
 struct Abilities {
     uid_move: bool,
     uidplus: bool,
+    /// UNSELECT (RFC 3691): leaves the folder open and erases nothing (`Client::leave`).
+    unselect: bool,
     /// CONDSTORE (or QRESYNC, which includes it): mod-sequences, CHANGEDSINCE.
     condstore: bool,
     /// QRESYNC (RFC 7162), turned on: a look at a folder learns what went (VANISHED) in
@@ -2789,6 +2791,7 @@ impl Client {
             Abilities {
                 uid_move: c("MOVE"),
                 uidplus: c("UIDPLUS"),
+                unselect: c("UNSELECT"),
                 condstore: c("CONDSTORE") || c("QRESYNC"),
                 qresync: false,
                 preview: c("PREVIEW"),
@@ -3346,6 +3349,26 @@ impl Client {
 
     fn select(connection: &mut Connection, folder: &str) -> Result<::imap::types::Mailbox> {
         connection.fetcher().select(folder)
+    }
+
+    /// Leaves the folder open. Never with CLOSE alone: in a folder opened with SELECT it
+    /// erases every message marked \Deleted, those another client marked too. Where the
+    /// server has no UNSELECT, the folder is first opened read-only, and then CLOSE erases
+    /// nothing (RFC 3501, 6.4.2).
+    fn leave(connection: &mut Connection) {
+        let Some(folder) = connection.selected.take() else {
+            return;
+        };
+        let session = &mut connection.session;
+        if connection.abilities.unselect {
+            let _ = session.run_command_and_check_ok("UNSELECT");
+        } else if matches!(
+            session.examine(&folder),
+            // Opened all the same, its reply telling of changed flags (`select_folder`).
+            Ok(_) | Err(::imap::Error::Unexpected(_))
+        ) {
+            let _ = session.close();
+        }
     }
 
     // ---------------------------------------------------------------- index
@@ -4335,8 +4358,7 @@ impl Client {
             None => {
                 if connection.selected.as_deref() == Some(folder.name.as_str()) {
                     // STATUS is not for the selected folder (RFC 3501).
-                    connection.selected = None;
-                    let _ = connection.session.close();
+                    Self::leave(connection);
                 }
                 let Ok(status) = connection.session.status(&folder.name, "(UIDNEXT)") else {
                     return false;
@@ -7998,8 +8020,7 @@ impl Provider for Client {
                 )),
             }
             if connection.selected.as_deref() == Some(folder.as_str()) {
-                let _ = connection.session.close();
-                connection.selected = None;
+                Self::leave(connection);
             }
             connection.session.delete(&folder)?;
             *self.folders.lock().unwrap() = None;
@@ -8176,8 +8197,7 @@ impl Client {
             let status = self.with(true, |connection| {
                 if connection.selected.as_deref() == Some(folder.name.as_str()) {
                     // STATUS is not for the selected folder (RFC 3501).
-                    connection.selected = None;
-                    let _ = connection.session.close();
+                    Self::leave(connection);
                 }
                 match connection.session.status(&folder.name, items) {
                     Ok(status) => Ok(Some(status)),
