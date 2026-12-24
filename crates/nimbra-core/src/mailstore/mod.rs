@@ -794,21 +794,9 @@ impl MailStore {
 
     /// How many threads are kept, and how many with their messages. Blocking (disk).
     pub fn counts(&self) -> Result<(u64, u64)> {
-        let kind = rows_of(false);
         self.read(|db| {
-            let threads: i64 = db.query_row(
-                &format!("SELECT count(*) FROM threads WHERE {kind}"),
-                [],
-                |r| r.get(0),
-            )?;
-            let contents: i64 = db.query_row(
-                &format!(
-                    "SELECT count(*) FROM contents c JOIN threads t ON t.rowid = c.thread
-                     WHERE {kind}"
-                ),
-                [],
-                |r| r.get(0),
-            )?;
+            let (threads, contents): (i64, i64) =
+                db.query_row(&counts_sql(), [], |r| Ok((r.get(0)?, r.get(1)?)))?;
             Ok((threads as u64, contents as u64))
         })
     }
@@ -1690,6 +1678,20 @@ fn rows_of(messages: bool) -> &'static str {
         ]
     });
     &KINDS[usize::from(messages)]
+}
+
+/// The rows of the threads kept with their messages, in SQL, for `rowid IN`: read once from
+/// the small index on `contents.opened_ms`, which holds them. Without the `+`, SQLite looks
+/// each thread up in `contents` instead, reading and decrypting about a page for each.
+const WITH_CONTENTS: &str = "(SELECT +thread FROM contents)";
+
+/// `MailStore::counts`: the threads kept, and how many of them with their messages.
+fn counts_sql() -> String {
+    format!(
+        "SELECT count(*), count(CASE WHEN rowid IN {WITH_CONTENTS} THEN 1 END)
+         FROM threads WHERE {}",
+        rows_of(false)
+    )
 }
 
 /// What sorts right after every text that starts with `prefix` (ASCII, never empty): those

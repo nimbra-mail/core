@@ -3148,6 +3148,64 @@ fn rows_of_one_kind_are_found_through_the_index_on_their_ids() {
 }
 
 #[test]
+fn the_fills_counts_read_the_contents_index_alone() {
+    let db = MailStore::temp();
+    // Conversations and message rows, some of either with their contents.
+    let at = now_ms() - DAY;
+    db.write(move |tx| {
+        for n in 0..40 {
+            let mut summary = Fake::thread(&format!("t{n}"), &["INBOX"], at - n);
+            put_thread(tx, &summary, None)?;
+            summary.id = row(&summary.id, "m");
+            put_thread(tx, &summary, None)?;
+        }
+        tx.execute(
+            "INSERT INTO contents (thread, snippet, message_count, data, html, bytes, opened_ms)
+             SELECT rowid, '', 1, zeroblob(100), NULL, 100, 0 FROM threads WHERE rowid % 5 < 2",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    db.read(|c| {
+        let ids = |sql: &str, most: i64| -> Result<Vec<String>> {
+            Ok(c.prepare(sql)?
+                .query_map(params![most], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        // The same threads as when each is looked up in the contents.
+        let every = format!(
+            "SELECT t.id FROM threads t LEFT JOIN contents c ON c.thread = t.rowid
+             WHERE c.thread IS NULL AND {} ORDER BY t.timestamp_ms DESC LIMIT ?1",
+            rows_of(false)
+        );
+        let without = ids(&every, 100)?;
+        assert!(!without.is_empty() && without.len() < 40);
+        assert_eq!(db.counts()?, (40, 40 - without.len() as u64));
+        for most in [1, 5, 100] {
+            assert_eq!(ids(&backfill::wanted_sql(), most)?, ids(&every, most)?);
+        }
+        // Without the `+` of `WITH_CONTENTS`, SQLite looks each thread up in `contents`.
+        for sql in [counts_sql(), backfill::wanted_sql()] {
+            let plan = c
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                .raw_query()
+                .mapped(|r| r.get::<_, String>(3))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let contents: Vec<_> = plan.iter().filter(|s| s.contains("contents")).collect();
+            assert_eq!(
+                contents,
+                ["SCAN contents USING COVERING INDEX contents_opened"],
+                "{sql}: {plan:?}"
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    remove_db(&db);
+}
+
+#[test]
 fn a_thread_read_without_its_content_reads_no_content() {
     // Every thread's content kept, as the fill keeps it: reading threads without it
     // takes the same steps as with none kept. (`LEFT JOIN contents c ON 0` walked all of
