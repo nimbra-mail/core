@@ -308,6 +308,8 @@ struct Setup {
     keywords_most: Option<usize>,
     /// UNSELECT (RFC 3691).
     unselect: bool,
+    /// SELECT says UIDNEXT (Courier's does not).
+    says_next: bool,
 }
 
 impl Default for Setup {
@@ -317,6 +319,7 @@ impl Default for Setup {
             condstore: false,
             keywords_most: None,
             unselect: false,
+            says_next: true,
         }
     }
 }
@@ -534,13 +537,16 @@ impl Dove {
                 let mut out = format!(
                     "* FLAGS ({})\r\n* OK [PERMANENTFLAGS ({}{star})] Flags permitted.\r\n\
                      * {} EXISTS\r\n* 0 RECENT\r\n\
-                     * OK [UIDVALIDITY {}] UIDs valid\r\n* OK [UIDNEXT {}] Predicted next UID\r\n",
+                     * OK [UIDVALIDITY {}] UIDs valid\r\n",
                     flags.join(" "),
                     flags.join(" "),
                     mail.len(),
                     500 + DOVE_FOLDERS.iter().position(|(_, n)| *n == folder).unwrap() as u32,
-                    uid_next(mail),
                 );
+                if self.setup.says_next {
+                    let next = uid_next(mail);
+                    out.push_str(&format!("* OK [UIDNEXT {next}] Predicted next UID\r\n"));
+                }
                 if self.setup.condstore {
                     let highest = mail.iter().map(|m| m.mod_seq).max().unwrap_or(1);
                     out.push_str(&format!("* OK [HIGHESTMODSEQ {highest}] Highest\r\n"));
@@ -957,12 +963,13 @@ fn a_tags_mailbox_searches_each_folder_and_lists_its_messages_where_they_are() {
 /// stays, and the count is the server's now, not as it was when the folder was opened.
 #[test]
 fn a_folder_open_is_counted_without_erasing_what_another_client_marked_deleted() {
-    for unselect in [true, false] {
+    for (unselect, says_next) in [(true, true), (false, true), (false, false)] {
         let mut folders = mailbox();
         folders[2].1[0].seen = false;
         let dove = Dove::start(
             Setup {
                 unselect,
+                says_next,
                 ..Setup::default()
             },
             folders,

@@ -3368,6 +3368,11 @@ impl Client {
                     let unread = Self::uid_search(connection, "UNSEEN")?;
                     mailbox.unseen = Some(unread.len() as u32);
                 }
+                // Courier's SELECT says no UIDNEXT: it is then past the newest message's UID.
+                if mailbox.uid_next.is_none() && items.contains("UIDNEXT") {
+                    let (newest, _) = newest_uids(&mut connection.session, mailbox.exists, 0, 1)?;
+                    mailbox.uid_next = newest.last().map(|uid| uid.saturating_add(1));
+                }
                 return Ok(mailbox);
             }
             connection.selected = None;
