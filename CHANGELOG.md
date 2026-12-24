@@ -4,6 +4,9 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+- **Less work in the background with a large mailbox.** Counting the mail kept on the device no longer looks at every conversation. With 20,000 conversations kept, that takes about 0.02 s of processor time at launch instead of 0.35 s, and as much less in each step of downloading older mail.
+
 ## [0.1.124] - 2026-12-24
 
 ### Added

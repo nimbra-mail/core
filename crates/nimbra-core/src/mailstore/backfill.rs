@@ -17,7 +17,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use super::network::{Extended, extend};
-use super::{MailStore, all_mail_of, down_to_window, locked, mailboxes, rows_of};
+use super::{MailStore, WITH_CONTENTS, all_mail_of, down_to_window, locked, mailboxes, rows_of};
 use crate::mail::{self, View};
 
 /// How long mail is kept on the device: the setting "Keep mail on this Mac for". It
@@ -342,13 +342,7 @@ fn keep_messages(
     let wanted = {
         let most = (passed.len() + step) as i64;
         db.read(move |db| {
-            let mut statement = db.prepare_cached(&format!(
-                "SELECT t.id FROM threads t
-                 WHERE NOT EXISTS (SELECT 1 FROM contents c WHERE c.thread = t.rowid)
-                   AND {}
-                 ORDER BY t.timestamp_ms DESC LIMIT ?1",
-                rows_of(false)
-            ))?;
+            let mut statement = db.prepare_cached(&wanted_sql())?;
             let ids = statement
                 .query_map(params![most], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?;
@@ -400,6 +394,15 @@ fn keep_messages(
         db.keep_content(&row)?;
     }
     Ok(if all_passed { Step::Done } else { Step::More })
+}
+
+/// The newest threads kept without their messages, `?1` of them.
+pub(super) fn wanted_sql() -> String {
+    format!(
+        "SELECT id FROM threads WHERE rowid NOT IN {WITH_CONTENTS} AND {}
+         ORDER BY timestamp_ms DESC LIMIT ?1",
+        rows_of(false)
+    )
 }
 
 /// Whether a failed fetch is the account's or the connection's (try again later, for
