@@ -2648,7 +2648,9 @@ impl Client {
         }
     }
 
-    /// `with` on this connection slot.
+    /// `with` on this connection slot. Work given up on while it waited for the slot, or
+    /// while its first try ran, asks nothing more of the server (`quota::go_on`): on a slow
+    /// one, each check given up on would otherwise hold up the next by a timeout or two.
     fn run_on<R>(
         &self,
         slot: &mut Option<Connection>,
@@ -2656,6 +2658,7 @@ impl Client {
         mut work: impl FnMut(&mut Connection) -> Result<R>,
     ) -> Result<R> {
         for attempt in 0..2 {
+            crate::quota::go_on()?;
             let watch_gen = self.watch.resets();
             if slot
                 .as_mut()
@@ -16569,6 +16572,32 @@ mod tests {
         client
             .rows(folders, View::AllMail, messages, &every, None, usize::MAX)
             .unwrap()
+    }
+
+    #[test]
+    fn checks_given_up_on_in_line_for_the_connection_ask_nothing() {
+        let client = Arc::new(offline_client());
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // One check holds the connection; others wait for it, and are given up on.
+        let slow = client.connection.lock().unwrap();
+        let waiting: Vec<_> = (0..3)
+            .map(|_| {
+                let (client, stop) = (client.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    crate::quota::unless(&stop, || client.with(true, |_| Ok(())))
+                })
+            })
+            .collect();
+        stop.store(true, Ordering::SeqCst);
+        drop(slow);
+        for check in waiting {
+            // `Held`, not the error of a server it tried to reach.
+            let error = check.join().unwrap().unwrap_err();
+            assert!(error.is::<crate::quota::Held>(), "{error:#}");
+        }
+        // Still wanted, it goes to the server.
+        let error = client.with(true, |_| Ok(())).unwrap_err();
+        assert!(!error.is::<crate::quota::Held>(), "{error:#}");
     }
 
     #[test]
