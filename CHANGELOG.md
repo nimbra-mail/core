@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+
+- **A brand's logo comes from its main domain only.** `bimi::logo` looked up the subdomain a message was sent from first, so a sender using one subdomain per recipient could tell who had received their mail, and when. It now asks only for the organisational domain, once for all of its subdomains, and needs a DMARC policy enforced for those too. The few brands with a logo on a subdomain alone, such as Target, show none.
+
 ### Fixed
 
 - **Gmail's requests keep to the limit Google has set since May 2026.** The engine still counted by the old one (250 units a second, 10 for a conversation), so it could ask for far more than the 6,000 units a minute an account now has, and Gmail answered `rateLimitExceeded`. A conversation now counts 40 units, 120 with its messages, and each account stays under 5,700 a minute, with room for a burst of 2,400: opening a mailbox is as quick as before, and the first download of a large one is paced to what Google allows, instead of being refused and paused.
