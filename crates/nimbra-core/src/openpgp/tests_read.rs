@@ -217,6 +217,37 @@ fn a_key_attached_inside_the_signed_part_checks_it_but_is_not_trusted() {
     assert_eq!(names(&read), ["key.asc"]);
 }
 
+/// A message from ana signed by `key`, which it carries inside the signed part.
+fn carrying(key: &SecretKey, from: &str) -> Vec<u8> {
+    let armored = keys::armored(&key.public());
+    let entity = format!(
+        "Content-Type: multipart/mixed; boundary=in\r\n\r\n\
+         --in\r\nContent-Type: text/plain\r\n\r\nPay this one.\r\n\
+         --in\r\nContent-Type: application/pgp-keys; name=key.asc\r\n\r\n{armored}\r\n--in--\r\n"
+    );
+    let entity = crate::protection::layers::canonical(entity.as_bytes());
+    let signature = keys::sign(key, &entity, "sha256");
+    signed_message(from, &entity, &signature)
+}
+
+#[test]
+fn a_verified_key_is_trusted_only_for_the_addresses_it_is_filed_under() {
+    let mallory = keys::generate("Mallory <mallory@evil.test>");
+    know(mallory.public(), Trust::Verified);
+    let verdict = |raw: &[u8]| read(raw, &Keys::none()).security.signature.unwrap().verdict;
+    assert_eq!(
+        verdict(&carrying(&mallory, "mallory@evil.test")),
+        Verdict::Trusted
+    );
+    // Anyone can put anyone's address in a User ID of their own key.
+    let posing =
+        super::super::engine_keys::with_user_id(&mallory, "Ana <ana@example.com>").unwrap();
+    assert_eq!(
+        verdict(&carrying(&posing, "ana@example.com")),
+        Verdict::Untrusted
+    );
+}
+
 #[test]
 fn a_signature_that_is_no_signature_is_invalid() {
     let raw = signed_message(

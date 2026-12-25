@@ -59,7 +59,7 @@ use std::borrow::Cow;
 use mail_parser::MessageParser;
 
 use super::engine_read::{self, Checked, NotDecrypted, Outcome};
-use super::{Fingerprint, PublicKey, Trust};
+use super::{Fingerprint, PublicKey};
 use crate::protection::layers::{body_offset, canonical, fields, parts, spliced, spliced_with};
 use crate::protection::{
     Encryption, Keys, Opened, Scheme, Security, Signature, Verdict, scheme_of,
@@ -281,9 +281,7 @@ impl<'k> Reader<'k> {
         } else if future {
             // Dated ahead: what the key vouches for is not when it says.
             Verdict::Untrusted
-        } else if self.is_own(&info.fingerprint)
-            || self.book().trust(&info.fingerprint) == Some(Trust::Verified)
-        {
+        } else if self.is_own(&info.fingerprint) || self.book().vouches(&info.fingerprint, &from) {
             Verdict::Trusted
         } else {
             Verdict::Untrusted
