@@ -480,6 +480,9 @@ impl Tokens {
         }
         if let Some(new) = Self::rotate(refresh, &reply)
             && !self.account.is_empty()
+            // The account may have been removed while Microsoft answered: nothing of it is
+            // saved again.
+            && !matches!(stored_refresh_token(&self.account), Ok(None))
             && store_refresh_token(&self.account, &new).is_err()
         {
             // The old one still works for a while; this one is kept in memory meanwhile.
@@ -1278,6 +1281,27 @@ mod tests {
         assert_eq!(tokens.mail_token().unwrap(), "fresh");
         assert_eq!(stored_refresh_token("f1").unwrap().as_deref(), Some("new"));
         assert_eq!(server.requests(), 4);
+    }
+
+    #[test]
+    fn a_renewal_that_ends_after_the_account_was_removed_saves_nothing() {
+        use crate::fetching::serve::{Reply, Server};
+        crate::testing::keychain_in_memory();
+        let server = Server::start(&["login.microsoftonline.com"]);
+        server.handle(|_| {
+            // Removed while Microsoft answers.
+            forget_refresh_token("f6");
+            Some(Reply::json(
+                200,
+                &serde_json::json!({
+                    "access_token": "fresh", "expires_in": 3600, "refresh_token": "new"
+                }),
+            ))
+        });
+        store_refresh_token("f6", "old").unwrap();
+        let tokens = Tokens::new(config(), "old".into(), "f6".into());
+        assert_eq!(tokens.access_token().unwrap(), "fresh");
+        assert_eq!(stored_refresh_token("f6").unwrap(), None);
     }
 
     #[test]
