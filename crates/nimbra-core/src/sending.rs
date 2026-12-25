@@ -327,7 +327,9 @@ impl Job {
     }
 
     /// Like send_then, retaining the filing outcome. An unconfirmed copy is still a
-    /// successful submission: it must leave the retry queue.
+    /// successful submission: it must leave the retry queue. Bcc recipients S/MIME would
+    /// show to the others are sent theirs first (`send_apart`): when this fails, `mail` has
+    /// only the recipients still to be sent to.
     pub fn send_with_copy(
         &self,
         delivered: impl FnMut() + 'static,
@@ -341,9 +343,12 @@ impl Job {
         }
         // On disk as possibly sent before the request leaves.
         self.write();
-        let (draft_id, outgoing) = self.mail();
-        let result = mail::when_delivered(delivered, || {
-            self.client.send_with_copy(draft_id.as_deref(), &outgoing)
+        let result = self.send_apart().and_then(|apart| {
+            let (draft_id, outgoing) = self.mail();
+            mail::when_delivered(delivered, || {
+                self.client.send_with_copy(draft_id.as_deref(), &outgoing)
+            })
+            .map(|copy| least_filed(apart, copy))
         });
         let mut state = self.state();
         if state.stage == Stage::Out {
@@ -371,6 +376,15 @@ impl Job {
         drop(state);
         self.changed.notify_all();
         Some(result)
+    }
+
+    /// Sends the Bcc recipients S/MIME would show theirs (`apart`), taking each off this one
+    /// as it goes, on disk too, so that sending the rest again never sends them another.
+    fn send_apart(&self) -> anyhow::Result<mail::SentCopy> {
+        apart(&*self.client, &self.mail().1, |_, rest| {
+            self.state().outgoing = Arc::new(rest.clone());
+            self.write();
+        })
     }
 
     /// Puts it in Gmail's Drafts. Until that works it stays on disk. Blocking.
@@ -414,6 +428,43 @@ impl Job {
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }
+}
+
+/// Sends each Bcc recipient S/MIME would show to the others a message of their own
+/// (`Outgoing::hidden_apart`), before `whole` itself, as its draft, which has its files, goes
+/// with that. `went` is told who was just sent theirs and what is left to send. What became
+/// of their copies in Sent. Blocking (network).
+pub(crate) fn apart(
+    client: &mail::Client,
+    whole: &mail::Outgoing,
+    mut went: impl FnMut(&str, &mail::Outgoing),
+) -> anyhow::Result<mail::SentCopy> {
+    let mut filed = mail::SentCopy::ProviderManaged;
+    let mut next = whole.hidden_apart()?;
+    if next.is_some() {
+        // Someone without a certificate stops it before anyone is sent theirs.
+        let (to, cc, bcc) = whole.recipients()?;
+        let missing = crate::smime::missing_certificates(&[to, cc, bcc].concat());
+        if !missing.is_empty() {
+            return Err(crate::smime::MissingCertificates(missing).into());
+        }
+    }
+    while let Some((own, rest)) = next {
+        filed = least_filed(filed, client.send_with_copy(None, &own)?);
+        went(&own.bcc, &rest);
+        next = rest.hidden_apart()?;
+    }
+    Ok(filed)
+}
+
+/// Of two messages' copies in Sent, the one with more left to do.
+pub(crate) fn least_filed(a: mail::SentCopy, b: mail::SentCopy) -> mail::SentCopy {
+    let left = |copy| match copy {
+        mail::SentCopy::ProviderManaged | mail::SentCopy::Confirmed => 0,
+        mail::SentCopy::SavedLocally => 1,
+        mail::SentCopy::Unconfirmed => 2,
+    };
+    if left(a) > left(b) { a } else { b }
 }
 
 /// Quitting: sends what is waiting and waits for what is out, until `deadline`. Whatever is
@@ -498,6 +549,155 @@ mod tests {
         assert!(!writing.join().unwrap());
         assert!(store.load::<serde_json::Value>(&job.name).is_none());
         assert!(job.send().is_none(), "taken back: never sent");
+    }
+
+    /// To ana and Cc ben, Bcc carl and dan, encrypted with S/MIME; `tag` makes the
+    /// addresses the test's own (the certificate book is shared by the whole run).
+    fn with_hidden(tag: &str) -> mail::Outgoing {
+        let at = |name: &str| format!("{name}-{tag}@example.com");
+        mail::Outgoing {
+            to: at("ana"),
+            cc: at("ben"),
+            bcc: format!("Carl <{}>, {}", at("carl"), at("dan")),
+            subject: "Plans".into(),
+            protection: crate::protection::Protection {
+                encrypt: true,
+                ..Default::default()
+            },
+            ..mail::Outgoing::default()
+        }
+    }
+
+    fn know(tag: &str, names: &[&str]) {
+        for name in names {
+            crate::smime::tests::correspondent(&format!("{name}-{tag}@example.com"));
+        }
+    }
+
+    /// To, Cc and Bcc of each message sent, in order.
+    fn recipients(server: &crate::testing::Fake) -> Vec<[String; 3]> {
+        let sent = server.sent.lock().unwrap();
+        sent.iter()
+            .map(|m| [m.to.clone(), m.cc.clone(), m.bcc.clone()])
+            .collect()
+    }
+
+    fn job(server: &Arc<crate::testing::Fake>, mail: QueuedMail) -> (Arc<Job>, Arc<Store>) {
+        let store = Arc::new(Store::temp());
+        let job = Job::new(String::new(), 1, server.clone(), Some(store.clone()), mail).unwrap();
+        (job, store)
+    }
+
+    #[test]
+    fn each_bcc_recipient_of_smime_mail_gets_a_message_of_their_own() {
+        know("apart", &["ana", "ben", "carl", "dan"]);
+        let server = crate::testing::Fake::new("me@example.com");
+        let mail = with_hidden("apart");
+        let (job, _) = job(
+            &server,
+            QueuedMail {
+                draft_id: None,
+                outgoing: mail.clone(),
+            },
+        );
+        job.send().unwrap().unwrap();
+        assert_eq!(job.stage(), Stage::Over);
+        let at = |name: &str| format!("{name}-apart@example.com");
+        let none = String::new;
+        assert_eq!(
+            recipients(&server),
+            [
+                [none(), none(), at("carl")],
+                [none(), none(), at("dan")],
+                [at("ana"), at("ben"), none()],
+            ]
+        );
+        // Nothing changes for other mail: OpenPGP hides them itself, and what is not
+        // encrypted names nobody.
+        for protection in [
+            crate::protection::Protection {
+                scheme: crate::protection::Scheme::OpenPgp,
+                ..mail.protection
+            },
+            crate::protection::Protection {
+                sign: true,
+                encrypt: false,
+                ..mail.protection
+            },
+        ] {
+            let whole = mail::Outgoing {
+                protection,
+                ..mail.clone()
+            };
+            assert!(whole.hidden_apart().unwrap().is_none());
+        }
+        // Nor for one Bcc recipient alone, or one everybody sees in To.
+        for (to, bcc) in [("", "carl@x.test"), ("carl@x.test", "Carl@X.test")] {
+            let alone = mail::Outgoing {
+                to: to.into(),
+                cc: none(),
+                bcc: bcc.into(),
+                ..mail.clone()
+            };
+            assert!(alone.hidden_apart().unwrap().is_none(), "{to} {bcc}");
+        }
+    }
+
+    #[test]
+    fn a_missing_certificate_stops_it_before_any_bcc_recipient_is_sent_theirs() {
+        know("lacking", &["ana", "carl", "dan"]);
+        let server = crate::testing::Fake::new("me@example.com");
+        let (job, _) = job(
+            &server,
+            QueuedMail {
+                draft_id: None,
+                outgoing: with_hidden("lacking"),
+            },
+        );
+        let error = job.send().unwrap().unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<crate::smime::MissingCertificates>(),
+            Some(&crate::smime::MissingCertificates(vec![
+                "ben-lacking@example.com".into()
+            ]))
+        );
+        assert!(recipients(&server).is_empty());
+        assert_eq!(job.stage(), Stage::Refused);
+    }
+
+    #[test]
+    fn what_is_left_after_a_failure_has_only_who_was_not_sent_it() {
+        know("left", &["ana", "ben", "carl", "dan"]);
+        let server = crate::testing::Fake::new("me@example.com");
+        // Its draft is gone, so the message itself is refused, after the Bcc ones went.
+        let (job, store) = job(
+            &server,
+            QueuedMail {
+                draft_id: Some("gone".into()),
+                outgoing: with_hidden("left"),
+            },
+        );
+        assert!(job.send().unwrap().is_err());
+        assert_eq!(recipients(&server).len(), 2);
+        let (_, left) = job.mail();
+        assert_eq!(left.to, "ana-left@example.com");
+        assert_eq!(left.bcc, "");
+        // On disk too, for the next launch.
+        let record: serde_json::Value = store.load(&job.name).unwrap();
+        assert_eq!(record["mail"]["outgoing"]["bcc"], "");
+        // Sent again, it goes to the others alone.
+        let (again, _) = self::job(
+            &server,
+            QueuedMail {
+                draft_id: None,
+                outgoing: (*left).clone(),
+            },
+        );
+        again.send().unwrap().unwrap();
+        let sent = recipients(&server);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2][0], "ana-left@example.com");
+        assert_eq!(sent[2][2], "");
     }
 
     #[test]

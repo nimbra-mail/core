@@ -1201,6 +1201,41 @@ impl Outgoing {
         Ok((to, cc, bcc))
     }
 
+    /// The next Bcc recipient's own message, and this one without them, while S/MIME would
+    /// show them to the others: encrypted mail names each certificate it can be read with,
+    /// so whoever is hidden gets a message of their own (`protection::hidden_from`). `None`
+    /// once this can go to everyone left on it. (OpenPGP hides them itself.)
+    pub(crate) fn hidden_apart(&self) -> Result<Option<(Outgoing, Outgoing)>> {
+        if !self.protection.encrypt || self.protection.scheme != crate::protection::Scheme::Smime {
+            return Ok(None);
+        }
+        let (to, cc, bcc) = self.recipients()?;
+        let shown = [to, cc].concat();
+        let sender = self.from.as_ref().map_or("", |from| from.address.as_str());
+        let hidden = crate::protection::hidden_from(&shown, &bcc, sender);
+        let Some(next) = hidden.first() else {
+            return Ok(None);
+        };
+        let rest: Vec<String> = bcc
+            .into_iter()
+            .filter(|address| !address.eq_ignore_ascii_case(next))
+            .collect();
+        if shown.is_empty() && rest.is_empty() {
+            return Ok(None);
+        }
+        let own = Outgoing {
+            to: String::new(),
+            cc: String::new(),
+            bcc: next.clone(),
+            ..self.clone()
+        };
+        let rest = Outgoing {
+            bcc: rest.join(", "),
+            ..self.clone()
+        };
+        Ok(Some((own, rest)))
+    }
+
     /// Total decoded size of inline `data:image/...` pictures embedded in `html`.
     pub fn inline_image_size(&self) -> u64 {
         self.html

@@ -262,6 +262,14 @@ impl Fake {
         Ok(())
     }
 
+    /// Refused before anything is sent, as sealing it is (`protection::seal`).
+    fn sealed(&self, outgoing: &Outgoing) -> Result<()> {
+        match outgoing.hidden_apart()? {
+            Some(_) => Err(crate::protection::ShowsBcc.into()),
+            None => Ok(()),
+        }
+    }
+
     fn online(&self) -> Result<()> {
         if self.offline.load(Ordering::SeqCst) {
             return Err(Offline.into());
@@ -667,6 +675,7 @@ impl Provider for Fake {
         if !locked(&self.drafts).contains_key(id) {
             return Err(crate::mail::DraftGone.into());
         }
+        self.sealed(outgoing)?;
         locked(&self.drafts).remove(id);
         locked(&self.draft_threads).remove(id);
         locked(&self.sent).push(outgoing.clone());
@@ -677,6 +686,9 @@ impl Provider for Fake {
     }
     fn send_saved_draft(&self, id: &str) -> Result<()> {
         self.online()?;
+        if let Some(draft) = locked(&self.drafts).get(id) {
+            self.sealed(draft)?;
+        }
         locked(&self.draft_threads).remove(id);
         let draft = locked(&self.drafts)
             .remove(id)
@@ -713,6 +725,7 @@ impl Provider for Fake {
         if self.sending_unreachable.load(Ordering::SeqCst) {
             return Err(anyhow!(Offline).context("the mail server closed the connection"));
         }
+        self.sealed(outgoing)?;
         locked(&self.sent).push(outgoing.clone());
         self.answered()
     }
