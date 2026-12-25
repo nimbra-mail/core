@@ -249,6 +249,35 @@ fn a_verified_key_is_trusted_only_for_the_addresses_it_is_filed_under() {
 }
 
 #[test]
+fn a_signature_naming_no_issuer_or_many_is_tried_on_a_few_keys_only() {
+    let ana = keys::generate("Ana <ana@example.com>");
+    let signature = keys::sign_naming_none(&ana, b"data");
+    let good = |keys: &[super::super::PublicKey]| {
+        matches!(
+            engine_read::verify_detached(b"data", signature.as_bytes(), keys)[0].outcome,
+            Outcome::Good(_)
+        )
+    };
+    assert!(good(&[ana.public()]));
+    let others: Vec<_> = (0..engine_read::MAX_TRIES)
+        .map(|_| keys::generate("Eve <eve@example.com>").public())
+        .collect();
+    let keys = |before: usize| [&others[..before], &[ana.public()]].concat();
+    assert!(good(&keys(engine_read::MAX_TRIES - 1)));
+    assert!(!good(&keys(engine_read::MAX_TRIES)));
+}
+
+#[test]
+fn a_message_of_too_many_signatures_is_refused_before_it_is_read() {
+    let secret = bob_secret();
+    let plain = keys::encrypt_packets(&secret.public(), &keys::one_pass(1_000));
+    assert!(matches!(
+        engine_read::decrypt(&plain, &secret, &[]),
+        Err(NotDecrypted::Malformed)
+    ));
+}
+
+#[test]
 fn a_signature_that_is_no_signature_is_invalid() {
     let raw = signed_message(
         "ana@example.com",

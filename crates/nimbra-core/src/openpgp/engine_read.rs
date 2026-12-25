@@ -48,6 +48,9 @@ const MAX_CLOCK_SKEW_SECS: u32 = 5 * 60;
 /// The most signatures looked at in one detached signature or cleartext message.
 const MAX_SIGNATURES: usize = 16;
 
+/// The most keys one message's signatures are tried on: each try may hash all it signs.
+pub(crate) const MAX_TRIES: usize = 32;
+
 /// One signature, as checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Checked {
@@ -119,10 +122,11 @@ fn verify_detached_unguarded(content: &[u8], signature: &[u8], keys: &[PublicKey
         Ok(signatures) if signatures.len() <= MAX_SIGNATURES => signatures,
         _ => return Vec::new(),
     };
+    let mut tries = MAX_TRIES;
     signatures
         .iter()
         .map(|detached| {
-            check(&detached.signature, keys, |component| {
+            check(&detached.signature, keys, &mut tries, |component| {
                 component.holds_over(&detached.signature, content)
             })
         })
@@ -190,6 +194,12 @@ fn decrypt_unguarded(
         // Compressed past reason, or encrypted again inside: not opened.
         return Err(NotDecrypted::Malformed);
     }
+    // Before it is read: each signature hashes all of it.
+    if let Message::Signed { reader, .. } = &message
+        && reader.num_signatures().unwrap_or(0) > MAX_SIGNATURES
+    {
+        return Err(NotDecrypted::Malformed);
+    }
     let mut plaintext = Vec::new();
     // An integrity failure surfaces as a read error (the MDC is checked before the first
     // byte; each AEAD chunk as it is reached and the last tag at the end).
@@ -202,11 +212,11 @@ fn decrypt_unguarded(
     }
     let signatures = match &message {
         Message::Signed { reader, .. } => {
-            let count = reader.num_signatures().unwrap_or(0).min(MAX_SIGNATURES);
-            (0..count)
+            let mut tries = MAX_TRIES;
+            (0..reader.num_signatures().unwrap_or(0))
                 .filter_map(|index| {
                     let signature = reader.signature(index).ok().flatten()?;
-                    Some(check(signature, keys, |component| {
+                    Some(check(signature, keys, &mut tries, |component| {
                         component.holds_in(&message, index)
                     }))
                 })
@@ -248,11 +258,12 @@ fn verify_cleartext_unguarded(
         !message.signatures().is_empty() && message.signatures().len() <= MAX_SIGNATURES,
         "no signature, or too many"
     );
+    let mut tries = MAX_TRIES;
     let checked = message
         .signatures()
         .iter()
         .map(|signature| {
-            check(signature, keys, |component| {
+            check(signature, keys, &mut tries, |component| {
                 component.holds_over(signature, text.as_bytes())
             })
         })
@@ -320,10 +331,12 @@ fn components(key: &SignedPublicKey) -> impl Iterator<Item = Component<'_>> {
         .chain(key.public_subkeys.iter().map(Component::Subkey))
 }
 
-/// One signature checked against `keys` by `holds`, which tries one key on it.
+/// One signature checked against `keys` by `holds`, which tries one key on it, while `tries`
+/// are left for the message: whoever wrote it chose how many keys and signatures it carries.
 fn check(
     signature: &packet::Signature,
     keys: &[PublicKey],
+    tries: &mut usize,
     holds: impl Fn(&Component<'_>) -> bool,
 ) -> Checked {
     let fingerprints = signature.issuer_fingerprint();
@@ -364,6 +377,13 @@ fn check(
             if !is_issuer || !component.may_sign(&key.0, signature) {
                 continue;
             }
+            if *tries == 0 {
+                return Checked {
+                    issuer,
+                    outcome: Outcome::UnknownKey,
+                };
+            }
+            *tries -= 1;
             named = true;
             if holds(&component) {
                 return Checked {
@@ -503,6 +523,59 @@ pub(super) mod testing {
         .expect("a signature")
         .to_armored_string(ArmorOptions::default())
         .expect("armor")
+    }
+
+    /// A detached signature by `secret` over `data` that does not say who made it, armored.
+    pub(in super::super) fn sign_naming_none(secret: &SecretKey, data: &[u8]) -> String {
+        use pgp::composed::SubpacketConfig;
+        use pgp::packet::{Subpacket, SubpacketData};
+        use pgp::types::Timestamp;
+        let made = Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now()))
+            .expect("a creation time");
+        pgp::composed::DetachedSignature::sign_binary_data_with_subpackets(
+            &mut rand::rng(),
+            &secret.0.primary_key,
+            &Password::empty(),
+            HashAlgorithm::Sha256,
+            data,
+            SubpacketConfig::UserDefined {
+                hashed: vec![made],
+                unhashed: Vec::new(),
+            },
+        )
+        .expect("a signature")
+        .to_armored_string(ArmorOptions::default())
+        .expect("armor")
+    }
+
+    /// `count` one-pass signature packets, then a literal packet: no signatures follow.
+    pub(in super::super) fn one_pass(count: usize) -> Vec<u8> {
+        // Version 3, binary, SHA-256, RSA, a key id, not nested.
+        let mut packets = [&[0xC4, 13, 3, 0, 8, 1][..], &[7; 8], &[1]]
+            .concat()
+            .repeat(count);
+        packets.extend([0xCB, 8, b'b', 0, 0, 0, 0, 0, b'h', b'i']);
+        packets
+    }
+
+    /// `packets` as they are, encrypted to `to` (SEIPD v1), in binary.
+    pub(in super::super) fn encrypt_packets(to: &PublicKey, packets: &[u8]) -> Vec<u8> {
+        use pgp::packet::{PacketTrait, PublicKeyEncryptedSessionKey, SymEncryptedProtectedData};
+        let mut rng = rand::rng();
+        let cipher = SymmetricKeyAlgorithm::AES256;
+        let session = cipher.new_session_key(&mut rng);
+        let subkey = to.0.public_subkeys.first().expect("an encryption subkey");
+        let key = PublicKeyEncryptedSessionKey::from_session_key_v3(
+            &mut rng, &session, cipher, subkey, false,
+        )
+        .expect("a session key");
+        let data =
+            SymEncryptedProtectedData::encrypt_seipdv1(&mut rng, cipher, session.as_ref(), packets)
+                .expect("encrypted");
+        let mut out = Vec::new();
+        key.to_writer_with_header(&mut out).expect("written");
+        data.to_writer_with_header(&mut out).expect("written");
+        out
     }
 
     /// A new v4 Ed25519 key for `user_id` whose signing is done by an Ed25519 subkey
