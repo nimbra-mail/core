@@ -4,6 +4,13 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+
+- **An OpenPGP key is trusted only for the addresses it was verified for.** An address a kept key comes to later (a new User ID, or an `Autocrypt` header) starts as a first use: it is not `Trusted` in a signature, and does not replace the key already used for that address, until the user verifies or imports the key again. `openpgp::list` shows such a key as `Unverified`. Books already saved keep working. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **The work a message's OpenPGP signatures can ask for is bounded.** One message's signatures are tried on 32 keys at most, and an encrypted message with more than 16 signatures is refused before it is read. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **A removed Microsoft account's sign-in is not saved again.** A renewal that ended after the account was removed put its new refresh token back in the keychain. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **Folder names and the mail host stay out of the log** when an IMAP message can't be read. Thanks, [kwinchester531](https://github.com/kwinchester531).
+
 ## [0.1.126] - 2026-12-25
 
 ### Breaking
