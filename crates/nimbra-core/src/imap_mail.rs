@@ -4151,7 +4151,6 @@ impl Client {
                 Err(error) => Err(error.into()),
             }
         };
-        let host = &self.servers.imap.host;
         readable(
             uids,
             query,
@@ -4160,11 +4159,11 @@ impl Client {
             ask,
             &mut |uid, error, left_out| match left_out {
                 Some(left_out) => eprintln!(
-                    "nimbra: {host} sent UID {uid} of {folder} in a form that could not be \
+                    "nimbra: the server sent message {uid} in a form that could not be \
                      read, so it was listed without {left_out} ({error})"
                 ),
                 None => eprintln!(
-                    "nimbra: {host} sent UID {uid} of {folder} in a form that could not be \
+                    "nimbra: the server sent message {uid} in a form that could not be \
                      read, so it was passed over ({error})"
                 ),
             },
