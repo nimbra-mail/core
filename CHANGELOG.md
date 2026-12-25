@@ -10,6 +10,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 - **The work a message's OpenPGP signatures can ask for is bounded.** One message's signatures are tried on 32 keys at most, and an encrypted message with more than 16 signatures is refused before it is read. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **A removed Microsoft account's sign-in is not saved again.** A renewal that ended after the account was removed put its new refresh token back in the keychain. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **Folder names and the mail host stay out of the log** when an IMAP message can't be read. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **A search no longer lists every email on servers that ignore its words.** QQ Mail's IMAP server appears to answer any search with the whole folder, which buried the right results. The engine now checks a doubtful answer once with a word no email has. Where that finds mail too, it searches what it has indexed instead (people, subjects and previews), and `search_count` answers `None`. A server that only trips over `CHARSET UTF-8` is searched without it.
 
 ## [0.1.126] - 2026-12-25
 

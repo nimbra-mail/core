@@ -2122,6 +2122,8 @@ pub struct Client {
     spares: Mutex<Vec<(Connection, Instant)>>,
     /// The last few searches' totals, for their counts without asking the server again.
     search_totals: Mutex<SearchTotals>,
+    /// What the server makes of the words in a search, by what asked it (`Asked::probe`).
+    heeds: Mutex<HashMap<String, Heeds>>,
     /// The folders, found once per connection.
     folders: Mutex<Option<Vec<Folder>>>,
     /// The folders as last listed, kept past a dropped connection (`role_folders`).
@@ -2459,6 +2461,7 @@ impl Client {
             folder_locks: Mutex::default(),
             spares: Mutex::new(Vec::new()),
             search_totals: Mutex::default(),
+            heeds: Mutex::default(),
             folders: Mutex::new(None),
             listed: Mutex::new(Vec::new()),
             listed_at: Mutex::new(None),
@@ -5059,8 +5062,12 @@ impl Client {
                 all.push(folder.clone());
             }
         }
-        let (found, matches) = self.search_folders(connection, &folders, &criteria)?;
-        self.remember_total(query.to_string(), matches);
+        let asked = Asked::new(&query, criteria, self.servers.is_gmail());
+        let (found, matches) = self.search_folders(connection, &folders, &asked)?;
+        // What the index alone found is not the search's total (`search_count`).
+        if !self.words_ignored(&asked) {
+            self.remember_total(query.to_string(), matches);
+        }
         let takes = Found {
             messages: &found,
             threads: found.iter().map(|(thread, _)| thread.as_str()).collect(),
@@ -5181,15 +5188,74 @@ impl Client {
     /// would find them: a SELECT and a UID SEARCH a folder, on the connections the search uses,
     /// and the number of UIDs found. Nothing is fetched or indexed. Not ESEARCH's
     /// `RETURN (COUNT)`: the IMAP library cannot read an ESEARCH answer and gives up
-    /// before the command's end, which leaves the connection out of step.
-    fn count(&self, connection: &mut Connection, query: &Query, criteria: &str) -> Result<usize> {
+    /// before the command's end, which leaves the connection out of step. `None` where the
+    /// server ignores the words searched for (`search_asked`): its number says nothing.
+    fn count(
+        &self,
+        connection: &mut Connection,
+        query: &Query,
+        asked: &Asked,
+    ) -> Result<Option<usize>> {
         let folders = self.search_places(connection, query)?;
         let counts = self.each_folder(connection, &folders, |connection, folder| {
-            Ok(Self::search_uids(connection, folder, criteria)?.len())
+            Ok(self
+                .search_asked(connection, folder, asked)?
+                .map(|found| found.len()))
         })?;
-        let matches = counts.into_iter().sum();
-        self.remember_total(query.to_string(), matches);
+        let matches: Option<usize> = counts.into_iter().sum();
+        if let Some(matches) = matches {
+            self.remember_total(query.to_string(), matches);
+        }
         Ok(matches)
+    }
+
+    /// Whether this server is known to ignore the words `asked` searches for.
+    fn words_ignored(&self, asked: &Asked) -> bool {
+        self.heeds(asked) == Some(Heeds::Nothing)
+    }
+
+    fn heeds(&self, asked: &Asked) -> Option<Heeds> {
+        let probe = asked.probe.as_ref()?;
+        self.heeds.lock().unwrap().get(probe).copied()
+    }
+
+    /// The UIDs of a folder's messages a search finds, or `None` where the server ignores
+    /// the words searched for and answers with every message (QQ Mail's does). An answer that
+    /// may be that, a good part of the folder or any with more asked than words, is
+    /// checked once for each kind of word (`Asked::probe`): words no message has must find
+    /// nothing. Where they do only without `CHARSET UTF-8`, searches go without it.
+    fn search_asked(
+        &self,
+        connection: &mut Connection,
+        folder: &Folder,
+        asked: &Asked,
+    ) -> Result<Option<HashSet<u32>>> {
+        let heeds = self.heeds(asked);
+        if heeds == Some(Heeds::Nothing) {
+            return Ok(None);
+        }
+        let exists = Self::select(connection, &folder.name)?.exists as usize;
+        if exists == 0 {
+            return Ok(Some(HashSet::new()));
+        }
+        let (found, learned) = asked_on(
+            &mut connection.session,
+            asked,
+            heeds,
+            exists,
+            connection.abilities.literal,
+            &mut connection.no_charset,
+        )?;
+        if let (Some(probe), Some(learned)) = (&asked.probe, learned) {
+            self.heeds.lock().unwrap().insert(probe.clone(), learned);
+        }
+        if found.is_none() {
+            eprintln!(
+                "nimbra: the mail server ignores the words searched for; searching the mail \
+                 indexed here"
+            );
+        }
+        Ok(found)
     }
 
     /// Keeps a search's total for `search_count` (`SearchTotals`).
@@ -5228,16 +5294,16 @@ impl Client {
         )
     }
 
-    /// The threads that match `criteria` in these folders (`each_folder`), and how many
+    /// The threads that match `asked` in these folders (`each_folder`), and how many
     /// messages matched in all (every match, not only those taken).
     fn search_folders(
         &self,
         connection: &mut Connection,
         folders: &[Folder],
-        criteria: &str,
+        asked: &Asked,
     ) -> Result<(HashSet<(String, String)>, usize)> {
         let found = self.each_folder(connection, folders, |connection, folder| {
-            self.search_folder(connection, folder, criteria)
+            self.search_folder(connection, folder, asked)
         })?;
         let matches = found.iter().map(|(_, matches)| matches).sum();
         let messages = found
@@ -5349,20 +5415,26 @@ impl Client {
         Ok(results)
     }
 
-    /// The threads of a folder's messages that match `criteria`: its newest 200 matches,
+    /// The threads of a folder's messages that match `asked`: its newest 200 matches,
     /// fetched for the index when it does not have them yet; and how many matched in all.
     /// A SELECT and a SEARCH, and a FETCH only for matches the index has not seen; an
-    /// empty folder is not searched.
+    /// empty folder is not searched. Where the server ignores the words (`search_asked`),
+    /// what the index has that matches them (`entry_matches`).
     fn search_folder(
         &self,
         connection: &mut Connection,
         folder: &Folder,
-        criteria: &str,
+        asked: &Asked,
     ) -> Result<(Vec<(String, String)>, usize)> {
         loop {
             crate::quota::go_on()?;
             let generation = self.state.lock().unwrap().gmail_inbox_generation;
-            let found = Self::search_uids(connection, folder, criteria)?;
+            let Some(found) = self.search_asked(connection, folder, asked)? else {
+                self.ensure_indexed(connection, std::slice::from_ref(folder))?;
+                let messages = self.indexed_matches(folder, asked);
+                let matches = messages.len();
+                return Ok((messages, matches));
+            };
             let validity = connection.validity;
             let matches = found.len();
             // Indexed first when something is found there (its index is all or nothing), and
@@ -5416,6 +5488,34 @@ impl Client {
                 .collect();
             return Ok((messages, matches));
         }
+    }
+
+    /// A folder's messages in the index that match `asked`: each one's thread and the hash of
+    /// its Message-ID, as `search_folder` gives them.
+    fn indexed_matches(&self, folder: &Folder, asked: &Asked) -> Vec<(String, String)> {
+        let Some(query) = &asked.query else {
+            return Vec::new();
+        };
+        let today = crate::query::today();
+        let tag = |name: &str| self.tag_named(name).map(|tag| keyword_key(&tag));
+        // Read before the index is held: `tag_named` looks in it.
+        let tags: HashMap<String, String> = query
+            .terms()
+            .filter_map(|term| match &term.what {
+                What::In(Place::Named(name)) => Some((name.clone(), tag(name)?)),
+                _ => None,
+            })
+            .collect();
+        let state = self.state.lock().unwrap();
+        let Some(known) = state.folders.get(&folder.name) else {
+            return Vec::new();
+        };
+        known
+            .messages
+            .values()
+            .filter(|entry| entry_matches(query, entry, today, &tags))
+            .map(|entry| (entry.thread.clone(), message_hash(&entry.message_id)))
+            .collect()
     }
 
     /// Searches a folder for a tag's keyword (`key`, spelt `keyword`) for its mailbox's
@@ -7308,12 +7408,12 @@ impl Provider for Client {
         if let Some(thread) = self.indexed_thread(&id) {
             return Ok(Some(thread));
         }
-        let criteria = format!("HEADER Message-ID {}", quote(&id)?);
+        let asked = Asked::plain(format!("HEADER Message-ID {}", quote(&id)?));
         self.with(true, |connection| {
             let folders = self.folders(connection)?;
             let gmail = self.gmail_way(&folders).is_some();
             for group in find_places(&folders, gmail) {
-                let (found, _) = self.search_folders(connection, &group, &criteria)?;
+                let (found, _) = self.search_folders(connection, &group, &asked)?;
                 if let Some((thread, _)) = found.into_iter().next() {
                     return Ok(Some(thread));
                 }
@@ -7326,7 +7426,7 @@ impl Provider for Client {
     /// after the same search (within `SEARCH_TOTAL_FRESH`), the total it found, with no
     /// command sent; otherwise counted by SEARCH alone in the folders a search looks in.
     /// An empty query, or one with nothing IMAP can search for, finds nothing: exactly 0,
-    /// with no command sent.
+    /// with no command sent. `None` where the server ignores the words (`search_asked`).
     fn search_count(&self, query: &str) -> Result<Option<SearchCount>> {
         if query.trim().is_empty() {
             return Ok(Some(SearchCount::NONE));
@@ -7335,11 +7435,12 @@ impl Provider for Client {
         let Some(criteria) = self.criteria(&query)? else {
             return Ok(Some(SearchCount::NONE));
         };
+        let asked = Asked::new(&query, criteria, self.servers.is_gmail());
         let results = match self.kept_total(&query.to_string()) {
-            Some(total) => total,
-            None => self.with(true, |connection| self.count(connection, &query, &criteria))?,
+            Some(total) => Some(total),
+            None => self.with(true, |connection| self.count(connection, &query, &asked))?,
         };
-        Ok(Some(SearchCount {
+        Ok(results.map(|results| SearchCount {
             results,
             exact: false,
         }))
@@ -11863,6 +11964,45 @@ fn uid_search_on<T: Read + Write>(
     }
 }
 
+/// `Client::search_asked` in the folder selected, with `exists` messages: what it found
+/// (`None` where the server ignores the words), and what this says of the server when that
+/// was not known (`heeds`).
+fn asked_on<T: Read + Write>(
+    session: &mut ::imap::Session<T>,
+    asked: &Asked,
+    heeds: Option<Heeds>,
+    exists: usize,
+    literal: Literal,
+    no_charset: &mut bool,
+) -> Result<(Option<HashSet<u32>>, Option<Heeds>)> {
+    match heeds {
+        Some(Heeds::Nothing) => return Ok((None, None)),
+        Some(Heeds::WithoutCharset) => *no_charset = true,
+        Some(Heeds::Words) | None => {}
+    }
+    let found = uid_search_on(session, &asked.criteria, literal, no_charset)?;
+    let Some(probe) = asked.probe.as_ref().filter(|_| heeds.is_none()) else {
+        return Ok((Some(found), None));
+    };
+    if found.is_empty() || (asked.words_alone && found.len() * 2 < exists) {
+        return Ok((Some(found), None));
+    }
+    // A message may have even these words (one that quotes this code): a few are no sign.
+    let heeded = |found: HashSet<u32>| found.is_empty() || found.len() * 2 < exists;
+    if heeded(uid_search_on(session, probe, literal, no_charset)?) {
+        return Ok((Some(found), Some(Heeds::Words)));
+    }
+    if !*no_charset {
+        *no_charset = true;
+        if heeded(uid_search_on(session, probe, literal, no_charset)?) {
+            let found = uid_search_on(session, &asked.criteria, literal, no_charset)?;
+            return Ok((Some(found), Some(Heeds::WithoutCharset)));
+        }
+        *no_charset = false;
+    }
+    Ok((None, Some(Heeds::Nothing)))
+}
+
 /// IMAP SEARCH criteria for a search (`query`): from:, to:, cc:, bcc:, with: (From, To or
 /// Cc), subject:, is:unread, is:read, is:starred, has:attachment, filename: (a message with
 /// files that has the name in it), dates (the day it arrived), words and phrases (in the
@@ -11935,6 +12075,149 @@ fn imap_criteria(
         Some(parts.join(" "))
     } else {
         query.has_place().then(|| "ALL".to_string())
+    })
+}
+
+/// A search as a server is asked it (`Client::search_asked`).
+struct Asked {
+    criteria: String,
+    /// What was typed, to find it in the index where the server can't.
+    query: Option<Query>,
+    /// The criteria with words no message has in place of those searched for, each kind
+    /// once: a server that finds any for them ignores the words. `None` for none to check.
+    probe: Option<String>,
+    /// Words are all it asks for: nothing else (unread, a date) makes the answer smaller.
+    words_alone: bool,
+}
+
+/// What a server makes of the words in a search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Heeds {
+    Words,
+    /// Only when `CHARSET UTF-8` is not said before them.
+    WithoutCharset,
+    /// It answers with every message, whatever they are.
+    Nothing,
+}
+
+impl Asked {
+    /// Criteria of the engine's own, answered as they are.
+    fn plain(criteria: String) -> Asked {
+        Asked {
+            criteria,
+            query: None,
+            probe: None,
+            words_alone: false,
+        }
+    }
+
+    /// `query`, whose criteria are `criteria`. Gmail's own servers are never checked.
+    fn new(query: &Query, criteria: String, gmail: bool) -> Asked {
+        let words = |group: &&crate::query::Group| {
+            group
+                .0
+                .iter()
+                .all(|t| !t.not && with_word(&t.what, "").is_some())
+        };
+        // Not ASCII goes to the server in another way (`search_text`): checked the same.
+        let word = if criteria.is_ascii() {
+            "qzxwvkjyqh"
+        } else {
+            "qzxwvkjyqhé"
+        };
+        let mut groups: Vec<crate::query::Group> = Vec::new();
+        for group in query.groups.iter().filter(words) {
+            let mut terms: Vec<Term> = Vec::new();
+            for what in group.0.iter().filter_map(|t| with_word(&t.what, word)) {
+                let term = Term { not: false, what };
+                if !terms.contains(&term) {
+                    terms.push(term);
+                }
+            }
+            let group = crate::query::Group(terms);
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        let probe = (!gmail && !groups.is_empty())
+            .then(|| imap_criteria(&Query { groups }, crate::query::today(), &|_| None).ok())
+            .flatten()
+            .flatten();
+        Asked {
+            words_alone: query.groups.iter().all(|group| words(&group)),
+            query: Some(query.clone()),
+            criteria,
+            probe,
+        }
+    }
+}
+
+/// A word searched for with `word` in its place; `None` for what is not one.
+fn with_word(what: &What, word: &str) -> Option<What> {
+    let word = word.to_string();
+    Some(match what {
+        What::Text(_) => What::Text(word),
+        What::From(_) => What::From(word),
+        What::To(_) => What::To(word),
+        What::Cc(_) => What::Cc(word),
+        What::Bcc(_) => What::Bcc(word),
+        What::With(_) => What::With(word),
+        What::Subject(_) => What::Subject(word),
+        What::Filename(_) => What::Filename(word),
+        _ => return None,
+    })
+}
+
+/// Whether a message in the index matches a search, as the server would find it by
+/// `imap_criteria` had it the whole message: only its people, subject, preview, flags,
+/// date and tags (`tags`: the key of each named) are known here.
+fn entry_matches(
+    query: &Query,
+    entry: &Entry,
+    today: chrono::NaiveDate,
+    tags: &HashMap<String, String>,
+) -> bool {
+    let has = |text: &str, word: &str| text.to_lowercase().contains(&word.to_lowercase());
+    let who = |person: &Person, word: &str| has(&person.name, word) || has(&person.address, word);
+    let from = |word: &str| who(&entry.from, word);
+    let to = |word: &str| entry.to.iter().any(|p| who(p, word));
+    let cc = |word: &str| entry.cc.iter().any(|p| who(p, word));
+    let day = chrono::DateTime::from_timestamp_millis(entry.timestamp_ms)
+        .map(|t| t.with_timezone(&chrono::Local).date_naive());
+    // `None` for what `imap_criteria` leaves out, its group with it.
+    let one = |what: &What| -> Option<bool> {
+        Some(match what {
+            What::Text(word) => {
+                has(&entry.subject, word)
+                    || has(&entry.snippet, word)
+                    || from(word)
+                    || to(word)
+                    || cc(word)
+            }
+            What::From(word) => from(word),
+            What::To(word) => to(word),
+            What::Cc(word) => cc(word),
+            What::With(word) => from(word) || to(word) || cc(word),
+            What::Subject(word) => has(&entry.subject, word),
+            // Never known here.
+            What::Bcc(_) | What::Filename(_) => false,
+            What::Is(Flag::Unread) => !entry.seen,
+            What::Is(Flag::Read) => entry.seen,
+            What::Is(Flag::Starred) => entry.flagged,
+            What::Attachment => entry.has_attachments == Some(true),
+            What::Since(when) => day? >= when.day(today)?,
+            What::Before(when) => day? < when.day(today)?,
+            What::In(Place::Named(name)) => entry.keywords.contains(tags.get(name)?),
+            What::In(_) | What::Gmail(_) => return None,
+        })
+    };
+    query.groups.iter().all(|group| {
+        let answers: Option<Vec<bool>> = group
+            .0
+            .iter()
+            .map(|term| one(&term.what).map(|yes| yes != term.not))
+            .collect();
+        answers.is_none_or(|answers| answers.contains(&true))
     })
 }
 
@@ -12197,6 +12480,129 @@ mod tests {
             "-1",
         ] {
             assert!(PageFrom::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn asked(text: &str) -> Asked {
+        let query = Query::parse(text).unwrap();
+        let criteria = search_criteria(text).unwrap().unwrap();
+        Asked::new(&query, criteria, false)
+    }
+
+    /// `asked` in a folder of four, `answers` the UIDs each command finds, in turn: what it
+    /// found, what is learned of the server, and the commands.
+    fn asked_of(
+        asked: &Asked,
+        heeds: Option<Heeds>,
+        answers: &[&str],
+    ) -> (Option<Vec<u32>>, Option<Heeds>, String) {
+        let answers: String = (3..)
+            .zip(answers)
+            .map(|(n, uids)| format!("* SEARCH{uids}\r\na{n} OK done\r\n"))
+            .collect();
+        let (mut session, sent) = scripted(&answers);
+        let (found, learned) =
+            asked_on(&mut session, asked, heeds, 4, Literal::None, &mut false).unwrap();
+        let found = found.map(|found| {
+            let mut found: Vec<u32> = found.into_iter().collect();
+            found.sort_unstable();
+            found
+        });
+        (found, learned, sent_after_sign_in(&sent))
+    }
+
+    #[test]
+    fn a_server_that_ignores_the_words_searched_for_is_found_out() {
+        const ALL: &str = " 1 2 3 4";
+        let tesla = asked("tesla");
+        // Everything, whatever the words, with and without CHARSET.
+        let (found, learned, sent) = asked_of(&tesla, None, &[ALL, ALL, ALL]);
+        assert_eq!((found, learned), (None, Some(Heeds::Nothing)));
+        assert_eq!(sent.matches("qzxwvkjyqh").count(), 2, "{sent}");
+        // Known, it is not asked again.
+        let (found, _, sent) = asked_of(&tesla, Some(Heeds::Nothing), &[]);
+        assert_eq!((found, sent.as_str()), (None, ""));
+        // Only CHARSET makes it ignore them: searched again without it.
+        let (found, learned, sent) = asked_of(&tesla, None, &[ALL, ALL, "", " 2"]);
+        assert_eq!(
+            (found, learned),
+            (Some(vec![2]), Some(Heeds::WithoutCharset))
+        );
+        assert!(sent.ends_with("a6 UID SEARCH TEXT \"tesla\""), "{sent}");
+        // Every email does have the word.
+        let (found, learned, _) = asked_of(&tesla, None, &[ALL, ""]);
+        assert_eq!(
+            (found, learned),
+            (Some(vec![1, 2, 3, 4]), Some(Heeds::Words))
+        );
+        // One that quotes the check's own words is no sign of it.
+        let (found, learned, _) = asked_of(&tesla, None, &[ALL, " 4"]);
+        assert_eq!(
+            (found, learned),
+            (Some(vec![1, 2, 3, 4]), Some(Heeds::Words))
+        );
+        // A few found: nothing to doubt, no second command.
+        let (found, learned, sent) = asked_of(&tesla, None, &[" 3"]);
+        assert_eq!((found, learned), (Some(vec![3]), None));
+        assert_eq!(sent.matches("SEARCH").count(), 1);
+        // Fewer because of something else asked: checked too.
+        let (found, learned, _) = asked_of(&asked("tesla is:unread"), None, &[" 3", ALL, ALL]);
+        assert_eq!((found, learned), (None, Some(Heeds::Nothing)));
+    }
+
+    #[test]
+    fn a_search_is_checked_with_its_own_kinds_of_words() {
+        let probe = |text: &str| asked(text).probe;
+        assert_eq!(probe("tesla").as_deref(), Some("TEXT \"qzxwvkjyqh\""));
+        // The same check stands for any words, and any number of them.
+        assert_eq!(probe("model y is:unread -from:bob"), probe("tesla"));
+        assert_eq!(
+            probe("from:ana OR subject:trip").as_deref(),
+            Some("OR FROM \"qzxwvkjyqh\" SUBJECT \"qzxwvkjyqh\"")
+        );
+        assert!(probe("特斯拉").unwrap().starts_with("TEXT {"));
+        // No words, or only what must not be there.
+        assert_eq!(probe("is:unread"), None);
+        assert_eq!(probe("-tesla"), None);
+        let query = Query::parse("tesla").unwrap();
+        assert_eq!(Asked::new(&query, String::new(), true).probe, None);
+    }
+
+    #[test]
+    fn the_index_is_searched_where_the_server_cannot() {
+        let mut mail = entry("<a@x>", "t", 1_700_000_000_000, false);
+        mail.subject = "【特斯拉召回通知】Tesla".into();
+        mail.keywords = vec!["work".into()];
+        let tags = HashMap::from([("Work".to_string(), "work".to_string())]);
+        let matches = |text: &str| {
+            entry_matches(
+                &Query::parse(text).unwrap(),
+                &mail,
+                crate::query::today(),
+                &tags,
+            )
+        };
+        for found in [
+            "tesla",
+            "召回",
+            "from:ana tesla",
+            "bob OR tesla",
+            "tesla is:unread after:2023-01-01",
+            "tesla -bob",
+            "label:Work",
+            "in:inbox tesla",
+        ] {
+            assert!(matches(found), "{found}");
+        }
+        for missed in [
+            "teslaa",
+            "from:bob",
+            "tesla is:read",
+            "tesla before:2023-01-01",
+            "-tesla",
+            "tesla has:attachment",
+        ] {
+            assert!(!matches(missed), "{missed}");
         }
     }
 
