@@ -865,7 +865,10 @@ impl Client {
         request: &crate::http::Request,
         payload: Payload<'_>,
     ) -> Result<Result<crate::http::Response, crate::http::Error>> {
-        let cost = crate::quota::cost_of(request.method(), request.url());
+        let cost = request.request_url().map_or_else(
+            |_| crate::quota::cost_of(request.method(), request.url()),
+            |url| crate::quota::cost_of(request.method(), url.as_str()),
+        );
         self.authorized_as(request, payload, request.method() != "GET", cost)
     }
 
@@ -1523,7 +1526,7 @@ impl Client {
         let mut rows = Vec::with_capacity(ids.len());
         // As many as the rate limit's bucket holds at once: 20 in the foreground, 10 in
         // the background.
-        let size = crate::quota::batch_size(crate::quota::current(), THREAD_UNITS)
+        let size = crate::quota::batch_size(crate::quota::current(), ROW_UNITS)
             .min(gmail_batch::MOST_CALLS);
         for chunk in ids.chunks(size) {
             rows.extend(self.summaries_batch(chunk, recipient)?);
@@ -1590,32 +1593,18 @@ impl Client {
     fn batch(&self, paths: &[String]) -> Result<Option<Vec<Option<gmail_batch::Reply>>>> {
         let calls: Vec<gmail_batch::Call> =
             paths.iter().cloned().map(gmail_batch::Call::get).collect();
-        self.batch_calls(&calls, THREAD_UNITS, false)
+        self.batch_calls(&calls, false)
     }
 
     /// Sends a batch of calls (`gmail_batch`), and gives each call's answer. `None` when
     /// Gmail answered, but not with a batch answer that can be read: the caller asks one
     /// by one instead. Fails when offline, signed out, or Gmail stays too busy. Each call
-    /// is charged `unit` quota units, as on its own; `write` says the calls change
+    /// is charged what Gmail charges for it on its own; `write` says the calls change
     /// something, so each counts in `writes`, and an answer lost on the way may have been
     /// carried out (`MayHaveArrived`).
     fn batch_calls(
         &self,
         calls: &[gmail_batch::Call],
-        unit: u32,
-        write: bool,
-    ) -> Result<Option<Vec<Option<gmail_batch::Reply>>>> {
-        let cost = (calls.len() as u32).saturating_mul(unit);
-        self.batch_costing(calls, cost, unit, write)
-    }
-
-    /// `batch_calls` for calls that cost `cost` quota units in all, the dearest of them
-    /// `unit`.
-    fn batch_costing(
-        &self,
-        calls: &[gmail_batch::Call],
-        cost: u32,
-        unit: u32,
         write: bool,
     ) -> Result<Option<Vec<Option<gmail_batch::Reply>>>> {
         use std::io::Read as _;
@@ -1632,9 +1621,12 @@ impl Client {
                 Offline.into()
             }
         };
-        // Gmail charges each call in it as on its own (a thread's metadata or a change to
-        // it: 10). A batch costing more than one request may take of the bucket at once
-        // takes the rest first, in pieces, so Gmail's per-minute limit is kept all the same.
+        let units: Vec<u32> = calls.iter().map(gmail_batch::Call::units).collect();
+        let cost: u32 = units.iter().sum();
+        let unit = units.into_iter().max().unwrap_or(0);
+        // Gmail charges each call in it as on its own. A batch costing more than one takes of
+        // the bucket at once takes the rest first, in pieces, so Gmail's per-minute limit is
+        // kept all the same.
         let piece = (crate::quota::batch_size(crate::quota::current(), unit) as u32)
             .saturating_mul(unit)
             .max(1);
@@ -1766,7 +1758,7 @@ impl Client {
     /// (`listed_with`): the second only when any has files, as Gmail counts an invitation's
     /// calendar as a file, then the parts of each with both (`other_files`). A second list
     /// that fails leaves the invitations not known, to be asked again, and keeps the files.
-    /// Blocking (network: 10 units a page or thread).
+    /// Blocking (network: 10 units a page, 120 a thread).
     pub fn attachment_flags(
         &self,
         view: View,
@@ -1789,7 +1781,7 @@ impl Client {
     /// Whether a thread has files attached other than an invitation's calendar
     /// (`Summary::has_attachments`), from its messages' part tree alone (`PART_TREE_DEPTH`
     /// deep: types, names and headers, no bodies); for a message row, that message.
-    /// Blocking (network: 10 units, 5 for a message).
+    /// Blocking (network: 120 units, 60 for a message).
     fn other_files(&self, id: &str) -> Result<bool> {
         #[derive(Deserialize)]
         struct Thread {
@@ -1842,7 +1834,7 @@ impl Client {
     /// same order), at most `ATTACHMENT_PAGES` pages of `ATTACHMENT_PAGE`. Each of `page`
     /// (their ids, in order): `Some(true)` when listed, `Some(false)` when the list was
     /// read past the rows and it was not, else `None`. For message rows, `messages.list`
-    /// (5 units) the same way.
+    /// (60 units) the same way.
     fn listed_with(
         &self,
         words: &str,
@@ -1987,7 +1979,7 @@ impl Client {
 
     /// A page of a mailbox's messages, one row each (`Provider::messages_page`): the ids
     /// from `messages.list` (5 quota units), then each message's metadata in batch
-    /// requests (`message_path`, 5 units each). A message gone since it was listed is left
+    /// requests (`message_path`, 20 units each). A message gone since it was listed is left
     /// out. Blocking (network).
     pub fn messages_page(
         &self,
@@ -2052,7 +2044,7 @@ impl Client {
     }
 
     /// Each thread's message rows (`Provider::message_rows`), from its metadata in batch
-    /// requests (10 quota units a thread, as its row). Blocking (network).
+    /// requests (40 quota units a thread, as its row). Blocking (network).
     pub fn message_rows(
         &self,
         threads: &[String],
@@ -2093,7 +2085,10 @@ impl Client {
         read: impl Fn(&str, &str) -> Option<T>,
         one: impl Fn(&str) -> Result<Option<T>>,
     ) -> Result<Vec<Option<T>>> {
-        let size = crate::quota::batch_size(crate::quota::current(), THREAD_UNITS)
+        let unit = ids
+            .first()
+            .map_or(1, |id| crate::quota::cost_of("GET", &path(id)));
+        let size = crate::quota::batch_size(crate::quota::current(), unit)
             .clamp(1, gmail_batch::MOST_CALLS.max(1));
         let mut found = Vec::with_capacity(ids.len());
         for chunk in ids.chunks(size) {
@@ -2444,7 +2439,7 @@ impl Client {
                 .collect();
             let settled = batched_changes(
                 &calls,
-                |calls| self.batch_calls(calls, THREAD_UNITS, true),
+                |calls| self.batch_calls(calls, true),
                 // Some of it was too busy for Gmail.
                 || self.quota.slow_down(None),
                 &mut failed,
@@ -3164,13 +3159,7 @@ impl Client {
         }
         let found = batched_counts(
             &ids,
-            |calls| {
-                let cost = calls
-                    .iter()
-                    .map(|call| crate::quota::cost_of("GET", call.path()))
-                    .sum();
-                self.batch_costing(calls, cost, 1, false)
-            },
+            |calls| self.batch_calls(calls, false),
             |id, page| self.count_pages(|token| count_page_request(id, token), Some(page)),
             |id| self.count_one(id),
         );
@@ -3373,7 +3362,7 @@ impl Provider for Client {
     fn lists_messages(&self) -> bool {
         true
     }
-    /// Each message listed is a metadata request of its own (5 quota units).
+    /// Each message listed is a metadata request of its own (20 quota units).
     fn lists_messages_cheaply(&self) -> bool {
         false
     }
@@ -4622,8 +4611,8 @@ fn thread_of(outgoing: &Outgoing) -> Result<Option<String>> {
     }
 }
 
-/// What Gmail charges for a thread's metadata (threads.get), in quota units.
-const THREAD_UNITS: u32 = 10;
+/// What Gmail charges for a thread's row (threads.get, metadata), in quota units.
+const ROW_UNITS: u32 = 40;
 
 /// The messages that are labelled, when only some are (`Client::messages_in`).
 fn some_labelled(messages: impl Iterator<Item = (String, bool)>) -> Option<Vec<String>> {
@@ -6341,7 +6330,7 @@ mod tests {
         // After: threads.list, then batches of as many threads as the rate limit's
         // bucket holds at once (20), on one kept-alive connection: 3 requests, 1
         // handshake (none once it is warm).
-        let batch = crate::quota::batch_size(crate::quota::Priority::Foreground, THREAD_UNITS)
+        let batch = crate::quota::batch_size(crate::quota::Priority::Foreground, ROW_UNITS)
             .min(gmail_batch::MOST_CALLS);
         let after = 1 + PAGE.div_ceil(batch);
         assert_eq!((before, after), (31, 3));

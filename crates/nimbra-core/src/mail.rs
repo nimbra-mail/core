@@ -2931,7 +2931,7 @@ pub trait Provider: Send + Sync {
     /// Whether `messages_page` lists messages with no request for each one (IMAP reads its
     /// index, JMAP has a page in one request), so listing every message of a mailbox costs
     /// about what its conversations do. False where each message is a request of its own
-    /// (Gmail: its metadata, 5 quota units): the mail store then lists messages only as a
+    /// (Gmail: its metadata, 20 quota units): the mail store then lists messages only as a
     /// list of them is opened, never all of All Mail's in the background. Not blocking.
     fn lists_messages_cheaply(&self) -> bool {
         true
@@ -2948,7 +2948,7 @@ pub trait Provider: Send + Sync {
     /// `message_count` of 1, the message's own labels). The default, where the provider
     /// lists only threads (`lists_messages` false), lists threads.
     /// - Gmail: `messages.list` (5 quota units) and each message's metadata in batch
-    ///   requests (5 units each).
+    ///   requests (20 units each).
     /// - IMAP: from the index, as `threads_page`, a row for each Message-ID.
     /// - JMAP: one `Email/query` (not collapsed into threads) and its messages.
     fn messages_page(
@@ -2987,7 +2987,7 @@ pub trait Provider: Send + Sync {
     /// (network):
     /// the label's newest `limit` threads, those also in the inbox (Gmail: one list
     /// request, 10 quota units, and the rows of those that changed since they were last
-    /// listed, 10 units each). A provider that can ask for both labels at once may do so.
+    /// listed, 40 units each). A provider that can ask for both labels at once may do so.
     fn inbox_threads_with(&self, label_id: &str, limit: usize) -> Result<Vec<Summary>> {
         let (threads, _) = self.threads_page(View::Label(0), Some(label_id), limit, None)?;
         Ok(threads
@@ -3037,7 +3037,8 @@ pub trait Provider: Send + Sync {
     /// rows, so a page never waits for it.
     /// - Gmail: one `has:attachment` list of the same mailbox (`gmail::Client::
     ///   attachment_flags`), then a `filename:ics` one when any has files, at most two
-    ///   pages each, and the parts of each thread on both (network, 10 quota units each).
+    ///   pages each, and the parts of each thread on both (network, 10 quota units a list,
+    ///   120 a thread).
     /// - Others: their rows already say (IMAP reads each message's parts with it).
     fn attachment_flags(
         &self,

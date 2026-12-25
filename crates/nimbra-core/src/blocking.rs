@@ -332,7 +332,7 @@ pub fn put_away(client: &mail::Client, thread: &str, label: &str) -> Result<()> 
 /// Of the threads that just got new mail in an inbox, the blocked ones (`Screen::hides`)
 /// are put away; the rest are given back, to notify about. Nothing is asked
 /// of the server while the account blocks nothing. Blocking (network: the threads' rows,
-/// Gmail in one batch request, 10 quota units each; one change per thread put away).
+/// Gmail in batch requests, 40 quota units each; one change per thread put away).
 pub fn screen(client: &mail::Client, store: &Store, fresh: Vec<String>) -> Vec<String> {
     let screen = Screen::load(store);
     if screen.is_empty() || fresh.is_empty() {
@@ -378,7 +378,7 @@ pub fn screen(client: &mail::Client, store: &Store, fresh: Vec<String>) -> Vec<S
 ///
 /// Blocking (network). On Gmail, about 1 + 10 + 10 + 10 quota units when nothing moved
 /// and the rows are known (each list request is 10; each thread whose row changed since it
-/// was last listed, 10 more; each thread moved, 5), and a deep look 20 more.
+/// was last listed, 40 more; each thread moved, 10), and a deep look 20 more.
 pub fn sweep(client: &mail::Client, store: &Store) -> usize {
     let mut list = load(store);
     let label = match find_label(client) {

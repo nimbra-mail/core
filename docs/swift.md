@@ -67,7 +67,7 @@ ask `attachmentFacts(accountId:mailbox:threadIds:newestMs:)` in the background f
 with the rows around them (a run of the list as shown, newest first, none left out between them, about 50 at a
 time) and the newest one's `timestampMs`, and set the answers (`AttachmentFacts.files` on `hasAttachments`,
 `.invite` on `hasInvite`) on the rows. It goes to the network (one `has:attachment` list, then a `filename:ics`
-one when any has files, and a look at the parts of each thread on both, 10 quota units each), apart from the list,
+one when any has files, and a look at the parts of each thread on both, 10 quota units a list and 120 a thread), apart from the list,
 so the rows never wait for it. A thread that changes (a new message) comes back `nil`: ask again.
 `attachmentFlags(accountId:mailbox:threadIds:newestMs:)` is deprecated: it answers `files` alone. Code that builds
 a `ThreadRow` with its initializer (sample data, tests) passes `hasAttachments:` too; `hasInvite:` defaults to

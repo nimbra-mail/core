@@ -33,8 +33,9 @@ const TIMES_KEPT: usize = 8;
 /// How many of the newest sent and received messages the first look reads.
 const SENT_MOST: usize = 2000;
 const RECEIVED_MOST: usize = 1000;
-/// The wait between two pages of the first look. A Gmail page is about 500 units, so this
-/// keeps it near 2,000 of the 6,000 a minute Gmail allows each user.
+/// The wait between two pages of the first look. A Gmail page is about 2,000 units, more
+/// than this lets through a minute's limit (6,000 a user): the rest of its wait is in
+/// `quota`, whose background priority keeps room for what someone waits for.
 pub const SCAN_PAUSE: Duration = Duration::from_secs(15);
 /// The most suggestions shown.
 pub const SHOWN: usize = 5;
