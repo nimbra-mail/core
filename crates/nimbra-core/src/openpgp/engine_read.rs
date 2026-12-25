@@ -26,12 +26,12 @@ use std::io::Read;
 
 use anyhow::Result;
 use pgp::composed::{
-    CleartextSignedMessage, DecryptionOptions, Deserializable, DetachedSignature, Edata, Message,
-    SignedPublicKey, SignedPublicSubKey, TheRing,
+    CleartextSignedMessage, CompressedDataReader, DebugBufRead, DecryptionOptions, Deserializable,
+    DetachedSignature, Edata, Message, SignedPublicKey, SignedPublicSubKey, TheRing,
 };
 use pgp::crypto::hash::HashAlgorithm;
-use pgp::packet::{self, SignatureType};
-use pgp::types::{KeyDetails, Password};
+use pgp::packet::{self, PacketParser, SignatureType};
+use pgp::types::{KeyDetails, Password, Tag};
 
 use super::engine_keys::{self, Standing};
 use super::{Fingerprint, KeyInfo, MAX_KEY_BYTES, PublicKey, SecretKey};
@@ -47,6 +47,12 @@ const MAX_CLOCK_SKEW_SECS: u32 = 5 * 60;
 
 /// The most signatures looked at in one detached signature or cleartext message.
 const MAX_SIGNATURES: usize = 16;
+
+/// The most bytes one signature packet in a compressed message may have.
+const MAX_SIGNATURE_BYTES: u64 = 1024 * 1024;
+
+/// The most times a message may be compressed, one inside the other.
+const MAX_WRAPPERS: usize = 4;
 
 /// The most keys one message's signatures are tried on: each try may hash all it signs.
 pub(crate) const MAX_TRIES: usize = 32;
@@ -155,36 +161,14 @@ fn decrypt_unguarded(
     if ciphertext.len() > MAX_CIPHERTEXT_BYTES {
         return Err(NotDecrypted::Malformed);
     }
-    let message = if is_armored(ciphertext) {
-        Message::from_armor(ciphertext).map(|(message, _)| message)
-    } else {
-        Message::from_bytes(ciphertext)
+    let mut message = decrypted(ciphertext, secret)?;
+    // rPGP keeps every signature packet it meets before the text, and a few compressed
+    // bytes can unpack to any number of them: counted first, in a pass that keeps none.
+    if message.is_compressed() && floods(decrypted(ciphertext, secret)?) {
+        return Err(NotDecrypted::Malformed);
     }
-    .map_err(|_| NotDecrypted::Malformed)?;
-    match &message {
-        Message::Encrypted {
-            edata: Edata::SymEncryptedData { .. },
-            ..
-        } => return Err(NotDecrypted::Integrity),
-        Message::Encrypted { .. } => {}
-        _ => return Err(NotDecrypted::Malformed),
-    }
-    let password = Password::empty();
-    let ring = TheRing {
-        secret_keys: vec![&secret.0],
-        key_passwords: vec![&password],
-        // GnuPG's OCB packet is authenticated encryption, as SEIPD v2 is; the
-        // unprotected SED packet (`enable_legacy`) stays refused.
-        decrypt_options: DecryptionOptions::new().enable_gnupg_aead(),
-        ..TheRing::default()
-    };
-    let mut message = match message.decrypt_the_ring(ring, true) {
-        Ok((message, _)) => message,
-        Err(pgp::errors::Error::MissingKey) => return Err(NotDecrypted::NotForKey),
-        Err(_) => return Err(NotDecrypted::Integrity),
-    };
     // Compressed, then signed (or the other way round): at most a few such wrappers.
-    for _ in 0..4 {
+    for _ in 0..MAX_WRAPPERS {
         if !message.is_compressed() {
             break;
         }
@@ -228,6 +212,80 @@ fn decrypt_unguarded(
         plaintext,
         signatures,
     })
+}
+
+/// The message inside `ciphertext`, decrypted with `secret` and not read yet.
+fn decrypted<'a>(ciphertext: &'a [u8], secret: &SecretKey) -> Result<Message<'a>, NotDecrypted> {
+    let message = if is_armored(ciphertext) {
+        Message::from_armor(ciphertext).map(|(message, _)| message)
+    } else {
+        Message::from_bytes(ciphertext)
+    }
+    .map_err(|_| NotDecrypted::Malformed)?;
+    match &message {
+        Message::Encrypted {
+            edata: Edata::SymEncryptedData { .. },
+            ..
+        } => return Err(NotDecrypted::Integrity),
+        Message::Encrypted { .. } => {}
+        _ => return Err(NotDecrypted::Malformed),
+    }
+    let password = Password::empty();
+    let ring = TheRing {
+        secret_keys: vec![&secret.0],
+        key_passwords: vec![&password],
+        // GnuPG's OCB packet is authenticated encryption, as SEIPD v2 is; the
+        // unprotected SED packet (`enable_legacy`) stays refused.
+        decrypt_options: DecryptionOptions::new().enable_gnupg_aead(),
+        ..TheRing::default()
+    };
+    match message.decrypt_the_ring(ring, true) {
+        Ok((message, _)) => Ok(message),
+        Err(pgp::errors::Error::MissingKey) => Err(NotDecrypted::NotForKey),
+        Err(_) => Err(NotDecrypted::Integrity),
+    }
+}
+
+/// Whether a compressed message unpacks to more signatures than are looked at
+/// (`MAX_SIGNATURES`), or to one larger than any is, before its text. Reads that far and
+/// keeps nothing. What cannot be read is left to the reading itself to refuse.
+fn floods(message: Message<'_>) -> bool {
+    let Message::Compressed { reader, .. } = message else {
+        return false;
+    };
+    let Ok(reader) = reader.decompress() else {
+        return false;
+    };
+    let mut packets: Box<dyn DebugBufRead + '_> = Box::new(reader);
+    let (mut signatures, mut wrappers) = (0, 1);
+    while let Some(Ok(mut packet)) = PacketParser::new(packets).next_owned() {
+        match packet.packet_header().tag() {
+            Tag::Signature | Tag::OnePassSignature => {
+                signatures += 1;
+                let most = MAX_SIGNATURE_BYTES + 1;
+                let size = std::io::copy(&mut (&mut packet).take(most), &mut std::io::sink());
+                if signatures > MAX_SIGNATURES || size.is_ok_and(|size| size == most) {
+                    return true;
+                }
+            }
+            Tag::CompressedData if wrappers < MAX_WRAPPERS => {
+                wrappers += 1;
+                signatures = 0;
+                let Ok(reader) = CompressedDataReader::new(packet, true) else {
+                    return false;
+                };
+                packets = Box::new(reader);
+                continue;
+            }
+            Tag::Marker | Tag::Padding | Tag::UnassignedNonCritical(_) | Tag::Experimental(_) => {}
+            _ => return false,
+        }
+        let Ok(rest) = packet.skip() else {
+            return false;
+        };
+        packets = rest;
+    }
+    false
 }
 
 /// Checks a cleartext-signed text (`-----BEGIN PGP SIGNED MESSAGE-----`) against `keys`:
@@ -556,6 +614,21 @@ pub(super) mod testing {
             .repeat(count);
         packets.extend([0xCB, 8, b'b', 0, 0, 0, 0, 0, b'h', b'i']);
         packets
+    }
+
+    /// `packets` in a compressed packet (ZIP).
+    pub(in super::super) fn compressed(packets: &[u8]) -> Vec<u8> {
+        use std::io::Read;
+        // The algorithm (ZIP), then the packets.
+        let mut body = vec![1];
+        flate2::read::DeflateEncoder::new(packets, flate2::Compression::best())
+            .read_to_end(&mut body)
+            .expect("compressed");
+        // A new-format header, its length in five octets.
+        let mut out = vec![0xC8, 0xFF];
+        out.extend((body.len() as u32).to_be_bytes());
+        out.extend(body);
+        out
     }
 
     /// `packets` as they are, encrypted to `to` (SEIPD v1), in binary.

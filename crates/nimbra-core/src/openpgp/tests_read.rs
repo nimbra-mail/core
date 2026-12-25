@@ -278,6 +278,29 @@ fn a_message_of_too_many_signatures_is_refused_before_it_is_read() {
 }
 
 #[test]
+fn compressed_signatures_are_counted_before_they_are_unpacked() {
+    let secret = bob_secret();
+    let read = |packets: &[u8]| {
+        engine_read::decrypt(
+            &keys::encrypt_packets(&secret.public(), packets),
+            &secret,
+            &[],
+        )
+    };
+    let flood = keys::compressed(&keys::one_pass(100_000));
+    // A few KB, however many it unpacks to; and in a second wrapper.
+    assert!(flood.len() < 20_000, "{}", flood.len());
+    for packets in [flood.clone(), keys::compressed(&flood)] {
+        assert!(matches!(read(&packets), Err(NotDecrypted::Malformed)));
+    }
+    // An unsigned compressed message is read as before, in one wrapper or two.
+    let plain = keys::compressed(&keys::one_pass(0));
+    for packets in [plain.clone(), keys::compressed(&plain)] {
+        assert_eq!(read(&packets).unwrap().plaintext, b"hi");
+    }
+}
+
+#[test]
 fn a_signature_that_is_no_signature_is_invalid() {
     let raw = signed_message(
         "ana@example.com",
