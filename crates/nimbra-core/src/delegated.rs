@@ -38,7 +38,8 @@ use crate::mail::{
     OutgoingFile, Photo, Provider, SavedDraft, SearchCount, Summary, View,
 };
 use crate::scoping::{
-    Points, Route, Scoped, Unscoped, each, is_system_label, refs, scoped, split, split_row,
+    Points, Route, Scoped, Unscoped, each, is_system_label, refs, scoped, scoped_row, split,
+    split_row,
 };
 use crate::store::Store;
 
@@ -118,6 +119,39 @@ impl Delegated {
     /// The client of a mailbox: a shared one's, or the account's own (`None`).
     fn client<'a>(&'a self, share: Option<&'a Share>) -> &'a crate::mail::Client {
         share.map_or(&*self.own, |share| &*share.client)
+    }
+
+    /// The account's own labels, then each shared mailbox's, as `list` asks a client for
+    /// them: one that fails gives the labels it had (none, if never listed). Blocking
+    /// (network: a LIST each).
+    fn labels_by(
+        &self,
+        list: impl Fn(&crate::mail::Client) -> Result<Vec<Label>>,
+    ) -> Result<Vec<Label>> {
+        let mut labels = list(&*self.own)?;
+        for share in &self.shares {
+            let theirs = match list(&*share.client) {
+                Ok(theirs) => {
+                    let theirs = theirs.scoped(&share.id);
+                    self.kept_labels
+                        .lock()
+                        .unwrap()
+                        .insert(share.id.clone(), theirs.clone());
+                    theirs
+                }
+                Err(error) => {
+                    skipped(&error);
+                    self.kept_labels
+                        .lock()
+                        .unwrap()
+                        .get(&share.id)
+                        .cloned()
+                        .unwrap_or_default()
+                }
+            };
+            labels.extend(theirs);
+        }
+        Ok(labels)
     }
 
     /// Which client a thread's, message row's, message's or draft's id is for: an id with
@@ -571,6 +605,18 @@ impl Provider for Delegated {
         )
     }
 
+    fn message_row_of(&self, thread: &str, key: &str, message_id: &str) -> Option<String> {
+        match self.route(thread) {
+            Route::Own => self.own.message_row_of(thread, key, message_id),
+            Route::Shared(share, thread) => {
+                let key = split(key).map_or(key, |(_, key)| key);
+                let row = share.client.message_row_of(&thread, key, message_id)?;
+                Some(scoped_row(&share.id, &row))
+            }
+            Route::Gone => None,
+        }
+    }
+
     fn message(&self, id: &str) -> Result<Message> {
         self.routed(id, |client, id| client.message(id))
     }
@@ -757,37 +803,19 @@ impl Provider for Delegated {
         self.own.empty_bin(bin)
     }
 
-    /// The account's own, then each shared mailbox's: one that fails gives the labels it
-    /// had (none, if never listed). Blocking (network: a LIST each).
     fn labels(&self) -> Result<Vec<Label>> {
-        let mut labels = self.own.labels()?;
-        for share in &self.shares {
-            let theirs = match share.client.labels() {
-                Ok(theirs) => {
-                    let theirs = theirs.scoped(&share.id);
-                    self.kept_labels
-                        .lock()
-                        .unwrap()
-                        .insert(share.id.clone(), theirs.clone());
-                    theirs
-                }
-                Err(error) => {
-                    skipped(&error);
-                    self.kept_labels
-                        .lock()
-                        .unwrap()
-                        .get(&share.id)
-                        .cloned()
-                        .unwrap_or_default()
-                }
-            };
-            labels.extend(theirs);
-        }
-        Ok(labels)
+        self.labels_by(|client| client.labels())
+    }
+
+    fn fresh_labels(&self) -> Result<Vec<Label>> {
+        self.labels_by(|client| client.fresh_labels())
     }
 
     fn folders_only(&self) -> bool {
         self.own.folders_only()
+    }
+    fn done_is_archive(&self) -> bool {
+        self.own.done_is_archive()
     }
     fn keeps_tags(&self) -> bool {
         self.own.keeps_tags()

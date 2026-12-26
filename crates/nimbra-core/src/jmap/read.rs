@@ -287,6 +287,16 @@ impl Client {
             .ok_or_else(|| anyhow!("That draft could not be read."))
     }
 
+    /// Whether the message `id` is still a draft here, not sent or discarded elsewhere:
+    /// `read_draft`'s test, without reading the message. Blocking (network).
+    pub(super) fn still_draft(&self, id: &str) -> Result<bool> {
+        checked(id, "draft")?;
+        match self.emails(&[id.to_string()], META)?.pop() {
+            Some(email) => self.is_draft(&email),
+            None => Ok(false),
+        }
+    }
+
     /// The newest draft in a thread (`Provider::draft_for_thread`). Blocking (network).
     pub(super) fn thread_draft(&self, thread_id: &str) -> Result<Draft> {
         let emails = match self.thread_emails(thread_id) {

@@ -486,7 +486,10 @@ impl Client {
     pub(super) fn send_saved_routed(&self, id: &str) -> Result<()> {
         match self.route(id)? {
             Route::Own => self.send_draft_as_saved(id),
-            _ => self.send_draft(id, &Outgoing::from(&self.draft(id)?)),
+            _ => self.send_draft(
+                id,
+                &Outgoing::from(&self.draft(id).map_err(crate::mail::before_sending)?),
+            ),
         }
     }
 

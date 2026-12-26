@@ -372,6 +372,32 @@ fn signed_and_encrypted_opens_to_both() {
 }
 
 #[test]
+fn encrypted_mail_never_goes_out_naming_a_bcc_recipient_to_the_others() {
+    let ana = person(authority(), "ana-bcc@example.com");
+    let keys_of_ana = keys(&ana, "ana-bcc@example.com");
+    let ben = correspondent("ben-bcc@example.com");
+    let carl = correspondent("carl-bcc@example.com");
+    let mut mail = outgoing("ana-bcc@example.com", "ben-bcc@example.com", ENCRYPT);
+    mail.bcc = "carl-bcc@example.com".into();
+    // Together, their certificates would be side by side.
+    assert!(sent(&mail, &keys_of_ana).is_err());
+    let (own, rest) = mail.hidden_apart().unwrap().unwrap();
+    assert!(rest.hidden_apart().unwrap().is_none());
+    let opens = |mail: &Outgoing, keys: &Keys| {
+        let raw = sent(mail, &keys_of_ana).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("carl-bcc@example.com"));
+        read(&raw, keys).security.encryption == Encryption::Decrypted
+    };
+    assert!(opens(&own, &carl) && !opens(&own, &ben));
+    assert!(opens(&rest, &ben) && !opens(&rest, &carl));
+    // The writer's own address in Bcc is no secret: every message is theirs to read.
+    book::learn_own(&ana.cert);
+    mail.bcc = "ana-bcc@example.com".into();
+    assert!(mail.hidden_apart().unwrap().is_none());
+    assert!(opens(&mail, &keys_of_ana));
+}
+
+#[test]
 fn encrypting_to_someone_without_a_certificate_sends_nothing() {
     let ana = person(authority(), "ana-missing@example.com");
     let mail = outgoing(

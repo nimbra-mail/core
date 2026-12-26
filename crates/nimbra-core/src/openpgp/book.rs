@@ -10,6 +10,8 @@
 //!   the key server was asked for) is filed under that address alone, never under its
 //!   other User IDs: anyone can put anyone's address in a User ID of their own key.
 //! - A key the user imports or adds (and their own) is filed under all its addresses.
+//! - An address a kept key comes to later (`Entry::learned`) starts as a first use: the
+//!   user verified the key, or mail was encrypted to it, for its other addresses only.
 //!
 //! Trust, per key:
 //! - A key the user imports (or their own) is `Verified`; any other is trusted on first use
@@ -95,6 +97,11 @@ struct Entry {
     /// change, not a first use.
     #[serde(default)]
     encrypted_to: bool,
+    /// The addresses it came to after it was kept, other than by the user importing or
+    /// verifying it, and whether mail was encrypted to it for each: `trust` and
+    /// `encrypted_to` do not speak for these.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    learned: BTreeMap<String, bool>,
 }
 
 impl Entry {
@@ -106,16 +113,24 @@ impl Entry {
         engine_keys::from_binary(&self.bytes()?)
     }
 
-    /// The user stands by it: a different key for its addresses is a change.
-    fn pinned(&self) -> bool {
-        self.trust == Trust::Verified || self.encrypted_to
+    /// The user verified it as `address`'s.
+    fn verified_for(&self, address: &str) -> bool {
+        self.trust == Trust::Verified && !self.learned.contains_key(address)
     }
 
-    /// Which of two candidates wins for an address (`info` is this entry's): a verified
+    /// The user stands by it for `address`: a different key for it is a change.
+    fn pinned_for(&self, address: &str) -> bool {
+        match self.learned.get(address) {
+            Some(encrypted_to) => *encrypted_to,
+            None => self.trust == Trust::Verified || self.encrypted_to,
+        }
+    }
+
+    /// Which of two candidates wins for `address` (`info` is this entry's): a verified
     /// one, the one verified last; else one encrypted to, then the newest seen; then the
     /// newest made.
-    fn rank(&self, info: &KeyInfo) -> (bool, bool, i64, i64) {
-        let verified = self.trust == Trust::Verified;
+    fn rank(&self, info: &KeyInfo, address: &str) -> (bool, bool, i64, i64) {
+        let verified = self.verified_for(address);
         let when = if verified {
             self.verified_ms.unwrap_or(self.first_seen_ms)
         } else {
@@ -123,7 +138,7 @@ impl Entry {
         };
         (
             verified,
-            !verified && self.encrypted_to,
+            !verified && self.pinned_for(address),
             when,
             info.created_ms,
         )
@@ -254,9 +269,11 @@ impl Snapshot {
             .collect()
     }
 
-    /// How far the key with this fingerprint is trusted, if the book has it.
-    pub(crate) fn trust(&self, fingerprint: &Fingerprint) -> Option<Trust> {
-        self.item(fingerprint).map(|item| item.entry.trust)
+    /// Whether the user verified the key with this fingerprint as `address`'s.
+    pub(crate) fn vouches(&self, fingerprint: &Fingerprint, address: &str) -> bool {
+        self.item(fingerprint).is_some_and(|item| {
+            item.entry.addresses.iter().any(|a| a == address) && item.entry.verified_for(address)
+        })
     }
 
     /// Every key, with its trust and the addresses it is filed under (to find an issuer).
@@ -286,6 +303,7 @@ impl Snapshot {
                         prefer_mutual: false,
                         verified_ms: None,
                         encrypted_to: false,
+                        learned: BTreeMap::new(),
                     },
                     key: key.clone(),
                 })
@@ -294,13 +312,21 @@ impl Snapshot {
         Self { items }
     }
 
-    fn known(item: &Item) -> KnownKey {
+    /// `item` as the user is shown it, for `addresses`: not `Verified` while one of them is
+    /// an address it came to since, so it can be verified for that one too.
+    fn known(item: &Item, addresses: &[String]) -> KnownKey {
+        let trust = match item.entry.trust {
+            Trust::Verified if !addresses.iter().all(|a| item.entry.verified_for(a)) => {
+                Trust::Unverified
+            }
+            trust => trust,
+        };
         let mut info = engine_keys::public_info(&item.key);
         info.addresses.retain(|a| item.entry.addresses.contains(a));
         KnownKey {
             info,
             origin: item.entry.origin,
-            trust: item.entry.trust,
+            trust,
             first_seen_ms: item.entry.first_seen_ms,
             last_seen_ms: item.entry.last_seen_ms,
         }
@@ -315,7 +341,7 @@ impl Snapshot {
             .filter(|item| changed || item.entry.trust != Trust::Changed)
             .map(|item| (item, engine_keys::public_info(&item.key)))
             .filter(|(_, info)| info.can_encrypt)
-            .max_by_key(|(item, info)| item.entry.rank(info))
+            .max_by_key(|(item, info)| item.entry.rank(info, address))
             .map(|(item, _)| item)
     }
 }
@@ -412,7 +438,7 @@ pub(super) fn learn_autocrypt(key: &PublicKey, address: &str, date_ms: i64, pref
         kept != fingerprint
             && entry.addresses.contains(&address)
             && entry.autocrypt_ms.is_some_and(|at| at > date_ms)
-            && !entry.pinned()
+            && !entry.pinned_for(&address)
     };
     let book = snapshot();
     if book
@@ -477,6 +503,7 @@ fn keep(
         entry.addresses.retain(|a| info.addresses.contains(a));
         for address in filed(&info, scope) {
             if !entry.addresses.contains(&address) {
+                entry.learned.insert(address.clone(), false);
                 entry.addresses.push(address);
             }
         }
@@ -488,6 +515,7 @@ fn keep(
         if origin == KeyOrigin::Imported {
             entry.trust = Trust::Verified;
             entry.verified_ms = Some(now);
+            entry.learned.clear();
         }
         if let Some((date, prefer_mutual)) = autocrypt {
             entry.autocrypt_ms = Some(entry.autocrypt_ms.map_or(date, |kept| kept.max(date)));
@@ -502,8 +530,10 @@ fn keep(
         return None;
     }
     let held_back = book.keys.values().any(|entry| {
-        entry.pinned()
-            && entry.addresses.iter().any(|a| addresses.contains(a))
+        entry
+            .addresses
+            .iter()
+            .any(|a| addresses.contains(a) && entry.pinned_for(a))
             && entry
                 .key()
                 .map(|kept| engine_keys::public_info(&kept))
@@ -527,6 +557,7 @@ fn keep(
             prefer_mutual: autocrypt.is_some_and(|(_, mutual)| mutual),
             verified_ms: (trust == Trust::Verified).then_some(now),
             encrypted_to: false,
+            learned: BTreeMap::new(),
         },
     );
     info.addresses = addresses;
@@ -557,12 +588,16 @@ pub fn get(address: &str) -> Option<KnownKey> {
     let item = book
         .chosen(&address, false)
         .or_else(|| book.chosen(&address, true))?;
-    Some(Snapshot::known(item))
+    Some(Snapshot::known(item, &[address]))
 }
 
 /// Every key in the book. Blocking (disk).
 pub fn list() -> Vec<KnownKey> {
-    let mut keys: Vec<KnownKey> = snapshot().items.iter().map(Snapshot::known).collect();
+    let mut keys: Vec<KnownKey> = snapshot()
+        .items
+        .iter()
+        .map(|item| Snapshot::known(item, &item.entry.addresses))
+        .collect();
     keys.sort_by(|a, b| {
         (a.info.addresses.first(), a.first_seen_ms)
             .cmp(&(b.info.addresses.first(), b.first_seen_ms))
@@ -591,6 +626,7 @@ pub fn mark_verified(fingerprint: &Fingerprint) -> Result<()> {
         if let Some(entry) = book.keys.get_mut(&fingerprint.hex()) {
             entry.trust = Trust::Verified;
             entry.verified_ms = Some(now_ms());
+            entry.learned.clear();
             found = true;
         }
     })?;
@@ -620,28 +656,37 @@ pub(crate) fn keys_for(addresses: &[String]) -> Result<Vec<PublicKey>, MissingKe
     for address in addresses {
         let address = address.trim().to_lowercase();
         match book.chosen(&address, false) {
-            Some(item) => chosen.push(item),
+            Some(item) => chosen.push((item, address)),
             None => missing.push(address),
         }
     }
     if !missing.is_empty() {
         return Err(MissingKeys(missing));
     }
-    let used: Vec<String> = chosen
+    let used: Vec<(String, &String)> = chosen
         .iter()
-        .filter(|item| !item.entry.encrypted_to)
-        .map(|item| item.fingerprint.hex())
+        .filter(|(item, address)| match item.entry.learned.get(address) {
+            Some(encrypted_to) => !encrypted_to,
+            None => !item.entry.encrypted_to,
+        })
+        .map(|(item, address)| (item.fingerprint.hex(), address))
         .collect();
     if !used.is_empty() {
         let _ = write(|book| {
-            for fingerprint in &used {
+            for (fingerprint, address) in &used {
                 if let Some(entry) = book.keys.get_mut(fingerprint) {
-                    entry.encrypted_to = true;
+                    match entry.learned.get_mut(*address) {
+                        Some(encrypted_to) => *encrypted_to = true,
+                        None => entry.encrypted_to = true,
+                    }
                 }
             }
         });
     }
-    Ok(chosen.into_iter().map(|item| item.key.clone()).collect())
+    Ok(chosen
+        .into_iter()
+        .map(|(item, _)| item.key.clone())
+        .collect())
 }
 
 /// The `last_seen_ms` the book holds for a key (tests: a write shows as a new one).

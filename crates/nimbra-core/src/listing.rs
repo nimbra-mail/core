@@ -156,6 +156,10 @@ pub struct Header {
     pub date_ms: i64,
     pub attachments: Vec<mail::Attachment>,
     pub unsubscribe: Option<String>,
+    /// Whether that link leaves the list in one click (`mail::Message::one_click`). False
+    /// for a message kept before it was read, until its thread is read again.
+    #[serde(default)]
+    pub one_click: bool,
     /// The RFC 5322 Message-ID, to reply to this message specifically.
     pub message_id: String,
     /// Its References, oldest first, for a reply's (`mail::ReplyTo::references`). Empty for
@@ -204,6 +208,7 @@ impl Header {
             date_ms: message.timestamp_ms,
             attachments: message.attachments.clone(),
             unsubscribe: message.unsubscribe.clone(),
+            one_click: message.one_click,
             message_id: message.message_id.clone(),
             references: message.references.clone(),
             authenticity: message.authenticity,
@@ -328,8 +333,16 @@ pub struct Row {
     /// The latest message's original HTML, shared by the row's copies (the list, each
     /// mailbox's cache, what is being saved) instead of copied for each.
     pub html: Option<Shared<str>>,
-    /// When the latest message arrived.
+    /// When it shows, and is listed by where it is (`place`): its latest message's, or
+    /// latest received message's (`mail::shown_ms`).
     pub timestamp_ms: i64,
+    /// Its latest message's time and its latest received message's
+    /// (`Summary::received_ms`), which `place` picks from. `None`: a row kept before.
+    pub newest_ms: Option<i64>,
+    pub received_ms: Option<i64>,
+    /// When the server took in its newest message (`Summary::arrived_ms`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arrived_ms: Option<i64>,
     /// Headers of the latest message (sender, recipients, date, attachments).
     pub header: Header,
     /// The provider's labels on the thread.
@@ -406,6 +419,9 @@ impl Row {
             subject: summary.subject,
             snippet: summary.snippet,
             timestamp_ms: summary.timestamp_ms,
+            newest_ms: Some(summary.timestamp_ms),
+            received_ms: summary.received_ms,
+            arrived_ms: summary.arrived_ms,
             thread: (summary.message_count > 1).then(|| summary.message_count.to_string()),
             unread: summary.unread,
             starred: summary.starred,
@@ -418,7 +434,7 @@ impl Row {
     }
 
     /// A row for a thread listed in `view`: in Trash or Spam it shows only its messages
-    /// there (`place`).
+    /// there, and outside Sent, Drafts and All Mail its latest received message's time (`place`).
     pub fn listed(summary: Summary, view: View) -> Self {
         let mut row = Row::from_summary(summary);
         row.place(view);
@@ -426,8 +442,12 @@ impl Row {
     }
 
     /// Lists it in `view`: in Trash or Spam it shows only the messages there, anywhere else
-    /// it sets those aside. Its count, labels and messages follow.
+    /// it sets those aside. Its count, labels and messages follow. Its time is the one
+    /// `view` shows (`mail::shown_ms`).
     pub fn place(&mut self, view: View) {
+        if let Some(newest) = self.newest_ms {
+            self.timestamp_ms = mail::shown_ms(view, newest, self.received_ms);
+        }
         let bin = mail::Bin::of_view(view);
         if bin == self.listed_in {
             return;
@@ -502,6 +522,19 @@ impl Row {
         let messages = self.messages();
         self.showing_aside = show;
         self.arrange(messages);
+    }
+
+    /// The conversation as if it held only its message with this `key` (`Header::key`), to
+    /// answer that one: a reply still goes in the conversation. `None` when it has no such
+    /// message here (its messages are not read, or it is gone).
+    pub fn only(&self, key: &str) -> Option<Row> {
+        if key.is_empty() {
+            return None;
+        }
+        let message = self.messages().into_iter().find(|m| m.header.key == key)?;
+        let mut row = self.clone();
+        row.arrange(vec![message]);
+        Some(row)
     }
 
     /// Every message it holds, oldest first: those shown and those set aside.
@@ -958,6 +991,64 @@ pub fn duplicate_unread_overlap<T: Listed>(groups: &[Grouped<T>]) -> u32 {
         .fold(0u32, u32::saturating_add)
 }
 
+/// The rows of several accounts' inboxes with the same email in several of them as one row
+/// (`deduplicate`), and how many unread copies the list then does not show, to take off the
+/// accounts' unread added up. A thread listed twice is one row. The other accounts' copies
+/// of an email snoozed in one (`snoozed`: its key and the account) are left out until it
+/// wakes, or a new message comes and makes it another email.
+pub fn combine_copies<T: Listed>(
+    mut rows: Vec<T>,
+    snoozed: &[(mail::EmailKey, String)],
+    account_rank: impl Fn(Option<&str>) -> usize,
+) -> (Vec<Grouped<T>>, u32) {
+    let mut listed = HashSet::new();
+    rows.retain(|row| {
+        let row = row.as_ref();
+        listed.insert((row.account.clone(), row.id.clone()))
+    });
+    let mut asleep: HashMap<&mail::EmailKey, Vec<&str>> = HashMap::new();
+    for (email, account) in snoozed {
+        asleep.entry(email).or_default().push(account);
+    }
+    let mut hidden = 0u32;
+    if !asleep.is_empty() {
+        rows.retain(|row| {
+            let row = row.as_ref();
+            let account = row.account.as_deref().unwrap_or_default();
+            let copy_of_snoozed = row
+                .email_key()
+                .and_then(|email| asleep.get(&email))
+                .is_some_and(|owners| !owners.contains(&account));
+            hidden += u32::from(copy_of_snoozed && row.unread);
+            !copy_of_snoozed
+        });
+    }
+    let groups = deduplicate(rows, account_rank);
+    let overlap = hidden.saturating_add(duplicate_unread_overlap(&groups));
+    (groups, overlap)
+}
+
+/// Which of the accounts with a copy of an email a reply to it goes from (`accounts`: each
+/// copy's account id and address, the shown copy's first): the one it was sent to, by To,
+/// else the one it was delivered to. `None`: the shown copy's.
+pub fn reply_account<'a>(header: &Header, accounts: &[(&'a str, &str)]) -> Option<&'a str> {
+    let sent_to = |address: &str| {
+        let mut to = header.to.iter().map(|p| p.address.as_str());
+        to.any(|a| a.trim().eq_ignore_ascii_case(address))
+    };
+    let delivered_to = |address: &str| {
+        let mut to = header.delivered_to.iter();
+        to.any(|a| a.trim().eq_ignore_ascii_case(address))
+    };
+    let of = |found: &dyn Fn(&str) -> bool| {
+        accounts
+            .iter()
+            .find(|(_, address)| !address.trim().is_empty() && found(address.trim()))
+            .map(|(id, _)| *id)
+    };
+    of(&sent_to).or_else(|| of(&delivered_to))
+}
+
 // ------------------------------------------------------------------ records
 
 /// A stable number per mailbox: its record in the store (and the Mac's element ids).
@@ -1186,7 +1277,8 @@ pub fn first_page(
 pub struct Synced {
     /// The next sync point.
     pub latest: String,
-    /// Each changed thread with its row now; `None` when it is gone.
+    /// Each changed thread with its row now; `None` when it is gone, or, in a Done that is
+    /// the Archive folder alone (`Provider::done_is_archive`), when it is not in it.
     pub updates: Vec<(String, Option<Summary>)>,
     /// The sidebar counts, when asked for and something changed or they were due
     /// (`counts_due`).
@@ -1218,8 +1310,18 @@ pub fn sync(
     let recipient = matches!(view, View::Sent | View::Drafts);
     // Every changed thread's row in one go (Gmail: one batch request); `None` when gone.
     let rows = client.summaries(&changes.threads, recipient)?;
-    let updates: Vec<(String, Option<Summary>)> =
-        changes.threads.iter().cloned().zip(rows).collect();
+    // `apply_updates` takes Done as Gmail's: one outside the Archive folder leaves it.
+    let archive_done = view.base() == View::Done && client.done_is_archive();
+    let updates: Vec<(String, Option<Summary>)> = changes
+        .threads
+        .iter()
+        .cloned()
+        .zip(rows)
+        .map(|(id, row)| {
+            let row = row.filter(|row| !archive_done || View::Done.takes_on(row, None, true));
+            (id, row)
+        })
+        .collect();
     // When something changed, and once a session (and every `COUNT_EVERY`) when not.
     let counts = (counts_wanted && (!updates.is_empty() || counts_due(client, count_ids)))
         .then(|| client.counts(count_ids));
@@ -1324,6 +1426,8 @@ pub fn refresh(
         ) {
             Ok(synced) => {
                 let mut rows = cached.clone();
+                screened_updates(client, store, view, &synced.updates);
+                let screen = crate::blocking::Screen::load(store);
                 apply_updates(&mut rows, synced.updates, view, label_id);
                 screen.drop_rows(view, &mut rows);
                 let rows = kept(&rows);
@@ -1382,6 +1486,10 @@ pub fn refresh(
             .map(|l| l.id.clone());
     }
     let mut threads = page.threads;
+    if inbox_like(view) {
+        crate::screener::judge(client, store, &threads);
+        screen.gate = crate::screener::load(store);
+    }
     screen.drop_threads(view, &mut threads);
     let fresh: Vec<Row> = threads
         .into_iter()
@@ -1413,6 +1521,29 @@ pub fn refresh(
     })
 }
 
+/// What the change feed brings into an inbox, told to the account's Screener before the list
+/// is screened. Blocking (network, while the Screener is on).
+pub fn screened_updates(
+    client: &mail::Client,
+    store: &crate::store::Store,
+    view: View,
+    updates: &[(String, Option<Summary>)],
+) {
+    if !inbox_like(view) || !crate::screener::load(store).on {
+        return;
+    }
+    let threads: Vec<Summary> = updates.iter().filter_map(|(_, t)| t.clone()).collect();
+    crate::screener::judge(client, store, &threads);
+    let gone: Vec<&str> = updates
+        .iter()
+        .filter(|(_, thread)| thread.is_none())
+        .map(|(id, _)| id.as_str())
+        .collect();
+    if !gone.is_empty() {
+        crate::screener::gone(store, &gone);
+    }
+}
+
 /// The next page of a kept mailbox from `page`, put after what is kept (without threads
 /// already there) and kept with it. The rows of that page, and where the one after starts.
 /// An inbox's page comes without blocked threads (`blocking::Screen`): it may be short,
@@ -1425,6 +1556,9 @@ pub fn more(
     page: &str,
 ) -> Result<(Vec<Row>, Option<String>)> {
     let (mut threads, next) = client.threads_page(view, label_id, PAGE, Some(page))?;
+    if inbox_like(view) {
+        crate::screener::judge(client, store, &threads);
+    }
     crate::blocking::Screen::load(store).drop_threads(view, &mut threads);
     let mut rows = stored(store, view, label_id);
     let known: std::collections::HashSet<String> =
@@ -2228,6 +2362,7 @@ mod tests {
             reply_to: None,
             attachments: Vec::new(),
             unsubscribe: None,
+            one_click: false,
             address: String::new(),
             message_id: String::new(),
             references: Vec::new(),
@@ -2279,6 +2414,7 @@ mod tests {
             reply_to: None,
             attachments: Vec::new(),
             unsubscribe: None,
+            one_click: false,
             address: format!("{}@example.com", sender.to_lowercase()),
             message_id: format!("<{sender}@x>"),
             references: Vec::new(),
@@ -2450,6 +2586,8 @@ mod tests {
             subject: "s".into(),
             snippet: "s".into(),
             timestamp_ms: at,
+            received_ms: None,
+            arrived_ms: None,
             message_count: 1,
             unread: false,
             starred: false,
@@ -3060,6 +3198,7 @@ mod tests {
     fn dedup_row(account: Option<&str>, id: &str, ids: &[&str], timestamp_ms: i64) -> Row {
         Row {
             sender_address: "ana@example.com".into(),
+            authenticity: mail::Authenticity::Pass,
             id: Some(id.to_string()),
             account: account.map(str::to_string),
             message_ids: ids.iter().map(|s| s.to_string()).collect(),
@@ -3229,20 +3368,26 @@ mod tests {
         assert_eq!(real.email_key(), other.email_key());
         other.sender_address = "mallory@example.net".into();
         assert_ne!(real.email_key(), other.email_key());
-        // Nor one that names the sender but fails their domain's check.
+        // Nor one whose sender is not verified.
         other.sender_address = "Ana@Example.com".into();
         assert_eq!(real.email_key(), other.email_key());
-        other.authenticity = mail::Authenticity::Fail;
-        assert_ne!(real.email_key(), other.email_key());
-        assert_eq!(
-            deduplicate(vec![real.clone(), other.clone()], |_| 0).len(),
-            2
-        );
-        // Where one copy is vouched for, that is the one shown.
-        other.authenticity = mail::Authenticity::Pass;
-        let groups = deduplicate(vec![real, other], |_| 0);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].primary.id.as_deref(), Some("other"));
+        for unvouched in [mail::Authenticity::Fail, mail::Authenticity::Unknown] {
+            other.authenticity = unvouched;
+            assert_eq!(other.email_key(), None);
+            let rows = vec![real.clone(), other.clone()];
+            assert_eq!(deduplicate(rows.clone(), |_| 0).len(), 2);
+            // Nor with one of them snoozed.
+            let snoozed: Vec<_> = other
+                .email_key()
+                .map(|key| (key, "b".into()))
+                .into_iter()
+                .collect();
+            assert_eq!(combine_copies(rows, &snoozed, |_| 0).0.len(), 2);
+        }
+        // Nor two that are both unverified.
+        let mut real = real;
+        real.authenticity = mail::Authenticity::Unknown;
+        assert_eq!(deduplicate(vec![real, other], |_| 0).len(), 2);
     }
 
     #[test]
@@ -3337,5 +3482,50 @@ mod tests {
         assert_eq!(grouped.len(), 1);
         assert_eq!(grouped[0].primary.tag, "first");
         assert_eq!(grouped[0].duplicates[0].tag, "second");
+    }
+
+    #[test]
+    fn copies_of_an_email_snoozed_elsewhere_are_left_out_and_counted() {
+        let row = |account: &str, id: &str, email: &str, unread| Row {
+            unread,
+            ..dedup_row(Some(account), id, &[email], 100)
+        };
+        let rows = vec![
+            row("a", "a1", "<both@x>", true),
+            row("b", "b1", "<both@x>", true),
+            row("b", "b1", "<both@x>", true),
+            row("b", "b2", "<asleep@x>", true),
+            row("c", "c1", "<asleep@x>", false),
+        ];
+        let asleep = row("a", "a2", "<asleep@x>", false).email_key().unwrap();
+        let snoozed = [(asleep.clone(), "a".to_string())];
+        let (groups, overlap) = combine_copies(rows.clone(), &snoozed, |_| 0);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].duplicates.len(), 1);
+        assert_eq!(overlap, 2, "one copy, and one hidden");
+        // The account it is snoozed in keeps its own row (a new message, say).
+        let snoozed = [(asleep, "b".to_string())];
+        let (groups, overlap) = combine_copies(rows, &snoozed, |_| 0);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(overlap, 1);
+    }
+
+    #[test]
+    fn a_reply_goes_from_the_account_the_email_names() {
+        let person = |address: &str| crate::mail::Person {
+            name: String::new(),
+            address: address.into(),
+        };
+        let accounts = [("a", "ana@x.example"), ("b", "ben@x.example")];
+        let mut header = Header {
+            to: vec![person("Ben@x.example")],
+            delivered_to: vec!["ana@x.example".into()],
+            ..Header::default()
+        };
+        assert_eq!(reply_account(&header, &accounts), Some("b"));
+        header.to = vec![person("list@x.example")];
+        assert_eq!(reply_account(&header, &accounts), Some("a"));
+        header.delivered_to.clear();
+        assert_eq!(reply_account(&header, &accounts), None);
     }
 }

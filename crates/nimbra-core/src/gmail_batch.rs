@@ -50,7 +50,14 @@ impl Call {
         Call { path, json: None }
     }
 
-    /// Its path, with its query: what its quota cost is told by (`quota::cost_of`).
+    /// What Gmail charges for it, in quota units: as on its own.
+    pub(crate) fn units(&self) -> u32 {
+        let method = if self.json.is_some() { "POST" } else { "GET" };
+        crate::quota::cost_of(method, &self.path)
+    }
+
+    /// Its path, with its query.
+    #[cfg(test)]
     pub(crate) fn path(&self) -> &str {
         &self.path
     }

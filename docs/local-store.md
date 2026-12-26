@@ -309,21 +309,21 @@ too, and search finds the words in its messages.
 
 ## Gmail's rate limit
 
-Gmail allows a user 250 quota units a second. A thread's metadata (threads.get) costs
-10, a list page 10, the change feed 2, a message 5, a send 100. The fill and scrolling
-together used to pass the limit in bursts (a 50-thread batch is 500 units), and Gmail
-answered "too many requests". `quota.rs` keeps the limit on this side:
+Gmail allows a user 6,000 quota units a minute (since May 2026; it was 250 a second). A
+thread's metadata (threads.get) costs 40, with its messages 120, a list page 10, the change
+feed 2, a message's metadata 20, a send 100. `quota.rs` keeps the limit on this side:
 
-- **One bucket per account**, shared by every connection to it. It fills at 200 units a
-  second (`RATE`, under 250 for headroom) and holds 200 (`CAPACITY`). Every Gmail request
-  takes its cost first (`cost_of`, by method and path; a batch costs the sum of its calls)
-  and waits when the bucket is short. A retry pays again.
+- **One bucket per account**, shared by every connection to it. It holds 2,400 units
+  (`CAPACITY`) and fills at 55 a second (`RATE`): bursts go at once, and no minute goes past
+  5,700. Every Gmail request takes its cost first (`cost_of`, by method, path and `format`; a
+  batch costs the sum of its calls) and waits when the bucket is short. A retry pays again.
 - **Two priorities**, the calling thread's (`quota::background(|| …)` sets it; worker
   threads take their starter's). Foreground (pages, opening a thread, sync, sends and
   changes) takes units as soon as there are enough. Background (the fill) takes them only
-  while no foreground request waits, and never leaves fewer than 100 (`BACKGROUND_FLOOR`).
-- **Batches sized to the bucket**: `summaries` splits into batches of 20 threads (200
-  units) in the foreground and 10 in the background, rather than 50.
+  while no foreground request waits, and never leaves fewer than 1,200 (`BACKGROUND_FLOOR`).
+- **Batches of at most 800 units** in the foreground and 400 in the background: 20 threads'
+  rows or 6 whole threads, and 10 or 3. Each waits for all of its units, so a small one
+  shows what it brings sooner.
 - **When Gmail still says to slow down**, the bucket is emptied and the background stays
   out for 10 s (`COOL_DOWN`). The foreground retries as before (1.5 s, 3 s, 6 s), and
   when Gmail stays busy the error is `mail::RateLimited` (typed, so the app can retry
@@ -332,10 +332,9 @@ answered "too many requests". `quota.rs` keeps the limit on this side:
   requests carry (`quota::background_unless`). One waiting for units gives up its place
   (`quota::Held`), and the step is asked again after `resume`. A request already sent
   finishes. The pause between pages ends at a pause too.
-- Tested on a fake clock: priority, the floor, splitting, the cool-down, and a minute of
-  a page every 2 s beside a running fill. The list never waits more than its own cost takes
-  to come back (about 1.6 s for 310 units from an empty bucket). The fill gets what is
-  left, and the average stays under 200 a second.
+- Tested on a fake clock: priority, the floor, splitting, the cool-down, and five minutes of
+  a page of new rows every 30 s beside a running fill. Alone, the fill downloads about 27
+  threads with their messages a minute: what Gmail's limit leaves room for.
 - **The window** is the store's (below). The fill stops at the page that crosses it. A
   longer window lets it go on from that page. A shorter one prunes at once and the fill
   is done.

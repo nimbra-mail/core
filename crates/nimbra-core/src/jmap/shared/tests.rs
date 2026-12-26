@@ -696,6 +696,33 @@ fn a_draft_in_a_shared_account_is_sent_from_the_accounts_own() {
 }
 
 #[test]
+fn a_shared_draft_discarded_elsewhere_is_never_sent() {
+    let (fake, client) = shared_inbox();
+    let draft = fake.deliver_to(
+        "b",
+        &message(
+            "d@x.test",
+            "team@example.com",
+            "ana@x.test",
+            "Draft",
+            "",
+            "Hi",
+        ),
+        "drafts",
+        &["$draft", "$seen"],
+        3_000,
+    );
+    let id = format!("b;{draft}");
+    let outgoing = crate::mail::Outgoing::from(&client.draft(&id).unwrap());
+    fake.model().of("b").unwrap().emails.remove(&draft);
+    let error = client.send_draft(&id, &outgoing).unwrap_err();
+    assert!(error.is::<crate::mail::DraftGone>(), "{error:#}");
+    let error = client.send_saved_draft(&id).unwrap_err();
+    assert!(error.is::<crate::mail::DraftGone>(), "{error:#}");
+    assert!(fake.model().submissions.is_empty());
+}
+
+#[test]
 fn counts_badge_and_notifications_leave_shared_mail_out() {
     let (fake, client) = shared_inbox();
     let start = client.profile().unwrap().1;

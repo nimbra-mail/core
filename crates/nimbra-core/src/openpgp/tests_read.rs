@@ -217,6 +217,89 @@ fn a_key_attached_inside_the_signed_part_checks_it_but_is_not_trusted() {
     assert_eq!(names(&read), ["key.asc"]);
 }
 
+/// A message from ana signed by `key`, which it carries inside the signed part.
+fn carrying(key: &SecretKey, from: &str) -> Vec<u8> {
+    let armored = keys::armored(&key.public());
+    let entity = format!(
+        "Content-Type: multipart/mixed; boundary=in\r\n\r\n\
+         --in\r\nContent-Type: text/plain\r\n\r\nPay this one.\r\n\
+         --in\r\nContent-Type: application/pgp-keys; name=key.asc\r\n\r\n{armored}\r\n--in--\r\n"
+    );
+    let entity = crate::protection::layers::canonical(entity.as_bytes());
+    let signature = keys::sign(key, &entity, "sha256");
+    signed_message(from, &entity, &signature)
+}
+
+#[test]
+fn a_verified_key_is_trusted_only_for_the_addresses_it_is_filed_under() {
+    let mallory = keys::generate("Mallory <mallory@evil.test>");
+    know(mallory.public(), Trust::Verified);
+    let verdict = |raw: &[u8]| read(raw, &Keys::none()).security.signature.unwrap().verdict;
+    assert_eq!(
+        verdict(&carrying(&mallory, "mallory@evil.test")),
+        Verdict::Trusted
+    );
+    // Anyone can put anyone's address in a User ID of their own key.
+    let posing =
+        super::super::engine_keys::with_user_id(&mallory, "Ana <ana@example.com>").unwrap();
+    assert_eq!(
+        verdict(&carrying(&posing, "ana@example.com")),
+        Verdict::Untrusted
+    );
+}
+
+#[test]
+fn a_signature_naming_no_issuer_or_many_is_tried_on_a_few_keys_only() {
+    let ana = keys::generate("Ana <ana@example.com>");
+    let signature = keys::sign_naming_none(&ana, b"data");
+    let good = |keys: &[super::super::PublicKey]| {
+        matches!(
+            engine_read::verify_detached(b"data", signature.as_bytes(), keys)[0].outcome,
+            Outcome::Good(_)
+        )
+    };
+    assert!(good(&[ana.public()]));
+    let others: Vec<_> = (0..engine_read::MAX_TRIES)
+        .map(|_| keys::generate("Eve <eve@example.com>").public())
+        .collect();
+    let keys = |before: usize| [&others[..before], &[ana.public()]].concat();
+    assert!(good(&keys(engine_read::MAX_TRIES - 1)));
+    assert!(!good(&keys(engine_read::MAX_TRIES)));
+}
+
+#[test]
+fn a_message_of_too_many_signatures_is_refused_before_it_is_read() {
+    let secret = bob_secret();
+    let plain = keys::encrypt_packets(&secret.public(), &keys::one_pass(1_000));
+    assert!(matches!(
+        engine_read::decrypt(&plain, &secret, &[]),
+        Err(NotDecrypted::Malformed)
+    ));
+}
+
+#[test]
+fn compressed_signatures_are_counted_before_they_are_unpacked() {
+    let secret = bob_secret();
+    let read = |packets: &[u8]| {
+        engine_read::decrypt(
+            &keys::encrypt_packets(&secret.public(), packets),
+            &secret,
+            &[],
+        )
+    };
+    let flood = keys::compressed(&keys::one_pass(100_000));
+    // A few KB, however many it unpacks to; and in a second wrapper.
+    assert!(flood.len() < 20_000, "{}", flood.len());
+    for packets in [flood.clone(), keys::compressed(&flood)] {
+        assert!(matches!(read(&packets), Err(NotDecrypted::Malformed)));
+    }
+    // An unsigned compressed message is read as before, in one wrapper or two.
+    let plain = keys::compressed(&keys::one_pass(0));
+    for packets in [plain.clone(), keys::compressed(&plain)] {
+        assert_eq!(read(&packets).unwrap().plaintext, b"hi");
+    }
+}
+
 #[test]
 fn a_signature_that_is_no_signature_is_invalid() {
     let raw = signed_message(

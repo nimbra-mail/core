@@ -346,6 +346,15 @@ fn page_background(body: &scraper::node::Element) -> Option<String> {
     color(&colour).then_some(colour)
 }
 
+/// A message saved as a template (`Settings::save_template`): what a forwarded message
+/// keeps (no scripts, styles, frames, forms or handlers; links to `http`, `https` and
+/// `mailto` only; its pictures as `data:` images, or by their web address), without the
+/// wrapper a forward gets.
+/// Empty when it is over 4 MB.
+pub fn clean_template(html: &str) -> String {
+    sanitize(html, Profile::Message)
+}
+
 /// What the formatted text editor wrote, kept to what that editor can load again: WebKit
 /// sometimes adds styled spans as lines are joined, which would otherwise make the next
 /// load refuse it.

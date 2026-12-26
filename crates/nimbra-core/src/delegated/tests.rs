@@ -70,6 +70,13 @@ fn a_shared_mailboxs_ids_are_its_own_and_never_the_accounts() {
     // A message row's both parts, and a message's key, carry it too.
     let thread = delegated.thread(&format!("{TEAM};T1")).unwrap();
     assert_eq!(thread[0].key, format!("{TEAM};T1-1"));
+    let named = |thread: &str, key: &str| delegated.message_row_of(thread, key, "<a@x>");
+    assert_eq!(
+        named(&format!("{TEAM};T1"), &thread[0].key),
+        Some(format!("m:{TEAM};T1:{TEAM};T1-1"))
+    );
+    assert_eq!(named("T1", "T1-1").as_deref(), Some("m:T1:T1-1"));
+    assert_eq!(named("d4e5f6;T1", "d4e5f6;T1-1"), None);
     // One of a shared mailbox no longer read is gone, not the account's own.
     let error = delegated.summary("d4e5f6;T1", false).err().unwrap();
     assert!(crate::mail::is_gone(&error), "{error:#}");

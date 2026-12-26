@@ -43,15 +43,16 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 | Area | Calls |
 | --- | --- |
 | Setup | `Engine(config:dataDir:cacheDir:secrets:)`, `flush`, `useDnsResolver` (MX and TXT lookups through the system on iOS), `coreVersion` |
-| Accounts | `accounts`, `setDefaultAccount`, `moveAccount`, `accountPhoto`, `keptAccountPhoto`, `setAccountPicture`, `clearAccountPicture`, `chosenAccountPicture`, `begin`/`finishGoogleSignIn`, `begin`/`finishMicrosoftSignIn`, `cancelSignIn`, `knownServers`, `discoverServers`, `addImapAccount`, `updateImapPassword`, `removeAccount`, `isEmailAddress` |
-| Mailboxes | `mailboxes`, `cachedThreads`, `refreshMailbox`, `loadMore`, `cachedAllInboxes`, `allInboxes`, `cachedEveryMailbox`, `everyMailbox`, `search` (with `peopleSearchQuery`), `labels`, `counts`, `cachedCounts` |
-| Reading | `readThread`, `cachedThread`, `downloadAttachment`, `fetchRemoteImage`, `parseMailto`, `unsubscribeAction`, `brandLogo` (deprecated: `senderPicture`) |
+| Accounts | `accounts`, `setDefaultAccount`, `moveAccount`, `accountPhoto`, `keptAccountPhoto`, `setAccountPicture`, `clearAccountPicture`, `chosenAccountPicture`, `begin`/`finishGoogleSignIn`, `begin`/`finishMicrosoftSignIn`, `cancelSignIn`, `knownServers`, `discoverServers`, `addImapAccount`, `updateImapPassword` (with an outgoing server's own sign-in: `addImapAccountWithSmtpPassword`, `updateImapPasswords`), `typedJmapServer`, `setAccountName`, `setDefaultFrom`, `removeAccount`, `isEmailAddress` |
+| Mailboxes | `mailboxes`, `cachedThreads`, `refreshMailbox`, `loadMore`, `cachedAllInboxes`, `allInboxes`, `cachedEveryMailbox`, `everyMailbox`, `combineRows` and `duplicateUnread` (the same email in several accounts), `search` (with `peopleSearchQuery`), `labels`, `counts`, `cachedCounts` |
+| Reading | `readThread`, `cachedThread`, `downloadAttachment`, `fetchRemoteImage`, `parseMailto`, `unsubscribeAction`, `leaveMailingList` (one press, only when the user presses), `signInCode`, `splitQuotedHtml`, `brandLogo` (deprecated: `senderPicture`) |
 | Sender pictures | `ownPicture`, `cachedSenderPictures`, `senderPicture`, `avatarSources`, `setAvatarSources`, `clearAvatarCache` |
 | Apple Contacts | `setSystemContacts`, `clearSystemContacts`, `systemContactsCount`, `searchPeople` |
-| Actions | `apply` (queued when offline), `undoAction`, `moveToInbox`, `moveToLabel`, `relabel`, label CRUD, tags (`keepsTags`, `createTag`; a tag is a `Label` with `tag` set, added and removed with `relabel` and never moving a thread), `deleteThread`, `blockSender`, `unblockSender`, `blockedSenders` |
+| Actions | `apply` (queued when offline), `undoAction`, `applyToCopies` and `undoOnCopies` (a row with `copies`), `moveToInbox`, `moveToLabel`, `relabel`, label CRUD, tags (`keepsTags`, `createTag`; a tag is a `Label` with `tag` set, added and removed with `relabel` and never moving a thread), `deleteThread`, `blockSender`, `unblockSender`, `blockedSenders` |
 | Snooze | `snooze`, `snoozed`, `unsnooze`, `wakeDue`, `snoozeTimes`, `parseTime`, `dayTime` |
-| Writing | `startAnswer`, `messageHtml`, `splitDraftHtml`, `draftParts`, `messageHtmlQuoting`, `textToHtml`, `saveDraft` (a `SavedDraft`: the draft's id and the thread it is in now), `saveToDrafts`, `draftForThread`, `draft` (by its id), `deleteDraft`, `queueSend` then `OutgoingSend.deliver`/`undo`, `unsent`, `catchUp`, `scheduleSend`, `scheduledSends`, `cancelScheduled`, `sendDue`, `sendLaterTimes`, `suggestContacts`, `learnContacts` |
-| Signatures | `signatures`, `addSignature`, `updateSignature`, `deleteSignature`, `setDefaultSignature` |
+| Notes | `note`, `notes`, `searchNotes`, `setNote`, `noteLine`, `noteLinks`, `noteMaxChars`, `noteDefaultColor` (kept on the device, found by `search` and `has:note`) |
+| Writing | `startAnswer`, `startAnswerTo` (any message, by its `key`; or `startAnswer` with its `rowId`), `copyToAnswer`, `mentionsAttachment`, `messageHtml`, `splitDraftHtml`, `draftParts`, `messageHtmlQuoting`, `textToHtml`, `saveDraft` (a `SavedDraft`: the draft's id and the thread it is in now), `saveToDrafts`, `draftForThread`, `draft` (by its id), `deleteDraft`, `queueSend` then `OutgoingSend.deliver`/`undo`, `cancelSend`, `unsent`, `catchUp`, `scheduleSend`, `scheduledSends`, `reschedule`, `sendScheduledNow`, `cancelScheduled`, `sendDue`, `sendLaterTimes`, `suggestContacts`, `learnContacts` |
+| Signatures | `signatures`, `addSignature`, `updateSignature`, `deleteSignature`, `setDefaultSignature`, `setSignatureShared` |
 | Preferences | `preferences`, `setPreferences` (the shared `Settings`), `clearKeptMail` |
 | Staying current | `checkForChanges` (what to notify about), `watch` (`ChangeWatch`), `checkIntervalSeconds`, `pendingWork` (the next deadline for a timer or background task), `badgeCount`, `markReadAfterMs` |
 | Push | `registerPushDevice`, `forgetPushDevice`, `enablePush(accountId:target:existing:)`, `renewPush`, `disablePush` (a `PushRegistration` to keep; errors `NeedsConsent`, `Unsupported`, `UnknownDevice`, `DeviceRejected`); `PushPeek(config:secrets:)` with `peekGmail` and `peekGraph` (a `PushNews`) in the Notification Service Extension. See [Push](push.md) |
@@ -67,7 +68,7 @@ ask `attachmentFacts(accountId:mailbox:threadIds:newestMs:)` in the background f
 with the rows around them (a run of the list as shown, newest first, none left out between them, about 50 at a
 time) and the newest one's `timestampMs`, and set the answers (`AttachmentFacts.files` on `hasAttachments`,
 `.invite` on `hasInvite`) on the rows. It goes to the network (one `has:attachment` list, then a `filename:ics`
-one when any has files, and a look at the parts of each thread on both, 10 quota units each), apart from the list,
+one when any has files, and a look at the parts of each thread on both, 10 quota units a list and 120 a thread), apart from the list,
 so the rows never wait for it. A thread that changes (a new message) comes back `nil`: ask again.
 `attachmentFlags(accountId:mailbox:threadIds:newestMs:)` is deprecated: it answers `files` alone. Code that builds
 a `ThreadRow` with its initializer (sample data, tests) passes `hasAttachments:` too; `hasInvite:` defaults to

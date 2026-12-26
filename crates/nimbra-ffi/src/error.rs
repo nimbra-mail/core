@@ -1,7 +1,7 @@
 //! The one error Swift sees. Core errors are made to be shown: they never carry a token,
 //! a password or a secret, and this keeps it that way (nothing is added to them).
 
-use nimbra_core::{gmail, mail, push, smtp};
+use nimbra_core::{gmail, mail, push, scheduled, smtp};
 
 use crate::security::{KeyImportProblem, ProtectionProblem};
 
@@ -233,6 +233,9 @@ impl From<anyhow::Error> for NimbraError {
             .any(|cause| cause.is::<mail::RateLimited>() || cause.is::<mail::Busy>())
         {
             return NimbraError::Busy;
+        }
+        if error.is::<scheduled::BeingSent>() {
+            return NimbraError::invalid(scheduled::BeingSent.to_string());
         }
         let message = format!("{error:#}");
         if error.chain().any(|cause| cause.is::<keyring_core::Error>()) {

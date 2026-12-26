@@ -42,7 +42,9 @@ impl Snooze {
             thread_id: row.id.clone().unwrap_or_default(),
             until_ms,
             no_reply,
-            since_ms: row.timestamp_ms,
+            // Not the time its row shows, which leaves out a reply sent (`mail::shown_ms`):
+            // `wake` would take that reply for an answer, and drop the reminder.
+            since_ms: row.newest_ms.unwrap_or(row.timestamp_ms),
             mail: row.without_content(),
         }
     }
@@ -455,6 +457,27 @@ mod tests {
         let client: Arc<mail::Client> = fake.clone();
         assert!(!wake(&*client, "t1", 5, true).unwrap());
         assert!(fake.labels_of("t1").is_empty());
+    }
+
+    /// A reminder set on a thread the user replied to last, from the Inbox, whose row shows
+    /// when the last message came in: the user's own reply is not an answer.
+    #[test]
+    fn a_reminder_is_not_answered_by_the_reply_it_was_set_after() {
+        let fake = Fake::new("me@example.com");
+        let mut thread = Fake::thread("t1", &["INBOX"], 9);
+        thread.received_ms = Some(thread.timestamp_ms - 4);
+        let row = Row::listed(thread.clone(), mail::View::Inbox);
+        assert_eq!(row.timestamp_ms, thread.timestamp_ms - 4);
+        fake.add(thread.clone());
+        let client: Arc<mail::Client> = fake.clone();
+        let item = Snooze::new(&row, 10, true);
+        assert!(!is_answered(&item, &row));
+        assert!(wake(&*client, "t1", item.since_ms, true).unwrap());
+        // Someone wrote after it: answered.
+        let mut later = thread;
+        later.timestamp_ms += 1;
+        later.received_ms = Some(later.timestamp_ms);
+        assert!(is_answered(&item, &Row::listed(later, mail::View::Inbox)));
     }
 
     #[test]

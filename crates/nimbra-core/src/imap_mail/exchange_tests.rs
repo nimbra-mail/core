@@ -1069,7 +1069,7 @@ fn exchange_folders_that_hold_no_mail_kept_in_the_index_show_nowhere() {
     let mut calendar = Indexed::default();
     calendar.messages.insert(
         7,
-        super::tests::entry("<trip@fabrikam.com>", "t-trip", 1_765_000_000_000, false),
+        super::tests::entry("<trip@fabrikam.com>", "t-trip", 1_765_000_000_000, false).into(),
     );
     own.state
         .lock()

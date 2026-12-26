@@ -271,12 +271,9 @@ impl Job {
                 outgoing: &outgoing,
             },
         };
-        let saved = if stage == Stage::Out {
-            store.checkpoint(&self.name, &written)
-        } else {
-            store.save(&self.name, &written)
-        }
-        .is_ok();
+        // Whatever it says must outlive a power cut: that it is kept, that it may have gone,
+        // or that it is not to go.
+        let saved = store.checkpoint(&self.name, &written).is_ok();
         // Taken back while it was written: what was just written goes too. Here or in
         // `forget`, whichever is last, as both look under the lock.
         let state = self.state();
@@ -291,12 +288,45 @@ impl Job {
         saved
     }
 
+    /// `keep` for one called back (`call_back`). When it cannot be written (a full disk), what
+    /// was there from before goes, so that the next launch never sends it: it is then in
+    /// memory alone, and `kept` says so. Blocking.
+    pub fn keep_called_back(&self) -> bool {
+        if self.write() {
+            return true;
+        }
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
+        if let Some(store) = state.store.clone() {
+            store.remove(&self.name);
+            if store.has_record(&self.name).unwrap_or(true) {
+                eprintln!("nimbra: could not take a cancelled message off the disk");
+            }
+            // Its claim's file went too: the next write takes another.
+            state.claim = None;
+        }
+        false
+    }
+
     /// Taken back or handed on: nothing is left of it on disk. This does not wait for a
     /// write under way (that removes what it wrote itself), nor for a background thread,
     /// as quitting straight after Undo must not send it.
     pub fn forget(&self) {
+        self.end(|_| true);
+    }
+
+    /// `forget`, unless it is on its way or over: whether it was taken back. One look and one
+    /// change, so it is never sent and taken back both.
+    pub fn take_back(&self) -> bool {
+        self.end(|stage| matches!(stage, Stage::Held | Stage::Refused))
+    }
+
+    fn end(&self, may: impl Fn(Stage) -> bool) -> bool {
         let store = {
             let mut state = self.state();
+            if !may(state.stage) {
+                return false;
+            }
             state.stage = Stage::Over;
             state.store.clone()
         };
@@ -304,6 +334,7 @@ impl Job {
             store.remove(&self.name);
         }
         self.changed.notify_all();
+        true
     }
 
     /// The draft saved since Send, which sending then uses up.
@@ -327,7 +358,9 @@ impl Job {
     }
 
     /// Like send_then, retaining the filing outcome. An unconfirmed copy is still a
-    /// successful submission: it must leave the retry queue.
+    /// successful submission: it must leave the retry queue. Bcc recipients S/MIME would
+    /// show to the others are sent theirs first (`send_apart`): when this fails, `mail` has
+    /// only the recipients still to be sent to.
     pub fn send_with_copy(
         &self,
         delivered: impl FnMut() + 'static,
@@ -341,9 +374,12 @@ impl Job {
         }
         // On disk as possibly sent before the request leaves.
         self.write();
-        let (draft_id, outgoing) = self.mail();
-        let result = mail::when_delivered(delivered, || {
-            self.client.send_with_copy(draft_id.as_deref(), &outgoing)
+        let result = self.send_apart().and_then(|apart| {
+            let (draft_id, outgoing) = self.mail();
+            mail::when_delivered(delivered, || {
+                self.client.send_with_copy(draft_id.as_deref(), &outgoing)
+            })
+            .map(|copy| least_filed(apart, copy))
         });
         let mut state = self.state();
         if state.stage == Stage::Out {
@@ -373,6 +409,27 @@ impl Job {
         Some(result)
     }
 
+    /// Sends the Bcc recipients S/MIME would show theirs (`apart`), taking each off this one
+    /// as it goes, on disk too, so that sending the rest again never sends them another.
+    fn send_apart(&self) -> anyhow::Result<mail::SentCopy> {
+        apart(&*self.client, &self.mail().1, |_, rest| {
+            self.state().outgoing = Arc::new(rest.clone());
+            self.write();
+        })
+    }
+
+    /// Calls it back while it waits to be sent: from here on it is for Drafts (`save_draft`),
+    /// as `Stage::Writing`, and is never sent. False when it does not wait: a request is
+    /// out, or it is over. It does not block, so the caller writes it down after (`keep`).
+    pub fn call_back(&self) -> bool {
+        let mut state = self.state();
+        let waits = state.stage == Stage::Held;
+        if waits {
+            state.stage = Stage::Writing;
+        }
+        waits
+    }
+
     /// Puts it in Gmail's Drafts. Until that works it stays on disk. Blocking.
     pub fn to_drafts(&self) -> bool {
         self.saved_as_draft().is_some()
@@ -380,14 +437,15 @@ impl Job {
 
     /// The same, for who needs the draft's id.
     pub fn saved_as_draft(&self) -> Option<String> {
+        self.save_draft().ok()
+    }
+
+    /// The same, for who needs to know why it did not work.
+    pub fn save_draft(&self) -> anyhow::Result<String> {
         let (draft_id, outgoing) = self.mail();
-        let id = self
-            .client
-            .keep_as_draft(draft_id.as_deref(), &outgoing)
-            .ok()?
-            .id;
+        let draft = self.client.keep_as_draft(draft_id.as_deref(), &outgoing)?;
         self.forget();
-        Some(id)
+        Ok(draft.id)
     }
 
     /// Deletes what was saved of a discarded message. Until that works it stays on disk.
@@ -414,6 +472,62 @@ impl Job {
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }
+}
+
+/// Whether a message kept in `store` waits to go with this draft, which it uses up: its
+/// send-later entry, left by a crash as it was queued, must not go too. Blocking (disk).
+pub fn on_its_way(store: &Store, draft_id: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Kept {
+        stage: Stage,
+        mail: Of,
+    }
+    #[derive(Deserialize)]
+    struct Of {
+        draft_id: Option<String>,
+    }
+    let names = store.scan_names(RECORD).0;
+    names
+        .iter()
+        .filter_map(|name| store.load::<Kept>(name))
+        .any(|kept| kept.stage == Stage::Held && kept.mail.draft_id.as_deref() == Some(draft_id))
+}
+
+/// Sends each Bcc recipient S/MIME would show to the others a message of their own
+/// (`Outgoing::hidden_apart`), before `whole` itself, as its draft, which has its files, goes
+/// with that. `went` is told who was just sent theirs and what is left to send. What became
+/// of their copies in Sent. Blocking (network).
+pub(crate) fn apart(
+    client: &mail::Client,
+    whole: &mail::Outgoing,
+    mut went: impl FnMut(&str, &mail::Outgoing),
+) -> anyhow::Result<mail::SentCopy> {
+    let mut filed = mail::SentCopy::ProviderManaged;
+    let mut next = whole.hidden_apart()?;
+    if next.is_some() {
+        // Someone without a certificate stops it before anyone is sent theirs.
+        let (to, cc, bcc) = whole.recipients()?;
+        let missing = crate::smime::missing_certificates(&[to, cc, bcc].concat());
+        if !missing.is_empty() {
+            return Err(crate::smime::MissingCertificates(missing).into());
+        }
+    }
+    while let Some((own, rest)) = next {
+        filed = least_filed(filed, client.send_with_copy(None, &own)?);
+        went(&own.bcc, &rest);
+        next = rest.hidden_apart()?;
+    }
+    Ok(filed)
+}
+
+/// Of two messages' copies in Sent, the one with more left to do.
+pub(crate) fn least_filed(a: mail::SentCopy, b: mail::SentCopy) -> mail::SentCopy {
+    let left = |copy| match copy {
+        mail::SentCopy::ProviderManaged | mail::SentCopy::Confirmed => 0,
+        mail::SentCopy::SavedLocally => 1,
+        mail::SentCopy::Unconfirmed => 2,
+    };
+    if left(a) > left(b) { a } else { b }
 }
 
 /// Quitting: sends what is waiting and waits for what is out, until `deadline`. Whatever is
@@ -498,6 +612,261 @@ mod tests {
         assert!(!writing.join().unwrap());
         assert!(store.load::<serde_json::Value>(&job.name).is_none());
         assert!(job.send().is_none(), "taken back: never sent");
+    }
+
+    /// To ana and Cc ben, Bcc carl and dan, encrypted with S/MIME; `tag` makes the
+    /// addresses the test's own (the certificate book is shared by the whole run).
+    fn with_hidden(tag: &str) -> mail::Outgoing {
+        let at = |name: &str| format!("{name}-{tag}@example.com");
+        mail::Outgoing {
+            to: at("ana"),
+            cc: at("ben"),
+            bcc: format!("Carl <{}>, {}", at("carl"), at("dan")),
+            subject: "Plans".into(),
+            protection: crate::protection::Protection {
+                encrypt: true,
+                ..Default::default()
+            },
+            ..mail::Outgoing::default()
+        }
+    }
+
+    fn know(tag: &str, names: &[&str]) {
+        for name in names {
+            crate::smime::tests::correspondent(&format!("{name}-{tag}@example.com"));
+        }
+    }
+
+    /// To, Cc and Bcc of each message sent, in order.
+    fn recipients(server: &crate::testing::Fake) -> Vec<[String; 3]> {
+        let sent = server.sent.lock().unwrap();
+        sent.iter()
+            .map(|m| [m.to.clone(), m.cc.clone(), m.bcc.clone()])
+            .collect()
+    }
+
+    fn job(server: &Arc<crate::testing::Fake>, mail: QueuedMail) -> (Arc<Job>, Arc<Store>) {
+        let store = Arc::new(Store::temp());
+        let job = Job::new(String::new(), 1, server.clone(), Some(store.clone()), mail).unwrap();
+        (job, store)
+    }
+
+    #[test]
+    fn each_bcc_recipient_of_smime_mail_gets_a_message_of_their_own() {
+        know("apart", &["ana", "ben", "carl", "dan"]);
+        let server = crate::testing::Fake::new("me@example.com");
+        let mail = with_hidden("apart");
+        let (job, _) = job(
+            &server,
+            QueuedMail {
+                draft_id: None,
+                outgoing: mail.clone(),
+            },
+        );
+        job.send().unwrap().unwrap();
+        assert_eq!(job.stage(), Stage::Over);
+        let at = |name: &str| format!("{name}-apart@example.com");
+        let none = String::new;
+        assert_eq!(
+            recipients(&server),
+            [
+                [none(), none(), at("carl")],
+                [none(), none(), at("dan")],
+                [at("ana"), at("ben"), none()],
+            ]
+        );
+        // Nothing changes for other mail: OpenPGP hides them itself, and what is not
+        // encrypted names nobody.
+        for protection in [
+            crate::protection::Protection {
+                scheme: crate::protection::Scheme::OpenPgp,
+                ..mail.protection
+            },
+            crate::protection::Protection {
+                sign: true,
+                encrypt: false,
+                ..mail.protection
+            },
+        ] {
+            let whole = mail::Outgoing {
+                protection,
+                ..mail.clone()
+            };
+            assert!(whole.hidden_apart().unwrap().is_none());
+        }
+        // Nor for one Bcc recipient alone, or one everybody sees in To.
+        for (to, bcc) in [("", "carl@x.test"), ("carl@x.test", "Carl@X.test")] {
+            let alone = mail::Outgoing {
+                to: to.into(),
+                cc: none(),
+                bcc: bcc.into(),
+                ..mail.clone()
+            };
+            assert!(alone.hidden_apart().unwrap().is_none(), "{to} {bcc}");
+        }
+    }
+
+    #[test]
+    fn a_missing_certificate_stops_it_before_any_bcc_recipient_is_sent_theirs() {
+        know("lacking", &["ana", "carl", "dan"]);
+        let server = crate::testing::Fake::new("me@example.com");
+        let (job, _) = job(
+            &server,
+            QueuedMail {
+                draft_id: None,
+                outgoing: with_hidden("lacking"),
+            },
+        );
+        let error = job.send().unwrap().unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<crate::smime::MissingCertificates>(),
+            Some(&crate::smime::MissingCertificates(vec![
+                "ben-lacking@example.com".into()
+            ]))
+        );
+        assert!(recipients(&server).is_empty());
+        assert_eq!(job.stage(), Stage::Refused);
+    }
+
+    #[test]
+    fn what_is_left_after_a_failure_has_only_who_was_not_sent_it() {
+        know("left", &["ana", "ben", "carl", "dan"]);
+        let server = crate::testing::Fake::new("me@example.com");
+        // Its draft is gone, so the message itself is refused, after the Bcc ones went.
+        let (job, store) = job(
+            &server,
+            QueuedMail {
+                draft_id: Some("gone".into()),
+                outgoing: with_hidden("left"),
+            },
+        );
+        assert!(job.send().unwrap().is_err());
+        assert_eq!(recipients(&server).len(), 2);
+        let (_, left) = job.mail();
+        assert_eq!(left.to, "ana-left@example.com");
+        assert_eq!(left.bcc, "");
+        // On disk too, for the next launch.
+        let record: serde_json::Value = store.load(&job.name).unwrap();
+        assert_eq!(record["mail"]["outgoing"]["bcc"], "");
+        // Sent again, it goes to the others alone.
+        let (again, _) = self::job(
+            &server,
+            QueuedMail {
+                draft_id: None,
+                outgoing: (*left).clone(),
+            },
+        );
+        again.send().unwrap().unwrap();
+        let sent = recipients(&server);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2][0], "ana-left@example.com");
+        assert_eq!(sent[2][2], "");
+    }
+
+    #[test]
+    fn a_message_called_back_goes_to_drafts_with_its_files_and_is_never_sent() {
+        use crate::testing::Fake;
+        let store = Arc::new(Store::temp());
+        let fake = Fake::new("me@example.com");
+        let client: Arc<mail::Client> = fake.clone();
+        let mail = with_file(vec![7; 9]);
+        let job = Job::new(String::new(), 1, client.clone(), Some(store.clone()), mail).unwrap();
+        fake.offline.store(true, Ordering::SeqCst);
+        assert!(job.send().unwrap().unwrap_err().is::<mail::Offline>());
+        assert!(job.call_back() && job.keep());
+        assert!(!job.call_back(), "once");
+        assert!(job.save_draft().unwrap_err().is::<mail::Offline>());
+        // The app ended there: the next run finds it for Drafts.
+        drop(job);
+        let found = Job::left_behind("", &client, &store);
+        assert_eq!(found[0].stage(), Stage::Writing);
+        fake.offline.store(false, Ordering::SeqCst);
+        assert!(found[0].send().is_none());
+        let id = found[0].save_draft().unwrap();
+        assert_eq!(fake.drafts.lock().unwrap()[&id].files[0].bytes, [7; 9]);
+        assert!(fake.sent.lock().unwrap().is_empty());
+        assert!(Job::left_behind("", &client, &store).is_empty());
+    }
+
+    #[test]
+    fn a_message_taken_back_as_it_goes_is_sent_or_taken_back_never_both() {
+        use crate::testing::Fake;
+        for _ in 0..200 {
+            let fake = Fake::new("me@example.com");
+            let store = Some(Arc::new(Store::temp()));
+            let job = Job::new(String::new(), 1, fake.clone(), store, with_file(vec![1])).unwrap();
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let sending = std::thread::spawn({
+                let (job, start) = (job.clone(), start.clone());
+                move || {
+                    start.wait();
+                    job.send().is_some()
+                }
+            });
+            start.wait();
+            let taken_back = job.take_back();
+            assert_ne!(sending.join().unwrap(), taken_back);
+            assert_eq!(fake.sent.lock().unwrap().is_empty(), taken_back);
+        }
+    }
+
+    #[test]
+    fn only_a_message_that_waits_to_go_uses_up_its_draft() {
+        let fake = crate::testing::Fake::new("me@example.com");
+        let store = Arc::new(Store::temp());
+        let mail = QueuedMail {
+            draft_id: Some("draft".into()),
+            ..with_file(vec![1])
+        };
+        let job = Job::new(String::new(), 1, fake, Some(store.clone()), mail).unwrap();
+        assert!(!on_its_way(&store, "draft"));
+        assert!(job.keep());
+        assert!(on_its_way(&store, "draft") && !on_its_way(&store, "other"));
+        // Cancelled, or perhaps sent: its draft can be scheduled anew.
+        assert!(job.call_back() && job.keep_called_back());
+        assert!(!on_its_way(&store, "draft"));
+    }
+
+    #[test]
+    fn a_message_called_back_on_a_full_disk_is_not_sent_by_the_next_run() {
+        let fake = crate::testing::Fake::new("me@example.com");
+        let client: Arc<mail::Client> = fake.clone();
+        let (job, store) = job(&fake, with_file(vec![1]));
+        assert!(job.keep() && job.call_back());
+        store.full.store(true, Ordering::SeqCst);
+        assert!(!job.keep_called_back() && !job.kept());
+        assert!(Job::left_behind("", &client, &store).is_empty());
+        // Room again: kept for Drafts, and still this one's.
+        store.full.store(false, Ordering::SeqCst);
+        assert!(job.keep_called_back() && job.kept());
+        assert!(Job::left_behind("", &client, &store).is_empty());
+        drop(job);
+        let found = Job::left_behind("", &client, &store);
+        assert_eq!(found[0].stage(), Stage::Writing);
+    }
+
+    #[test]
+    fn a_message_called_back_as_it_goes_is_sent_or_called_back_never_both() {
+        use crate::testing::Fake;
+        for _ in 0..200 {
+            let fake = Fake::new("me@example.com");
+            let store = Some(Arc::new(Store::temp()));
+            let mail = with_file(vec![1]);
+            let job = Job::new(String::new(), 1, fake.clone(), store, mail).unwrap();
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let sending = std::thread::spawn({
+                let (job, start) = (job.clone(), start.clone());
+                move || {
+                    start.wait();
+                    job.send().is_some()
+                }
+            });
+            start.wait();
+            let called_back = job.call_back();
+            let sent = sending.join().unwrap();
+            assert_ne!(sent, called_back);
+            assert_eq!(fake.sent.lock().unwrap().len(), usize::from(sent));
+        }
     }
 
     #[test]

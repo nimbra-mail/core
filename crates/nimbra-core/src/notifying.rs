@@ -506,12 +506,36 @@ mod tests {
         let mut s = crate::testing::Fake::thread(id, &["INBOX", "UNREAD"], 1);
         s.message_ids = message_id.map(str::to_string).into_iter().collect();
         s.sender_address = "ana@example.com".into();
+        s.authenticity = mail::Authenticity::Pass;
         s
     }
 
     /// The key of ana@example.com's email with this Message-ID.
     fn key(message_id: &str) -> EmailKey {
         EmailKey::of_summary(&summary_with_id("t", Some(message_id))).expect("a key")
+    }
+
+    #[test]
+    fn only_emails_with_verified_senders_are_told_about_once() {
+        let news = |authenticity| {
+            let mut mail = summary_with_id("t", Some("<m@x>"));
+            mail.authenticity = authenticity;
+            NewMail {
+                fresh: vec!["t".into()],
+                named: vec![mail],
+                more: 0,
+            }
+        };
+        let mut dedup = Deduplicator::new();
+        for (authenticity, told) in [
+            (mail::Authenticity::Unknown, 1),
+            (mail::Authenticity::Pass, 1),
+            (mail::Authenticity::Unknown, 1),
+            (mail::Authenticity::Pass, 0),
+        ] {
+            let left = dedup.filter_new_mail(&news(authenticity), |_| false, true);
+            assert_eq!(left.named.len(), told, "{authenticity:?}");
+        }
     }
 
     #[test]

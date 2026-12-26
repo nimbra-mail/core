@@ -105,6 +105,37 @@ pub fn queue_all(store: &Store, changes: Vec<(String, Action)>) -> anyhow::Resul
     Ok(())
 }
 
+/// Queues `change` for each of `ids` (rows) that a change waits for already, on it or on its
+/// conversation, after that one: sent ahead of it, it would be undone by it. Which of them:
+/// the others are to be sent. Blocking (disk).
+pub fn queue_behind(
+    store: &Store,
+    ids: &[String],
+    change: mail::Change,
+) -> anyhow::Result<Vec<bool>> {
+    let behind = |outbox: &Outbox| -> Vec<bool> {
+        let waits: std::collections::HashSet<&str> = outbox
+            .changes
+            .iter()
+            .map(|(id, _)| mail::thread_of_row(id))
+            .collect();
+        ids.iter()
+            .map(|id| waits.contains(mail::thread_of_row(id)))
+            .collect()
+    };
+    let mut queued = behind(&load(store));
+    if queued.contains(&true) {
+        // As it is now: a catch-up may have made them since.
+        store.update(RECORD, |outbox: &mut Outbox| {
+            queued = behind(outbox);
+            let ids = ids.iter().zip(&queued).filter(|(_, queued)| **queued);
+            let waiting: Vec<_> = ids.map(|(id, _)| (id.clone(), change.into())).collect();
+            outbox.changes.extend(waiting);
+        })?;
+    }
+    Ok(queued)
+}
+
 /// The record of changes on their way to the server (`setting_out`).
 pub const ON_THE_WAY: &str = "on-the-way";
 
@@ -166,7 +197,8 @@ impl OnTheWay {
 }
 
 /// Puts the changes an earlier run sent but never heard back about into the offline queue,
-/// after what waits there, to be made again: making a change twice does no harm. Call it
+/// after what waits there, to be made again: making a change twice does no harm (but for
+/// `Action::Empty`, which is left). Call it
 /// as the store opens, before the queue is read. Blocking (disk).
 pub fn recover(store: &Store) -> anyhow::Result<()> {
     recover_for(store, this_run())
@@ -180,7 +212,11 @@ fn recover_for(store: &Store, run: u64) -> anyhow::Result<()> {
     if left.is_empty() {
         return Ok(());
     }
-    queue_all(store, left.into_iter().map(|(_, id, c)| (id, c)).collect())?;
+    // Emptying Trash is not made again: it would take what was put there since, days later.
+    let again = left
+        .into_iter()
+        .filter(|(.., c)| !matches!(c, Action::Empty(_)));
+    queue_all(store, again.map(|(_, id, c)| (id, c)).collect())?;
     store.update(ON_THE_WAY, |on: &mut OnTheWay| {
         on.0.retain(|(r, ..)| *r == run)
     })?;
@@ -231,6 +267,9 @@ pub struct CaughtUp {
     pub changes: usize,
     /// Of those, the ones set aside: the server answered, but never to them (`TRIES`).
     pub set_aside: usize,
+    /// The threads whose change was not made, set aside or refused: the lists show them as
+    /// though it was, until they are looked at again.
+    pub not_made: Vec<String>,
     pub sent: usize,
     /// Not sent by itself: the subject, whether it may have arrived all the same, and
     /// whether Drafts has it.
@@ -290,13 +329,14 @@ pub fn catch_up_with_report(
     let mut done = CaughtUp::default();
     for batch in batches(changes) {
         let ids: Vec<String> = batch.iter().map(|(id, _)| id.clone()).collect();
-        for result in batch[0].1.make_many(client, &ids) {
+        for (n, result) in batch[0].1.make_many(client, &ids).into_iter().enumerate() {
             match result {
-                Err(error) if error.is::<mail::Offline>() => {
+                Err(error) if error.is::<mail::Offline>() || unwell(&error, &batch[0].1) => {
                     if !stuck.stopped(&done, &error) {
                         return Ok((done, warning));
                     }
                     stuck.clear();
+                    done.not_made.push(ids[n].clone());
                     done.changes += 1;
                     done.set_aside += 1;
                 }
@@ -305,7 +345,12 @@ pub fn catch_up_with_report(
                 // is not this change's fault) and never dropped.
                 Err(error) if mail::retry_later(&error) => return Ok((done, warning)),
                 // Anything else (the thread is gone, say) is dropped.
-                _ => done.changes += 1,
+                result => {
+                    if result.is_err_and(|error| !mail::is_gone(&error)) {
+                        done.not_made.push(ids[n].clone());
+                    }
+                    done.changes += 1;
+                }
             }
         }
     }
@@ -346,6 +391,16 @@ pub fn catch_up_with_report(
     }
     stuck.clear();
     Ok((done, warning))
+}
+
+/// Whether the server failed rather than refused (a 5xx): the change waits, as while
+/// offline. Not emptying Trash, which would take what was put there since.
+fn unwell(error: &anyhow::Error, change: &Action) -> bool {
+    let failed = error.is::<mail::MayHaveArrived>()
+        || error
+            .downcast_ref::<mail::Answered>()
+            .is_some_and(|answer| answer.code >= 500 || answer.code == 408);
+    failed && !matches!(change, Action::Empty(_))
 }
 
 /// The offline queue read from a store, without the `caught_up` changes at its start that

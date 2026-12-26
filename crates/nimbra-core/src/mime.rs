@@ -77,6 +77,7 @@ pub fn message(
     }
     let results = crate::mail::provider_results(&authentication_results(&parsed), receiver);
     let authenticity = crate::mail::authenticity(&results, &from.address, receiver);
+    let unsubscribe = header_raw(&parsed, "List-Unsubscribe").and_then(unsubscribe_link);
     Some(Message {
         key: message_key.to_string(),
         authenticity,
@@ -97,7 +98,12 @@ pub fn message(
         // Still encrypted, its one file is the encrypted message (`smime.p7m`), as it was
         // before S/MIME was read: it can be saved, to open where its certificate is.
         attachments: attachments(&parsed, message_key),
-        unsubscribe: header_raw(&parsed, "List-Unsubscribe").and_then(unsubscribe_link),
+        one_click: crate::unsubscribe::one_click(
+            unsubscribe.as_deref(),
+            header_raw(&parsed, "List-Unsubscribe-Post").unwrap_or_default(),
+            authenticity,
+        ),
+        unsubscribe,
         message_id: ids(parsed.headers().value("Message-ID"))
             .into_iter()
             .next()
@@ -1023,6 +1029,7 @@ mod tests {
              Date: Tue, 14 Nov 2023 22:13:20 +0000\n\
              Message-ID: <abc.123@example.com>\n\
              List-Unsubscribe: <mailto:leave@example.com>, <https://example.com/u?x=1>\n\
+             List-Unsubscribe-Post: List-Unsubscribe=One-Click\n\
              \n\
              Hi there,\n\
              \n\
@@ -1060,6 +1067,7 @@ mod tests {
         assert_eq!(m.message_id, "<abc.123@example.com>");
         assert_eq!(m.timestamp_ms, 1_700_000_000_000);
         assert_eq!(m.unsubscribe.as_deref(), Some("https://example.com/u?x=1"));
+        assert!(m.one_click);
         assert!(m.snippet.starts_with("Hi there, See you soon. On Mon"));
         assert!(m.html.is_none() && m.attachments.is_empty());
         let texts: Vec<&str> = m.blocks.iter().map(|b| b.text.as_str()).collect();

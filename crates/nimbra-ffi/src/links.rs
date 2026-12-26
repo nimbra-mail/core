@@ -1,7 +1,7 @@
 //! Links in mail, as the macOS app follows them: email links (RFC 6068), unsubscribing
 //! from a list, and a message's remote images when the user asks for them.
 
-use nimbra_core::{mail, mailto, rich};
+use nimbra_core::{mail, mailto, rich, unsubscribe};
 
 use crate::error::{NimbraError, Result};
 
@@ -92,6 +92,31 @@ pub fn unsubscribe_action(link: String) -> Option<Unsubscribe> {
     })
 }
 
+/// What a list said to `leave_mailing_list`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum LeftList {
+    /// It took the request.
+    Left,
+    /// It did not (or its address may not be asked): offer its page instead
+    /// (`unsubscribe_action`), which may still do it.
+    Refused,
+}
+
+/// Leaves a mailing list with one press: asks the list itself (RFC 8058), at the message's
+/// `unsubscribe`, without opening its page. **Only when the user presses Unsubscribe on that
+/// message, never by itself**, and only for one whose `MailMessage::one_click` is true: the
+/// sender chose the address, and asking it tells them the mail was read. It is held to that:
+/// https on a public host only, no cookie or sign-in sent, no redirect followed. `offline`
+/// when the list could not be reached. Network.
+#[uniffi::export]
+pub fn leave_mailing_list(link: String) -> Result<LeftList> {
+    match unsubscribe::leave(link.trim()) {
+        Ok(()) => Ok(LeftList::Left),
+        Err(error) if error.is::<unsubscribe::Refused>() => Ok(LeftList::Refused),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Downloads one of a message's remote images, when the user asked for them: https on a
 /// public host only (checked at every redirect, so a message cannot probe the local
 /// network), size-capped, with a timeout, its format read from the bytes. Network.
@@ -105,6 +130,24 @@ pub fn fetch_remote_image(url: String) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_is_only_asked_at_a_public_https_address() {
+        for link in [
+            "http://list.example/u",
+            "https://127.0.0.1/u",
+            "https://localhost/u",
+            "https://192.168.1.1/u",
+            "mailto:leave@list.example",
+            "",
+        ] {
+            assert_eq!(
+                leave_mailing_list(link.into()).unwrap(),
+                LeftList::Refused,
+                "{link}"
+            );
+        }
+    }
 
     #[test]
     fn links_are_read_as_on_the_mac() {

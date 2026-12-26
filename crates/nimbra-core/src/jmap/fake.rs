@@ -85,6 +85,9 @@ pub(crate) struct Model {
     pub(crate) max_set: u64,
     /// Messages whose updates `Email/set` refuses, with the refusal's type.
     pub(crate) refuse_update: BTreeMap<String, String>,
+    /// The next `Email/import` refuses its emails with this type, as a server over its
+    /// quota does (`overQuota`).
+    pub(crate) refuse_import: Option<&'static str>,
     pub(crate) max_mailboxes: Option<u64>,
     /// Every API request's method calls.
     pub(crate) requests: Vec<Value>,
@@ -106,6 +109,14 @@ pub(crate) struct Model {
     pub(crate) missing: bool,
     /// Its `Thread/get` fails (`serverFail`): changes are told, rows cannot be read.
     pub(crate) failing_reads: bool,
+    /// the most ids one `Email/query` gives, whatever limit is asked (RFC 8620 5.5).
+    pub(crate) max_query: Option<u64>,
+    /// messages `Email/set` refuses to destroy.
+    pub(crate) refuse_destroy: BTreeSet<String>,
+    /// `onSuccessUpdateEmail` leaving a message in no mailbox is refused (RFC 8621 4).
+    pub(crate) strict_boxes: bool,
+    /// the `Email/set` that `onSuccessUpdateEmail` makes fails as a whole.
+    pub(crate) fail_filing: bool,
     /// Threads `Thread/get` answers under another id (old id, the one it answers with), as
     /// a server does after merging a thread into another.
     pub(crate) renamed_threads: HashMap<String, String>,
@@ -1235,6 +1246,7 @@ fn method(
                 args["position"].as_u64().unwrap_or(0) as usize
             };
             let limit = args["limit"].as_u64().map_or(usize::MAX, |l| l as usize);
+            let limit = limit.min(model.max_query.map_or(usize::MAX, |l| l as usize));
             let ids: Vec<String> = mails.iter().skip(position).take(limit).cloned().collect();
             let state = email_state(model);
             let can = !model.no_query_changes;
@@ -1312,7 +1324,9 @@ fn method(
                 }
             }
             for id in ids_of(args, "destroy").unwrap_or_default() {
-                if model.emails.remove(&id).is_some() {
+                if model.refuse_destroy.contains(&id) {
+                    out["notDestroyed"][&id] = json!({ "type": "forbidden" });
+                } else if model.emails.remove(&id).is_some() {
                     model.changed(&id, "destroyed");
                     out["destroyed"].as_array_mut().unwrap().push(json!(id));
                 } else {
@@ -1373,7 +1387,12 @@ fn method(
         }
         "Email/import" => {
             let mut out = json!({ "accountId": account, "created": {}, "notCreated": {} });
+            let refused = model.refuse_import.take();
             for (creation, spec) in args["emails"].as_object().cloned().unwrap_or_default() {
+                if let Some(kind) = refused {
+                    out["notCreated"][&creation] = json!({ "type": kind });
+                    continue;
+                }
                 let blob = spec["blobId"].as_str().unwrap_or_default().to_string();
                 if !model.blobs.contains_key(&blob) {
                     out["notCreated"][&creation] = json!({ "type": "blobNotFound" });
@@ -1462,10 +1481,18 @@ fn method(
                 }
             }
             let mut answers = one(out);
-            if !updates.is_empty() {
+            if !updates.is_empty() && model.fail_filing {
+                answers.push(error("serverFail"));
+            } else if !updates.is_empty() {
                 let mut set = json!({ "accountId": account, "updated": {} });
                 for (email, update) in updates {
                     if let Some(mail) = model.emails.get_mut(&email) {
+                        let mut tried = mail.clone();
+                        patch(&mut tried, &update);
+                        if model.strict_boxes && tried.mailboxes.is_empty() {
+                            set["notUpdated"] = json!({ email: { "type": "invalidProperties" } });
+                            continue;
+                        }
                         patch(mail, &update);
                         model.changed(&email, "updated");
                         set["updated"][&email] = Value::Null;

@@ -529,6 +529,14 @@ const BLOCKS: &[&str] = &[
     "dd",
 ];
 
+/// Whether these blocks may be only the start of a message's text (`Builder::full`): a word
+/// that is not in them may still be in the message.
+pub(crate) fn may_be_cut(blocks: &[Block]) -> bool {
+    // A little under the limit: spaces at a block's end count towards it and are not kept.
+    blocks.len() >= MAX_BLOCKS
+        || blocks.iter().map(|b| b.text.len()).sum::<usize>() >= MAX_CHARS * 9 / 10
+}
+
 impl Builder {
     fn full(&self) -> bool {
         self.blocks.len() >= MAX_BLOCKS || self.chars >= MAX_CHARS

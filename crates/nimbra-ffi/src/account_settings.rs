@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 
 use nimbra_core::mail;
 use nimbra_core::sending::{Job, Stage};
-use nimbra_core::settings::{Mailboxes, Settings};
+use nimbra_core::settings::{AccountRef, Mailboxes, Settings};
 use nimbra_core::{accounts, label_colors};
 
 use crate::engine::{Engine, kind_of, locked};
@@ -141,6 +141,23 @@ fn roles_for(kind: AccountKind) -> Vec<mail::Role> {
     }
 }
 
+impl Engine {
+    fn change_account(
+        &self,
+        account_id: &str,
+        change: impl FnOnce(&mut AccountRef) -> Result<()>,
+    ) -> Result<()> {
+        self.change_settings(|settings| {
+            let mut accounts = settings.accounts.iter_mut();
+            change(
+                accounts
+                    .find(|a| a.id == account_id)
+                    .ok_or_else(no_such_account)?,
+            )
+        })
+    }
+}
+
 #[uniffi::export]
 impl Engine {
     // -------------------------------------------------------------- Always Bcc
@@ -165,6 +182,54 @@ impl Engine {
             Ok(())
         })?;
         Ok(kept)
+    }
+
+    // -------------------------------------------------------------- names and From
+
+    /// Sets the name mail from the account's own address goes out with ("Your name",
+    /// `Account::name`): one line, trimmed, not too long; empty sends the bare address. For
+    /// every kind of account but Gmail, which uses the name in its own settings. Disk.
+    pub fn set_account_name(&self, account_id: String, name: String) -> Result<()> {
+        self.change_account(&account_id, |account| {
+            account.set_name(&name);
+            Ok(())
+        })
+    }
+
+    /// Chooses the address new mail from the account starts from (`Account::default_from`):
+    /// its own or one of its aliases (`Account::aliases`), else `invalid`. `None` goes back
+    /// to the provider's choice (Gmail's default alias, else its own address). Disk.
+    pub fn set_default_from(&self, account_id: String, address: Option<String>) -> Result<()> {
+        self.change_account(&account_id, |account| {
+            if account.set_default_from(address.as_deref()) {
+                Ok(())
+            } else {
+                Err(NimbraError::invalid(
+                    "That is not one of the account's addresses.",
+                ))
+            }
+        })
+    }
+
+    /// Lets every account use a signature ("Use in every account", `SignatureInfo::shared`),
+    /// each choosing its own default, or gives it back to `account_id` alone (the one whose
+    /// signatures are shown). `invalid` when there is no such signature. Disk.
+    pub fn set_signature_shared(
+        &self,
+        signature_id: String,
+        shared: bool,
+        account_id: String,
+    ) -> Result<()> {
+        self.change_settings(|settings| {
+            if !has_account(settings, &account_id) {
+                return Err(no_such_account());
+            }
+            if !settings.signatures.iter().any(|s| s.id == signature_id) {
+                return Err(NimbraError::invalid("There is no such signature."));
+            }
+            settings.set_signature_shared(&signature_id, shared, &account_id);
+            Ok(())
+        })
     }
 
     // -------------------------------------------------------------- on and off
@@ -666,5 +731,82 @@ mod tests {
             Err(NimbraError::Invalid { .. })
         ));
         engine.remove_account(id).unwrap();
+    }
+
+    #[test]
+    fn mail_goes_out_with_the_accounts_name_and_from_the_address_chosen() {
+        let mut settings = three();
+        settings.accounts[0]
+            .add_alias("sales@example.com", "Sales")
+            .unwrap();
+        settings.accounts[0].set_name("Ana Lima");
+        settings.accounts[0].set_default_from(Some("sales@example.com"));
+        settings.accounts[1].servers = None; // Gmail
+        settings.accounts[1].set_name("Ana Lima");
+        let engine = engine_over(settings);
+        let listed = engine.accounts();
+        assert_eq!(listed[0].name, "Ana Lima");
+        assert_eq!(listed[0].default_from, "sales@example.com");
+        assert_eq!(listed[0].new_mail_from, "sales@example.com");
+        assert_eq!(listed[2].new_mail_from, "three@example.com");
+        let from = |account: &str, from: Option<(&str, &str)>| {
+            let message = OutgoingMessage {
+                from: from.map(|(name, address)| Person {
+                    name: name.into(),
+                    address: address.into(),
+                }),
+                ..OutgoingMessage::from(&mail::Outgoing::default())
+            };
+            let sent = engine.outgoing(account, &message).from;
+            sent.map(|p| (p.name, p.address))
+        };
+        let named = Some(("Ana Lima".to_string(), "one@example.com".to_string()));
+        assert_eq!(from("a1", None), named);
+        assert_eq!(from("a1", Some(("", "ONE@example.com"))), named);
+        let alias = Some(("Sales".to_string(), "sales@example.com".to_string()));
+        assert_eq!(from("a1", Some(("Sales", "sales@example.com"))), alias);
+        // Gmail puts its own name on; an account without one sends its bare address.
+        assert_eq!(from("a2", None), None);
+        assert_eq!(from("a3", None), None);
+    }
+
+    #[test]
+    fn names_the_default_from_and_shared_signatures_are_kept() {
+        let engine = engine();
+        let (id, _) = fake_account(&engine, "own@example.com");
+        let (other, _) = fake_account(&engine, "other@example.com");
+        let account = || engine.accounts().into_iter().find(|a| a.id == id).unwrap();
+        engine
+            .set_account_name(id.clone(), " Ana\r\nLima ".into())
+            .unwrap();
+        assert!(!account().name.contains(['\r', '\n']) && account().name.starts_with("Ana"));
+        assert!(engine.set_account_name("gone".into(), "x".into()).is_err());
+        assert!(
+            engine
+                .set_default_from(id.clone(), Some("else@example.com".into()))
+                .is_err()
+        );
+        engine
+            .set_default_from(id.clone(), Some("OWN@example.com".into()))
+            .unwrap();
+        assert_eq!(account().default_from, "own@example.com");
+        engine.set_default_from(id.clone(), None).unwrap();
+        assert_eq!(account().default_from, "");
+
+        let signature = engine.add_signature(id.clone()).unwrap();
+        let share = |on: bool| engine.set_signature_shared(signature.clone(), on, id.clone());
+        share(true).unwrap();
+        let theirs = engine.signatures(other.clone());
+        assert!(theirs.iter().any(|s| s.id == signature && s.shared));
+        share(false).unwrap();
+        assert!(engine.signatures(other.clone()).is_empty());
+        assert!(!engine.signatures(id.clone())[0].shared);
+        assert!(
+            engine
+                .set_signature_shared("gone".into(), true, id.clone())
+                .is_err()
+        );
+        engine.remove_account(id).unwrap();
+        engine.remove_account(other).unwrap();
     }
 }

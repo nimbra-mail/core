@@ -44,7 +44,7 @@ log_path = /dev/stderr
 ssl = required
 ssl_cert = </certs/server.pem
 ssl_key = </certs/server.key
-disable_plaintext_auth = yes
+disable_plaintext_auth = no
 auth_mechanisms = plain login
 first_valid_uid = 1000
 mail_plugins = $mail_plugins zlib
@@ -86,7 +86,7 @@ namespace inbox {
 }
 service imap-login {
   inet_listener imap {
-    port = 0
+    port = 143
   }
   inet_listener imaps {
     port = 993
@@ -102,7 +102,7 @@ Any user name works, with the password `pass`, and every mailbox has Drafts, Sen
 **3. The servers**, from that folder:
 
 ```sh
-docker run -d --name nimbra-dovecot -p 127.0.0.1:10993:993 \
+docker run -d --name nimbra-dovecot -p 127.0.0.1:10993:993 -p 127.0.0.1:10143:143 \
   -v "$PWD/dovecot.conf:/etc/dovecot/dovecot.conf:ro" -v "$PWD/certs:/certs:ro" alpine:3.20 \
   sh -c 'apk add --no-cache dovecot && adduser -D -u 1000 vmail && mkdir -p /srv/mail && chown 1000:1000 /srv/mail && exec dovecot -F'
 
@@ -117,7 +117,14 @@ NIMBRA_TEST_CA=~/nimbra-mailtest/certs/ca.pem cargo test live -- --ignored --tes
 ```
 
 Each test makes its own mail user, so they can run again without cleaning up. With Dovecot on another port than
-10993 (another one already there), set `NIMBRA_TEST_IMAP_PORT` to it. When you're done:
+10993 (another one already there), set `NIMBRA_TEST_IMAP_PORT` to it (`NIMBRA_TEST_IMAP_PLAIN_PORT` for 10143).
+
+`imap_mail/mail_safety.rs` reaches Dovecot's port without TLS through a relay that drops connections, loses answers and
+hides what the server can do. Its last test makes random changes, with a second mail app and the app killed on the way,
+and checks that no message is lost or there twice. Give it a first seed, how many, and how many steps for a longer run:
+`NIMBRA_SOAK=1,100,60`.
+
+When you're done:
 
 ```sh
 docker rm -f nimbra-dovecot nimbra-mailpit

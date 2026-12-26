@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -28,13 +28,16 @@ const KEY: &str = "contacts";
 const BOOK_VERSION: u32 = 1;
 /// The most people kept for an account: the lowest scored go first.
 const MOST_PEOPLE: usize = 3000;
+/// How often what is learnt from mail received is saved, at most.
+const SAVED_EVERY: Duration = Duration::from_secs(10);
 /// The times kept of each kind (sent to, seen with), newest first.
 const TIMES_KEPT: usize = 8;
 /// How many of the newest sent and received messages the first look reads.
 const SENT_MOST: usize = 2000;
 const RECEIVED_MOST: usize = 1000;
-/// The wait between two pages of the first look. A Gmail page is about 500 units, so this
-/// keeps it near 2,000 of the 6,000 a minute Gmail allows each user.
+/// The wait between two pages of the first look. A Gmail page is about 2,000 units, more
+/// than this lets through a minute's limit (6,000 a user): the rest of its wait is in
+/// `quota`, whose background priority keeps room for what someone waits for.
 pub const SCAN_PAUSE: Duration = Duration::from_secs(15);
 /// The most suggestions shown.
 pub const SHOWN: usize = 5;
@@ -189,10 +192,11 @@ impl Book {
             .note(&name, hearsay, kind, at)
     }
 
-    /// Keeps the book to its size: the people least likely to be wanted go.
-    fn prune(&mut self, now: i64) {
+    /// Keeps the book to its size: the people least likely to be wanted go. Says whether
+    /// someone the user wrote to went.
+    fn prune(&mut self, now: i64) -> bool {
         if self.people.len() <= MOST_PEOPLE {
-            return;
+            return false;
         }
         let mut scored: Vec<(f64, String)> = self
             .people
@@ -200,9 +204,12 @@ impl Book {
             .map(|(address, known)| (known.score(now), address.clone()))
             .collect();
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut wrote = false;
         for (_, address) in scored.into_iter().skip(MOST_PEOPLE) {
-            self.people.remove(&address);
+            let gone = self.people.remove(&address);
+            wrote |= gone.is_some_and(|known| !known.sent.is_empty());
         }
+        wrote
     }
 
     fn merge(&mut self, other: &Book) {
@@ -436,6 +443,9 @@ struct State {
     store: Option<Arc<Store>>,
     /// The account's own addresses, lowercase.
     me: Vec<String>,
+    /// When the book was last saved, and whether it has learnt something since.
+    saved: Option<Instant>,
+    unsaved: bool,
 }
 
 /// What one account's connection knows of the people it writes with. Shared by the
@@ -470,6 +480,16 @@ impl Contacts {
     fn moved(&self) {
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Whether the user has written to `address` (lowercase), as far as the book knows.
+    pub fn wrote_to(&self, address: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .book
+            .people
+            .get(address)
+            .is_some_and(|known| !known.sent.is_empty())
     }
 
     fn add_me(&self, address: &str) {
@@ -513,7 +533,7 @@ impl Contacts {
         state.book = saved;
         state.store = Some(store.clone());
         if learnt || outdated {
-            Self::save(&state);
+            Self::save(&mut state);
         }
         drop(state);
         self.moved();
@@ -521,9 +541,11 @@ impl Contacts {
 
     /// Hands the book to the store's writer, once there is one. Until then the book is
     /// only what was learnt since launch, and `attach` adds it to what is kept.
-    fn save(state: &State) {
+    fn save(state: &mut State) {
         if let Some(store) = &state.store {
             store.save_soon(KEY, state.book.clone());
+            state.saved = Some(Instant::now());
+            state.unsaved = false;
         }
     }
 
@@ -535,7 +557,7 @@ impl Contacts {
             chosen: std::mem::take(&mut state.book.chosen),
             ..Book::default()
         };
-        Self::save(&state);
+        Self::save(&mut state);
         drop(state);
         self.moved();
     }
@@ -549,7 +571,7 @@ impl Contacts {
             Some(category) => state.book.chosen.insert(address, category),
             None => state.book.chosen.remove(&address),
         };
-        Self::save(&state);
+        Self::save(&mut state);
         drop(state);
         self.moved();
     }
@@ -572,10 +594,18 @@ impl Contacts {
                         .any(|m| m.eq_ignore_ascii_case(met.from.address.trim())));
         }
         if changed {
-            let before = book.people.len();
-            book.prune(now_ms());
-            wrote |= book.people.len() < before;
-            Self::save(&state);
+            // In a full book each stranger pushes one out, which sorts no mail anew.
+            wrote |= book.prune(now_ms());
+            state.unsaved = true;
+        }
+        // One new message teaches it two or three times (its row, then its conversation), and
+        // the fill of older mail several times a second: not all of the book each time. What
+        // waits goes with the next mail listed or read. Who the user writes to never waits.
+        let background = crate::quota::current() == crate::quota::Priority::Background;
+        let waits =
+            (background || !wrote) && state.saved.is_some_and(|at| at.elapsed() < SAVED_EVERY);
+        if state.unsaved && !waits {
+            Self::save(&mut state);
         }
         drop(state);
         if wrote {
@@ -660,7 +690,7 @@ impl Contacts {
         scan.done = next.is_none() || scan.taken >= most;
         scan.next = next;
         let more = !(book.sent_scan.done && book.received_scan.done);
-        Self::save(&state);
+        Self::save(&mut state);
         drop(state);
         self.moved();
         Ok(more)
@@ -855,6 +885,9 @@ impl<P: Provider> Provider for Learning<P> {
     ) -> Result<Vec<Option<Vec<Summary>>>> {
         self.inner.message_rows(threads, recipient)
     }
+    fn message_row_of(&self, thread: &str, key: &str, message_id: &str) -> Option<String> {
+        self.inner.message_row_of(thread, key, message_id)
+    }
     fn message(&self, id: &str) -> Result<Message> {
         self.inner.message(id)
     }
@@ -986,8 +1019,14 @@ impl<P: Provider> Provider for Learning<P> {
     fn labels(&self) -> Result<Vec<Label>> {
         self.inner.labels()
     }
+    fn fresh_labels(&self) -> Result<Vec<Label>> {
+        self.inner.fresh_labels()
+    }
     fn folders_only(&self) -> bool {
         self.inner.folders_only()
+    }
+    fn done_is_archive(&self) -> bool {
+        self.inner.done_is_archive()
     }
     fn keeps_tags(&self) -> bool {
         self.inner.keeps_tags()
@@ -1278,6 +1317,8 @@ mod tests {
             subject: String::new(),
             snippet: String::new(),
             timestamp_ms: 0,
+            received_ms: None,
+            arrived_ms: None,
             message_count: 2,
             unread: false,
             starred: false,
@@ -1854,6 +1895,54 @@ mod tests {
         book.prune(now);
         assert_eq!(book.people.len(), MOST_PEOPLE);
         assert!(!book.people.keys().any(|a| a.starts_with("old")));
+    }
+
+    #[test]
+    fn a_stranger_in_a_full_book_sorts_no_mail_anew() {
+        let contacts = Contacts::new("me@example.com");
+        let now = now_ms();
+        let from = |address: String, at: i64| met(person("", &address), &[me_person()], at, false);
+        let many: Vec<Met> = (0..MOST_PEOPLE)
+            .map(|i| from(format!("p{i}@example.com"), now - DAY))
+            .collect();
+        contacts.learn(&many);
+        let before = contacts.generation();
+        contacts.learn(&[from("old@example.com".into(), now - 900 * DAY)]);
+        assert_eq!(contacts.generation(), before);
+        // Someone the user wrote to long ago goes: their mail may sort elsewhere.
+        let ben = person("Ben", "ben@example.com");
+        contacts.learn(&[met(me_person(), &[ben], now - 900 * DAY, true)]);
+        assert!(contacts.generation() > before);
+    }
+
+    #[test]
+    fn mail_received_saves_the_book_now_and_then_and_mail_sent_at_once() {
+        let store = Arc::new(Store::temp());
+        let contacts = Contacts::new("me@example.com");
+        contacts.attach(&store);
+        let ana = met(person("Ana", "ana@example.com"), &[me_person()], 1, false);
+        let ben = met(person("Ben", "ben@example.com"), &[me_person()], 2, false);
+        let kept = || {
+            crate::store::flush_store(&store, Instant::now() + Duration::from_secs(10));
+            let book: Option<Book> = store.load(KEY);
+            book.map_or(0, |book| book.people.len())
+        };
+        crate::quota::background(|| contacts.learn(std::slice::from_ref(&ana)));
+        assert_eq!(kept(), 1);
+        contacts.learn(std::slice::from_ref(&ben));
+        assert_eq!(kept(), 1);
+        // Later, mail listed again: it teaches nothing new, but Ben is still to be saved.
+        contacts.state.lock().unwrap().saved = Instant::now().checked_sub(SAVED_EVERY);
+        contacts.learn(std::slice::from_ref(&ana));
+        assert_eq!(kept(), 2);
+        // Someone the user writes to is saved with it.
+        contacts.learn(&[met(
+            me_person(),
+            &[person("Cleo", "cleo@example.com")],
+            3,
+            true,
+        )]);
+        assert_eq!(kept(), 3);
     }
 
     #[test]

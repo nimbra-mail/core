@@ -466,6 +466,69 @@ impl Query {
         self.groups.iter().flat_map(|g| &g.0)
     }
 
+    /// `from:me`, `to:me`, `cc:me` and `bcc:me` as the account's own addresses (`own`, its
+    /// own first), as Gmail reads them, for servers that would take "me" as text and find
+    /// anyone whose name has it. Either of them where "me" was one word; each left out
+    /// where it was left out on its own; unchanged without any address.
+    pub fn with_me(&self, own: &[&str]) -> Query {
+        let own: Vec<&str> = own
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .collect();
+        let me = |what: &What| match what {
+            What::From(v) | What::To(v) | What::Cc(v) | What::Bcc(v) => {
+                v.eq_ignore_ascii_case("me")
+            }
+            _ => false,
+        };
+        let as_address = |what: &What, address: &str| match what {
+            What::From(_) => What::From(address.to_string()),
+            What::To(_) => What::To(address.to_string()),
+            What::Cc(_) => What::Cc(address.to_string()),
+            What::Bcc(_) => What::Bcc(address.to_string()),
+            other => other.clone(),
+        };
+        if own.is_empty() || !self.terms().any(|t| me(&t.what)) {
+            return self.clone();
+        }
+        let mut groups = Vec::new();
+        for group in &self.groups {
+            match group.0.as_slice() {
+                // None of them: a group each.
+                [term] if term.not && me(&term.what) => {
+                    groups.extend(own.iter().map(|address| {
+                        Group(vec![Term {
+                            not: true,
+                            what: as_address(&term.what, address),
+                        }])
+                    }));
+                }
+                terms => groups.push(Group(
+                    terms
+                        .iter()
+                        .flat_map(|term| match (me(&term.what), term.not) {
+                            (false, _) => vec![term.clone()],
+                            // Left out beside others: its own address alone.
+                            (true, true) => vec![Term {
+                                not: true,
+                                what: as_address(&term.what, own[0]),
+                            }],
+                            (true, false) => own
+                                .iter()
+                                .map(|address| Term {
+                                    not: false,
+                                    what: as_address(&term.what, address),
+                                })
+                                .collect(),
+                        })
+                        .collect(),
+                )),
+            }
+        }
+        Query { groups }
+    }
+
     /// Whether it says where to look (`in:`): then no mailbox is looked in by default.
     pub fn has_place(&self) -> bool {
         self.terms().any(|t| matches!(t.what, What::In(_)))
@@ -855,6 +918,31 @@ mod tests {
 
     fn written(text: &str) -> String {
         read(text).to_string()
+    }
+
+    #[test]
+    fn me_is_the_accounts_own_addresses() {
+        let own = ["me@example.org", "alias@example.org"];
+        let mine = |text: &str| read(text).with_me(&own).to_string();
+        assert_eq!(
+            mine("from:me invoice"),
+            read("from:me@example.org OR from:alias@example.org invoice").to_string()
+        );
+        assert_eq!(
+            mine("TO:Me"),
+            read("to:me@example.org OR to:alias@example.org").to_string()
+        );
+        assert_eq!(
+            mine("-from:me"),
+            read("-from:me@example.org -from:alias@example.org").to_string()
+        );
+        assert_eq!(
+            mine("-from:me OR is:starred"),
+            read("-from:me@example.org OR is:starred").to_string()
+        );
+        // A name with "me" in it, or no address to put in, stays as typed.
+        assert_eq!(mine("from:megan"), written("from:megan"));
+        assert_eq!(read("from:me").with_me(&[]).to_string(), written("from:me"));
     }
 
     #[test]

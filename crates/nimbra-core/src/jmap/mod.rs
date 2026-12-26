@@ -54,11 +54,14 @@ mod scheduler;
 mod send;
 mod shared;
 mod sync;
+mod typed;
 mod websocket;
 mod write;
 
 #[cfg(test)]
 mod fake;
+#[cfg(test)]
+mod mail_safety;
 #[cfg(test)]
 mod tests;
 
@@ -66,6 +69,7 @@ pub use discover::{
     Discovered, check_login, check_password_login, check_password_or_token, discover, foreign_host,
     is_fastmail_address,
 };
+pub use typed::{JmapUrlError, normalize_jmap_url};
 
 const KEYCHAIN_SERVICE: &str = "nimbra";
 const KEYCHAIN_USER: &str = "jmap-token";
@@ -644,16 +648,20 @@ pub(crate) struct Answers(Vec<(String, Value, String)>);
 
 impl Answers {
     /// The answer named `name` to the call `id`. An error the call was answered with is
-    /// the error (`MethodError`).
+    /// the error (`MethodError`), unless its answer is there too: the error is then of a
+    /// call it made by itself (filing a sent message, `onSuccessUpdateEmail`).
     pub(crate) fn of(&self, id: &str, name: &str) -> Result<&Value> {
-        if let Some((_, args, _)) = self.0.iter().find(|(n, _, i)| i == id && n == "error") {
-            return Err(method_error(args).into());
+        let to = |name: &str| {
+            let mut answers = self.0.iter();
+            answers.find(|(n, _, i)| i == id && n == name)
+        };
+        if let Some((_, args, _)) = to(name) {
+            return Ok(args);
         }
-        self.0
-            .iter()
-            .find(|(n, _, i)| i == id && n == name)
-            .map(|(_, args, _)| args)
-            .ok_or_else(|| anyhow!("The mail server did not answer {name}."))
+        Err(match to("error") {
+            Some((_, args, _)) => method_error(args).into(),
+            None => anyhow!("The mail server did not answer {name}."),
+        })
     }
 }
 
@@ -1222,7 +1230,11 @@ impl Client {
             .set("Content-Type", "application/json")
             .set("Accept", "application/json")
             .send_bytes(&body);
-        let response = self.heard(answer.map_err(|error| failed(error, &self.account)))?;
+        let response = self.heard(answer.map_err(|error| match error {
+            // The server's address, not anything on it (a message, a draft): never `gone`.
+            crate::http::Error::Status(404, _) => anyhow!("The mail server did not answer (404)."),
+            error => failed(error, &self.account),
+        }))?;
         let body = read_capped(response, MAX_ANSWER_BYTES).context(MayHaveArrived)?;
         drop(permit);
         let value: Value = serde_json::from_slice(&body)
@@ -1576,8 +1588,16 @@ impl Provider for Client {
     }
 
     /// From the account's own, a draft kept in a shared account too, then deleted there.
+    /// Fails with `DraftGone`, sending nothing, when it is no longer a draft (sent or
+    /// discarded elsewhere): sent as a new message, it could go twice (as Gmail's).
     fn send_draft(&self, id: &str, outgoing: &Outgoing) -> Result<()> {
-        self.send_message(outgoing)?;
+        if !self
+            .routed(id, Client::still_draft)
+            .map_err(crate::mail::before_sending)?
+        {
+            return Err(crate::mail::before_sending(crate::mail::DraftGone.into()));
+        }
+        self.send_outgoing(Some(id), outgoing)?;
         if let Err(error) = self.delete_draft(id)
             && !crate::mail::is_gone(&error)
         {
@@ -1599,7 +1619,7 @@ impl Provider for Client {
     }
 
     fn send_message(&self, outgoing: &Outgoing) -> Result<()> {
-        self.send_outgoing(outgoing)
+        self.send_outgoing(None, outgoing)
     }
 
     fn delete_thread(&self, id: &str) -> Result<()> {

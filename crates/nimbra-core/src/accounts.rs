@@ -412,15 +412,16 @@ pub fn own_account<'a>(
 /// Forgets the mail kept on the device for an account, as Settings › Privacy clears it:
 /// every record of its store (after what was handed to its writer before), and the rows
 /// its connection keeps in memory. The mail on the server, the sign-in and the store's key
-/// stay; what is kept is downloaded again as needed. What the store also held goes with
-/// it: the snoozes and reminders kept on the device, changes and messages waiting for the
-/// connection, the blocked senders, the addresses learnt for suggestions and the photos
-/// from the provider and Gravatar; the picture the user chose stays.
+/// stay; what is kept is downloaded again as needed. What the user asked for and no server
+/// has stays too: the snoozes and reminders kept on the device, changes and messages
+/// waiting for the connection, and messages to send later. The blocked senders, the
+/// addresses learnt for suggestions and the photos from the provider and Gravatar go; the
+/// picture the user chose and the Screener's answers stay (`screener::clear_mail_soon`).
 pub fn clear_kept_mail(store: &Arc<store::Store>, client: &mail::Client) {
     // The picture the user chose is theirs, not kept mail: written back after the clear
     // (the store's writer keeps the order).
     let chosen = store.load::<Kept>(CHOSEN_PHOTO);
-    store.clear_soon();
+    crate::screener::clear_mail_soon(store);
     if let Some(chosen) = chosen {
         store.save_soon(CHOSEN_PHOTO, chosen);
     }

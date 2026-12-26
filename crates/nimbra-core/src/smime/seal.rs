@@ -6,7 +6,9 @@
 //!   (`smime.p7s`). The entity has CRLF lines and base64 parts (`Outgoing::build`), so
 //!   servers on the way have nothing to rewrite; only a forwarded message goes as it is.
 //! - Encrypted: `application/pkcs7-mime` enveloped data (`smime.p7m`), to every recipient
-//!   and the sender, so the Sent copy stays readable. Signed first, then encrypted.
+//!   and the sender, so the Sent copy stays readable. Signed first, then encrypted. It names
+//!   every certificate it can be read with, so Bcc recipients get messages of their own
+//!   (`Outgoing::hidden_apart`).
 //! - A draft is only ever read by its writer: an encrypted one is encrypted to the sender
 //!   alone, and none is signed. What it asks for is noted in `PROTECTION_HEADER`, so a
 //!   saved draft is sealed for real when it is sent (`protection`).

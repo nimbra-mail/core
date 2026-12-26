@@ -552,6 +552,24 @@ fn mailboxes_are_filters_and_searches_leave_out_spam_trash_and_hidden() {
 }
 
 #[test]
+fn from_me_is_the_accounts_own_address() {
+    let mut mailboxes = Mailboxes::default();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+    let filter = |m: &Mailboxes, q: &str| {
+        m.search(&crate::query::Query::parse(q).unwrap(), today, |_| 0)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(filter(&mailboxes, "from:me"), json!({ "from": "me" }));
+    mailboxes.me = vec!["me@example.org".into()];
+    assert_eq!(
+        filter(&mailboxes, "from:me"),
+        json!({ "from": "me@example.org" })
+    );
+    assert_eq!(filter(&mailboxes, "from:megan"), json!({ "from": "megan" }));
+}
+
+#[test]
 fn search_words_are_jmap_conditions() {
     let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
     let mailboxes = Mailboxes::default();
@@ -682,6 +700,7 @@ fn searches_find_conversations_and_count_them_exactly() {
         .threads_page(View::Search, Some("from:ana"), 10, None)
         .unwrap();
     assert_eq!(rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [ana]);
+    assert!(rows[0].arrived_ms.is_some());
     assert_eq!(
         client.search_count("from:ana").unwrap(),
         Some(SearchCount {
@@ -955,6 +974,47 @@ fn the_index_keeps_threads_and_origins_in_the_store() {
     index.learn(&many(30_000));
     assert!(index.thread_of("M59999").is_some());
     assert!(index.thread_of("M0").is_none(), "the oldest went");
+}
+
+#[test]
+fn a_check_writes_the_index_only_when_it_learnt_something() {
+    let fake = Fake::start();
+    let store = std::sync::Arc::new(Store::temp());
+    let client = fake.client();
+    client.keep_rows_in(&store);
+    let (_, start) = client.profile().unwrap();
+    let (ana, _, _) = three_threads(&fake);
+    let check = |client: &Client, from: &str| client.history(from).unwrap().latest;
+    let point = check(&client, &start);
+    let written = store.stamp(sync::INDEX);
+    assert!(written.is_some());
+    // Nothing new, or only read: the threads are known.
+    let point = check(&client, &point);
+    client.change(&ana, Change::MarkRead).unwrap();
+    let point = check(&client, &point);
+    assert_eq!(store.stamp(sync::INDEX), written);
+    // The same for a client that read it from the store.
+    let again = fake.client();
+    again.keep_rows_in(&store);
+    let point = check(&again, &point);
+    assert_eq!(store.stamp(sync::INDEX), written);
+    // Something new is written, and so is all of it once the store was cleared.
+    fake.deliver(
+        &message("n1@x.test", "Ana <ana@x.test>", ME, "New", "", "Hi."),
+        "inbox",
+        &[],
+        9_000,
+    );
+    let point = check(&again, &point);
+    let newer = store.stamp(sync::INDEX);
+    assert_ne!(newer, written);
+    store.remove(sync::INDEX);
+    check(&again, &point);
+    let kept: sync::Index = store.load(sync::INDEX).unwrap();
+    assert_eq!(
+        kept.threads().len(),
+        again.index.lock().unwrap().threads().len()
+    );
 }
 
 // ------------------------------------------------------------------ reading
@@ -1338,6 +1398,10 @@ fn a_thread_is_deleted_for_good() {
     let fake = Fake::start();
     let (ana, _, _) = three_threads(&fake);
     let client = fake.client();
+    // Only from Trash.
+    let error = client.delete_thread(&ana).unwrap_err();
+    assert!(crate::mail::is_gone(&error));
+    client.change(&ana, Change::Trash).unwrap();
     client.delete_thread(&ana).unwrap();
     assert!(mailboxes_of(&fake, &ana).is_empty());
     assert!(crate::mail::is_gone(
@@ -1558,10 +1622,14 @@ fn a_draft_is_saved_in_drafts_and_a_new_save_replaces_it() {
         .unwrap();
     assert_eq!(model_drafts().len(), 1);
     assert_eq!(model_drafts()[0].0, second.id);
-    // The new one imported and the old one gone in the same request.
-    let last = fake.requests().pop().unwrap();
-    assert_eq!(names(&last), ["Email/import", "Email/set"]);
-    assert_eq!(last[1][1]["destroy"], json!([first.id]));
+    // The new one imported, then the old one gone.
+    let requests = fake.requests();
+    let [.., import, destroy] = requests.as_slice() else {
+        panic!("{requests:?}");
+    };
+    assert_eq!(names(import), ["Email/import"]);
+    assert_eq!(names(destroy), ["Email/set"]);
+    assert_eq!(destroy[0][1]["destroy"], json!([first.id]));
     let draft = client.draft(&second.id).unwrap();
     assert_eq!(draft.subject, "Plan B");
     assert_eq!(draft.to, "ana@x.test");
@@ -1572,6 +1640,85 @@ fn a_draft_is_saved_in_drafts_and_a_new_save_replaces_it() {
     assert!(client.draft(&first.id).err().unwrap().is::<DraftGone>());
     client.delete_draft(&second.id).unwrap();
     assert!(model_drafts().is_empty());
+}
+
+#[test]
+fn a_save_the_server_refuses_keeps_the_draft_it_was_over() {
+    let fake = Fake::start();
+    let client = fake.client();
+    let first = client
+        .save_draft(None, &outgoing("ana@x.test", "Plan"))
+        .unwrap();
+    fake.model().refuse_import = Some("overQuota");
+    assert!(
+        client
+            .save_draft(Some(&first.id), &outgoing("ana@x.test", "Plan B"))
+            .is_err()
+    );
+    // Not saved: the draft it was over is still the server's only copy.
+    assert_eq!(client.draft(&first.id).unwrap().subject, "Plan");
+    let second = client
+        .save_draft(Some(&first.id), &outgoing("ana@x.test", "Plan C"))
+        .unwrap();
+    assert_eq!(client.draft(&second.id).unwrap().subject, "Plan C");
+    assert!(client.draft(&first.id).err().unwrap().is::<DraftGone>());
+}
+
+#[test]
+fn a_save_whose_old_draft_could_not_be_deleted_is_still_saved() {
+    let fake = Fake::start();
+    let client = fake.client();
+    let first = client
+        .save_draft(None, &outgoing("ana@x.test", "Plan"))
+        .unwrap();
+    // The old draft read, the new one imported, then the server fails the deletion.
+    fake.model().after_request = Some(|model| {
+        model.after_request = Some(|model| model.trouble = Some(Trouble::Status(503)));
+    });
+    let second = client
+        .save_draft(Some(&first.id), &outgoing("ana@x.test", "Plan B"))
+        .unwrap();
+    assert_eq!(client.draft(&second.id).unwrap().subject, "Plan B");
+    assert_eq!(client.draft(&first.id).unwrap().subject, "Plan");
+}
+
+#[test]
+fn a_save_whose_answer_never_came_is_found_in_drafts_and_not_made_twice() {
+    let fake = Fake::start();
+    let client = fake.client();
+    let drafts = || {
+        let model = fake.model();
+        let drafts = model.role("drafts");
+        model
+            .emails
+            .values()
+            .filter(|m| m.mailboxes.contains(&drafts))
+            .map(|m| m.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let first = client
+        .save_draft(None, &outgoing("ana@x.test", "Plan"))
+        .unwrap();
+    // The old draft read, then the import carried out and its answer lost.
+    fake.model().after_request = Some(|model| model.trouble = Some(Trouble::DropAnswer));
+    let second = client
+        .save_draft(Some(&first.id), &outgoing("ana@x.test", "Plan B"))
+        .unwrap();
+    assert_eq!(drafts(), std::slice::from_ref(&second.id));
+    assert_eq!(client.draft(&second.id).unwrap().subject, "Plan B");
+    assert!(!second.thread_id.is_empty());
+    // The next save is over that one: still one draft.
+    let third = client
+        .save_draft(Some(&second.id), &outgoing("ana@x.test", "Plan C"))
+        .unwrap();
+    assert_eq!(drafts(), std::slice::from_ref(&third.id));
+    // An import the server failed is not in Drafts: the save fails, and the draft stays.
+    fake.model().after_request = Some(|model| model.trouble = Some(Trouble::Status(503)));
+    let error = client
+        .save_draft(Some(&third.id), &outgoing("ana@x.test", "Plan D"))
+        .unwrap_err();
+    assert!(error.is::<MayHaveArrived>(), "{error:#}");
+    assert_eq!(drafts(), std::slice::from_ref(&third.id));
 }
 
 #[test]
@@ -1715,6 +1862,39 @@ fn a_saved_draft_is_sent_as_saved_without_its_bcc() {
     );
     assert!(!model.emails.contains_key(&saved.id), "the draft went");
     assert_eq!(sent.message_id, saved.message_id);
+}
+
+#[test]
+fn a_draft_sent_or_discarded_elsewhere_is_draft_gone_and_never_sent() {
+    let fake = Fake::start();
+    let client = fake.client();
+    let message = outgoing("ana@x.test", "Once");
+    let sent_elsewhere = client.save_draft(None, &message).unwrap();
+    let discarded = client.save_draft(None, &message).unwrap();
+    {
+        // Sent from another device: the same message, filed in Sent, no longer a draft.
+        let mut model = fake.model();
+        let (drafts, sent) = (model.role("drafts"), model.role("sent"));
+        let mail = model.emails.get_mut(&sent_elsewhere.id).unwrap();
+        mail.mailboxes.remove(&drafts);
+        mail.mailboxes.insert(sent);
+        mail.keywords.remove("$draft");
+        model.emails.remove(&discarded.id);
+    }
+    for id in [&sent_elsewhere.id, &discarded.id] {
+        let error = client.send_draft(id, &message).unwrap_err();
+        assert!(error.is::<DraftGone>(), "{error:#}");
+        assert_eq!(
+            crate::outbox::failed(&error),
+            crate::outbox::Failed::Refused
+        );
+        let error = client.send_saved_draft(id).unwrap_err();
+        assert!(crate::mail::is_gone(&error), "{error:#}");
+        assert!(!error.is::<MayHaveArrived>());
+    }
+    assert!(fake.model().submissions.is_empty());
+    // The message sent elsewhere is left where it is.
+    assert!(fake.model().emails.contains_key(&sent_elsewhere.id));
 }
 
 #[test]
@@ -2688,6 +2868,7 @@ fn a_change_to_a_message_row_patches_that_message_alone() {
     client.change(&first, Change::Untrash).unwrap();
     assert_eq!(mailboxes_of(&fake, &ana), [vec!["Inbox"], vec!["Archive"]]);
     // Deleted for good: that message only.
+    client.change(&ana, Change::Trash).unwrap();
     client.delete_thread(&reply).unwrap();
     assert_eq!(emails_of(&fake, &ana), [a[0].clone()]);
     assert!(crate::mail::is_gone(

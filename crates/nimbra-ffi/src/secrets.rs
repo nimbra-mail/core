@@ -154,7 +154,11 @@ pub(crate) mod tests {
 
     /// A Keychain in memory, for tests.
     #[derive(Default)]
-    pub(crate) struct Memory(pub Mutex<HashMap<(String, String), Vec<u8>>>);
+    pub(crate) struct Memory(
+        pub Mutex<HashMap<(String, String), Vec<u8>>>,
+        /// The accounts whose items cannot be written.
+        pub Mutex<Vec<String>>,
+    );
 
     impl SecretStore for Memory {
         fn get(&self, service: String, account: String) -> Result<Vec<u8>, SecretError> {
@@ -170,6 +174,11 @@ pub(crate) mod tests {
             account: String,
             secret: Vec<u8>,
         ) -> Result<(), SecretError> {
+            if self.1.lock().unwrap().contains(&account) {
+                return Err(SecretError::Unavailable {
+                    message: "locked".into(),
+                });
+            }
             self.0.lock().unwrap().insert((service, account), secret);
             Ok(())
         }

@@ -17,7 +17,10 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use super::network::{Extended, extend};
-use super::{MailStore, all_mail_of, down_to_window, locked, mailboxes, rows_of};
+use super::{
+    MailStore, Read, WITH_CONTENTS, all_mail_of, down_to_window, locked, mailboxes, note_done,
+    rows_of,
+};
 use crate::mail::{self, View};
 
 /// How long mail is kept on the device: the setting "Keep mail on this Mac for". It
@@ -272,8 +275,15 @@ impl Progress {
     }
 }
 
+/// How many threads kept before their messages settled whether they have files are settled
+/// a step (`MailStore::settle_attachments`): from the disk alone, no network.
+const SETTLE_A_STEP: usize = 2_000;
+
 /// A step that takes this long is said in the log, with what it was at.
 const SLOW_STEP: Duration = Duration::from_secs(60);
+/// The messages kept in one write, in bytes, once past it: a larger one would hold up what
+/// waits for the database.
+const KEPT_AT_ONCE: usize = 1024 * 1024;
 
 /// One step of the fill: the page of All Mail past what the store has, kept, back to the
 /// store's window; once there, the same of All Mail's messages one by one when they are
@@ -298,8 +308,13 @@ fn step(
 ) -> Result<Step> {
     let now = progress(db)?;
     if now.done {
-        return Ok(Step::Done);
+        // Last, from what is kept: whether each thread has files (`settle_attachments`).
+        return Ok(match db.settle_attachments(SETTLE_A_STEP)? {
+            0 => Step::Done,
+            _ => Step::More,
+        });
     }
+    note_done(client, db)?;
     let background = |work: &mut dyn FnMut() -> Result<Step>| match hold {
         Some(hold) => crate::quota::background_unless(hold, work),
         None => crate::quota::background(work),
@@ -342,13 +357,7 @@ fn keep_messages(
     let wanted = {
         let most = (passed.len() + step) as i64;
         db.read(move |db| {
-            let mut statement = db.prepare_cached(&format!(
-                "SELECT t.id FROM threads t
-                 WHERE NOT EXISTS (SELECT 1 FROM contents c WHERE c.thread = t.rowid)
-                   AND {}
-                 ORDER BY t.timestamp_ms DESC LIMIT ?1",
-                rows_of(false)
-            ))?;
+            let mut statement = db.prepare_cached(&wanted_sql())?;
             let ids = statement
                 .query_map(params![most], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?;
@@ -373,6 +382,7 @@ fn keep_messages(
     // Every one passed over: none left that can be had (until a later run). Those the
     // provider stopped short of are asked for in the next step.
     let mut all_passed = fetched.len() == wanted.len();
+    let (mut read, mut size) = (Vec::new(), 0);
     for ((id, before), messages) in wanted.into_iter().zip(before).zip(fetched) {
         let Some(before) = before else {
             continue;
@@ -380,7 +390,10 @@ fn keep_messages(
         let messages = match messages {
             Ok(messages) if !messages.is_empty() => messages,
             // Offline, signed out, the rate limit, a pause: the step stops, to go on later.
-            Err(error) if waits(&error) => return Err(error),
+            Err(error) if waits(&error) => {
+                db.keep_read(read)?;
+                return Err(error);
+            }
             // Gone from the server (IMAP answers it with no messages), or a message it
             // cannot read: passed over, never kept as a thread without messages.
             _ => {
@@ -397,9 +410,25 @@ fn keep_messages(
             continue;
         }
         row.fill(messages);
-        db.keep_content(&row)?;
+        let messages = Read::of(id, &before, row)?;
+        size += messages.size();
+        read.push(messages);
+        if size >= KEPT_AT_ONCE {
+            db.keep_read(std::mem::take(&mut read))?;
+            size = 0;
+        }
     }
+    db.keep_read(read)?;
     Ok(if all_passed { Step::Done } else { Step::More })
+}
+
+/// The newest threads kept without their messages, `?1` of them.
+pub(super) fn wanted_sql() -> String {
+    format!(
+        "SELECT id FROM threads WHERE rowid NOT IN {WITH_CONTENTS} AND {}
+         ORDER BY timestamp_ms DESC LIMIT ?1",
+        rows_of(false)
+    )
 }
 
 /// Whether a failed fetch is the account's or the connection's (try again later, for

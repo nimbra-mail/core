@@ -21,13 +21,13 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value, json};
 
 use super::mapping::{self, Mailboxes};
-use super::{Batch, Client, Email, MethodError, back, checked, checked_thread, emails_in, gone};
+use super::{
+    Batch, Client, Email, MethodError, back, checked, checked_thread, emails_in, gone, ids_in,
+};
 use crate::mail::{Change, Errors, Label};
 
 /// What a change needs to know of each message.
 const FLAGS: &[&str] = &["id", "threadId", "mailboxIds", "keywords"];
-/// The most messages a label being deleted is looked through for, for those it alone holds.
-const MOST_IN_LABEL: usize = 100_000;
 
 /// The changes to make, worked out from the messages as they are (`plan`).
 #[derive(Debug, Default)]
@@ -81,6 +81,8 @@ pub(crate) fn plan(
         !email.mailbox_ids.is_empty() && email.mailbox_ids.iter().all(|id| own_roles.contains(id))
     };
     let others = emails.iter().any(|email| !own(email));
+    let in_bin = |ids: &[String]| ids.iter().any(|id| bins.contains(id));
+    let some_kept = emails.iter().any(|email| !in_bin(&email.mailbox_ids));
     for email in emails {
         let current: HashSet<&String> = email.mailbox_ids.iter().collect();
         let mut new: Vec<String> = email.mailbox_ids.clone();
@@ -116,17 +118,21 @@ pub(crate) fn plan(
                     new.extend(back);
                 }
             }
-            for id in &add_ids {
+            // One deleted before the rest of its conversation is changed stays deleted: in
+            // the inbox too, it was shown there until Trash was emptied, and then lost. Read
+            // and starred still go for it, below.
+            let stays_deleted = some_kept && in_bin(&new);
+            for id in add_ids.iter().filter(|_| !stays_deleted) {
                 let keep_own = to_inbox && Some(id) == inbox.as_ref() && others && own(email);
                 if !keep_own {
                     new.push(id.clone());
                 }
             }
-            if to_inbox && !(others && own(email)) {
+            if !stays_deleted && to_inbox && !(others && own(email)) {
                 new.retain(|id| Some(id) != archive.as_ref());
             }
-            new.retain(|id| !remove_ids.contains(id));
-            if folders_only && !own(email) {
+            new.retain(|id| stays_deleted || !remove_ids.contains(id));
+            if !stays_deleted && folders_only && !own(email) {
                 if let Some(first) = add_ids.first() {
                     new = vec![first.clone()];
                 } else if new.is_empty()
@@ -342,8 +348,8 @@ impl Client {
                 for error in failed.values() {
                     if error.get("type").and_then(Value::as_str) == Some("notFound") {
                         missing += 1;
-                    } else if let Some((_, refused)) = refusal(&answer, "notUpdated") {
-                        return Err(refused.into());
+                    } else {
+                        return Err(method_error_of(error).into());
                     }
                 }
             }
@@ -479,6 +485,14 @@ impl Client {
             return finished(results);
         }
         self.wrote();
+        {
+            // Kept first: made without its answer coming back, the change is made again with
+            // every message in the bin already.
+            let mut index = self.index.lock().unwrap();
+            for (id, was) in plans.iter().flat_map(|(_, plan)| &plan.keep) {
+                index.keep_origin(id, was.clone());
+            }
+        }
         let updates: Vec<Patch<'_>> = plans
             .iter()
             .flat_map(|(at, plan)| plan.updates.iter().map(move |(id, p)| (*at, id, p)))
@@ -491,9 +505,6 @@ impl Client {
                 Some(error) => Err(error),
                 _ if outcome.all_missing(at, plan.updates.len()) => Err(gone("conversation")),
                 _ => {
-                    for (id, was) in plan.keep {
-                        index.keep_origin(&id, was);
-                    }
                     for id in plan.taken {
                         index.take_origin(&id);
                     }
@@ -605,26 +616,50 @@ impl Client {
         outcome
     }
 
-    /// Deletes every message of a thread for good (`Provider::delete_thread`). Blocking
-    /// (network).
+    /// Deletes a thread's messages in Trash for good, or with none there those in Spam
+    /// (`Provider::delete_thread`). Blocking (network).
     /// A message row's id (`mail::message_row_id`) deletes that message alone.
     pub(super) fn destroy_thread(&self, id: &str) -> Result<()> {
-        if let (thread, Some(message)) = row_of(id)? {
-            // That message, only while it is in that thread.
-            let found = self.thread_flags(thread)?;
-            if !found.iter().any(|email| email.id == message) {
-                return Err(gone("message"));
-            }
-            return self.destroy(&[message.to_string()]);
+        let (thread, message) = row_of(id)?;
+        let mut emails = self.thread_flags(thread)?;
+        emails.retain(|email| message.is_none_or(|m| email.id == m));
+        let mailboxes = self.mailboxes()?;
+        let bin = ["trash", "junk"]
+            .into_iter()
+            .filter_map(|role| mailboxes.role_id(role))
+            .find(|bin| emails.iter().any(|email| email.is_in(bin)));
+        let Some(bin) = bin else {
+            return Err(gone(match message {
+                Some(_) => "message",
+                None => "conversation",
+            }));
+        };
+        emails.retain(|email| email.is_in(bin));
+        self.destroy_in(bin, emails)
+    }
+
+    /// Takes these messages of the bin `bin` out of it: destroyed, unless one is somewhere
+    /// else too, where it stays. Blocking (network).
+    fn destroy_in(&self, bin: &str, emails: Vec<Email>) -> Result<()> {
+        let (alone, elsewhere): (Vec<Email>, Vec<Email>) = emails
+            .into_iter()
+            .partition(|email| email.mailbox_ids.iter().all(|id| id == bin));
+        let out = elsewhere.into_iter().map(|email| {
+            let mut patch = Map::new();
+            patch.insert(format!("mailboxIds/{bin}"), Value::Null);
+            (email.id, patch)
+        });
+        match self.update(out.collect()) {
+            Err(error) if crate::mail::is_gone(&error) => {}
+            done => done?,
         }
-        let emails = self.thread_flags(id)?;
-        let ids: Vec<String> = emails.into_iter().map(|e| e.id).collect();
-        self.destroy(&ids)
+        let alone: Vec<String> = alone.into_iter().map(|email| email.id).collect();
+        self.destroy(&alone)
     }
 
     /// Destroys every message in Trash or Spam (`Provider::empty_bin`): the mailbox's
-    /// messages found a read's worth at a time and destroyed, until none is left. How many
-    /// it destroyed. Blocking (network).
+    /// messages listed, then destroyed a read's worth at a time. How many. Blocking
+    /// (network).
     pub(super) fn destroy_bin(&self, bin: crate::mail::Bin) -> Result<usize> {
         let session = self.session()?;
         let account = self.account_id()?;
@@ -635,22 +670,34 @@ impl Client {
         let Some(mailbox) = self.fresh_mailboxes()?.role_id(role).map(str::to_string) else {
             return Ok(0);
         };
-        let mut destroyed = 0;
-        // Each round finds the first ones again: what was destroyed is gone from the list.
-        while destroyed < crate::mail::MOST_EMPTIED {
+        // All of them first: one trashed while the rest go is not deleted with them.
+        let mut ids: Vec<String> = Vec::new();
+        while ids.len() < crate::mail::MOST_EMPTIED {
             let answer = self.call_one(
                 "Email/query",
                 json!({ "accountId": account, "filter": { "inMailbox": mailbox },
-                    "position": 0, "limit": session.limits.get.max(1) }),
+                    "position": ids.len(), "limit": session.limits.get.max(1),
+                    "calculateTotal": true }),
             )?;
-            let ids = super::ids_in(&answer, "ids");
-            if ids.is_empty() {
+            let found = ids_in(&answer, "ids");
+            let ended = found.is_empty();
+            ids.extend(found);
+            let total = answer["total"].as_u64().unwrap_or(u64::MAX);
+            if ended || ids.len() as u64 >= total {
                 break;
             }
-            self.destroy(&ids)?;
-            destroyed += ids.len();
         }
-        Ok(destroyed)
+        for part in ids.chunks(session.limits.get.max(1)) {
+            let answer = self.call_one(
+                "Email/get",
+                json!({ "accountId": account, "ids": part, "properties": ["id", "mailboxIds"] }),
+            )?;
+            // One taken out of it meanwhile (on another device) is kept.
+            let mut there = emails_in(&answer);
+            there.retain(|email| email.is_in(&mailbox));
+            self.destroy_in(&mailbox, there)?;
+        }
+        Ok(ids.len())
     }
 
     /// Destroys messages, as many requests as the server's limits need. Blocking (network).
@@ -663,10 +710,12 @@ impl Client {
                 "Email/set",
                 json!({ "accountId": account, "destroy": part }),
             )?;
-            if let Some((_, refused)) = refusal(&answer, "notDestroyed")
-                && refused.kind != "notFound"
-            {
-                return Err(refused.into());
+            let refused = answer.get("notDestroyed").and_then(Value::as_object);
+            for error in refused.into_iter().flat_map(Map::values) {
+                let refused = method_error_of(error);
+                if refused.kind != "notFound" {
+                    return Err(refused.into());
+                }
             }
         }
         // The index keeps their threads: the feed names each destroyed message by its id
@@ -821,64 +870,39 @@ impl Client {
         {
             bail!("That label has labels inside it. Delete those first.");
         }
-        let session = self.session()?;
         let account = self.account_id()?;
-        let mut alone: Vec<String> = Vec::new();
-        let mut position = 0;
-        loop {
-            let mut batch = Batch::new();
-            let query = batch.add(
-                "Email/query",
-                json!({ "accountId": account, "filter": { "inMailbox": mailbox },
-                    "position": position, "limit": session.limits.get }),
-            );
-            let got = batch.add(
-                "Email/get",
-                json!({ "accountId": account,
-                    "#ids": back(&query, "Email/query", "/ids"),
-                    "properties": ["id", "mailboxIds"] }),
-            );
-            let answers = self.call(&batch)?;
-            let found = super::ids_in(answers.of(&query, "Email/query")?, "ids").len();
-            for email in emails_in(answers.of(&got, "Email/get")?) {
-                if email.mailbox_ids.iter().all(|m| *m == mailbox) {
-                    alone.push(email.id);
+        // Until no message came in while its messages were filed: what the mailbox alone
+        // holds is destroyed with it.
+        let mut tries = 0;
+        let answer = loop {
+            let held = self.keep_what_it_holds(&mailboxes, &mailbox)?;
+            let answer = self.call_one(
+                "Mailbox/get",
+                json!({ "accountId": account, "ids": [mailbox],
+                    "properties": ["id", "totalEmails"] }),
+            )?;
+            let now = answer
+                .pointer("/list/0/totalEmails")
+                .and_then(Value::as_u64);
+            if now.is_none_or(|now| now <= held as u64) {
+                let mut asked = json!({ "accountId": account, "destroy": [mailbox],
+                    "onDestroyRemoveEmails": true });
+                if let Some(state) = answer.get("state").and_then(Value::as_str) {
+                    asked["ifInState"] = json!(state);
+                }
+                match self.call_one("Mailbox/set", asked) {
+                    Err(error)
+                        if error
+                            .downcast_ref::<MethodError>()
+                            .is_some_and(|e| e.kind == "stateMismatch") => {}
+                    answer => break answer?,
                 }
             }
-            position += found;
-            if found < session.limits.get || found == 0 || position >= MOST_IN_LABEL {
-                break;
+            tries += 1;
+            if tries == 5 {
+                bail!("Mail is still coming in to that label. Try again in a moment.");
             }
-        }
-        self.wrote();
-        if !alone.is_empty() {
-            let mut archive = mailboxes.role_id("archive").map(str::to_string);
-            if archive.is_none() {
-                self.make_archive()?;
-                archive = self
-                    .fresh_mailboxes()?
-                    .role_id("archive")
-                    .map(str::to_string);
-            }
-            let archive = archive.ok_or_else(|| anyhow!("This account has no Archive mailbox."))?;
-            let updates = alone
-                .into_iter()
-                .map(|id| {
-                    let mut patch = Map::new();
-                    patch.insert(format!("mailboxIds/{archive}"), Value::Bool(true));
-                    (id, patch)
-                })
-                .collect();
-            match self.update(updates) {
-                Err(error) if crate::mail::is_gone(&error) => {}
-                other => other?,
-            }
-        }
-        let answer = self.call_one(
-            "Mailbox/set",
-            json!({ "accountId": account, "destroy": [mailbox],
-                "onDestroyRemoveEmails": true }),
-        )?;
+        };
         if let Some((_, refused)) = refusal(&answer, "notDestroyed") {
             if refused.kind == "notFound" {
                 return Err(gone("label"));
@@ -887,5 +911,69 @@ impl Client {
         }
         self.forget_mailboxes();
         Ok(())
+    }
+
+    /// Files in Archive what `mailbox` alone holds, and says how many messages it has.
+    /// Blocking (network: its messages a page at a time, then the changes).
+    fn keep_what_it_holds(&self, mailboxes: &Mailboxes, mailbox: &str) -> Result<usize> {
+        let session = self.session()?;
+        let account = self.account_id()?;
+        let mut alone: Vec<String> = Vec::new();
+        let mut held = 0;
+        loop {
+            let mut batch = Batch::new();
+            let query = batch.add(
+                "Email/query",
+                json!({ "accountId": account, "filter": { "inMailbox": mailbox },
+                    "position": held, "limit": session.limits.get, "calculateTotal": true }),
+            );
+            let got = batch.add(
+                "Email/get",
+                json!({ "accountId": account,
+                    "#ids": back(&query, "Email/query", "/ids"),
+                    "properties": ["id", "mailboxIds"] }),
+            );
+            let answers = self.call(&batch)?;
+            let answer = answers.of(&query, "Email/query")?;
+            let found = super::ids_in(answer, "ids").len();
+            let total = answer.get("total").and_then(Value::as_u64);
+            for email in emails_in(answers.of(&got, "Email/get")?) {
+                if email.mailbox_ids.iter().all(|m| m == mailbox) {
+                    alone.push(email.id);
+                }
+            }
+            held += found;
+            // A server may give fewer than were asked for: only its total, or an empty page,
+            // says there are no more.
+            if found == 0 || total.is_some_and(|total| held as u64 >= total) {
+                break;
+            }
+        }
+        self.wrote();
+        if alone.is_empty() {
+            return Ok(held);
+        }
+        let mut archive = mailboxes.role_id("archive").map(str::to_string);
+        if archive.is_none() {
+            self.make_archive()?;
+            archive = self
+                .fresh_mailboxes()?
+                .role_id("archive")
+                .map(str::to_string);
+        }
+        let archive = archive.ok_or_else(|| anyhow!("This account has no Archive mailbox."))?;
+        let updates = alone
+            .into_iter()
+            .map(|id| {
+                let mut patch = Map::new();
+                patch.insert(format!("mailboxIds/{archive}"), Value::Bool(true));
+                (id, patch)
+            })
+            .collect();
+        match self.update(updates) {
+            Err(error) if crate::mail::is_gone(&error) => {}
+            other => other?,
+        }
+        Ok(held)
     }
 }

@@ -2359,13 +2359,14 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nimbra-core"
-version = "0.1.124"
+version = "0.1.131"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
  "aws-lc-rs",
  "base64 0.23.1",
  "chrono",
+ "ego-tree",
  "flate2",
  "futures",
  "getrandom 0.4.4",
@@ -2407,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "nimbra-ffi"
-version = "0.1.124"
+version = "0.1.131"
 dependencies = [
  "anyhow",
  "chrono",

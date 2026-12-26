@@ -1,8 +1,11 @@
 //! Gmail's per-user rate limit, kept on this side: every Gmail request takes its cost in
 //! quota units from the account's bucket first, and waits when the bucket is short, so
 //! the list, the background fill and sync together never ask more of Gmail than it
-//! allows (250 units a second per user; a thread's row is 10, a page of the list 10, the
-//! change feed 2).
+//! allows: 6,000 units a minute per user (since May 2026), where a thread's row is 40, a
+//! thread with its messages 120, a page of the list 10 and the change feed 2 (`cost_of`).
+//! The limit is a minute's, so the bucket is deep and fills slowly: a page of new rows, or
+//! a few threads opened, go at once, and what goes on for long is held to `RATE`. Full, and
+//! filling for a minute, it gives `CAPACITY` + 60 * `RATE`: under the limit in any minute.
 //!
 //! Three priorities. Foreground (what someone is waiting for: a page of the list, a thread
 //! opened, sync, sending and changes) takes units as soon as there are enough. Background
@@ -35,12 +38,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Units a second the bucket fills with: under Gmail's 250, for headroom.
-pub(crate) const RATE: f64 = 200.0;
-/// The most units the bucket holds: the largest burst.
-pub(crate) const CAPACITY: f64 = 200.0;
-/// Units the background leaves in the bucket for the foreground.
-pub(crate) const BACKGROUND_FLOOR: f64 = 100.0;
+/// What Gmail allows a user in a minute, in quota units.
+#[cfg(test)]
+const PER_MINUTE: f64 = 6_000.0;
+/// Units a second the bucket fills with. With `CAPACITY`, 5,700 in any minute at most:
+/// under Gmail's 6,000, for headroom.
+pub(crate) const RATE: f64 = 55.0;
+/// The most units the bucket holds: the largest burst (60 threads' rows).
+pub(crate) const CAPACITY: f64 = 2_400.0;
+/// Units the background leaves in the bucket for the foreground (a page of 30 new rows).
+pub(crate) const BACKGROUND_FLOOR: f64 = 1_200.0;
+/// The most units one batch asks for (`batch_size`), in the foreground and in the
+/// background: a batch waits for all of its units, so a smaller one shows what it brings
+/// sooner, and holds the bucket for less.
+const LARGEST_BATCH: f64 = 800.0;
+const LARGEST_BACKGROUND_BATCH: f64 = 400.0;
 /// How long the background stays out after Gmail said to slow down: the first time.
 pub(crate) const COOL_DOWN: Duration = Duration::from_secs(10);
 /// The longest wait taken from Gmail (`Retry-After`).
@@ -62,7 +74,7 @@ pub(crate) const PAUSES: [Duration; 3] = [
     LONGEST_COOL_DOWN,
 ];
 /// The lowest rate the bucket slows down to.
-pub(crate) const SLOWEST_RATE: f64 = 25.0;
+pub(crate) const SLOWEST_RATE: f64 = 10.0;
 /// After a minute without Gmail saying to slow down, the rate comes back by
 /// `RATE_STEP`; after `CALM` without, the strikes are forgotten.
 pub(crate) const CALM_STEP: Duration = Duration::from_secs(60);
@@ -73,7 +85,7 @@ pub(crate) const CALM: Duration = Duration::from_secs(300);
 /// gently: at most `WARM_UP_RATE` units a second, so the start never runs into Gmail's
 /// per-minute limit.
 pub(crate) const WARM_UP: Duration = Duration::from_secs(60);
-pub(crate) const WARM_UP_RATE: f64 = 60.0;
+pub(crate) const WARM_UP_RATE: f64 = 20.0;
 /// How often a background request waiting behind the foreground looks again.
 const RECHECK: Duration = Duration::from_millis(100);
 
@@ -228,8 +240,8 @@ enum Stop {
     Late,
 }
 
-/// The most units one request at `priority` takes: a larger one is split
-/// (`batch_size`) or, when it cannot be, charged this much.
+/// The most units one request at `priority` takes: a larger one is charged this much, so
+/// that it can go.
 fn most(priority: Priority) -> f64 {
     match priority {
         Priority::Foreground | Priority::Interactive => CAPACITY,
@@ -237,10 +249,14 @@ fn most(priority: Priority) -> f64 {
     }
 }
 
-/// How many calls of `unit` units each go in one batch at `priority`, so that its cost
-/// fits the bucket: 20 threads' rows in the foreground, 10 in the background.
+/// How many calls of `unit` units each go in one batch at `priority` (`LARGEST_BATCH`): 20
+/// threads' rows in the foreground, 10 in the background.
 pub(crate) fn batch_size(priority: Priority, unit: u32) -> usize {
-    ((most(priority) / f64::from(unit.max(1))).floor() as usize).max(1)
+    let largest = match priority {
+        Priority::Foreground | Priority::Interactive => LARGEST_BATCH,
+        Priority::Background => LARGEST_BACKGROUND_BATCH,
+    };
+    ((largest / f64::from(unit.max(1))).floor() as usize).max(1)
 }
 
 /// The bucket itself, on a clock it is handed (milliseconds), so it can be tested on a
@@ -679,9 +695,17 @@ pub(crate) fn cost_of(method: &str, url: &str) -> u32 {
     let Some(at) = url.find(API) else {
         return 0;
     };
-    let path = url[at + API.len()..].split('?').next().unwrap_or("");
+    let (path, query) = url[at + API.len()..]
+        .split_once('?')
+        .unwrap_or((&url[at + API.len()..], ""));
     let parts: Vec<&str> = path.split('/').collect();
     let read = method == "GET";
+    // Without its text (`metadata`, `minimal`), a message costs a third; `full` is Gmail's
+    // default.
+    let light = query
+        .split('&')
+        .any(|pair| matches!(pair, "format=metadata" | "format=minimal"));
+    let content = |light_cost: u32| light_cost * if light { 1 } else { 3 };
     match parts.as_slice() {
         ["profile"] => 1,
         ["watch"] => 100,
@@ -697,11 +721,19 @@ pub(crate) fn cost_of(method: &str, url: &str) -> u32 {
         ["messages", "send"] | ["drafts", "send"] => 100,
         ["messages", "batchModify" | "batchDelete"] => 50,
         ["messages", "import" | "insert"] => 25,
+        ["messages", _, "attachments", _] | ["messages", _, "trash"] => 20,
+        ["messages", _] if read => content(20),
+        ["messages", _] if method == "DELETE" => 10,
         ["messages", ..] => 5,
-        ["threads", _, "modify" | "trash" | "untrash"] => 10,
+        ["threads", _, "trash"] => 20,
+        ["threads", _] if read => content(40),
         ["threads", _] if method == "DELETE" => 20,
         ["threads", ..] => 10,
+        ["drafts"] if read => 5,
+        ["drafts", _] if read => content(20),
+        ["drafts", _] if method == "PUT" => 15,
         ["drafts", ..] => 10,
+        ["settings", ..] if read => 1,
         _ => 10,
     }
 }
@@ -710,7 +742,7 @@ pub(crate) fn cost_of(method: &str, url: &str) -> u32 {
 mod tests {
     use super::*;
 
-    const ROW: u32 = 10;
+    const ROW: u32 = 40;
 
     #[test]
     fn a_search_being_typed_goes_before_everything_else() {
@@ -725,7 +757,10 @@ mod tests {
             Some(RECHECK)
         );
         // It takes the whole bucket if it needs to, as the foreground may.
-        assert_eq!(bucket.try_take(0, 200, Priority::Interactive, false), None);
+        assert_eq!(
+            bucket.try_take(0, CAPACITY as u32, Priority::Interactive, false),
+            None
+        );
         assert_eq!(
             batch_size(Priority::Interactive, ROW),
             batch_size(Priority::Foreground, ROW)
@@ -762,13 +797,19 @@ mod tests {
     #[test]
     fn a_full_bucket_lets_a_burst_go_then_makes_it_wait() {
         let mut bucket = Bucket::new(0);
-        assert_eq!(bucket.try_take(0, 200, Priority::Foreground, false), None);
-        // Empty: 100 units take half a second to come back.
+        // Sixty rows at once.
+        for _ in 0..60 {
+            assert_eq!(bucket.try_take(0, ROW, Priority::Foreground, false), None);
+        }
+        // Empty: 110 units take two seconds to come back.
         assert_eq!(
-            bucket.try_take(0, 100, Priority::Foreground, false),
-            Some(Duration::from_millis(500))
+            bucket.try_take(0, 110, Priority::Foreground, false),
+            Some(Duration::from_secs(2))
         );
-        assert_eq!(bucket.try_take(500, 100, Priority::Foreground, false), None);
+        assert_eq!(
+            bucket.try_take(2_000, 110, Priority::Foreground, false),
+            None
+        );
         // It never fills past its capacity.
         bucket.try_take(60_000, 0, Priority::Foreground, false);
         assert_eq!(bucket.tokens(), CAPACITY);
@@ -783,15 +824,18 @@ mod tests {
                 .try_take(0, ROW, Priority::Background, true)
                 .is_some()
         );
-        // Never below the floor: 200 in the bucket, 100 kept, so 100 may go.
-        assert_eq!(bucket.try_take(0, 100, Priority::Background, false), None);
+        // Never below the floor: 2,400 in the bucket, 1,200 kept, so 1,200 may go.
+        for _ in 0..3 {
+            assert_eq!(bucket.try_take(0, 400, Priority::Background, false), None);
+        }
         assert!(
             bucket
                 .try_take(0, ROW, Priority::Background, false)
                 .is_some()
         );
         // What it left is the foreground's at once.
-        assert_eq!(bucket.try_take(0, 100, Priority::Foreground, false), None);
+        let left = BACKGROUND_FLOOR as u32;
+        assert_eq!(bucket.try_take(0, left, Priority::Foreground, false), None);
     }
 
     #[test]
@@ -817,8 +861,14 @@ mod tests {
                 .try_take(6_000, ROW, Priority::Background, false)
                 .is_some()
         );
+        // The background once its wait is over and the bucket is above its floor again.
+        assert!(
+            bucket
+                .try_take(11_000, ROW, Priority::Background, false)
+                .is_some()
+        );
         assert_eq!(
-            bucket.try_take(11_000, ROW, Priority::Background, false),
+            bucket.try_take(60_000, ROW, Priority::Background, false),
             None
         );
     }
@@ -868,7 +918,7 @@ mod tests {
             bucket.slow_down(now, None);
         }
         assert_eq!(bucket.rate, SLOWEST_RATE);
-        // Its pause ends a calm minute later, a step up: 100 units take 2 s to come back.
+        // Its pause ends a calm minute later, a step up.
         let at = bucket.paused_until_ms;
         assert_eq!(at, now + 60_000);
         bucket.try_take(at, 0, Priority::Foreground, false);
@@ -879,7 +929,9 @@ mod tests {
         };
         assert_eq!(
             drained.try_take(at, 100, Priority::Foreground, false),
-            Some(Duration::from_secs(2))
+            Some(Duration::from_millis(
+                (100_000.0 / (SLOWEST_RATE + RATE_STEP)).ceil() as u64
+            ))
         );
         // Each calm minute brings back a step, until the full rate.
         drained.try_take(at + 20 * 60_000, 0, Priority::Foreground, false);
@@ -924,43 +976,40 @@ mod tests {
     #[test]
     fn in_the_warm_up_the_background_goes_gently_and_the_foreground_does_not() {
         let mut bucket = Bucket::warming(0);
-        // A batch of 10 rows (100 units), then the next only after 100 / 60 s.
-        assert_eq!(bucket.try_take(0, 100, Priority::Background, false), None);
+        // A batch of 10 rows (400 units), then the next only after 400 / 20 s.
+        assert_eq!(bucket.try_take(0, 400, Priority::Background, false), None);
         assert_eq!(
-            bucket.try_take(1_000, 100, Priority::Background, false),
-            Some(Duration::from_millis(667))
+            bucket.try_take(1_000, 400, Priority::Background, false),
+            Some(Duration::from_secs(19))
         );
         // The foreground is not held back.
         assert_eq!(
-            bucket.try_take(1_000, 100, Priority::Foreground, false),
+            bucket.try_take(1_000, 400, Priority::Foreground, false),
             None
         );
-        // Over the warm-up minute, the background takes about 60 a second at most.
-        let mut taken = 100.0;
+        // Over the warm-up minute, the background takes about 20 a second at most.
+        let mut taken = 400.0;
         for now in 1_001..60_000u64 {
             if bucket
-                .try_take(now, 100, Priority::Background, false)
+                .try_take(now, 400, Priority::Background, false)
                 .is_none()
             {
-                taken += 100.0;
+                taken += 400.0;
             }
         }
-        assert!(taken <= WARM_UP_RATE * 60.0 + 100.0, "{taken} units");
-        // After it, the background is back to full pace: two batches in a row once the
-        // bucket is full again.
-        bucket.try_take(70_000, 0, Priority::Foreground, false);
-        assert_eq!(
-            bucket.try_take(70_000, 100, Priority::Background, false),
-            None
-        );
+        assert!(taken <= WARM_UP_RATE * 60.0 + 400.0, "{taken} units");
+        // After it, the background is back to full pace: batch after batch down to its
+        // floor once the bucket is full again.
+        for _ in 0..3 {
+            assert_eq!(
+                bucket.try_take(120_000, 400, Priority::Background, false),
+                None
+            );
+        }
         assert!(
             bucket
-                .try_take(70_000, 100, Priority::Background, false)
+                .try_take(120_000, 400, Priority::Background, false)
                 .is_some()
-        );
-        assert_eq!(
-            bucket.try_take(70_500, 100, Priority::Background, false),
-            None
         );
     }
 
@@ -968,16 +1017,22 @@ mod tests {
     fn batches_are_split_to_fit_the_bucket() {
         assert_eq!(batch_size(Priority::Foreground, ROW), 20);
         assert_eq!(batch_size(Priority::Background, ROW), 10);
+        // Threads with their messages.
+        assert_eq!(batch_size(Priority::Foreground, 120), 6);
+        assert_eq!(batch_size(Priority::Background, 120), 3);
         assert_eq!(batch_size(Priority::Foreground, 1_000), 1);
         // A request larger than the bucket is charged what the bucket holds, so it can go.
         let mut bucket = Bucket::new(0);
-        assert_eq!(bucket.try_take(0, 1_000, Priority::Foreground, false), None);
+        assert_eq!(
+            bucket.try_take(0, 10_000, Priority::Foreground, false),
+            None
+        );
     }
 
-    /// Two callers on a fake clock, for a minute: the list asks for a page (310 units, as
-    /// a 30-thread page split in two batches and its list) every 2 s, the fill a 10-row
-    /// batch whenever it can. Gmail's limit is never passed, the list never waits more
-    /// than its own cost takes to come back, and the fill still gets what is left.
+    /// Two callers on a fake clock, for five minutes: the list asks for a page of new rows
+    /// (1,210 units: 30 threads split in two batches, and its list) every 30 s, the fill a
+    /// 10-row batch whenever it can. Gmail's limit is kept in every minute, the list is not
+    /// held up by the fill, and the fill still gets what is left.
     #[test]
     fn the_foreground_is_never_starved_and_gmails_limit_is_kept() {
         let mut bucket = Bucket::new(0);
@@ -987,11 +1042,11 @@ mod tests {
         let mut next_page = 0;
         let mut page_parts: Vec<u32> = Vec::new();
         let mut page_asked_at = 0;
-        for now in 0..60_000u64 {
+        for now in (0..300_000u64).step_by(10) {
             if now == next_page {
-                page_parts = vec![10, 200, 100];
+                page_parts = vec![10, 800, 400];
                 page_asked_at = now;
-                next_page += 2_000;
+                next_page += 30_000;
             }
             let waiting = !page_parts.is_empty();
             if let Some(&cost) = page_parts.first()
@@ -1006,46 +1061,56 @@ mod tests {
                 }
             }
             if bucket
-                .try_take(now, 100, Priority::Background, waiting)
+                .try_take(now, 400, Priority::Background, waiting)
                 .is_none()
             {
-                spent.push((now, 100));
+                spent.push((now, 400));
                 background_rows += 10;
             }
         }
-        // Over any second, no more than the bucket's burst and its rate (Gmail's limit is
-        // a moving average that allows short bursts), and on average under 250.
         for &(start, _) in &spent {
-            let in_second: u32 = spent
+            let in_minute: u32 = spent
                 .iter()
-                .filter(|(at, _)| *at >= start && *at < start + 1_000)
+                .filter(|(at, _)| *at >= start && *at < start + 60_000)
                 .map(|(_, cost)| cost)
                 .sum();
             assert!(
-                in_second <= (CAPACITY + RATE) as u32,
-                "{in_second} at {start}"
+                f64::from(in_minute) < PER_MINUTE,
+                "{in_minute} in the minute from {start}"
             );
         }
-        let average: u32 = spent.iter().map(|(_, c)| c).sum::<u32>() / 60;
-        assert!(average <= RATE as u32 + 4, "{average} a second");
-        // A page's 310 units at 200 a second, from an empty bucket at worst.
+        // The floor keeps a page's units for it.
         assert!(
-            longest_foreground_wait <= 1_600,
+            longest_foreground_wait <= 1_000,
             "{longest_foreground_wait} ms"
         );
-        // The fill gets what the list leaves: 200 a second less 310 every 2 s is 45 a
-        // second, so about 27 batches of 10 rows a minute.
-        assert!(background_rows >= 250, "{background_rows} rows filled");
+        assert!(background_rows >= 90, "{background_rows} rows filled");
+    }
+
+    /// Whoever asks, and however fast: never more than Gmail allows in any minute.
+    #[test]
+    fn no_minute_goes_past_gmails_limit() {
+        const { assert!(CAPACITY + 60.0 * RATE < PER_MINUTE) };
+        // The fill of a new mailbox alone still gets what a minute holds for it.
+        let mut bucket = Bucket::new(0);
+        let threads = (0..600_000u64)
+            .step_by(10)
+            .filter(|&now| {
+                bucket
+                    .try_take(now, 360, Priority::Background, false)
+                    .is_none()
+            })
+            .count()
+            * 3;
+        assert!(threads >= 270, "{threads} threads downloaded in 10 minutes");
     }
 
     #[test]
     fn a_waiting_foreground_request_goes_before_a_background_one() {
         let quota = Arc::new(Quota::new("test"));
         // Empty it.
-        quota.take(200).unwrap();
+        quota.take(CAPACITY as u32).unwrap();
         let order = Arc::new(Mutex::new(Vec::new()));
-        // Alone, the fill's 10 units (with the floor, 110) would be there before the
-        // list's 150: it waits for the list all the same.
         let fill = {
             let (quota, order) = (quota.clone(), order.clone());
             std::thread::spawn(move || {
@@ -1054,10 +1119,11 @@ mod tests {
             })
         };
         std::thread::sleep(Duration::from_millis(20));
-        quota.take(150).unwrap();
+        quota.take(20).unwrap();
         order.lock().unwrap().push("list");
-        fill.join().unwrap();
-        assert_eq!(*order.lock().unwrap(), ["list", "fill"]);
+        // The fill waits for its floor too: not for the test.
+        assert!(!fill.is_finished());
+        assert_eq!(*order.lock().unwrap(), ["list"]);
     }
 
     #[test]
@@ -1082,7 +1148,7 @@ mod tests {
     #[test]
     fn a_held_background_request_gives_up_its_place_at_once() {
         let quota = Arc::new(Quota::new("test"));
-        quota.take(200).unwrap();
+        quota.take(CAPACITY as u32).unwrap();
         let hold = Arc::new(AtomicBool::new(false));
         let waiting = {
             let (quota, hold) = (quota.clone(), hold.clone());
@@ -1125,8 +1191,8 @@ mod tests {
     #[test]
     fn waiting_for_units_gives_up_at_the_deadline() {
         let quota = Quota::new("test");
-        quota.take(200).unwrap();
-        // The 150 units would take over a second to come back: no waiting past the deadline.
+        quota.take(CAPACITY as u32).unwrap();
+        // The 150 units would take over two seconds to come back: no waiting past the deadline.
         let asked = Instant::now();
         let error = quota
             .take_by(150, Some(Instant::now() + Duration::from_millis(200)))
@@ -1145,18 +1211,26 @@ mod tests {
     fn requests_cost_what_gmail_charges() {
         let api = "https://gmail.googleapis.com/gmail/v1/users/me";
         assert_eq!(cost_of("GET", &format!("{api}/threads?maxResults=30")), 10);
-        assert_eq!(
-            cost_of("GET", &format!("{api}/threads/abc?format=metadata")),
-            10
-        );
-        assert_eq!(
-            cost_of("GET", &format!("{api}/history?startHistoryId=1")),
-            2
-        );
-        assert_eq!(
-            cost_of("GET", &format!("{api}/messages/m1/attachments/a")),
-            5
-        );
+        // With their text three times as much, which is what Gmail gives unless asked.
+        for (path, cost) in [
+            ("threads/abc?format=metadata&fields=id", 40),
+            ("threads/abc?fields=id&format=minimal", 40),
+            ("threads/abc?format=full", 120),
+            ("threads/abc", 120),
+            ("messages/m1?format=metadata", 20),
+            ("messages/m1?format=raw", 60),
+            ("messages/m1/attachments/a", 20),
+            ("messages?maxResults=500", 5),
+            ("drafts/d1?format=minimal", 20),
+            ("drafts?maxResults=100", 5),
+            ("history?startHistoryId=1", 2),
+            ("settings/sendAs", 1),
+        ] {
+            assert_eq!(cost_of("GET", &format!("{api}/{path}")), cost, "{path}");
+        }
+        assert_eq!(cost_of("POST", &format!("{api}/threads/abc/trash")), 20);
+        assert_eq!(cost_of("POST", &format!("{api}/messages/m1/modify")), 5);
+        assert_eq!(cost_of("PUT", &format!("{api}/drafts/d1")), 15);
         assert_eq!(cost_of("POST", &format!("{api}/messages/send")), 100);
         assert_eq!(cost_of("POST", &format!("{api}/threads/abc/modify")), 10);
         assert_eq!(cost_of("DELETE", &format!("{api}/threads/abc")), 20);

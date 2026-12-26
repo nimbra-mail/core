@@ -786,6 +786,41 @@ fn a_key_learned_for_one_address_is_never_filed_under_another() {
 }
 
 #[test]
+fn a_verified_key_is_not_taken_for_an_address_the_user_did_not_verify() {
+    let own = "mallory@pose.test";
+    let ana = "ana@pose.test";
+    let posing = with_user_id(&key_for(own, 1), "Ana <ana@pose.test>").unwrap();
+    autocrypt::learn(own, &full_header(&posing, own), 1_000);
+    book::mark_verified(&posing.fingerprint()).unwrap();
+    // Mail that says it is from ana (anyone's can) brings the same key for her address:
+    // the first one seen there, as for anyone, and no more than that.
+    autocrypt::learn(ana, &full_header(&posing, ana), 2_000);
+    let book = book::snapshot();
+    assert!(book.vouches(&posing.fingerprint(), own));
+    assert!(!book.vouches(&posing.fingerprint(), ana));
+    // Compared again by the user, now with both addresses to see.
+    book::mark_verified(&posing.fingerprint()).unwrap();
+    assert!(book::snapshot().vouches(&posing.fingerprint(), ana));
+}
+
+#[test]
+fn a_known_key_does_not_replace_the_one_an_address_already_uses() {
+    let own = "mallory@swap.test";
+    let ana = "ana@swap.test";
+    let hers = key_for(ana, 5);
+    autocrypt::learn(ana, &header(&hers, ana), 1_000);
+    let posing = with_user_id(&key_for(own, 1), "Ana <ana@swap.test>").unwrap();
+    autocrypt::learn(own, &full_header(&posing, own), 1_000);
+    // Mail was encrypted to both, so another key for either is a change.
+    book::keys_for(&[ana.into(), own.into()]).unwrap();
+    // Even one the user verified, for its own address.
+    book::mark_verified(&posing.fingerprint()).unwrap();
+    autocrypt::learn(ana, &full_header(&posing, ana), 2_000);
+    let used = book::keys_for(&[ana.into()]).unwrap();
+    assert_eq!(used[0].fingerprint(), hers.fingerprint());
+}
+
+#[test]
 fn the_same_autocrypt_header_again_writes_nothing() {
     let address = "repeat@autocrypt.test";
     let key = key_for(address, 1);

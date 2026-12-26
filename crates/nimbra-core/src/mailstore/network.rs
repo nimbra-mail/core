@@ -11,8 +11,8 @@ use rusqlite::{Transaction, params};
 use super::{
     Cursor, HISTORY, MESSAGES_DUE, MailStore, Mailbox, PAST_WINDOW, RELIST_DUE, add_mailbox,
     all_mail_of, cutoff_of, delete_messages_of, delete_thread, get_value, in_window,
-    lists_messages, mailbox, mailboxes, names_recipient, past_window_in, place, put_thread,
-    set_edge, set_value, shown_down_to, stored_name, stored_name_of, stored_thread,
+    lists_messages, mailbox, mailboxes, names_recipient, note_done, past_window_in, place,
+    put_thread, set_edge, set_value, shown_down_to, stored_name, stored_name_of, stored_thread,
 };
 use crate::listing::Row;
 use crate::mail::{self, HistoryExpired, Summary, View};
@@ -168,6 +168,7 @@ fn page_at(
             fetched: true,
         });
     };
+    note_done(client, db)?;
     if let Some(token) = cursor.and_then(|c| c.strip_prefix(PAST_WINDOW)) {
         let token = (!token.is_empty()).then_some(token);
         return past_window(client, db, &name, view, label_id, token, Vec::new(), count);
@@ -486,10 +487,10 @@ fn keep_listed(
         // The server lists it here, whatever the rules make of it.
         tx.execute(
             "INSERT OR IGNORE INTO members (mailbox, thread, timestamp_ms) VALUES (?1, ?2, ?3)",
-            params![name, rowid, summary.timestamp_ms],
+            params![name, rowid, summary.shown_ms(view)],
         )?;
         let at = Cursor {
-            timestamp_ms: summary.timestamp_ms,
+            timestamp_ms: summary.shown_ms(view),
             thread: rowid,
         };
         span.low = Some(span.low.map_or(at, |low| low.min(at)));
@@ -622,6 +623,7 @@ pub fn sync(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resu
 }
 
 fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Result<Synced> {
+    note_done(client, db)?;
     let kept = db.read(mailboxes)?;
     // A relist cut short (the check given up, the app quit) goes on where it stopped.
     if let Some(due) = db.value::<RelistDue>(RELIST_DUE)? {

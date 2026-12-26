@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use super::write::refusal;
 use super::{Batch, Client, Email, back, checked, emails_in, gone};
 use crate::mail::{
-    MayHaveArrived, Outgoing, OutgoingFile, Person, Provider, SavedDraft, before_sending,
+    DraftGone, MayHaveArrived, Outgoing, OutgoingFile, Person, Provider, SavedDraft, before_sending,
 };
 use crate::settings::{Alias, AliasSource};
 
@@ -144,18 +144,14 @@ impl Client {
     }
 
     /// The files a draft already had, downloaded to be attached again.
-    fn kept_files(&self, outgoing: &Outgoing) -> Result<Vec<OutgoingFile>> {
-        outgoing
-            .kept
-            .iter()
-            .map(|att| {
-                Ok(OutgoingFile {
-                    name: att.name.clone(),
-                    mime: att.mime.clone(),
-                    bytes: Provider::download(self, &att.message_id, &att.attachment_id)?,
-                })
-            })
-            .collect()
+    fn kept_files(&self, over: Option<&str>, outgoing: &Outgoing) -> Result<Vec<OutgoingFile>> {
+        crate::mail::kept_files(
+            outgoing,
+            over,
+            |att| Provider::download(self, &att.message_id, &att.attachment_id),
+            // One in a shared account too (`routed`).
+            |id| Provider::draft(self, id),
+        )
     }
 
     /// The account's Drafts and Sent mailboxes.
@@ -169,10 +165,10 @@ impl Client {
     }
 
     /// Saves a draft (`Provider::save_draft`): the message uploaded and put in Drafts, as a
-    /// draft and read, and the draft it replaces (`id`) deleted in the same request, when
-    /// it is still one. Blocking (network: the old draft, the upload, one request).
+    /// draft and read, then the draft it replaces (`id`) deleted, when it is still one.
+    /// Blocking (network: the old draft, the upload, one request, one more to delete).
     pub(super) fn keep_draft(&self, id: Option<&str>, outgoing: &Outgoing) -> Result<SavedDraft> {
-        let extra = self.kept_files(outgoing)?;
+        let extra = self.kept_files(id, outgoing)?;
         let from = self.sender(outgoing)?;
         let message_id = crate::mail::new_message_id(&from.address)?;
         let raw = outgoing.to_rfc822_from(&from, &message_id, true, &extra, &self.keys())?;
@@ -192,17 +188,25 @@ impl Client {
         let imported = batch.add(
             "Email/import",
             json!({ "accountId": account, "emails": { "d": {
-                "blobId": blob, "mailboxIds": { drafts: true },
+                "blobId": blob, "mailboxIds": { drafts.clone(): true },
                 "keywords": { "$draft": true, "$seen": true } } } }),
         );
-        if let Some(old) = &old {
-            batch.add(
-                "Email/set",
-                json!({ "accountId": account, "destroy": [old] }),
-            );
-        }
         self.wrote();
-        let answers = self.call(&batch)?;
+        let answers = match self.call(&batch) {
+            Ok(answers) => answers,
+            // The request broke off, timed out or failed once the draft may have reached
+            // the server, which may have stored it all the same. It is looked for in Drafts
+            // by its Message-ID, which every save makes anew: there, it is saved, and the
+            // next save is over it rather than beside it (as IMAP's `saved_after_all`). Not
+            // there, or not to be looked for: `lost`, and the old draft is kept.
+            Err(lost) if lost.is::<MayHaveArrived>() => {
+                let Ok(Some(email)) = self.draft_by_message_id(&drafts, &message_id) else {
+                    return Err(lost);
+                };
+                return Ok(self.saved(email, message_id, old));
+            }
+            Err(error) => return Err(error),
+        };
         let answer = answers.of(&imported, "Email/import")?;
         if let Some((_, refused)) = refusal(answer, "notCreated") {
             return Err(refused.into());
@@ -224,22 +228,61 @@ impl Client {
                 .to_string(),
             ..Email::default()
         };
+        Ok(self.saved(email, message_id, old))
+    }
+
+    /// A draft saved as `email`, over `old`. Blocking (network: one request to delete the
+    /// old one; writes the index).
+    fn saved(&self, email: Email, message_id: String, old: Option<String>) -> SavedDraft {
+        // Deleted only once the new one is saved: in the same request, a save the server
+        // refused (over its quota, say) took the draft's only copy with it. A deletion that
+        // fails leaves it in Drafts beside the new one, which is saved all the same (as
+        // IMAP's `save_draft`).
+        if let Some(old) = old
+            && let Err(error) = self.destroy(&[old])
+            && !crate::mail::is_gone(&error)
+        {
+            eprintln!("nimbra: a saved-over draft was left in Drafts");
+        }
         // The old draft stays in the index until the feed names it gone, so its thread
         // (a thread of its own: every save has a Message-ID of its own) is said to change.
         self.learn(std::slice::from_ref(&email));
         self.save_index();
-        Ok(SavedDraft {
+        SavedDraft {
             id: email.id,
             message_id,
             thread_id: email.thread_id,
-        })
+        }
+    }
+
+    /// The draft in Drafts with this Message-ID, if there is one: its id and thread.
+    /// Blocking (network: one request).
+    fn draft_by_message_id(&self, drafts: &str, message_id: &str) -> Result<Option<Email>> {
+        let account = self.account_id()?;
+        let mut batch = Batch::new();
+        let query = batch.add(
+            "Email/query",
+            json!({ "accountId": account, "filter": { "operator": "AND", "conditions": [
+                { "inMailbox": drafts },
+                { "header": ["Message-ID", message_id] },
+            ] }, "limit": 1 }),
+        );
+        let got = batch.add(
+            "Email/get",
+            json!({ "accountId": account, "#ids": back(&query, "Email/query", "/ids"),
+                "properties": ["id", "threadId", "mailboxIds"] }),
+        );
+        let answers = self.call(&batch)?;
+        Ok(emails_in(answers.of(&got, "Email/get")?)
+            .into_iter()
+            .find(|email| email.is_in(drafts) && super::is_id(&email.id)))
     }
 
     /// Sends a message (`Provider::send_message`). Blocking (network: the upload, then
     /// one request).
-    pub(super) fn send_outgoing(&self, outgoing: &Outgoing) -> Result<()> {
+    pub(super) fn send_outgoing(&self, over: Option<&str>, outgoing: &Outgoing) -> Result<()> {
         let (to, cc, bcc) = outgoing.recipients().map_err(before_sending)?;
-        let extra = self.kept_files(outgoing).map_err(before_sending)?;
+        let extra = self.kept_files(over, outgoing).map_err(before_sending)?;
         let from = self.sender(outgoing).map_err(before_sending)?;
         let message_id = crate::mail::new_message_id(&from.address)?;
         let raw = outgoing
@@ -258,8 +301,9 @@ impl Client {
             .map_err(before_sending)?
             .pop()
             .ok_or_else(|| before_sending(gone("draft")))?;
+        // No longer a draft: sent elsewhere (filed in Sent), so never sent again.
         if !self.is_draft(&email).map_err(before_sending)? {
-            return Err(before_sending(anyhow!("unexpected draft id")));
+            return Err(before_sending(DraftGone.into()));
         }
         let raw = self.raw(&email.id).map_err(before_sending)?;
         let draft = crate::mime::draft(&raw, id, id, "", &self.keys())
@@ -268,7 +312,7 @@ impl Client {
         // A draft asking for S/MIME was saved for its writer alone (`smime::seal`): it is
         // sealed for its recipients now.
         if draft.protection.any() {
-            self.send_outgoing(&Outgoing::from(&draft))?;
+            self.send_outgoing(Some(id), &Outgoing::from(&draft))?;
             if let Err(error) = self.destroy_draft(id)
                 && !crate::mail::is_gone(&error)
             {
@@ -315,6 +359,17 @@ impl Client {
     ) -> Result<()> {
         let identity = self.identity_for(from).map_err(before_sending)?;
         let (drafts, sent) = self.drafts_and_sent().map_err(before_sending)?;
+        // With no Sent, in Archive or the inbox: in no mailbox at all it would stay a draft.
+        let sent = match sent {
+            Some(sent) => Some(sent),
+            None => {
+                let mailboxes = self.mailboxes().map_err(before_sending)?;
+                let other = ["archive", "inbox"]
+                    .into_iter()
+                    .find_map(|r| mailboxes.role_id(r));
+                other.map(str::to_string)
+            }
+        };
         let blob = self
             .upload_blob(raw, "message/rfc822")
             .map_err(before_sending)?;

@@ -40,7 +40,9 @@ fn summary_of(row: &Row) -> Option<Summary> {
         authenticity: row.authenticity,
         subject: row.subject.clone(),
         snippet: row.snippet.clone(),
-        timestamp_ms: row.timestamp_ms,
+        timestamp_ms: row.newest_ms.unwrap_or(row.timestamp_ms),
+        received_ms: row.received_ms,
+        arrived_ms: row.arrived_ms,
         message_count: row
             .thread
             .as_deref()
@@ -127,13 +129,13 @@ pub(super) fn once(store: &Store, db: &MailStore) -> Result<()> {
                 tx.execute(
                     "INSERT OR IGNORE INTO members (mailbox, thread, timestamp_ms)
                      VALUES (?1, ?2, ?3)",
-                    params![record, rowid, summary.timestamp_ms],
+                    params![record, rowid, summary.shown_ms(*view)],
                 )?;
                 if row.loaded && !names_recipient(*view) {
                     put_content(tx, &summary.id, &Content::of(row), row.html.as_deref())?;
                 }
                 let at = Cursor {
-                    timestamp_ms: summary.timestamp_ms,
+                    timestamp_ms: summary.shown_ms(*view),
                     thread: rowid,
                 };
                 edge = Some(edge.map_or(at, |edge| edge.min(at)));

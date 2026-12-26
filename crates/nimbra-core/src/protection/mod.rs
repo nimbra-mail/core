@@ -270,7 +270,8 @@ pub(crate) fn open<'a>(raw: &'a [u8], keys: &Keys) -> Opened<'a> {
 /// The entity as it goes out: as it is when nothing is asked; else signed and/or
 /// encrypted by the standard `protection.scheme` names (`smime::seal`, `openpgp::seal`,
 /// which say how and what they fail with), to `recipients` (To and Cc) and `bcc`. OpenPGP
-/// encrypts to Bcc recipients anonymously; S/MIME to them as to the others, as before.
+/// encrypts to Bcc recipients anonymously. S/MIME cannot: a message that would show one to
+/// anyone else is refused, as each gets one of their own (`Outgoing::hidden_apart`).
 pub(crate) fn seal(
     entity: Vec<u8>,
     protection: Protection,
@@ -285,6 +286,12 @@ pub(crate) fn seal(
     }
     match protection.scheme {
         Scheme::Smime => {
+            if protection.encrypt && !draft {
+                let hidden = hidden_from(recipients, bcc, sender).len();
+                if hidden > 0 && hidden + recipients.len() > 1 {
+                    return Err(ShowsBcc.into());
+                }
+            }
             let everyone = [recipients, bcc].concat();
             crate::smime::seal(entity, protection, keys, sender, &everyone, draft)
         }
@@ -292,6 +299,34 @@ pub(crate) fn seal(
             crate::openpgp::seal(entity, protection, keys, sender, recipients, bcc, draft)
         }
     }
+}
+
+/// S/MIME would show who is in Bcc to everyone else on the message. Nothing was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShowsBcc;
+
+impl std::fmt::Display for ShowsBcc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("S/MIME would show who is in Bcc: each needs a message of their own.")
+    }
+}
+
+impl std::error::Error for ShowsBcc {}
+
+/// The Bcc recipients nobody else on a message may learn of, each once: not those in To or
+/// Cc (`shown`) too, nor its `sender`, whose certificate every message is encrypted to.
+pub(crate) fn hidden_from(shown: &[String], bcc: &[String], sender: &str) -> Vec<String> {
+    let mut hidden: Vec<String> = Vec::new();
+    for address in bcc {
+        let same = |other: &String| other.eq_ignore_ascii_case(address);
+        if !address.eq_ignore_ascii_case(sender)
+            && !shown.iter().any(same)
+            && !hidden.iter().any(same)
+        {
+            hidden.push(address.clone());
+        }
+    }
+    hidden
 }
 
 /// The header a draft notes its protection in (see the module's docs).

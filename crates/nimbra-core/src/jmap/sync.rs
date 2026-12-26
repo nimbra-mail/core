@@ -47,6 +47,10 @@ pub(crate) struct Index {
     /// 0 for an index kept before.
     #[serde(default)]
     pub(super) sorted: u32,
+    /// The record as it was last read or written (`Store::stamp`), until something here
+    /// changes: a check that brings nothing new writes nothing.
+    #[serde(skip)]
+    pub(super) saved: Option<(std::time::SystemTime, u64)>,
 }
 
 impl Index {
@@ -55,8 +59,12 @@ impl Index {
         self.clock += 1;
         for email in emails {
             if super::is_thread_id(&email.thread_id) {
-                self.threads
-                    .insert(email.id.clone(), (email.thread_id.clone(), self.clock));
+                let learnt = (email.thread_id.clone(), self.clock);
+                let known = self.threads.insert(email.id.clone(), learnt);
+                // When it was last learnt alone (it was read, say) waits for the next write.
+                if known.is_none_or(|(thread, _)| thread != email.thread_id) {
+                    self.saved = None;
+                }
             }
         }
         if self.threads.len() > THREADS_KEPT {
@@ -77,12 +85,15 @@ impl Index {
     }
 
     pub(crate) fn forget(&mut self, email: &str) {
-        self.threads.remove(email);
-        self.origins.remove(email);
+        let thread = self.threads.remove(email).is_some();
+        if self.origins.remove(email).is_some() || thread {
+            self.saved = None;
+        }
     }
 
     /// Remembers where a message was before Trash or Spam.
     pub(crate) fn keep_origin(&mut self, email: &str, mailboxes: Vec<String>) {
+        self.saved = None;
         self.clock += 1;
         self.origins
             .insert(email.to_string(), (mailboxes, self.clock));
@@ -100,7 +111,9 @@ impl Index {
 
     /// Where a message was before Trash or Spam, forgotten as it is put back.
     pub(crate) fn take_origin(&mut self, email: &str) -> Option<Vec<String>> {
-        self.origins.remove(email).map(|(mailboxes, _)| mailboxes)
+        let (mailboxes, _) = self.origins.remove(email)?;
+        self.saved = None;
+        Some(mailboxes)
     }
 }
 
@@ -154,6 +167,7 @@ impl Client {
         mailboxes.shared = self.scope.as_ref().map(|shared| shared.place());
         if mailboxes.shared.is_none() {
             mailboxes.choose(&self.chosen);
+            mailboxes.me = vec![self.email.clone()];
         }
         mailboxes
     }
@@ -161,22 +175,35 @@ impl Client {
     /// Takes up the index kept in the store, unless one is already in use.
     pub(super) fn take_up_index(&self, store: &Arc<Store>) {
         let mut index = self.index.lock().unwrap();
+        // Before the read: a write by another copy of Nimbra meanwhile makes it another.
+        let stamp = store.stamp(&self.index_record());
         match store.load::<Index>(&self.index_record()) {
-            Some(saved) if index.threads.is_empty() && index.origins.is_empty() => *index = saved,
+            Some(saved) if index.threads.is_empty() && index.origins.is_empty() => {
+                *index = saved;
+                index.saved = stamp;
+            }
             Some(_) => {}
             // A new account: nothing kept was sorted by another version.
             None => index.sorted = crate::sorting::VERSION,
         }
     }
 
-    /// Keeps the index in the store, unless the store is not open yet.
+    /// Keeps the index in the store, unless the store is not open yet or has it as it is.
     pub(super) fn save_index(&self) {
         let Some(store) = self.store.lock().unwrap().clone() else {
             return;
         };
-        let index = self.index.lock().unwrap();
-        if let Err(error) = store.save(&self.index_record(), &*index) {
-            eprintln!("nimbra: could not keep the JMAP index: {error:#}");
+        let record = self.index_record();
+        let mut index = self.index.lock().unwrap();
+        if index.saved.is_some() && index.saved == store.stamp(&record) {
+            return;
+        }
+        match store.save(&record, &*index) {
+            Ok(()) => index.saved = store.stamp(&record),
+            Err(error) => {
+                index.saved = None;
+                eprintln!("nimbra: could not keep the JMAP index: {error:#}");
+            }
         }
     }
 
@@ -309,6 +336,8 @@ impl Client {
         }
         let at_once = CHANGES_AT_ONCE.min(self.session()?.limits.get);
         let mut boxes_changed = false;
+        // Forgotten once every page is read: cut off before, they are told of again.
+        let mut gone = Vec::new();
         for page in 0.. {
             if page == MOST_PAGES {
                 return Err(HistoryExpired.into());
@@ -381,9 +410,7 @@ impl Client {
                         add(&mut changes.threads, &thread);
                     }
                 }
-                for id in &destroyed {
-                    index.forget(id);
-                }
+                gone.extend(destroyed);
             }
             if let Some(boxes) = boxes {
                 let state = answers
@@ -402,6 +429,9 @@ impl Client {
             if feed.get("hasMoreChanges").and_then(|m| m.as_bool()) != Some(true) {
                 break;
             }
+        }
+        for id in &gone {
+            self.index.lock().unwrap().forget(id);
         }
         if boxes_changed {
             self.forget_mailboxes();
