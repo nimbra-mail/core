@@ -330,12 +330,14 @@ pub fn put_away(client: &mail::Client, thread: &str, label: &str) -> Result<()> 
 }
 
 /// Of the threads that just got new mail in an inbox, the blocked ones (`Screen::hides`)
-/// are put away; the rest are given back, to notify about. Nothing is asked
-/// of the server while the account blocks nothing. Blocking (network: the threads' rows,
-/// Gmail in batch requests, 40 quota units each; one change per thread put away).
+/// are put away; the rest go through the account's filters (`filters::screen`), and those
+/// still worth telling about are given back, to notify about. Nothing is asked of the
+/// server while the account blocks and filters nothing. Blocking (network: the threads'
+/// rows, Gmail in batch requests, 40 quota units each; one change per thread put away).
 pub fn screen(client: &mail::Client, store: &Store, fresh: Vec<String>) -> Vec<String> {
     let screen = Screen::load(store);
-    if screen.is_empty() || fresh.is_empty() {
+    let filters = !crate::filters::list(store).is_empty();
+    if (screen.is_empty() && !filters) || fresh.is_empty() {
         return fresh;
     }
     let Ok(rows) = client.summaries(&fresh, false) else {
@@ -343,7 +345,7 @@ pub fn screen(client: &mail::Client, store: &Store, fresh: Vec<String>) -> Vec<S
         return fresh;
     };
     let mut label = screen.label.clone();
-    fresh
+    let left: Vec<(String, Option<Summary>)> = fresh
         .into_iter()
         .zip(rows)
         .filter(|(_, row)| {
@@ -365,6 +367,17 @@ pub fn screen(client: &mail::Client, store: &Store, fresh: Vec<String>) -> Vec<S
             }
             false
         })
+        .collect();
+    if !filters {
+        return left.into_iter().map(|(id, _)| id).collect();
+    }
+    let known: Vec<(String, Summary)> = left
+        .iter()
+        .filter_map(|(id, row)| Some((id.clone(), row.clone()?)))
+        .collect();
+    let told = crate::filters::screen(client, store, known);
+    left.into_iter()
+        .filter(|(id, row)| row.is_none() || told.contains(id))
         .map(|(id, _)| id)
         .collect()
 }

@@ -22415,6 +22415,129 @@ mod live {
 
     #[test]
     #[ignore]
+    fn live_filters_sort_new_mail() {
+        use crate::filters::{self, Filter};
+        let user = format!("filters{}@example.org", std::process::id());
+        let c = client(&user);
+        let from = |who: &str, id: &str, subject: &str, body: &str| {
+            format!(
+                "From: {who}\r\nTo: me@example.org\r\nSubject: {subject}\r\n\
+                 Date: Mon, 23 Nov 2026 10:00:00 +0000\r\nMessage-ID: {id}\r\n\
+                 MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{body}\r\n"
+            )
+        };
+        let folder = c.create_label("Deliveries").unwrap();
+        let store = crate::store::Store::temp();
+        let made = |query: &str, set: &dyn Fn(&mut Filter)| {
+            let mut filter = Filter {
+                query: query.into(),
+                ..Filter::default()
+            };
+            set(&mut filter);
+            filters::save(&store, filter).unwrap()
+        };
+        // One moves parcels to a folder and marks them read; one stars mail whose text
+        // (not subject) says "invoice"; one trashes a newsletter.
+        made("from:parcel.example", &|f| {
+            f.move_to = Some(folder.id.clone());
+            f.read = true;
+        });
+        made("invoice", &|f| f.star = true);
+        made("from:news.example", &|f| f.trash = true);
+
+        // The inbox listed once, as the app has it before new mail comes.
+        c.threads_page(View::Inbox, None, 30, None).unwrap();
+        let (_, start) = c.profile().unwrap();
+        put(
+            &c,
+            "INBOX",
+            &from(
+                "Parcel <track@parcel.example>",
+                "<f1@x>",
+                "Out for delivery",
+                "Today",
+            ),
+            false,
+        );
+        put(
+            &c,
+            "INBOX",
+            &from(
+                "Ana <ana@example.com>",
+                "<f2@x>",
+                "Hello",
+                "Your invoice is attached",
+            ),
+            false,
+        );
+        put(
+            &c,
+            "INBOX",
+            &from("News <hi@news.example>", "<f3@x>", "Weekly", "Read on"),
+            false,
+        );
+        put(
+            &c,
+            "INBOX",
+            &from("Bo <bo@example.com>", "<f4@x>", "Lunch", "Noon?"),
+            false,
+        );
+        let fresh = c.history(&start).unwrap().new_unread_inbox;
+        assert_eq!(fresh.len(), 4);
+        let told = crate::blocking::screen(&c, &store, fresh);
+        // Ana's stays new mail (only starred); the parcel and the newsletter left.
+        let subjects: Vec<String> = told
+            .iter()
+            .map(|id| c.summary(id, false).unwrap().subject)
+            .collect();
+        assert_eq!(subjects.len(), 2, "{subjects:?}");
+        assert!(subjects.contains(&"Hello".to_string()) && subjects.contains(&"Lunch".to_string()));
+        let (inbox, _) = c.threads_page(View::Inbox, None, 30, None).unwrap();
+        let names: Vec<&str> = inbox.iter().map(|t| t.subject.as_str()).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(inbox.iter().any(|t| t.subject == "Hello" && t.starred));
+        let (moved, _) = c
+            .threads_page(View::Label(0), Some(&folder.id), 30, None)
+            .unwrap();
+        assert!(
+            moved
+                .iter()
+                .any(|t| t.subject == "Out for delivery" && !t.unread)
+        );
+        let (trash, _) = c.threads_page(View::Trash, None, 30, None).unwrap();
+        assert!(trash.iter().any(|t| t.subject == "Weekly"));
+
+        // Moved back by hand: the next sweep leaves it in the inbox.
+        let id = &moved[0].id;
+        c.relabel(id, &["INBOX"], &[&folder.id]).unwrap();
+        let back = || {
+            let (inbox, _) = c.threads_page(View::Inbox, None, 30, None).unwrap();
+            inbox.iter().any(|t| t.subject == "Out for delivery")
+        };
+        assert!(back());
+        assert_eq!(filters::sweep(&c, &store), 0);
+        assert!(back());
+
+        // Mail that came while Nimbra was closed is caught up by the sweep (dated now: one
+        // dated before the filters were made is left).
+        let now = chrono::Utc::now().to_rfc2822();
+        let late = from(
+            "Parcel <track@parcel.example>",
+            "<f5@x>",
+            "Delivered",
+            "Done",
+        )
+        .replace("Mon, 23 Nov 2026 10:00:00 +0000", &now);
+        put(&c, "INBOX", &late, false);
+        assert_eq!(filters::sweep(&c, &store), 1);
+        let (moved, _) = c
+            .threads_page(View::Label(0), Some(&folder.id), 30, None)
+            .unwrap();
+        assert!(moved.iter().any(|t| t.subject == "Delivered"));
+    }
+
+    #[test]
+    #[ignore]
     fn live_changes_elsewhere_by_condstore_and_idle() {
         let user = format!("c{}@example.org", std::process::id());
         let c = client(&user);
