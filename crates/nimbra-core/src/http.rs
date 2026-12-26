@@ -71,6 +71,8 @@ fn no_redirects() -> Agent {
         settings()
             .https_only(true)
             .max_redirects(0)
+            // CalDAV's own: PROPFIND, REPORT, MKCALENDAR.
+            .allow_non_standard_methods(true)
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_global(Some(DEFAULT_TIMEOUT))
             .max_idle_connections_per_host(2)

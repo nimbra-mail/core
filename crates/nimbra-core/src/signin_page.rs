@@ -10,6 +10,8 @@ use base64::Engine;
 pub enum Outcome {
     Connected,
     Cancelled,
+    /// The user agreed, and the sign-in did not work out all the same: the app says why.
+    Failed,
 }
 
 /// The policy the page is served with: inline styles, and images and fonts from the page
@@ -43,6 +45,12 @@ pub fn html(outcome: Outcome) -> String {
             "Sign-in",
             "cancelled.",
             "Nothing was changed. You can close this tab and try again from Nimbra.",
+        ),
+        Outcome::Failed => (
+            "Sign-in did not work",
+            "Sign-in did",
+            "not work.",
+            "Nothing was changed. Nimbra says why. You can close this tab and go back to the app.",
         ),
     };
     let (light, dark) = (data("image/png", ICON_LIGHT), data("image/png", ICON_DARK));

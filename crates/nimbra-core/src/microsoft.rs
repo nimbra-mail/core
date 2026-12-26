@@ -325,6 +325,9 @@ pub struct SignedIn {
     /// differs from `email` (an alias as the primary address), smtp.office365.com refuses
     /// the alias with 535 5.7.3, though IMAP takes it. Else `email`.
     pub username: String,
+    /// Who it is, whatever its address becomes: the tenant and the user's id in it. Two
+    /// accounts can say the same address.
+    pub subject: Option<String>,
 }
 
 impl SignedIn {
@@ -340,7 +343,7 @@ const CONSUMER_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 
 /// Who the ID token is for (`SignedIn`). Its signature is not checked (see the module
 /// notes).
-fn identity_from_id_token(id_token: &str) -> Result<SignedIn> {
+pub(crate) fn identity_from_id_token(id_token: &str) -> Result<SignedIn> {
     let unreadable = || anyhow!("Microsoft did not say which address signed in.");
     let mut parts = id_token.split('.');
     let (Some(_), Some(payload), Some(_), None) =
@@ -356,6 +359,7 @@ fn identity_from_id_token(id_token: &str) -> Result<SignedIn> {
         email: Option<String>,
         preferred_username: Option<String>,
         tid: Option<String>,
+        oid: Option<String>,
     }
     let claims: Claims = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
     let address = |claim: &Option<String>| {
@@ -374,7 +378,15 @@ fn identity_from_id_token(id_token: &str) -> Result<SignedIn> {
         .as_deref()
         .is_some_and(|tid| !tid.eq_ignore_ascii_case(CONSUMER_TENANT));
     let username = upn.filter(|_| work).unwrap_or_else(|| email.clone());
-    Ok(SignedIn { email, username })
+    let named = |claim: Option<String>| claim.filter(|id| !id.trim().is_empty());
+    let subject = named(claims.tid)
+        .zip(named(claims.oid))
+        .map(|(tenant, user)| format!("{tenant}/{user}"));
+    Ok(SignedIn {
+        email,
+        username,
+        subject,
+    })
 }
 
 /// The token in `slot` while it is good for at least a minute more.

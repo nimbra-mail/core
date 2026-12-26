@@ -218,6 +218,17 @@ fn built_in(key: &str) -> Option<&'static str> {
         "NIMBRA_GOOGLE_CLIENT_ID" => option_env!("NIMBRA_BUILTIN_GOOGLE_CLIENT_ID"),
         "NIMBRA_GOOGLE_CLIENT_SECRET" => option_env!("NIMBRA_BUILTIN_GOOGLE_CLIENT_SECRET"),
         "NIMBRA_MICROSOFT_CLIENT_ID" => option_env!("NIMBRA_BUILTIN_MICROSOFT_CLIENT_ID"),
+        "NIMBRA_GOOGLE_CALENDAR_CLIENT_ID" => {
+            option_env!("NIMBRA_BUILTIN_GOOGLE_CALENDAR_CLIENT_ID")
+        }
+        "NIMBRA_GOOGLE_CALENDAR_CLIENT_SECRET" => {
+            option_env!("NIMBRA_BUILTIN_GOOGLE_CALENDAR_CLIENT_SECRET")
+        }
+        "NIMBRA_MICROSOFT_CALENDAR_CLIENT_ID" => {
+            option_env!("NIMBRA_BUILTIN_MICROSOFT_CALENDAR_CLIENT_ID")
+        }
+        "NIMBRA_ZOHO_CLIENT_ID" => option_env!("NIMBRA_BUILTIN_ZOHO_CLIENT_ID"),
+        "NIMBRA_ZOHO_CLIENT_SECRET" => option_env!("NIMBRA_BUILTIN_ZOHO_CLIENT_SECRET"),
         _ => None,
     }
 }

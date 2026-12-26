@@ -41,6 +41,8 @@
 //!   `signin_page`: address suggestions, blocked senders, signatures, preferences, email
 //!   links and the page a desktop sign-in ends on. `sorting`: the Split Inbox for an
 //!   account whose server has no categories (IMAP), sorted on this device.
+//! - `calendar`: Google, Microsoft and Zoho calendars, read and changed at the provider, kept
+//!   in the store, with their own sign-in.
 //! - `links`: links to an email by its Message-ID (`nimbra://message/…`, as Apple Mail's
 //!   `message://`), found again through the store's index and each provider
 //!   (`docs/links.md`).
@@ -58,6 +60,7 @@ pub mod avatars;
 pub mod backup;
 pub mod bimi;
 pub mod blocking;
+pub mod calendar;
 pub mod codes;
 pub mod composing;
 pub mod contacts;

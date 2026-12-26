@@ -1861,7 +1861,7 @@ pub fn safe_file_name(name: &str) -> String {
 
 /// Unicode's invisible format characters (category Cf), except the joiners some scripts
 /// and emoji need to be spelled right.
-fn is_format(c: char) -> bool {
+pub(crate) fn is_format(c: char) -> bool {
     matches!(
         c,
         '\u{AD}'

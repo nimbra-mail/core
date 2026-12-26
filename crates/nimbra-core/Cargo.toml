@@ -15,9 +15,14 @@ anyhow = "1.0.105"
 base64 = "0.23"
 # The store's ChaCha20-Poly1305 (`store`), from the aws-lc rustls already builds.
 aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
-chrono = "0.4.45"
+chrono = { version = "0.4.45", features = ["serde"] }
+# The clocks of other time zones, for a repeating event kept in one (`calendar::series`).
+chrono-tz = "0.10"
 futures = "0.3"
 getrandom = "0.4"
+# The name of this computer's time zone, for events that repeat (`calendar`). `chrono` builds
+# it already.
+iana-time-zone = "0.1"
 html2text = "0.17.4"
 # Accents taken off for matching names (`contacts::fold`). Both are built already, for `url`.
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
@@ -53,6 +58,8 @@ ego-tree = "0.11"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.2"
+# The digest some CalDAV servers ask a password with (RFC 7616, `calendar::caldav`).
+md-5 = "0.11"
 # HTTPS, without ureq's own TLS: `http::Https` wraps its connections in rustls with
 # `tls::https_config`. Pinned to a minor version: that connector and the name lookup use
 # ureq's `unversioned` API, which may change in any minor release.

@@ -67,7 +67,7 @@ pub fn parse(link: &str) -> Option<Mailto> {
 
 /// Percent-decoding without the form rule that `+` is a space. Bytes that are not
 /// UTF-8 become the replacement character; a `%` without two hex digits stays as it is.
-fn decode(text: &str) -> String {
+pub(crate) fn decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
