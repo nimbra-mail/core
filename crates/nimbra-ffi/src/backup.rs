@@ -8,8 +8,12 @@
 //! Mac (their words, without the conversations' subjects). Accounts are kept
 //! by their address, so a Mac's file brings its accounts here: those not here yet are added signed out, to sign in to.
 
-use nimbra_core::backup::{self, Backup, Plan};
+use std::sync::Arc;
+
+use nimbra_core::backup::{self, Backup, FilterPlan, Plan};
+use nimbra_core::filters;
 use nimbra_core::notes::{self, Notes};
+use nimbra_core::store::Store;
 
 use crate::engine::{Engine, locked};
 use crate::error::{NimbraError, Result};
@@ -103,11 +107,28 @@ pub struct BackupReview {
     /// left out, and everything else is imported.
     #[uniffi(default = 0)]
     pub unreadable_notes: u32,
+    /// How many filters it adds to the accounts, after their own: the ones an account has
+    /// already are not added again.
+    #[uniffi(default = 0)]
+    pub filters: u32,
+    /// How many of those move mail to Trash: worth saying before the user goes ahead.
+    #[uniffi(default = 0)]
+    pub trash_filters: u32,
+    /// How many of the file's filters are left out: not valid, more than an account keeps
+    /// (200), or, after an import, those of an account whose store could not be written.
+    #[uniffi(default = 0)]
+    pub filters_left_out: u32,
 }
 
 impl BackupReview {
     fn of(plan: Plan, backup: &Backup) -> Self {
+        let count = |of: fn(&FilterPlan) -> usize| {
+            u32::try_from(plan.filters.iter().map(of).sum::<usize>()).unwrap_or(u32::MAX)
+        };
         BackupReview {
+            filters: count(|f| f.added),
+            trash_filters: count(|f| f.trash),
+            filters_left_out: count(|f| f.skipped),
             accounts: plan.accounts,
             added: plan.added,
             missing: plan.missing,
@@ -129,6 +150,23 @@ pub fn settings_backup_file_name() -> String {
     backup::FILE_NAME.to_string()
 }
 
+impl Engine {
+    /// An account's store, also one that is signed out. Disk and Keychain.
+    fn store_of(&self, account_id: &str) -> Option<Arc<Store>> {
+        let open = locked(&self.open).get(account_id).cloned();
+        match open {
+            Some(open) => Some(open.store.clone()),
+            None => Store::open(account_id).ok().map(Arc::new),
+        }
+    }
+
+    fn kept_filters(&self, account_id: &str) -> Vec<filters::Filter> {
+        self.store_of(account_id)
+            .map(|store| filters::list(&store))
+            .unwrap_or_default()
+    }
+}
+
 /// A file to import, read and checked: why it is not one, in words to show.
 fn read(bytes: &[u8]) -> Result<Backup> {
     Backup::read(bytes).map_err(|why| NimbraError::invalid(why.to_string()))
@@ -142,8 +180,8 @@ impl Engine {
     /// its password or token), its name, nickname, colour, typed aliases, signatures and
     /// label colours, by its address. The Mac imports it, and keeps its own preferences
     /// for what this app does not set. The user's notes on conversations are in it, in plain
-    /// text like the rest: the app says so where it offers the export. Disk and Keychain
-    /// (the notes, the first time).
+    /// text like the rest: the app says so where it offers the export. Each account's filters
+    /// are in it too. Disk and Keychain.
     pub fn export_settings(&self) -> Result<Vec<u8>> {
         // Not a file without them when they cannot be read: it would pass for all there is.
         self.load_notes()?;
@@ -166,7 +204,7 @@ impl Engine {
             })?;
             app.insert(NOTES.to_string(), kept);
         }
-        let bytes = backup::export(&settings, app)?;
+        let bytes = backup::export_with(&settings, app, |id| self.kept_filters(id))?;
         let mut file: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| NimbraError::Failed {
                 message: e.to_string(),
@@ -187,11 +225,12 @@ impl Engine {
     /// Reads a backup file (this app's or a Mac's) and says what importing it would do,
     /// changing nothing: for a review step before `import_settings_backup`. A file that is
     /// not a backup, too large, damaged or made by a newer version is `invalid`, with
-    /// words to show. Memory only.
+    /// words to show. Disk (each account's filters).
     pub fn review_settings_backup(&self, bytes: Vec<u8>) -> Result<BackupReview> {
         let backup = read(&bytes)?;
+        let settings = locked(&self.settings).clone();
         Ok(BackupReview::of(
-            backup.plan(&locked(&self.settings)),
+            backup.plan_with(&settings, |id| self.kept_filters(id)),
             &backup,
         ))
     }
@@ -202,7 +241,8 @@ impl Engine {
     /// until then). Accounts here that the file does not have keep theirs. Every value is
     /// checked and held to what Settings allows; signatures are cleaned as typed ones are.
     /// Its notes on conversations are added to those here: where both have one, the newer
-    /// stays. What it did, as `review_settings_backup` said. Read `accounts` and
+    /// stays. Its filters are added after each account's own, for mail that comes from now on.
+    /// What it did, as `review_settings_backup` said. Read `accounts` and
     /// `preferences` again after. Disk and Keychain.
     pub fn import_settings_backup(&self, bytes: Vec<u8>) -> Result<BackupReview> {
         let backup = read(&bytes)?;
@@ -225,6 +265,9 @@ impl Engine {
             let accounts = accounts.iter().map(|(id, email)| (&id[..], &email[..]));
             notes::restore(brought.by_ids(accounts));
         }
+        // After the settings, so an account it added gets its own before it is signed in to.
+        let settings = locked(&self.settings).clone();
+        plan.filters = backup.add_filters(&settings, |id| self.store_of(id));
         // It may have changed how the accounts' inboxes are divided.
         self.tell_all_sorting();
         Ok(BackupReview::of(plan, &backup))

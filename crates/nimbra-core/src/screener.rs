@@ -234,6 +234,14 @@ impl Gate {
             && !self.passed.contains_key(mail::thread_of_row(id))
     }
 
+    /// Whether a row that does not wait is let through for who wrote in it, not for having
+    /// left the inbox.
+    pub fn lets_through(&self, row: &Row) -> bool {
+        self.known.contains(&bare(&row.sender_address))
+            || (row.id.as_deref())
+                .is_some_and(|id| self.passed.contains_key(mail::thread_of_row(id)))
+    }
+
     /// The unread threads waiting that `view` would count.
     pub fn unread(&self, view: View) -> u32 {
         let count = self
@@ -732,6 +740,29 @@ fn judge_page<T: AsRef<Row>>(client: &Client, store: &Store, view: View, rows: &
         .collect();
     look.read_hidden(&hidden);
     look.again();
+}
+
+/// The user made `change` to conversations, wherever they are listed: those that wait are
+/// read there too, or gone with it. One brought back waits again at the next listing or
+/// `check`. A message's own row says nothing of its conversation. Blocking (disk).
+pub fn changed(store: &Store, ids: &[String], change: mail::Change) {
+    use mail::Change::{Archive, MarkRead, MarkUnread, Spam, Trash};
+    if !matches!(change, Archive | MarkRead | MarkUnread | Spam | Trash) {
+        return;
+    }
+    change_or_say(store, |gate| {
+        for id in ids {
+            if matches!(change, MarkRead | MarkUnread) {
+                for row in &mut gate.waiting {
+                    if row.id.as_deref() == Some(id) {
+                        row.unread = change == MarkUnread;
+                    }
+                }
+            } else {
+                gate.leave(id);
+            }
+        }
+    });
 }
 
 /// The threads the change feed says are gone wait no more. Blocking (disk).

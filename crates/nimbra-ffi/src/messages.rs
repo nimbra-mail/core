@@ -232,6 +232,11 @@ impl Engine {
         let limit = limit.clamp(1, 100) as usize;
         let page = page.as_deref().filter(|p| !p.is_empty());
         let (mut rows, next_page) = open.client.messages_page(view, label, limit, page)?;
+        if nimbra_core::listing::inbox_like(view) {
+            self.judged(&open, || {
+                nimbra_core::screener::judge(&*open.client, &open.store, &rows)
+            });
+        }
         Screen::load(&open.store).drop_threads(view, &mut rows);
         Ok(ThreadPage {
             threads: self.shown_rows(
