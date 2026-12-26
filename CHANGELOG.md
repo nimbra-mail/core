@@ -4,6 +4,13 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+
+- **iOS and Android can hold back mail from people the user does not know** (Gatekeeper in the macOS app, `screener` in the engine). `Engine::set_screener` turns it on for an account and `screener_on` says whether it is; `screener_waiting` lists the conversations that wait and `check_screener` looks for them again; `let_sender_in`, `block_waiting_sender` and `undo_sender_answer` answer a sender and take the answer back. What waits is left out of the inbox lists, `counts`, `cached_counts`, `badge_count` and `check_for_changes`. Off until the app turns it on, and nothing changes until then. Each device has its own answers.
+- **iOS and Android can have filters.** `Engine::filters`, `save_filter`, `delete_filter` and `move_filter` keep an account's; `filter_problem` says why one cannot be saved, `count_filter_matches` how many messages it matches now, and `apply_filter` does it to those. `check_for_changes` already sends new mail through them; `sweep_filters` catches up on what came while the app was closed. A settings backup carries them both ways, and `BackupReview` says how many are added (`filters`), move mail to Trash (`trash_filters`) or are left out (`filters_left_out`). Each device has its own.
+- **iOS and Android can have composer templates.** `Engine::templates`, `template_named`, `save_template`, `rename_template`, `delete_template` and `restore_template`; `TemplateError` says why one is refused. `BackupReview::templates` says how many a settings backup adds, and `templates_left_out` how many it cannot.
+- `listing::show_again` puts conversations let in back in the kept inbox lists, and `screener::changed` tells the Screener what the user did to mail that waits.
+
 ## [0.1.131] - 2026-12-26
 
 ### Added

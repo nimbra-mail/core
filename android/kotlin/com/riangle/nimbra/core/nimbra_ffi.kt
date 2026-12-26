@@ -1139,6 +1139,22 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_wake_due(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_apply_filter(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_count_filter_matches(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_delete_filter(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_filter_problem(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_filters(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_move_filter(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_save_filter(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_sweep_filters(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_all_inboxes(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_attachment_facts(
@@ -1233,6 +1249,20 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_renew_push(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_block_waiting_sender(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_check_screener(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_let_sender_in(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_screener_on(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_screener_waiting(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_screener(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_undo_sender_answer(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_account_security(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_choose_security_scheme(
@@ -1308,6 +1338,18 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nimbra_ffi_checksum_method_engine_set_system_contacts(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_system_contacts_count(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_delete_template(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_rename_template(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_restore_template(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_save_template(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_template_named(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_templates(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_check_interval_seconds(
     ): Int
@@ -1638,6 +1680,22 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_wake_due(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_apply_filter(`ptr`: Long,`accountId`: RustBuffer.ByValue,`filter`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Int
+    external fun uniffi_nimbra_ffi_fn_method_engine_count_filter_matches(`ptr`: Long,`accountId`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Int
+    external fun uniffi_nimbra_ffi_fn_method_engine_delete_filter(`ptr`: Long,`accountId`: RustBuffer.ByValue,`filterId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_filter_problem(`ptr`: Long,`accountId`: RustBuffer.ByValue,`filter`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_filters(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_move_filter(`ptr`: Long,`accountId`: RustBuffer.ByValue,`filterId`: RustBuffer.ByValue,`to`: Int,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_save_filter(`ptr`: Long,`accountId`: RustBuffer.ByValue,`filter`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_sweep_filters(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Int
     external fun uniffi_nimbra_ffi_fn_method_engine_all_inboxes(`ptr`: Long,`perAccount`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_attachment_facts(`ptr`: Long,`accountId`: RustBuffer.ByValue,`mailbox`: RustBuffer.ByValue,`threadIds`: RustBuffer.ByValue,`newestMs`: Long,uniffi_out_err: Pointer, 
@@ -1732,6 +1790,20 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_renew_push(`ptr`: Long,`accountId`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`registration`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_block_waiting_sender(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_check_screener(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_let_sender_in(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_screener_on(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_nimbra_ffi_fn_method_engine_screener_waiting(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_screener(`ptr`: Long,`accountId`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_undo_sender_answer(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_account_security(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_choose_security_scheme(`ptr`: Long,`accountId`: RustBuffer.ByValue,`scheme`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1808,6 +1880,18 @@ internal object UniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_fn_method_engine_system_contacts_count(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Int
+    external fun uniffi_nimbra_ffi_fn_method_engine_delete_template(`ptr`: Long,`templateId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_rename_template(`ptr`: Long,`templateId`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_restore_template(`ptr`: Long,`deleted`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_save_template(`ptr`: Long,`name`: RustBuffer.ByValue,`untitled`: RustBuffer.ByValue,`subject`: RustBuffer.ByValue,`html`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_template_named(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_templates(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_check_interval_seconds(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun uniffi_nimbra_ffi_fn_method_engine_watch(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -2294,13 +2378,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_turn_account_on() and 0xFFFF) != 18276) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_export_settings() and 0xFFFF) != 39124) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_export_settings() and 0xFFFF) != 44545) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_settings_backup() and 0xFFFF) != 9429) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_settings_backup() and 0xFFFF) != 59809) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_review_settings_backup() and 0xFFFF) != 15843) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_review_settings_backup() and 0xFFFF) != 10866) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_choose_sender_category() and 0xFFFF) != 8538) {
@@ -2378,7 +2462,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_avatar_sources() and 0xFFFF) != 27559) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_badge_count() and 0xFFFF) != 34086) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_badge_count() and 0xFFFF) != 20246) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_begin_google_sign_in() and 0xFFFF) != 22136) {
@@ -2402,7 +2486,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cancel_sign_in() and 0xFFFF) != 46164) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() and 0xFFFF) != 5394) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() and 0xFFFF) != 49560) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_chosen_account_picture() and 0xFFFF) != 17557) {
@@ -2423,7 +2507,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_count_unread_elsewhere() and 0xFFFF) != 43971) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_counts() and 0xFFFF) != 57660) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_counts() and 0xFFFF) != 38578) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_create_label() and 0xFFFF) != 37073) {
@@ -2609,6 +2693,30 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_wake_due() and 0xFFFF) != 52554) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_apply_filter() and 0xFFFF) != 59640) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_count_filter_matches() and 0xFFFF) != 9653) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_delete_filter() and 0xFFFF) != 25742) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_filter_problem() and 0xFFFF) != 21216) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_filters() and 0xFFFF) != 53772) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_move_filter() and 0xFFFF) != 48903) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_save_filter() and 0xFFFF) != 43449) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_sweep_filters() and 0xFFFF) != 14360) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_all_inboxes() and 0xFFFF) != 45754) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2645,7 +2753,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_read_thread() and 0xFFFF) != 31198) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() and 0xFFFF) != 61458) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() and 0xFFFF) != 8412) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_search_attachment_facts() and 0xFFFF) != 8277) {
@@ -2748,6 +2856,27 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_renew_push() and 0xFFFF) != 41384) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_block_waiting_sender() and 0xFFFF) != 7649) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_screener() and 0xFFFF) != 49223) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_let_sender_in() and 0xFFFF) != 51567) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_screener_on() and 0xFFFF) != 49111) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_screener_waiting() and 0xFFFF) != 5140) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_screener() and 0xFFFF) != 5208) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_undo_sender_answer() and 0xFFFF) != 8724) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_account_security() and 0xFFFF) != 33911) {
@@ -2862,6 +2991,24 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_system_contacts_count() and 0xFFFF) != 32832) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_delete_template() and 0xFFFF) != 12350) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_rename_template() and 0xFFFF) != 52270) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_restore_template() and 0xFFFF) != 59409) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_save_template() and 0xFFFF) != 261) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_template_named() and 0xFFFF) != 50770) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_templates() and 0xFFFF) != 32775) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_interval_seconds() and 0xFFFF) != 15347) {
@@ -4296,8 +4443,8 @@ public interface EngineInterface {
      * its password or token), its name, nickname, colour, typed aliases, signatures and
      * label colours, by its address. The Mac imports it, and keeps its own preferences
      * for what this app does not set. The user's notes on conversations are in it, in plain
-     * text like the rest: the app says so where it offers the export. Disk and Keychain
-     * (the notes, the first time).
+     * text like the rest: the app says so where it offers the export. Each account's filters
+     * are in it too. Disk and Keychain.
      */
     fun `exportSettings`(): kotlin.ByteArray
     
@@ -4308,7 +4455,8 @@ public interface EngineInterface {
      * until then). Accounts here that the file does not have keep theirs. Every value is
      * checked and held to what Settings allows; signatures are cleaned as typed ones are.
      * Its notes on conversations are added to those here: where both have one, the newer
-     * stays. What it did, as `review_settings_backup` said. Read `accounts` and
+     * stays. Its filters are added after each account's own, for mail that comes from now on.
+     * What it did, as `review_settings_backup` said. Read `accounts` and
      * `preferences` again after. Disk and Keychain.
      */
     fun `importSettingsBackup`(`bytes`: kotlin.ByteArray): BackupReview
@@ -4317,7 +4465,7 @@ public interface EngineInterface {
      * Reads a backup file (this app's or a Mac's) and says what importing it would do,
      * changing nothing: for a review step before `import_settings_backup`. A file that is
      * not a backup, too large, damaged or made by a newer version is `invalid`, with
-     * words to show. Memory only.
+     * words to show. Disk (each account's filters).
      */
     fun `reviewSettingsBackup`(`bytes`: kotlin.ByteArray): BackupReview
     
@@ -4569,7 +4717,8 @@ public interface EngineInterface {
      * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
      * muted or kept off the badge (`hide_space_from_badge`). With
      * `Preferences::deduplicate_mail` on, the same email in several of their inboxes counts
-     * once, as far as the inboxes kept show it. Disk.
+     * once, as far as the inboxes kept show it. Mail that waits in the Screener does not
+     * count. Disk.
      */
     fun `badgeCount`(): kotlin.UInt
     
@@ -4644,7 +4793,8 @@ public interface EngineInterface {
      * (`mute_account`) or in a muted Space, and for one turned off. For an account that
      * notifies only about important mail (`set_important_only`), only that is named and
      * counted. With `Preferences::deduplicate_mail` on, an email that another account's
-     * notification named, or that was read there, is not named again. Network.
+     * notification named, or that was read there, is not named again. Mail that waits in the
+     * Screener (`set_screener`) is not named nor counted. Network.
      */
     fun `checkForChanges`(`accountId`: kotlin.String, `cursor`: kotlin.String?): SyncResult
     
@@ -4714,7 +4864,7 @@ public interface EngineInterface {
      * that is several labels' is their sum: Notifications `CATEGORY_UPDATES`,
      * `CATEGORY_FORUMS` and `CATEGORY_SOCIAL`; `Priority` `CATEGORY_PERSONAL` and
      * `CATEGORY_UPDATES`; `Other` `CATEGORY_FORUMS`, `CATEGORY_PROMOTIONS` and
-     * `CATEGORY_SOCIAL`.
+     * `CATEGORY_SOCIAL`. Mail that waits in the Screener is in none of these.
      */
     fun `counts`(`accountId`: kotlin.String, `labelIds`: List<kotlin.String>): List<LabelCount>
     
@@ -5201,6 +5351,59 @@ public interface EngineInterface {
     fun `wakeDue`(`accountId`: kotlin.String): List<SnoozedThread>
     
     /**
+     * Does a saved filter to the messages that match it now ("also to mail already
+     * there"), the newest 5,000 at most, each message alone and never the rest of its
+     * conversation. How many it changed. Network, and long for many messages: list the
+     * mailbox shown again after.
+     */
+    fun `applyFilter`(`accountId`: kotlin.String, `filter`: MailFilter): kotlin.UInt
+    
+    /**
+     * How many messages a filter's search matches now, 500 at most (then say "500 or
+     * more"): never the user's own. Network.
+     */
+    fun `countFilterMatches`(`accountId`: kotlin.String, `query`: kotlin.String): kotlin.UInt
+    
+    /**
+     * Deletes a filter. What it did stays. Disk.
+     */
+    fun `deleteFilter`(`accountId`: kotlin.String, `filterId`: kotlin.String)
+    
+    /**
+     * Why a filter cannot be saved as it is; `nil` when it can. For the editor, as it
+     * changes. Disk.
+     */
+    fun `filterProblem`(`accountId`: kotlin.String, `filter`: MailFilter): FilterProblem?
+    
+    /**
+     * The account's filters, in order. Each device has its own: no server keeps them, and
+     * a settings backup carries them. Disk.
+     */
+    fun `filters`(`accountId`: kotlin.String): List<MailFilter>
+    
+    /**
+     * Moves a filter to `to` in the list (from 0). Every filter that matches applies; when
+     * two move a message, the first one's folder is where it goes. Disk.
+     */
+    fun `moveFilter`(`accountId`: kotlin.String, `filterId`: kotlin.String, `to`: kotlin.UInt)
+    
+    /**
+     * Saves a filter: over the one with its id, else as a new one at the end, for mail that
+     * comes from now on (`apply_filter` does it to mail already there). As it was kept: with
+     * its id, and without what does not go together (one that moves to Trash or a folder
+     * needs no Skip the inbox). One with a `filter_problem` is `invalid`. Disk.
+     */
+    fun `saveFilter`(`accountId`: kotlin.String, `filter`: MailFilter): MailFilter
+    
+    /**
+     * Filters what came while the app was closed and `check_for_changes` did not name: call
+     * it once for each account after the app opens, and after `let_sender_in`, whose mail
+     * was not filtered while it waited. How many conversations it changed: over 0, list the
+     * mailbox shown again. Network (nothing for an account without filters).
+     */
+    fun `sweepFilters`(`accountId`: kotlin.String): kotlin.UInt
+    
+    /**
      * All inboxes: the newest `per_account` inbox threads of every account (in whole
      * pages, as far as the list was scrolled), fetched side by side and merged newest
      * first. An account that fails is left out and counted; all failing is the error.
@@ -5313,7 +5516,8 @@ public interface EngineInterface {
      * with the changes made. Snoozed and Reminders also have the snoozes kept here.
      * `next_page` is where the page after those threads starts: hand it to `load_more`;
      * `None` when the server has no more. An inbox never lists blocked mail (in the
-     * Blocked label, or from a blocked sender), so it may hold fewer threads than a page,
+     * Blocked label, or from a blocked sender) nor mail that waits in the Screener
+     * (`screener_waiting`), so it may hold fewer threads than a page,
      * even none, with a `next_page` still after them. Nothing is kept when it fails.
      * Network.
      */
@@ -5588,6 +5792,56 @@ public interface EngineInterface {
      * the push server).
      */
     fun `renewPush`(`accountId`: kotlin.String, `target`: PushTarget, `registration`: PushRegistration): PushRegistration
+    
+    /**
+     * Block, for a sender who waits: as `block_sender`, all of their threads that wait put
+     * away in the Blocked label. When it fails (offline, say) nobody is blocked and they
+     * wait for an answer again. Network.
+     */
+    fun `blockWaitingSender`(`accountId`: kotlin.String, `address`: kotlin.String)
+    
+    /**
+     * `screener_waiting`, once the inboxes were looked through again for who waits: for
+     * when the user opens the list. Offline, it is as it was. Network (nothing for an
+     * account whose Screener is off).
+     */
+    fun `checkScreener`(`accountId`: kotlin.String?): List<ThreadRow>
+    
+    /**
+     * Accept: the sender's mail reaches the inbox, what waited and from now on. It is in
+     * `cached_threads` at once, also offline. Disk.
+     */
+    fun `letSenderIn`(`accountId`: kotlin.String, `address`: kotlin.String)
+    
+    /**
+     * Whether the account holds back mail from people the user does not know. Off until
+     * `set_screener`. Each device has its own, with its own answers: no server keeps them,
+     * and a settings backup does not carry them. Disk.
+     */
+    fun `screenerOn`(`accountId`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * The conversations that wait for an answer, newest first: an account's, or with `nil`
+     * those of every account of the Space shown (`space_accounts`), each with its account.
+     * As last looked up: listing an inbox, `check_for_changes` and `check_screener` bring
+     * it up to date. They open and take actions as any other. Disk.
+     */
+    fun `screenerWaiting`(`accountId`: kotlin.String?): List<ThreadRow>
+    
+    /**
+     * Turns the account's Screener on, for mail that comes from now on, or off: then what
+     * waited is in the inbox again, as unread as it was. The senders let in are kept for
+     * the next time. List the inbox again after. Disk.
+     */
+    fun `setScreener`(`accountId`: kotlin.String, `on`: kotlin.Boolean)
+    
+    /**
+     * Undoes `let_sender_in` or `block_waiting_sender`: the sender waits for an answer
+     * again, and blocked mail is back in the inbox on the server, as unread as it was. For
+     * the Undo offered right after an answer: once the app was closed, `invalid`. Network
+     * (after Accept it works offline too).
+     */
+    fun `undoSenderAnswer`(`accountId`: kotlin.String, `address`: kotlin.String)
     
     /**
      * Whether the account has an OpenPGP key and an S/MIME certificate here, the standard
@@ -5893,6 +6147,42 @@ public interface EngineInterface {
      * How many cards are kept. Disk the first time (and the Keychain), no network.
      */
     fun `systemContactsCount`(): kotlin.UInt
+    
+    /**
+     * Deletes a template, and gives it back for Undo (`restore_template`); `nil` when there
+     * is no such one. Disk.
+     */
+    fun `deleteTemplate`(`templateId`: kotlin.String): DeletedTemplate?
+    
+    /**
+     * Renames a template; an empty name changes nothing. Disk.
+     */
+    fun `renameTemplate`(`templateId`: kotlin.String, `name`: kotlin.String)
+    
+    /**
+     * Puts a deleted template back in its place. Refused when one of its name was made
+     * since, or there is no room for it any more. Disk.
+     */
+    fun `restoreTemplate`(`deleted`: DeletedTemplate)
+    
+    /**
+     * Saves a message as a template: `html` is what the user wrote, without the signature
+     * and the quote (`split_draft_html`). A template of that name is replaced, in its
+     * place. Without a name it is `untitled` (the app's "Untitled"). As it was kept. Disk.
+     */
+    fun `saveTemplate`(`name`: kotlin.String, `untitled`: kotlin.String, `subject`: kotlin.String, `html`: kotlin.String): MailTemplate
+    
+    /**
+     * Whether a template has the name (case and spaces aside), which `save_template` would
+     * replace: ask first. Memory only.
+     */
+    fun `templateNamed`(`name`: kotlin.String): MailTemplate?
+    
+    /**
+     * The templates, in the order they were made. Each device has its own: a settings
+     * backup carries them. Memory only.
+     */
+    fun `templates`(): List<MailTemplate>
     
     /**
      * How long to wait between two checks for mail, as set in Preferences (10 seconds to
@@ -6382,8 +6672,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * its password or token), its name, nickname, colour, typed aliases, signatures and
      * label colours, by its address. The Mac imports it, and keeps its own preferences
      * for what this app does not set. The user's notes on conversations are in it, in plain
-     * text like the rest: the app says so where it offers the export. Disk and Keychain
-     * (the notes, the first time).
+     * text like the rest: the app says so where it offers the export. Each account's filters
+     * are in it too. Disk and Keychain.
      */
     @Throws(NimbraException::class)override fun `exportSettings`(): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
@@ -6406,7 +6696,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * until then). Accounts here that the file does not have keep theirs. Every value is
      * checked and held to what Settings allows; signatures are cleaned as typed ones are.
      * Its notes on conversations are added to those here: where both have one, the newer
-     * stays. What it did, as `review_settings_backup` said. Read `accounts` and
+     * stays. Its filters are added after each account's own, for mail that comes from now on.
+     * What it did, as `review_settings_backup` said. Read `accounts` and
      * `preferences` again after. Disk and Keychain.
      */
     @Throws(NimbraException::class)override fun `importSettingsBackup`(`bytes`: kotlin.ByteArray): BackupReview {
@@ -6428,7 +6719,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * Reads a backup file (this app's or a Mac's) and says what importing it would do,
      * changing nothing: for a review step before `import_settings_backup`. A file that is
      * not a backup, too large, damaged or made by a newer version is `invalid`, with
-     * words to show. Memory only.
+     * words to show. Disk (each account's filters).
      */
     @Throws(NimbraException::class)override fun `reviewSettingsBackup`(`bytes`: kotlin.ByteArray): BackupReview {
             return FfiConverterTypeBackupReview.lift(
@@ -7034,7 +7325,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
      * muted or kept off the badge (`hide_space_from_badge`). With
      * `Preferences::deduplicate_mail` on, the same email in several of their inboxes counts
-     * once, as far as the inboxes kept show it. Disk.
+     * once, as far as the inboxes kept show it. Mail that waits in the Screener does not
+     * count. Disk.
      */
     @Throws(NimbraException::class)override fun `badgeCount`(): kotlin.UInt {
             return FfiConverterUInt.lift(
@@ -7215,7 +7507,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * (`mute_account`) or in a muted Space, and for one turned off. For an account that
      * notifies only about important mail (`set_important_only`), only that is named and
      * counted. With `Preferences::deduplicate_mail` on, an email that another account's
-     * notification named, or that was read there, is not named again. Network.
+     * notification named, or that was read there, is not named again. Mail that waits in the
+     * Screener (`set_screener`) is not named nor counted. Network.
      */
     @Throws(NimbraException::class)override fun `checkForChanges`(`accountId`: kotlin.String, `cursor`: kotlin.String?): SyncResult {
             return FfiConverterTypeSyncResult.lift(
@@ -7370,7 +7663,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * that is several labels' is their sum: Notifications `CATEGORY_UPDATES`,
      * `CATEGORY_FORUMS` and `CATEGORY_SOCIAL`; `Priority` `CATEGORY_PERSONAL` and
      * `CATEGORY_UPDATES`; `Other` `CATEGORY_FORUMS`, `CATEGORY_PROMOTIONS` and
-     * `CATEGORY_SOCIAL`.
+     * `CATEGORY_SOCIAL`. Mail that waits in the Screener is in none of these.
      */
     @Throws(NimbraException::class)override fun `counts`(`accountId`: kotlin.String, `labelIds`: List<kotlin.String>): List<LabelCount> {
             return FfiConverterSequenceTypeLabelCount.lift(
@@ -8697,6 +8990,168 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Does a saved filter to the messages that match it now ("also to mail already
+     * there"), the newest 5,000 at most, each message alone and never the rest of its
+     * conversation. How many it changed. Network, and long for many messages: list the
+     * mailbox shown again after.
+     */
+    @Throws(NimbraException::class)override fun `applyFilter`(`accountId`: kotlin.String, `filter`: MailFilter): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_apply_filter(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterTypeMailFilter.lower(`filter`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * How many messages a filter's search matches now, 500 at most (then say "500 or
+     * more"): never the user's own. Network.
+     */
+    @Throws(NimbraException::class)override fun `countFilterMatches`(`accountId`: kotlin.String, `query`: kotlin.String): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_count_filter_matches(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`query`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Deletes a filter. What it did stays. Disk.
+     */
+    @Throws(NimbraException::class)override fun `deleteFilter`(`accountId`: kotlin.String, `filterId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_delete_filter(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`filterId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Why a filter cannot be saved as it is; `nil` when it can. For the editor, as it
+     * changes. Disk.
+     */
+    @Throws(NimbraException::class)override fun `filterProblem`(`accountId`: kotlin.String, `filter`: MailFilter): FilterProblem? {
+            return FfiConverterOptionalTypeFilterProblem.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_filter_problem(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterTypeMailFilter.lower(`filter`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The account's filters, in order. Each device has its own: no server keeps them, and
+     * a settings backup carries them. Disk.
+     */
+    @Throws(NimbraException::class)override fun `filters`(`accountId`: kotlin.String): List<MailFilter> {
+            return FfiConverterSequenceTypeMailFilter.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_filters(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Moves a filter to `to` in the list (from 0). Every filter that matches applies; when
+     * two move a message, the first one's folder is where it goes. Disk.
+     */
+    @Throws(NimbraException::class)override fun `moveFilter`(`accountId`: kotlin.String, `filterId`: kotlin.String, `to`: kotlin.UInt)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_move_filter(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`filterId`),
+        FfiConverterUInt.lower(`to`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Saves a filter: over the one with its id, else as a new one at the end, for mail that
+     * comes from now on (`apply_filter` does it to mail already there). As it was kept: with
+     * its id, and without what does not go together (one that moves to Trash or a folder
+     * needs no Skip the inbox). One with a `filter_problem` is `invalid`. Disk.
+     */
+    @Throws(NimbraException::class)override fun `saveFilter`(`accountId`: kotlin.String, `filter`: MailFilter): MailFilter {
+            return FfiConverterTypeMailFilter.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_save_filter(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterTypeMailFilter.lower(`filter`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Filters what came while the app was closed and `check_for_changes` did not name: call
+     * it once for each account after the app opens, and after `let_sender_in`, whose mail
+     * was not filtered while it waited. How many conversations it changed: over 0, list the
+     * mailbox shown again. Network (nothing for an account without filters).
+     */
+    @Throws(NimbraException::class)override fun `sweepFilters`(`accountId`: kotlin.String): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_sweep_filters(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * All inboxes: the newest `per_account` inbox threads of every account (in whole
      * pages, as far as the list was scrolled), fetched side by side and merged newest
      * first. An account that fails is left out and counted; all failing is the error.
@@ -8976,7 +9431,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * with the changes made. Snoozed and Reminders also have the snoozes kept here.
      * `next_page` is where the page after those threads starts: hand it to `load_more`;
      * `None` when the server has no more. An inbox never lists blocked mail (in the
-     * Blocked label, or from a blocked sender), so it may hold fewer threads than a page,
+     * Blocked label, or from a blocked sender) nor mail that waits in the Screener
+     * (`screener_waiting`), so it may hold fewer threads than a page,
      * even none, with a `next_page` still after them. Nothing is kept when it fails.
      * Network.
      */
@@ -9721,6 +10177,147 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Block, for a sender who waits: as `block_sender`, all of their threads that wait put
+     * away in the Blocked label. When it fails (offline, say) nobody is blocked and they
+     * wait for an answer again. Network.
+     */
+    @Throws(NimbraException::class)override fun `blockWaitingSender`(`accountId`: kotlin.String, `address`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_block_waiting_sender(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * `screener_waiting`, once the inboxes were looked through again for who waits: for
+     * when the user opens the list. Offline, it is as it was. Network (nothing for an
+     * account whose Screener is off).
+     */
+    @Throws(NimbraException::class)override fun `checkScreener`(`accountId`: kotlin.String?): List<ThreadRow> {
+            return FfiConverterSequenceTypeThreadRow.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_check_screener(
+        it,
+        
+        FfiConverterOptionalString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Accept: the sender's mail reaches the inbox, what waited and from now on. It is in
+     * `cached_threads` at once, also offline. Disk.
+     */
+    @Throws(NimbraException::class)override fun `letSenderIn`(`accountId`: kotlin.String, `address`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_let_sender_in(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Whether the account holds back mail from people the user does not know. Off until
+     * `set_screener`. Each device has its own, with its own answers: no server keeps them,
+     * and a settings backup does not carry them. Disk.
+     */
+    @Throws(NimbraException::class)override fun `screenerOn`(`accountId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_screener_on(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The conversations that wait for an answer, newest first: an account's, or with `nil`
+     * those of every account of the Space shown (`space_accounts`), each with its account.
+     * As last looked up: listing an inbox, `check_for_changes` and `check_screener` bring
+     * it up to date. They open and take actions as any other. Disk.
+     */
+    @Throws(NimbraException::class)override fun `screenerWaiting`(`accountId`: kotlin.String?): List<ThreadRow> {
+            return FfiConverterSequenceTypeThreadRow.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_screener_waiting(
+        it,
+        
+        FfiConverterOptionalString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Turns the account's Screener on, for mail that comes from now on, or off: then what
+     * waited is in the inbox again, as unread as it was. The senders let in are kept for
+     * the next time. List the inbox again after. Disk.
+     */
+    @Throws(NimbraException::class)override fun `setScreener`(`accountId`: kotlin.String, `on`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_screener(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Undoes `let_sender_in` or `block_waiting_sender`: the sender waits for an answer
+     * again, and blocked mail is back in the inbox on the server, as unread as it was. For
+     * the Undo offered right after an answer: once the app was closed, `invalid`. Network
+     * (after Accept it works offline too).
+     */
+    @Throws(NimbraException::class)override fun `undoSenderAnswer`(`accountId`: kotlin.String, `address`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_undo_sender_answer(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    
     
 
     
@@ -10514,6 +11111,119 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     callWithHandle {
     uniffiRustCallWithError(NimbraException) { _status ->
     UniffiLib.uniffi_nimbra_ffi_fn_method_engine_system_contacts_count(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Deletes a template, and gives it back for Undo (`restore_template`); `nil` when there
+     * is no such one. Disk.
+     */
+    @Throws(TemplateException::class)override fun `deleteTemplate`(`templateId`: kotlin.String): DeletedTemplate? {
+            return FfiConverterOptionalTypeDeletedTemplate.lift(
+    callWithHandle {
+    uniffiRustCallWithError(TemplateException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_delete_template(
+        it,
+        
+        FfiConverterString.lower(`templateId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Renames a template; an empty name changes nothing. Disk.
+     */
+    @Throws(TemplateException::class)override fun `renameTemplate`(`templateId`: kotlin.String, `name`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(TemplateException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_rename_template(
+        it,
+        
+        FfiConverterString.lower(`templateId`),
+        FfiConverterString.lower(`name`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Puts a deleted template back in its place. Refused when one of its name was made
+     * since, or there is no room for it any more. Disk.
+     */
+    @Throws(TemplateException::class)override fun `restoreTemplate`(`deleted`: DeletedTemplate)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(TemplateException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_restore_template(
+        it,
+        
+        FfiConverterTypeDeletedTemplate.lower(`deleted`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Saves a message as a template: `html` is what the user wrote, without the signature
+     * and the quote (`split_draft_html`). A template of that name is replaced, in its
+     * place. Without a name it is `untitled` (the app's "Untitled"). As it was kept. Disk.
+     */
+    @Throws(TemplateException::class)override fun `saveTemplate`(`name`: kotlin.String, `untitled`: kotlin.String, `subject`: kotlin.String, `html`: kotlin.String): MailTemplate {
+            return FfiConverterTypeMailTemplate.lift(
+    callWithHandle {
+    uniffiRustCallWithError(TemplateException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_save_template(
+        it,
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`untitled`),
+        FfiConverterString.lower(`subject`),
+        FfiConverterString.lower(`html`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether a template has the name (case and spaces aside), which `save_template` would
+     * replace: ask first. Memory only.
+     */override fun `templateNamed`(`name`: kotlin.String): MailTemplate? {
+            return FfiConverterOptionalTypeMailTemplate.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_template_named(
+        it,
+        
+        FfiConverterString.lower(`name`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The templates, in the order they were made. Each device has its own: a settings
+     * backup carries them. Memory only.
+     */override fun `templates`(): List<MailTemplate> {
+            return FfiConverterSequenceTypeMailTemplate.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_templates(
         it,
         _status)
 }
@@ -12859,6 +13569,33 @@ data class BackupReview (
      * left out, and everything else is imported.
      */
     var `unreadableNotes`: kotlin.UInt = 0u 
+    , 
+    /**
+     * How many filters it adds to the accounts, after their own: the ones an account has
+     * already are not added again.
+     */
+    var `filters`: kotlin.UInt = 0u 
+    , 
+    /**
+     * How many of those move mail to Trash: worth saying before the user goes ahead.
+     */
+    var `trashFilters`: kotlin.UInt = 0u 
+    , 
+    /**
+     * How many of the file's filters are left out: not valid, more than an account keeps
+     * (200), or, after an import, those of an account whose store could not be written.
+     */
+    var `filtersLeftOut`: kotlin.UInt = 0u 
+    , 
+    /**
+     * How many templates it adds after this device's own, which stay.
+     */
+    var `templates`: kotlin.UInt = 0u 
+    , 
+    /**
+     * How many of the file's templates are left out: not valid, or more than are kept.
+     */
+    var `templatesLeftOut`: kotlin.UInt = 0u 
     
 ){
     
@@ -12880,6 +13617,11 @@ public object FfiConverterTypeBackupReview: FfiConverterRustBuffer<BackupReview>
             FfiConverterSequenceString.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
@@ -12888,7 +13630,12 @@ public object FfiConverterTypeBackupReview: FfiConverterRustBuffer<BackupReview>
             FfiConverterSequenceString.allocationSize(value.`added`) +
             FfiConverterSequenceString.allocationSize(value.`missing`) +
             FfiConverterUInt.allocationSize(value.`spaces`) +
-            FfiConverterUInt.allocationSize(value.`unreadableNotes`)
+            FfiConverterUInt.allocationSize(value.`unreadableNotes`) +
+            FfiConverterUInt.allocationSize(value.`filters`) +
+            FfiConverterUInt.allocationSize(value.`trashFilters`) +
+            FfiConverterUInt.allocationSize(value.`filtersLeftOut`) +
+            FfiConverterUInt.allocationSize(value.`templates`) +
+            FfiConverterUInt.allocationSize(value.`templatesLeftOut`)
     )
 
     override fun write(value: BackupReview, buf: ByteBuffer) {
@@ -12897,6 +13644,11 @@ public object FfiConverterTypeBackupReview: FfiConverterRustBuffer<BackupReview>
             FfiConverterSequenceString.write(value.`missing`, buf)
             FfiConverterUInt.write(value.`spaces`, buf)
             FfiConverterUInt.write(value.`unreadableNotes`, buf)
+            FfiConverterUInt.write(value.`filters`, buf)
+            FfiConverterUInt.write(value.`trashFilters`, buf)
+            FfiConverterUInt.write(value.`filtersLeftOut`, buf)
+            FfiConverterUInt.write(value.`templates`, buf)
+            FfiConverterUInt.write(value.`templatesLeftOut`, buf)
     }
 }
 
@@ -13218,6 +13970,50 @@ public object FfiConverterTypeCopyOutcome: FfiConverterRustBuffer<CopyOutcome> {
             FfiConverterString.write(value.`threadId`, buf)
             FfiConverterTypeThreadAction.write(value.`action`, buf)
             FfiConverterTypeThreadOutcome.write(value.`outcome`, buf)
+    }
+}
+
+
+
+/**
+ * A template deleted, for `Engine::restore_template`.
+ */
+data class DeletedTemplate (
+    /**
+     * Its place in the list, from 0.
+     */
+    var `place`: kotlin.UInt
+    , 
+    var `template`: MailTemplate
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDeletedTemplate: FfiConverterRustBuffer<DeletedTemplate> {
+    override fun read(buf: ByteBuffer): DeletedTemplate {
+        return DeletedTemplate(
+            FfiConverterUInt.read(buf),
+            FfiConverterTypeMailTemplate.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: DeletedTemplate) = (
+            FfiConverterUInt.allocationSize(value.`place`) +
+            FfiConverterTypeMailTemplate.allocationSize(value.`template`)
+    )
+
+    override fun write(value: DeletedTemplate, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`place`, buf)
+            FfiConverterTypeMailTemplate.write(value.`template`, buf)
     }
 }
 
@@ -14061,6 +14857,102 @@ public object FfiConverterTypeLinkedMessage: FfiConverterRustBuffer<LinkedMessag
 
 
 
+/**
+ * A filter, with what it does to a new message its search matches.
+ */
+data class MailFilter (
+    /**
+     * Empty for a new one: `save_filter` gives it its id.
+     */
+    var `id`: kotlin.String
+    , 
+    /**
+     * The search, as typed in the search field.
+     */
+    var `query`: kotlin.String
+    , 
+    /**
+     * Skip the inbox.
+     */
+    var `archive`: kotlin.Boolean = false 
+    , 
+    var `markRead`: kotlin.Boolean = false 
+    , 
+    var `star`: kotlin.Boolean = false 
+    , 
+    /**
+     * The labels to add, by id, where a message can have several (Gmail, JMAP).
+     */
+    var `labelIds`: List<kotlin.String> = listOf() 
+    , 
+    /**
+     * The folder to move to, by id, on an account whose mail is in one folder at a time
+     * (IMAP). It leaves the inbox.
+     */
+    var `moveTo`: kotlin.String? = null 
+    , 
+    var `trash`: kotlin.Boolean = false 
+    , 
+    /**
+     * When it was made (ms since the epoch): mail from before is left as it is. Kept by
+     * the engine, whatever is given here.
+     */
+    var `madeMs`: kotlin.Long = 0L 
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMailFilter: FfiConverterRustBuffer<MailFilter> {
+    override fun read(buf: ByteBuffer): MailFilter {
+        return MailFilter(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MailFilter) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`query`) +
+            FfiConverterBoolean.allocationSize(value.`archive`) +
+            FfiConverterBoolean.allocationSize(value.`markRead`) +
+            FfiConverterBoolean.allocationSize(value.`star`) +
+            FfiConverterSequenceString.allocationSize(value.`labelIds`) +
+            FfiConverterOptionalString.allocationSize(value.`moveTo`) +
+            FfiConverterBoolean.allocationSize(value.`trash`) +
+            FfiConverterLong.allocationSize(value.`madeMs`)
+    )
+
+    override fun write(value: MailFilter, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`query`, buf)
+            FfiConverterBoolean.write(value.`archive`, buf)
+            FfiConverterBoolean.write(value.`markRead`, buf)
+            FfiConverterBoolean.write(value.`star`, buf)
+            FfiConverterSequenceString.write(value.`labelIds`, buf)
+            FfiConverterOptionalString.write(value.`moveTo`, buf)
+            FfiConverterBoolean.write(value.`trash`, buf)
+            FfiConverterLong.write(value.`madeMs`, buf)
+    }
+}
+
+
+
 data class MailMessage (
     /**
      * The provider's id of the message (Gmail's message id, the IMAP or JMAP key), as its
@@ -14399,6 +15291,64 @@ public object FfiConverterTypeMailServers: FfiConverterRustBuffer<MailServers> {
             FfiConverterTypeMailServer.write(value.`imap`, buf)
             FfiConverterTypeMailServer.write(value.`smtp`, buf)
             FfiConverterOptionalString.write(value.`smtpUsername`, buf)
+    }
+}
+
+
+
+/**
+ * A message saved to start others from: its subject (may be empty) and its text, with its
+ * formatting and pictures. Never its recipients, attachments, signature or quote.
+ */
+data class MailTemplate (
+    var `id`: kotlin.String
+    , 
+    /**
+     * What it is listed as: never empty, and no other template's (case aside).
+     */
+    var `name`: kotlin.String
+    , 
+    var `subject`: kotlin.String
+    , 
+    /**
+     * Cleaned, as a signature is: it goes in the composer as it is.
+     */
+    var `html`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMailTemplate: FfiConverterRustBuffer<MailTemplate> {
+    override fun read(buf: ByteBuffer): MailTemplate {
+        return MailTemplate(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MailTemplate) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`subject`) +
+            FfiConverterString.allocationSize(value.`html`)
+    )
+
+    override fun write(value: MailTemplate, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`subject`, buf)
+            FfiConverterString.write(value.`html`, buf)
     }
 }
 
@@ -18532,6 +19482,62 @@ public object FfiConverterTypeEncryptionState: FfiConverterRustBuffer<Encryption
 
 
 /**
+ * Why a filter cannot be saved (`Engine::filter_problem`), for the app to say in its
+ * language.
+ */
+
+enum class FilterProblem {
+    
+    /**
+     * Its words are no search (none, too long, or not understood).
+     */
+    NOT_A_SEARCH,
+    /**
+     * It has a word only Gmail's own search knows, which cannot be judged on this device.
+     */
+    ONLY_GMAIL_KNOWS,
+    /**
+     * Nothing in it tells some new mail from the rest: every message would match.
+     */
+    MATCHES_EVERYTHING,
+    /**
+     * It does nothing.
+     */
+    NO_ACTION,
+    /**
+     * The account has as many filters as it keeps (200).
+     */
+    TOO_MANY;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFilterProblem: FfiConverterRustBuffer<FilterProblem> {
+    override fun read(buf: ByteBuffer) = try {
+        FilterProblem.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FilterProblem) = 4UL
+
+    override fun write(value: FilterProblem, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * A job an account's folder does that Settings can give another folder
  * (`Engine::role_folders`).
  */
@@ -21648,6 +22654,164 @@ public object FfiConverterTypeSplitCategory: FfiConverterRustBuffer<SplitCategor
 
 
 
+
+
+/**
+ * Why a template was not saved, for the app to say in its language.
+ */
+sealed class TemplateException: kotlin.Exception() {
+    
+    /**
+     * Nothing is written in it.
+     */
+    class Empty(
+        ) : TemplateException() {
+        override val message
+            get() = ""
+    }
+    
+    /**
+     * Over 1 MB, its pictures included.
+     */
+    class TooLarge(
+        ) : TemplateException() {
+        override val message
+            get() = ""
+    }
+    
+    /**
+     * It fits, but not beside the others: together they would be over 2 MB.
+     */
+    class NoRoom(
+        ) : TemplateException() {
+        override val message
+            get() = ""
+    }
+    
+    /**
+     * There are as many as are kept (100).
+     */
+    class Full(
+        ) : TemplateException() {
+        override val message
+            get() = ""
+    }
+    
+    /**
+     * Another template has the name.
+     */
+    class NameTaken(
+        ) : TemplateException() {
+        override val message
+            get() = ""
+    }
+    
+    /**
+     * The settings could not be written.
+     */
+    class Failed(
+        
+        val `reason`: kotlin.String
+        ) : TemplateException() {
+        override val message
+            get() = "reason=${ `reason` }"
+    }
+    
+
+    
+
+
+    companion object ErrorHandler : UniffiRustCallStatusErrorHandler<TemplateException> {
+        override fun lift(error_buf: RustBuffer.ByValue): TemplateException = FfiConverterTypeTemplateError.lift(error_buf)
+    }
+
+    
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTemplateError : FfiConverterRustBuffer<TemplateException> {
+    override fun read(buf: ByteBuffer): TemplateException {
+        
+
+        return when(buf.getInt()) {
+            1 -> TemplateException.Empty()
+            2 -> TemplateException.TooLarge()
+            3 -> TemplateException.NoRoom()
+            4 -> TemplateException.Full()
+            5 -> TemplateException.NameTaken()
+            6 -> TemplateException.Failed(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: TemplateException): ULong {
+        return when(value) {
+            is TemplateException.Empty -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is TemplateException.TooLarge -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is TemplateException.NoRoom -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is TemplateException.Full -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is TemplateException.NameTaken -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is TemplateException.Failed -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`reason`)
+            )
+        }
+    }
+
+    override fun write(value: TemplateException, buf: ByteBuffer) {
+        when(value) {
+            is TemplateException.Empty -> {
+                buf.putInt(1)
+                Unit
+            }
+            is TemplateException.TooLarge -> {
+                buf.putInt(2)
+                Unit
+            }
+            is TemplateException.NoRoom -> {
+                buf.putInt(3)
+                Unit
+            }
+            is TemplateException.Full -> {
+                buf.putInt(4)
+                Unit
+            }
+            is TemplateException.NameTaken -> {
+                buf.putInt(5)
+                Unit
+            }
+            is TemplateException.Failed -> {
+                buf.putInt(6)
+                FfiConverterString.write(value.`reason`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+
+}
+
+
+
 /**
  * The size of mail text in the reader, from smallest to largest. The Mac draws them at
  * 13.5, 15, 17 and 19 points.
@@ -22316,6 +23480,38 @@ public object FfiConverterOptionalTypeConversationNote: FfiConverterRustBuffer<C
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeDeletedTemplate: FfiConverterRustBuffer<DeletedTemplate?> {
+    override fun read(buf: ByteBuffer): DeletedTemplate? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeDeletedTemplate.read(buf)
+    }
+
+    override fun allocationSize(value: DeletedTemplate?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeDeletedTemplate.allocationSize(value)
+        }
+    }
+
+    override fun write(value: DeletedTemplate?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeDeletedTemplate.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeDraftQuote: FfiConverterRustBuffer<DraftQuote?> {
     override fun read(buf: ByteBuffer): DraftQuote? {
         if (buf.get().toInt() == 0) {
@@ -22466,6 +23662,38 @@ public object FfiConverterOptionalTypeMailMessage: FfiConverterRustBuffer<MailMe
         } else {
             buf.put(1)
             FfiConverterTypeMailMessage.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeMailTemplate: FfiConverterRustBuffer<MailTemplate?> {
+    override fun read(buf: ByteBuffer): MailTemplate? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeMailTemplate.read(buf)
+    }
+
+    override fun allocationSize(value: MailTemplate?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeMailTemplate.allocationSize(value)
+        }
+    }
+
+    override fun write(value: MailTemplate?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeMailTemplate.write(value, buf)
         }
     }
 }
@@ -23212,6 +24440,38 @@ public object FfiConverterOptionalTypeDiscovery: FfiConverterRustBuffer<Discover
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeFilterProblem: FfiConverterRustBuffer<FilterProblem?> {
+    override fun read(buf: ByteBuffer): FilterProblem? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFilterProblem.read(buf)
+    }
+
+    override fun allocationSize(value: FilterProblem?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFilterProblem.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FilterProblem?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFilterProblem.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeInboxCategory: FfiConverterRustBuffer<InboxCategory?> {
     override fun read(buf: ByteBuffer): InboxCategory? {
         if (buf.get().toInt() == 0) {
@@ -23920,6 +25180,34 @@ public object FfiConverterSequenceTypeLabelCount: FfiConverterRustBuffer<List<La
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeMailFilter: FfiConverterRustBuffer<List<MailFilter>> {
+    override fun read(buf: ByteBuffer): List<MailFilter> {
+        val len = buf.getInt()
+        return List<MailFilter>(len) {
+            FfiConverterTypeMailFilter.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MailFilter>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMailFilter.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MailFilter>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMailFilter.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeMailMessage: FfiConverterRustBuffer<List<MailMessage>> {
     override fun read(buf: ByteBuffer): List<MailMessage> {
         val len = buf.getInt()
@@ -23938,6 +25226,34 @@ public object FfiConverterSequenceTypeMailMessage: FfiConverterRustBuffer<List<M
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeMailMessage.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMailTemplate: FfiConverterRustBuffer<List<MailTemplate>> {
+    override fun read(buf: ByteBuffer): List<MailTemplate> {
+        val len = buf.getInt()
+        return List<MailTemplate>(len) {
+            FfiConverterTypeMailTemplate.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MailTemplate>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMailTemplate.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MailTemplate>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMailTemplate.write(it, buf)
         }
     }
 }

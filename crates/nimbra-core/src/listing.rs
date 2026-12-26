@@ -1521,6 +1521,54 @@ pub fn refresh(
     })
 }
 
+/// Conversations the kept inbox lists left out are to be in them again (let in, or the
+/// Screener turned off): `rows` are put in the lists they belong to, those kept already, and
+/// every inbox is listed afresh next time, as the change feed says nothing of them.
+/// Blocking (disk).
+pub fn show_again(store: &crate::store::Store, rows: &[Row]) -> Result<()> {
+    const INBOXES: [View; 7] = [
+        View::Inbox,
+        View::Primary,
+        View::Updates,
+        View::Promotions,
+        View::Social,
+        View::Priority,
+        View::Other,
+    ];
+    for view in INBOXES {
+        let name = record(view, None);
+        let mut theirs: Vec<Row> = rows
+            .iter()
+            .filter(|row| view.holds(&row.labels, None) == Some(true))
+            .cloned()
+            .collect();
+        if theirs.is_empty() || store.load::<Vec<Row>>(&name).is_none() {
+            continue;
+        }
+        for row in &mut theirs {
+            row.place(view);
+        }
+        store.update(&name, |list: &mut Vec<Row>| {
+            let fresh = theirs.iter().filter(|row| row.id.is_some());
+            let fresh: Vec<Row> = fresh
+                .filter(|row| !list.iter().any(|kept| kept.id == row.id))
+                .cloned()
+                .collect();
+            list.extend(fresh);
+            sort_newest_first(list);
+            *list = kept(&*list);
+        })?;
+    }
+    if store.load::<Meta>(META).is_some() {
+        store.update(META, |meta: &mut Meta| {
+            for view in INBOXES {
+                meta.synced_to.remove(&record(view, None));
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// What the change feed brings into an inbox, told to the account's Screener before the list
 /// is screened. Blocking (network, while the Screener is on).
 pub fn screened_updates(

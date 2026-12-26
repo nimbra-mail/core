@@ -2,13 +2,14 @@
 //! (`nimbra_core::listing`), so a list opens at once and offline, then catches up.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use nimbra_core::blocking::Screen;
 use nimbra_core::listing::{self, Meta, Row};
 use nimbra_core::mail::View;
-use nimbra_core::snooze;
+use nimbra_core::{screener, snooze};
 
-use crate::engine::{Engine, kind_of};
+use crate::engine::{Engine, Open, kind_of};
 use crate::error::{NimbraError, Result};
 use crate::types::*;
 
@@ -115,15 +116,14 @@ impl Engine {
     pub fn cached_counts(&self, account_id: String) -> Result<Vec<LabelCount>> {
         let open = self.connect(&account_id)?;
         let meta: Meta = open.store.load(listing::META).unwrap_or_default();
-        let mut counts: Vec<LabelCount> = meta
-            .counts
-            .into_iter()
-            .map(|(label_id, (unread, total))| LabelCount {
-                label_id,
-                unread,
-                total,
-            })
-            .collect();
+        let mut counts =
+            open.without_waiting(meta.counts.into_iter().map(|(label_id, (unread, total))| {
+                LabelCount {
+                    label_id,
+                    unread,
+                    total,
+                }
+            }));
         counts.sort_by(|a, b| a.label_id.cmp(&b.label_id));
         Ok(counts)
     }
@@ -151,13 +151,25 @@ impl Engine {
     /// with the changes made. Snoozed and Reminders also have the snoozes kept here.
     /// `next_page` is where the page after those threads starts: hand it to `load_more`;
     /// `None` when the server has no more. An inbox never lists blocked mail (in the
-    /// Blocked label, or from a blocked sender), so it may hold fewer threads than a page,
+    /// Blocked label, or from a blocked sender) nor mail that waits in the Screener
+    /// (`screener_waiting`), so it may hold fewer threads than a page,
     /// even none, with a `next_page` still after them. Nothing is kept when it fails.
     /// Network.
     pub fn refresh_mailbox(&self, account_id: String, mailbox: Mailbox) -> Result<ThreadPage> {
         let open = self.connect(&account_id)?;
         let (view, label) = mailbox.view();
-        let refreshed = listing::refresh(&*open.client, &open.store, view, label)?;
+        let list = || {
+            self.judged(&open, || {
+                listing::refresh(&*open.client, &open.store, view, label)
+            })
+        };
+        let shown_again = open.shown_again.load(Ordering::SeqCst);
+        let mut refreshed = list()?;
+        // Someone was let in meanwhile, whose mail this listing left out: once more.
+        if listing::inbox_like(view) && open.shown_again.load(Ordering::SeqCst) != shown_again {
+            listing::show_again(&open.store, &[])?;
+            refreshed = list()?;
+        }
         let mut list = refreshed.rows;
         let kept = snooze::list(&open.store);
         // As the Mac lists them: Snoozed has Gmail's own and the ones kept here; Reminders,
@@ -197,7 +209,9 @@ impl Engine {
     ) -> Result<ThreadPage> {
         let open = self.connect(&account_id)?;
         let (view, label) = mailbox.view();
-        let (fresh, next_page) = listing::more(&*open.client, &open.store, view, label, &page)?;
+        let (fresh, next_page) = self.judged(&open, || {
+            listing::more(&*open.client, &open.store, view, label, &page)
+        })?;
         Ok(ThreadPage {
             threads: self.rows_in(Some(&account_id), view, &fresh),
             next_page,
@@ -316,11 +330,20 @@ impl Engine {
                     .map(|(id, open)| {
                         let open = open.as_ref().ok().map(Arc::clone);
                         let id = id.clone();
+                        let judge = |open: &Open, rows: &[Row]| {
+                            self.judged(open, || {
+                                screener::judge_first_rows(&*open.client, &open.store, view, rows)
+                            })
+                        };
                         scope.spawn(move || {
                             let result = match open {
                                 Some(open) => {
                                     listing::account_view(&*open.client, &id, view, None, count)
                                         .map(|(mut rows, next, unread)| {
+                                            judge(&open, &rows);
+                                            let unread = unread.saturating_sub(
+                                                screener::load(&open.store).unread(view.base()),
+                                            );
                                             Screen::load(&open.store).drop_rows(view, &mut rows);
                                             (rows, next, unread)
                                         })

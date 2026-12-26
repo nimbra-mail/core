@@ -607,6 +607,7 @@ mod tests {
             Arc::new(crate::engine::Open {
                 client,
                 store: Arc::new(nimbra_core::store::Store::temp()),
+                shown_again: Default::default(),
             }),
         );
         engine
