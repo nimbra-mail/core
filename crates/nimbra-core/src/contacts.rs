@@ -875,6 +875,9 @@ impl<P: Provider> Provider for Learning<P> {
     ) -> Result<Vec<Option<Vec<Summary>>>> {
         self.inner.message_rows(threads, recipient)
     }
+    fn message_row_of(&self, thread: &str, key: &str, message_id: &str) -> Option<String> {
+        self.inner.message_row_of(thread, key, message_id)
+    }
     fn message(&self, id: &str) -> Result<Message> {
         self.inner.message(id)
     }

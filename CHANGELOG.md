@@ -7,10 +7,46 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Added
 
 - **Composer templates.** `Settings::save_template` keeps a message's subject and text, with its formatting and pictures, to start others from; `rename_template`, `delete_template` and `restore_template` manage them. Up to 100, of 1 MB each and 2 MB together. They are kept in the settings and go into a settings backup; importing one that has templates replaces the ones on the device. iOS and Android keep templates from a backup but don't show them yet. An older version leaves them out when it saves its settings. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **The same email in several accounts as one row.** With `Preferences::deduplicate_mail` on, every account's inbox shows it once (`ThreadRow::copies`), it counts once on the badge (`AllInboxesPage::duplicate_unread`, `Engine::duplicate_unread`) and `check_for_changes` names it once. `apply_to_copies` does an action in each account and `undo_on_copies` undoes it, `copy_to_answer` says which account to reply from, and `combine_rows` does the same for lists of single messages. In the engine: `listing::combine_copies`, `listing::reply_account` and `Settings::account_rank`.
+- **Private notes on conversations.** The desktop app's `notes` module, reading and writing the same record: one note for each conversation, encrypted on the device and never sent. `Engine::note`, `notes`, `search_notes` and `set_note`; `search` and `search_messages` find conversations by their notes and take `has:note`; a settings backup carries them; removing an account forgets them. Notes that cannot be read are an error, and are never written over.
+- **Sign-in codes.** `sign_in_code` gives the code a message brings, in every language the desktop app reads, and none for Spam, mail that failed its sender check or the account's own mail. In the engine: `codes`.
+- **Quoted history.** `MailMessage::quoted_from` says where a message's quoted history starts, and `split_quoted_html` cuts its HTML there. In the engine: `quoted`.
+- **The missing attachment check.** `mentions_attachment` finds the word that speaks of an attachment, in the app's language and in English. In the engine: `attachment_words`.
+- **One-press unsubscribe.** `MailMessage::one_click` says when a list takes it, and `leave_mailing_list` asks the list, only at a public https address.
+- **Cancel a waiting message.** `Engine::cancel_send` puts a message that waits to be sent in Drafts and never sends it, also when Drafts can only be reached later (`CatchUpResult::called_back`) or after a restart.
+- **A separate sign-in for the outgoing server.** `MailServers::smtp_username` with `add_imap_account_with_smtp_password` and `update_imap_passwords`; `Account::smtp_username` says which accounts have one.
+- `Engine::start_answer_to` replies to or forwards any message of a conversation, by its `MailMessage::key`, on every kind of account.
+- `MailMessage::row_id` is the id of the message's own row, for `start_answer` and the other calls that take one, on every kind of account. In the engine: `Provider::message_row_of`.
+- **Change the time of a scheduled message, or send it now.** `Engine::reschedule` changes the time alone, without saving the draft again. `Engine::send_scheduled_now` sends that one message and nothing else that is due; one that is refused keeps its time. In the engine: `scheduled::hold`, which keeps a message from being sent while its draft is saved or its entry changed.
+- `Engine::set_account_name` sets the name mail is sent with (`Account::name`), `set_default_from` the address new mail starts from (`Account::default_from`, `new_mail_from`), and `set_signature_shared` lets every account use a signature (`SignatureInfo::shared`).
+- `typed_jmap_server` turns a JMAP server typed by hand into its session URL. In the engine: `jmap::normalize_jmap_url`.
 
 ### Breaking
 
 - `Settings` and `Backup` have a new field, `templates`. The Swift and Kotlin APIs are unchanged.
+
+### Fixed
+
+- **A scheduled message whose draft is edited is still sent.** On IMAP, Microsoft and JMAP accounts a saved draft gets a new id, and the send-later list kept the old one: at its time the message was reported gone and never sent. `Engine::save_draft` now moves the entry to the new id, with the same time and the new subject, and `SavedDraft::stale_schedule` says when the list could not be written. While the message is being sent, the save is refused.
+- **A scheduled message edited into one that cannot be sent never goes as it was before the edit.** Without a recipient, too large, or with no key for the protection it asks for, `Engine::save_draft` takes it off the send-later list before saving (`SavedDraft::unscheduled`), and `schedule_send` before it refuses.
+- **A scheduled message never goes to someone removed from it.** When its draft could not be saved (offline, say), the version from before the edit stayed scheduled. Now it does only if its recipients and protection are the same; otherwise it is taken off the send-later list. An edit that takes someone out, moves them to another field or changes the protection takes the message off the list before the draft is saved and puts it back after: should the app end in between, it is in Drafts, not scheduled. What the scheduled version goes to is kept on the device beside its entry, encrypted, so this holds offline too. In the engine: `scheduled::Audience`, `Hold::set_aside`.
+- **Undo send puts a schedule back only for the same recipients and protection** as the message just taken back. In the engine: `scheduled::Released`.
+- Importing a settings backup keeps the outgoing server's own user name, and signing in asks for that server's own password.
+- An email is one row with its copies when its sender is verified in each account. Mail from a provider that does not check senders is not combined. In the engine: `mail::EmailKey`.
+- **Undo made before the offline queue went out holds.** `Engine::apply`, `apply_many` and `undo_on_copies` put a change on a thread that has one waiting after it, where the older one was made last and undid it. In the engine: `outbox::queue_behind`.
+- **A cancelled message is never sent after a restart**, also when the disk was full as it was cancelled: `OutgoingSend::is_kept` then says it is not kept.
+- `OutgoingSend::undo` never says a message was taken back that is leaving at that moment. In the engine: `Job::take_back`.
+- **A scheduled message sent by hand is never lost to a crash, nor sent twice after one.** `Engine::queue_send` keeps the message before its schedule goes, and at the next launch the message kept is the one that goes.
+- **Hidden recipients of an encrypted message (S/MIME) who were sent theirs never get another** when the rest failed at its time and it is then sent by hand, taken back, edited or cancelled. In the engine: `scheduled::served`.
+- `Engine::cancel_scheduled` says when it is too late (`Invalid`), where it said the message was cancelled while it was being sent.
+- **Notes are no longer lost or brought back** when two are changed at once, and a removed account's notes go even if they could not be read as it was removed (`notes::load_for`).
+- One unreadable note in a settings backup no longer leaves out all of them: `BackupReview::unreadable_notes` counts those skipped.
+- An account removed while its new password is checked leaves no password behind, and when a new password cannot be kept, the outgoing server's old one stays.
+- `Engine::start_answer_to` also takes a message's `row_id`, which finds one that moved to another folder since it was read (IMAP and Microsoft).
+- Clearing the kept mail no longer forgets which hidden recipients of a scheduled encrypted message were already sent theirs.
+- **A scheduled message is on the list once.** `schedule_send` for one already scheduled replaces its entry, where a new draft id left both. `delete_draft` and `queue_send` take the draft's entry off, and `OutgoingSend::undo` puts it back.
+- A message moved to a later time, or taken off the list, just as the due ones are sent (`Engine::send_due`) no longer goes with them.
+- **Mail from the apps carries the account's name.** `Engine` sent mail from an account's own address without the name kept for it (one brought by a Mac's backup, say); it now goes out with it, as from the desktop app. Gmail puts on its own, as before.
 
 ## [0.1.130] - 2026-12-25
 

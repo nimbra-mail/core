@@ -169,13 +169,19 @@ impl Connection {
                     servers.imap.port,
                     servers.imap.security,
                 );
+                // With its own user name, when it has one.
+                let smtp_username = servers.smtp.username.take().unwrap_or_default();
                 servers.smtp = crate::servers::Server::new(
                     &servers.smtp.host,
                     servers.smtp.port,
                     servers.smtp.security,
-                );
+                )
+                .signing_in_as(&smtp_username);
                 servers.username = servers.username.trim().to_string();
-                if servers.check().is_err() || !login_ok(&servers.username) {
+                if servers.check().is_err()
+                    || !login_ok(&servers.username)
+                    || !login_ok(servers.smtp_username())
+                {
                     return None;
                 }
                 if oauth.as_deref().is_some_and(|o| !OAUTH.contains(&o)) {
@@ -1587,7 +1593,8 @@ mod tests {
             username: "cy".into(),
             imap: crate::servers::Server::new("127.0.0.1", 1143, Security::StartTls)
                 .trusting("ab12cd34"),
-            smtp: crate::servers::Server::new("smtp.example.org", 465, Security::Tls),
+            smtp: crate::servers::Server::new("smtp.example.org", 465, Security::Tls)
+                .signing_in_as("relay-user"),
         });
         imap.set_nickname("Bridge");
         let mut microsoft = account("d1", "di@outlook.example");
@@ -1644,6 +1651,9 @@ mod tests {
         assert_eq!(servers.imap.security, Security::StartTls);
         // A certificate is trusted on the device that trusted it, never from a file.
         assert_eq!(servers.imap.certificate, None);
+        // Its outgoing server signs in apart still, with a password of its own.
+        assert!(servers.smtp_has_own_login());
+        assert_eq!(servers.smtp_username(), "relay-user");
         assert_eq!(cy.nickname, "Bridge");
         let di = find("di@outlook.example");
         assert_eq!(di.oauth.as_deref(), Some("microsoft"));
@@ -1658,6 +1668,26 @@ mod tests {
         assert_eq!(plan.accounts.len(), 5);
         assert!(plan.added.is_empty());
         assert_eq!(into.accounts.len(), 5);
+    }
+
+    #[test]
+    fn an_outgoing_servers_own_name_from_a_file_is_checked() {
+        let read = |name: serde_json::Value| {
+            let connection =
+                Connection::of(every_kind().accounts.iter().find(|a| a.id == "c1").unwrap());
+            let mut file = serde_json::to_value(connection).unwrap();
+            file["servers"]["smtp"]["username"] = name;
+            let read: Connection = serde_json::from_value(file).unwrap();
+            read.checked().map(|connection| match connection {
+                Connection::Servers { servers, .. } => servers.smtp.username,
+                _ => panic!("not its servers"),
+            })
+        };
+        assert_eq!(read(" relay ".into()), Some(Some("relay".into())));
+        // Blank is none, as when typed.
+        assert_eq!(read("  ".into()), Some(None));
+        assert_eq!(read("relay\r\nRCPT".into()), None);
+        assert_eq!(read("r".repeat(MAX_LOGIN + 1).into()), None);
     }
 
     #[test]

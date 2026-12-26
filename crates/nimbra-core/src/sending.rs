@@ -271,12 +271,9 @@ impl Job {
                 outgoing: &outgoing,
             },
         };
-        let saved = if stage == Stage::Out {
-            store.checkpoint(&self.name, &written)
-        } else {
-            store.save(&self.name, &written)
-        }
-        .is_ok();
+        // Whatever it says must outlive a power cut: that it is kept, that it may have gone,
+        // or that it is not to go.
+        let saved = store.checkpoint(&self.name, &written).is_ok();
         // Taken back while it was written: what was just written goes too. Here or in
         // `forget`, whichever is last, as both look under the lock.
         let state = self.state();
@@ -291,12 +288,45 @@ impl Job {
         saved
     }
 
+    /// `keep` for one called back (`call_back`). When it cannot be written (a full disk), what
+    /// was there from before goes, so that the next launch never sends it: it is then in
+    /// memory alone, and `kept` says so. Blocking.
+    pub fn keep_called_back(&self) -> bool {
+        if self.write() {
+            return true;
+        }
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
+        if let Some(store) = state.store.clone() {
+            store.remove(&self.name);
+            if store.has_record(&self.name).unwrap_or(true) {
+                eprintln!("nimbra: could not take a cancelled message off the disk");
+            }
+            // Its claim's file went too: the next write takes another.
+            state.claim = None;
+        }
+        false
+    }
+
     /// Taken back or handed on: nothing is left of it on disk. This does not wait for a
     /// write under way (that removes what it wrote itself), nor for a background thread,
     /// as quitting straight after Undo must not send it.
     pub fn forget(&self) {
+        self.end(|_| true);
+    }
+
+    /// `forget`, unless it is on its way or over: whether it was taken back. One look and one
+    /// change, so it is never sent and taken back both.
+    pub fn take_back(&self) -> bool {
+        self.end(|stage| matches!(stage, Stage::Held | Stage::Refused))
+    }
+
+    fn end(&self, may: impl Fn(Stage) -> bool) -> bool {
         let store = {
             let mut state = self.state();
+            if !may(state.stage) {
+                return false;
+            }
             state.stage = Stage::Over;
             state.store.clone()
         };
@@ -304,6 +334,7 @@ impl Job {
             store.remove(&self.name);
         }
         self.changed.notify_all();
+        true
     }
 
     /// The draft saved since Send, which sending then uses up.
@@ -441,6 +472,25 @@ impl Job {
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }
+}
+
+/// Whether a message kept in `store` waits to go with this draft, which it uses up: its
+/// send-later entry, left by a crash as it was queued, must not go too. Blocking (disk).
+pub fn on_its_way(store: &Store, draft_id: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Kept {
+        stage: Stage,
+        mail: Of,
+    }
+    #[derive(Deserialize)]
+    struct Of {
+        draft_id: Option<String>,
+    }
+    let names = store.scan_names(RECORD).0;
+    names
+        .iter()
+        .filter_map(|name| store.load::<Kept>(name))
+        .any(|kept| kept.stage == Stage::Held && kept.mail.draft_id.as_deref() == Some(draft_id))
 }
 
 /// Sends each Bcc recipient S/MIME would show to the others a message of their own
@@ -736,6 +786,63 @@ mod tests {
         assert_eq!(fake.drafts.lock().unwrap()[&id].files[0].bytes, [7; 9]);
         assert!(fake.sent.lock().unwrap().is_empty());
         assert!(Job::left_behind("", &client, &store).is_empty());
+    }
+
+    #[test]
+    fn a_message_taken_back_as_it_goes_is_sent_or_taken_back_never_both() {
+        use crate::testing::Fake;
+        for _ in 0..200 {
+            let fake = Fake::new("me@example.com");
+            let store = Some(Arc::new(Store::temp()));
+            let job = Job::new(String::new(), 1, fake.clone(), store, with_file(vec![1])).unwrap();
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let sending = std::thread::spawn({
+                let (job, start) = (job.clone(), start.clone());
+                move || {
+                    start.wait();
+                    job.send().is_some()
+                }
+            });
+            start.wait();
+            let taken_back = job.take_back();
+            assert_ne!(sending.join().unwrap(), taken_back);
+            assert_eq!(fake.sent.lock().unwrap().is_empty(), taken_back);
+        }
+    }
+
+    #[test]
+    fn only_a_message_that_waits_to_go_uses_up_its_draft() {
+        let fake = crate::testing::Fake::new("me@example.com");
+        let store = Arc::new(Store::temp());
+        let mail = QueuedMail {
+            draft_id: Some("draft".into()),
+            ..with_file(vec![1])
+        };
+        let job = Job::new(String::new(), 1, fake, Some(store.clone()), mail).unwrap();
+        assert!(!on_its_way(&store, "draft"));
+        assert!(job.keep());
+        assert!(on_its_way(&store, "draft") && !on_its_way(&store, "other"));
+        // Cancelled, or perhaps sent: its draft can be scheduled anew.
+        assert!(job.call_back() && job.keep_called_back());
+        assert!(!on_its_way(&store, "draft"));
+    }
+
+    #[test]
+    fn a_message_called_back_on_a_full_disk_is_not_sent_by_the_next_run() {
+        let fake = crate::testing::Fake::new("me@example.com");
+        let client: Arc<mail::Client> = fake.clone();
+        let (job, store) = job(&fake, with_file(vec![1]));
+        assert!(job.keep() && job.call_back());
+        store.full.store(true, Ordering::SeqCst);
+        assert!(!job.keep_called_back() && !job.kept());
+        assert!(Job::left_behind("", &client, &store).is_empty());
+        // Room again: kept for Drafts, and still this one's.
+        store.full.store(false, Ordering::SeqCst);
+        assert!(job.keep_called_back() && job.kept());
+        assert!(Job::left_behind("", &client, &store).is_empty());
+        drop(job);
+        let found = Job::left_behind("", &client, &store);
+        assert_eq!(found[0].stage(), Stage::Writing);
     }
 
     #[test]

@@ -274,30 +274,15 @@ impl Engine {
     /// Every account's `mailbox` as kept, newest first, each row with its account: the
     /// accounts of the Space shown (`space_accounts`). The inbox categories leave out the
     /// accounts that have none, and Important the accounts with their own servers. Not for a
-    /// label: labels are each account's own. Disk.
+    /// label: labels are each account's own. With `Preferences::deduplicate_mail` on, the
+    /// same email in several accounts' inboxes is one row (`ThreadRow::copies`), here and in
+    /// `every_mailbox`. Disk.
     pub fn cached_every_mailbox(&self, mailbox: Mailbox) -> Result<Vec<ThreadRow>> {
         let view = every_view(&mailbox)?;
-        let mut all: Vec<Row> = Vec::new();
-        for account in self.listed_accounts() {
-            if !self.lists_in_every(view, &account) {
-                continue;
-            }
-            // One that cannot be opened (signed out, or removed meanwhile) is left out.
-            let Ok(open) = self.connect(&account.id) else {
-                continue;
-            };
-            all.extend(
-                // Each account keeps its own: every account's together is kept nowhere.
-                listing::stored(&open.store, view.base(), None)
-                    .into_iter()
-                    .map(|mut row| {
-                        row.account = Some(account.id.clone());
-                        row
-                    }),
-            );
-        }
-        listing::sort_newest_first(&mut all);
-        Ok(self.rows_in(None, view, &all))
+        let mut accounts = self.listed_accounts();
+        accounts.retain(|account| self.lists_in_every(view, account));
+        let (rows, _) = self.combined(view, self.kept_rows(view.base(), &accounts));
+        Ok(self.shown_rows(None, view, rows))
     }
 
     /// All inboxes: the newest `per_account` inbox threads of every account (in whole
@@ -369,10 +354,12 @@ impl Engine {
             })
             .collect();
         unread.sort_by(|a, b| a.label_id.cmp(&b.label_id));
+        let (rows, duplicate_unread) = self.combined(view, all.rows);
         Ok(AllInboxesPage {
-            threads: self.rows_in(None, view, &all.rows),
+            threads: self.shown_rows(None, view, rows),
             unread,
             failed_accounts: all.failed as u32,
+            duplicate_unread,
         })
     }
 
@@ -384,7 +371,8 @@ impl Engine {
         let thread = MailThread {
             id: thread_id.clone(),
             messages: messages.iter().map(MailMessage::from).collect(),
-        };
+        }
+        .named(&*open.client);
         if listing::keep_thread(&open.store, &thread_id, messages).is_err() {
             eprintln!("nimbra: could not keep a thread on the device");
         }
@@ -401,7 +389,13 @@ impl Engine {
         let open = self.connect(&account_id)?;
         Ok(listing::kept_thread(&open.store, &thread_id)
             .as_ref()
-            .map(MailThread::from))
+            .map(|row| {
+                let thread = MailThread {
+                    id: thread_id.clone(),
+                    ..MailThread::from(row)
+                };
+                thread.named(&*open.client)
+            }))
     }
 }
 

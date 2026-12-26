@@ -4,10 +4,12 @@
 //! checks a file and puts it in place.
 //!
 //! The file never holds a sign-in (passwords and tokens stay in the Keychain), mail, or a
-//! certificate trusted on one device. Accounts are kept by their address, so a Mac's file
-//! brings its accounts here: those not here yet are added signed out, to sign in to.
+//! certificate trusted on one device. The user's notes on conversations are in it, as on the
+//! Mac (their words, without the conversations' subjects). Accounts are kept
+//! by their address, so a Mac's file brings its accounts here: those not here yet are added signed out, to sign in to.
 
 use nimbra_core::backup::{self, Backup, Plan};
+use nimbra_core::notes::{self, Notes};
 
 use crate::engine::{Engine, locked};
 use crate::error::{NimbraError, Result};
@@ -36,6 +38,49 @@ const MAC_ONLY: &[&str] = &[
     "compose_in_window",
 ];
 
+/// The Mac's part of a backup for its notes (`Notes::for_backup`), which this app shares.
+const NOTES: &str = "notes";
+/// This app's part of a backup: preferences the Mac keeps with its list's look (`LIST`).
+/// Kept apart from that, which a Mac reads as a whole: one written here would put its other
+/// list settings back to their defaults.
+const MOBILE: &str = "mobile";
+/// The Mac's part for its list's look, whose preferences this app has are read from it.
+const LIST: &str = "list";
+
+/// The preferences in `MOBILE`, as the Mac names them in `LIST`: what a file has of them.
+struct Look {
+    deduplicate_mail: Option<bool>,
+    note_color: Option<serde_json::Value>,
+    hide_row_notes: Option<bool>,
+}
+
+impl Look {
+    /// What a backup's app part has of them: one that is not as it should be, nothing.
+    fn of(backup: &Backup) -> Self {
+        let part = backup.app.get(MOBILE).or_else(|| backup.app.get(LIST));
+        let read = |key: &str| part.and_then(|part| part.get(key));
+        Look {
+            deduplicate_mail: read("deduplicate_mail").and_then(serde_json::Value::as_bool),
+            note_color: read("note_color").cloned(),
+            hide_row_notes: read("hide_row_notes").and_then(serde_json::Value::as_bool),
+        }
+    }
+
+    fn apply(self, settings: &mut nimbra_core::settings::Settings) {
+        if let Some(on) = self.deduplicate_mail {
+            settings.deduplicate_mail = on;
+        }
+        if let Some(color) = self.note_color {
+            let color = color.as_u64().and_then(|color| u32::try_from(color).ok());
+            settings.note_color =
+                color.and_then(|color| crate::notes::note_color(&crate::notes::hex(color)));
+        }
+        if let Some(hide) = self.hide_row_notes {
+            settings.hide_row_notes = hide;
+        }
+    }
+}
+
 /// What importing a backup does (`Engine::review_settings_backup`), by the file's
 /// addresses, to show before the user goes ahead.
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
@@ -54,6 +99,10 @@ pub struct BackupReview {
     /// yours."); 0 when it has fewer than two, and the device's are left as they are.
     #[uniffi(default = 0)]
     pub spaces: u32,
+    /// How many of the file's notes cannot be read (damaged, or another version's): they are
+    /// left out, and everything else is imported.
+    #[uniffi(default = 0)]
+    pub unreadable_notes: u32,
 }
 
 impl BackupReview {
@@ -63,8 +112,15 @@ impl BackupReview {
             added: plan.added,
             missing: plan.missing,
             spaces: crate::spaces::spaces_in(&backup.spaces),
+            unreadable_notes: u32::try_from(notes_in(backup).1).unwrap_or(u32::MAX),
         }
     }
+}
+
+/// A backup's notes, and how many cannot be read.
+fn notes_in(backup: &Backup) -> (Notes, usize) {
+    let kept = backup.app.get(NOTES);
+    kept.map_or_else(Default::default, Notes::in_backup)
 }
 
 /// The name a backup is offered under ("Nimbra Settings.json"), as on the Mac. Memory only.
@@ -85,9 +141,32 @@ impl Engine {
     /// and for each account how it is reached (Gmail, its servers, its JMAP server: never
     /// its password or token), its name, nickname, colour, typed aliases, signatures and
     /// label colours, by its address. The Mac imports it, and keeps its own preferences
-    /// for what this app does not set. Memory only.
+    /// for what this app does not set. The user's notes on conversations are in it, in plain
+    /// text like the rest: the app says so where it offers the export. Disk and Keychain
+    /// (the notes, the first time).
     pub fn export_settings(&self) -> Result<Vec<u8>> {
-        let bytes = backup::export(&locked(&self.settings), Default::default())?;
+        // Not a file without them when they cannot be read: it would pass for all there is.
+        self.load_notes()?;
+        let settings = locked(&self.settings).clone();
+        let accounts = settings.accounts.iter();
+        let kept = notes::read(|notes| {
+            notes.for_backup(accounts.map(|a| (a.id.as_str(), a.email.as_str())))
+        })
+        .unwrap_or_default();
+        let look = serde_json::json!({
+            "deduplicate_mail": settings.deduplicate_mail,
+            "note_color": settings.note_color,
+            "hide_row_notes": settings.hide_row_notes,
+        });
+        let mut app = std::collections::BTreeMap::new();
+        app.insert(MOBILE.to_string(), look);
+        if kept != Notes::default() {
+            let kept = serde_json::to_value(kept).map_err(|e| NimbraError::Failed {
+                message: e.to_string(),
+            })?;
+            app.insert(NOTES.to_string(), kept);
+        }
+        let bytes = backup::export(&settings, app)?;
         let mut file: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| NimbraError::Failed {
                 message: e.to_string(),
@@ -122,15 +201,30 @@ impl Engine {
     /// connection for that are not (their sign-in is all that is left: `SignedOut` for each
     /// until then). Accounts here that the file does not have keep theirs. Every value is
     /// checked and held to what Settings allows; signatures are cleaned as typed ones are.
-    /// What it did, as `review_settings_backup` said. Read `accounts` and `preferences`
-    /// again after. Disk.
+    /// Its notes on conversations are added to those here: where both have one, the newer
+    /// stays. What it did, as `review_settings_backup` said. Read `accounts` and
+    /// `preferences` again after. Disk and Keychain.
     pub fn import_settings_backup(&self, bytes: Vec<u8>) -> Result<BackupReview> {
         let backup = read(&bytes)?;
+        // One that cannot be read (`unreadable_notes`): the rest still count.
+        let brought = Some(notes_in(&backup).0).filter(|notes| *notes != Notes::default());
+        if brought.is_some() {
+            // Before anything changes: notes that cannot be read must not be written over.
+            self.load_notes()?;
+        }
         let mut plan = Plan::default();
+        let mut accounts: Vec<(String, String)> = Vec::new();
         self.change_settings(|settings| {
             plan = backup.apply(settings);
+            Look::of(&backup).apply(settings);
+            let here = settings.accounts.iter();
+            accounts = here.map(|a| (a.id.clone(), a.email.clone())).collect();
             Ok(())
         })?;
+        if let Some(brought) = brought {
+            let accounts = accounts.iter().map(|(id, email)| (&id[..], &email[..]));
+            notes::restore(brought.by_ids(accounts));
+        }
         // It may have changed how the accounts' inboxes are divided.
         self.tell_all_sorting();
         Ok(BackupReview::of(plan, &backup))
@@ -233,6 +327,34 @@ mod tests {
     }
 
     #[test]
+    fn an_imported_account_asks_for_its_outgoing_servers_own_password() {
+        let engine = engine();
+        let email = format!("relay-{}@example.com", mail::random_hex(4).unwrap());
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&mac_file(&email, "gone@example.com")).unwrap();
+        file["accounts"][0]["connection"]["servers"]["smtp"]["username"] = "relay-user".into();
+        engine
+            .import_settings_backup(serde_json::to_vec(&file).unwrap())
+            .unwrap();
+        let account = engine.accounts().into_iter().find(|a| a.email == email);
+        let account = account.unwrap();
+        assert_eq!(account.smtp_username.as_deref(), Some("relay-user"));
+        // Before either server is asked: these are not there, which would be said instead.
+        for typed in [None, Some("  ".to_string())] {
+            assert!(matches!(
+                engine.update_imap_passwords(account.id.clone(), "mailbox".into(), typed),
+                Err(NimbraError::Invalid { .. })
+            ));
+        }
+        assert!(matches!(
+            engine.update_imap_password(account.id.clone(), "mailbox".into()),
+            Err(NimbraError::Invalid { .. })
+        ));
+        assert_eq!(servers::stored_password(&account.id).unwrap(), None);
+        engine.remove_account(account.id).unwrap();
+    }
+
+    #[test]
     fn a_macs_backup_adds_its_accounts_signed_out_and_names_those_it_cannot() {
         let engine = engine();
         let email = format!("mac-{}@example.com", mail::random_hex(4).unwrap());
@@ -282,5 +404,81 @@ mod tests {
             }
             assert!(engine.import_settings_backup(bytes).is_err());
         }
+    }
+
+    #[test]
+    fn a_backup_brings_the_notes_and_this_apps_preferences_and_leaves_the_macs_list() {
+        let _held = locked(&crate::engine::tests::PREFERENCES);
+        let engine = engine();
+        let (id, _) = crate::engine::tests::fake_account(&engine, "kept-notes@example.com");
+        let set = |text: &str| {
+            engine
+                .set_note(id.clone(), "t".into(), text.into(), "Secret subject".into())
+                .unwrap()
+        };
+        assert!(set("Ask the landlord"));
+        let before = engine.preferences();
+        engine
+            .set_preferences(crate::Preferences {
+                deduplicate_mail: true,
+                note_color: Some("#4a86e8".into()),
+                hide_row_notes: true,
+                ..before.clone()
+            })
+            .unwrap();
+        let file = engine.export_settings().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        assert!(json["app"].get("list").is_none());
+        assert_eq!(json["app"]["mobile"]["note_color"], 0x4a86e8);
+        let kept = &json["app"]["notes"]["kept-notes@example.com"]["t"];
+        assert_eq!(kept["text"], "Ask the landlord");
+        assert!(!String::from_utf8(file.clone()).unwrap().contains("Secret"));
+
+        assert!(set(""));
+        engine.set_preferences(before.clone()).unwrap();
+        // Only this test's account: the others come and go with the tests alongside.
+        let mut json = json;
+        let accounts = json["accounts"].as_array_mut().unwrap();
+        accounts.retain(|a| a["email"] == "kept-notes@example.com");
+        assert_eq!(accounts.len(), 1);
+        accounts[0]["default"] = false.into();
+        // One note that cannot be read never costs the others.
+        json["app"]["notes"]["kept-notes@example.com"]["odd"] = 7.into();
+        let file = serde_json::to_vec(&json).unwrap();
+        let review = engine.review_settings_backup(file.clone()).unwrap();
+        assert_eq!(review.unreadable_notes, 1);
+        let imported = engine.import_settings_backup(file).unwrap();
+        assert_eq!(imported.unreadable_notes, 1);
+        let note = engine.note(id.clone(), "t".into()).unwrap().unwrap();
+        assert_eq!(note.text, "Ask the landlord");
+        let now = engine.preferences();
+        assert!(now.deduplicate_mail && now.hide_row_notes);
+        assert_eq!(now.note_color.as_deref(), Some("#4a86e8"));
+        engine.set_preferences(before).unwrap();
+        engine.remove_account(id).unwrap();
+    }
+
+    #[test]
+    fn the_macs_list_preferences_are_read_and_nonsense_is_left_out() {
+        let look = |app: serde_json::Value| {
+            let bytes =
+                backup::export(&Settings::default(), serde_json::from_value(app).unwrap()).unwrap();
+            let mut settings = Settings::default();
+            Look::of(&Backup::read(&bytes).unwrap()).apply(&mut settings);
+            (
+                settings.deduplicate_mail,
+                settings.note_color,
+                settings.hide_row_notes,
+            )
+        };
+        let mac = serde_json::json!({"list": {
+            "deduplicate_mail": true, "note_color": 0x4a86e8, "hide_row_notes": true, "x": 1
+        }});
+        assert_eq!(look(mac), (true, Some(0x4a86e8), true));
+        let odd = serde_json::json!({"mobile": {
+            "deduplicate_mail": "yes", "note_color": 1, "hide_row_notes": 3
+        }});
+        assert_eq!(look(odd), (false, None, false));
+        assert_eq!(look(serde_json::json!({"list": []})), (false, None, false));
     }
 }

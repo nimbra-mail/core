@@ -247,7 +247,7 @@ pub fn is_local(host: &str) -> bool {
 
 /// A certificate's SHA-256 fingerprint, as `CertificateProblem::Local` and
 /// `Server::certificate` have it: lowercase hex.
-fn fingerprint(certificate: &CertificateDer<'_>) -> String {
+pub(crate) fn fingerprint(certificate: &CertificateDer<'_>) -> String {
     use sha2::Digest as _;
     sha2::Sha256::digest(certificate.as_ref())
         .iter()
@@ -330,7 +330,7 @@ fn local_config(verifier: &Arc<LocalVerifier>, post_quantum: bool) -> Arc<Client
 
 /// aws-lc-rs, offering the key exchanges in order (the hybrid first when `post_quantum`) and
 /// the 256-bit ciphers before AES-128. AES-128 stays last: TLS 1.3 servers need only that one.
-fn provider(post_quantum: bool) -> CryptoProvider {
+pub(crate) fn provider(post_quantum: bool) -> CryptoProvider {
     use rustls::crypto::aws_lc_rs::{self, cipher_suite as suite, kx_group};
     let mut kx_groups = Vec::with_capacity(4);
     if post_quantum {

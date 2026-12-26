@@ -823,6 +823,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_snooze_times(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_typed_jmap_server(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_func_undo_action(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_settings_backup_file_name(
@@ -843,6 +845,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_is_nimbra_link(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_leave_mailing_list(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_func_message_link(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_parse_mailto(
@@ -859,9 +863,23 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_snooze_text_examples(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_note_default_color(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_note_line(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_note_links(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_note_max_chars(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_func_is_openpgp_key_file(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_use_shared_folder(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_mentions_attachment(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_sign_in_code(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_func_split_quoted_html(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_func_send_later_times(
     ): Int
@@ -895,11 +913,17 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_role_folders(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_account_name(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_set_always_bcc(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_set_avatar_color(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_default_from(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_set_role_folder(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_signature_shared(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_turn_account_off(
     ): Int
@@ -925,6 +949,18 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_start_answer(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_start_answer_to(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_apply_to_copies(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_combine_rows(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_copy_to_answer(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_duplicate_unread(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_undo_on_copies(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_account_photo(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_accounts(
@@ -932,6 +968,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nimbra_ffi_checksum_method_engine_add_alias(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_add_imap_account(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_add_imap_account_with_smtp_password(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_add_jmap_account(
     ): Int
@@ -1093,6 +1131,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_update_imap_password(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_update_imap_passwords(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_update_jmap_token(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_update_signature(
@@ -1134,6 +1174,14 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nimbra_ffi_checksum_method_engine_read_message(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_search_messages(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_note(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_notes(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_search_notes(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_note(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_add_attached_openpgp_key(
     ): Int
@@ -1197,6 +1245,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_cancel_scheduled(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_cancel_send(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_catch_up(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_file_sent_copies(
@@ -1205,6 +1255,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_queue_send(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_reschedule(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_schedule_send(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_scheduled_sends(
@@ -1212,6 +1264,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nimbra_ffi_checksum_method_engine_send_due(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_send_due_with_report(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_send_scheduled_now(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_unsent(
     ): Int
@@ -1358,11 +1412,17 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_nimbra_ffi_fn_method_engine_role_folders(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_account_name(`ptr`: Long,`accountId`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_set_always_bcc(`ptr`: Long,`accountId`: RustBuffer.ByValue,`addresses`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_set_avatar_color(`ptr`: Long,`address`: RustBuffer.ByValue,`color`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_default_from(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_set_role_folder(`ptr`: Long,`accountId`: RustBuffer.ByValue,`role`: RustBuffer.ByValue,`labelId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_signature_shared(`ptr`: Long,`signatureId`: RustBuffer.ByValue,`shared`: Byte,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_turn_account_off(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
@@ -1388,6 +1448,18 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_start_answer(`ptr`: Long,`accountId`: RustBuffer.ByValue,`threadId`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`dateText`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_start_answer_to(`ptr`: Long,`accountId`: RustBuffer.ByValue,`threadId`: RustBuffer.ByValue,`messageKey`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`dateText`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_apply_to_copies(`ptr`: Long,`copies`: RustBuffer.ByValue,`action`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_combine_rows(`ptr`: Long,`mailbox`: RustBuffer.ByValue,`rows`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_copy_to_answer(`ptr`: Long,`copies`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_duplicate_unread(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Int
+    external fun uniffi_nimbra_ffi_fn_method_engine_undo_on_copies(`ptr`: Long,`done`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_account_photo(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_accounts(`ptr`: Long,uniffi_out_err: Pointer, 
@@ -1395,6 +1467,8 @@ internal object UniffiLib {
     external fun uniffi_nimbra_ffi_fn_method_engine_add_alias(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_add_imap_account(`ptr`: Long,`email`: RustBuffer.ByValue,`servers`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_add_imap_account_with_smtp_password(`ptr`: Long,`email`: RustBuffer.ByValue,`servers`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,`smtpPassword`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_add_jmap_account(`ptr`: Long,`email`: RustBuffer.ByValue,`sessionUrl`: RustBuffer.ByValue,`token`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1556,6 +1630,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_update_imap_password(`ptr`: Long,`accountId`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_update_imap_passwords(`ptr`: Long,`accountId`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,`smtpPassword`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_update_jmap_token(`ptr`: Long,`accountId`: RustBuffer.ByValue,`token`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_update_signature(`ptr`: Long,`signatureId`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`html`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1598,6 +1674,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_search_messages(`ptr`: Long,`accountId`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`page`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_note(`ptr`: Long,`accountId`: RustBuffer.ByValue,`threadId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_notes(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_search_notes(`ptr`: Long,`accountId`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_note(`ptr`: Long,`accountId`: RustBuffer.ByValue,`threadId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`subject`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_nimbra_ffi_fn_method_engine_add_attached_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,`attachmentId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_discover_openpgp_key(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1660,6 +1744,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_cancel_scheduled(`ptr`: Long,`accountId`: RustBuffer.ByValue,`draftId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_cancel_send(`ptr`: Long,`send`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_catch_up(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_file_sent_copies(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1668,6 +1754,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_queue_send(`ptr`: Long,`accountId`: RustBuffer.ByValue,`message`: RustBuffer.ByValue,`draftId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_nimbra_ffi_fn_method_engine_reschedule(`ptr`: Long,`accountId`: RustBuffer.ByValue,`draftId`: RustBuffer.ByValue,`atMs`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_schedule_send(`ptr`: Long,`accountId`: RustBuffer.ByValue,`message`: RustBuffer.ByValue,`draftId`: RustBuffer.ByValue,`atMs`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_scheduled_sends(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1675,6 +1763,8 @@ internal object UniffiLib {
     external fun uniffi_nimbra_ffi_fn_method_engine_send_due(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_send_due_with_report(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_send_scheduled_now(`ptr`: Long,`accountId`: RustBuffer.ByValue,`draftId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_unsent(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1814,6 +1904,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_snooze_times(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_typed_jmap_server(`typed`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_undo_action(`action`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_settings_backup_file_name(uniffi_out_err: Pointer, 
@@ -1834,6 +1926,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_is_nimbra_link(`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
+    external fun uniffi_nimbra_ffi_fn_func_leave_mailing_list(`link`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_message_link(`messageId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_parse_mailto(`link`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1850,10 +1944,24 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_snooze_text_examples(`english`: Byte,`brief`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_note_default_color(uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_note_line(`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_note_links(`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_note_max_chars(uniffi_out_err: Pointer, 
+    ): Int
     external fun uniffi_nimbra_ffi_fn_func_is_openpgp_key_file(`mime`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_nimbra_ffi_fn_func_use_shared_folder(`folder`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nimbra_ffi_fn_func_mentions_attachment(`written`: RustBuffer.ByValue,`language`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_sign_in_code(`subject`: RustBuffer.ByValue,`message`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_func_split_quoted_html(`html`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_send_later_times(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_func_add_signature_picture(`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -2027,6 +2135,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_func_snooze_times() and 0xFFFF) != 49777) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_typed_jmap_server() and 0xFFFF) != 22454) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_func_undo_action() and 0xFFFF) != 19290) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2057,6 +2168,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_func_is_nimbra_link() and 0xFFFF) != 62243) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_leave_mailing_list() and 0xFFFF) != 54632) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_func_message_link() and 0xFFFF) != 60545) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2081,10 +2195,31 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_func_snooze_text_examples() and 0xFFFF) != 32921) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_note_default_color() and 0xFFFF) != 38388) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_note_line() and 0xFFFF) != 12783) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_note_links() and 0xFFFF) != 51342) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_note_max_chars() and 0xFFFF) != 41958) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_func_is_openpgp_key_file() and 0xFFFF) != 37096) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_func_use_shared_folder() and 0xFFFF) != 1751) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_mentions_attachment() and 0xFFFF) != 59349) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_sign_in_code() and 0xFFFF) != 36421) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_func_split_quoted_html() and 0xFFFF) != 20268) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_func_send_later_times() and 0xFFFF) != 41834) {
@@ -2135,13 +2270,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_role_folders() and 0xFFFF) != 51350) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_account_name() and 0xFFFF) != 36999) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_always_bcc() and 0xFFFF) != 13976) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_avatar_color() and 0xFFFF) != 45859) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_default_from() and 0xFFFF) != 14684) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_role_folder() and 0xFFFF) != 56920) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_signature_shared() and 0xFFFF) != 16621) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_turn_account_off() and 0xFFFF) != 15681) {
@@ -2150,10 +2294,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_turn_account_on() and 0xFFFF) != 18276) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_export_settings() and 0xFFFF) != 57551) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_export_settings() and 0xFFFF) != 39124) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_settings_backup() and 0xFFFF) != 7120) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_settings_backup() and 0xFFFF) != 9429) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_review_settings_backup() and 0xFFFF) != 15843) {
@@ -2180,6 +2324,24 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_start_answer() and 0xFFFF) != 20709) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_start_answer_to() and 0xFFFF) != 63448) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_apply_to_copies() and 0xFFFF) != 30988) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_combine_rows() and 0xFFFF) != 15313) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_copy_to_answer() and 0xFFFF) != 15563) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_duplicate_unread() and 0xFFFF) != 25176) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_undo_on_copies() and 0xFFFF) != 62552) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_account_photo() and 0xFFFF) != 65432) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2190,6 +2352,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_imap_account() and 0xFFFF) != 59495) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_imap_account_with_smtp_password() and 0xFFFF) != 20507) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_jmap_account() and 0xFFFF) != 18779) {
@@ -2204,16 +2369,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_alias_signature() and 0xFFFF) != 57237) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_apply() and 0xFFFF) != 56858) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_apply() and 0xFFFF) != 29992) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_apply_many() and 0xFFFF) != 62823) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_apply_many() and 0xFFFF) != 28805) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_avatar_sources() and 0xFFFF) != 27559) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_badge_count() and 0xFFFF) != 51018) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_badge_count() and 0xFFFF) != 34086) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_begin_google_sign_in() and 0xFFFF) != 22136) {
@@ -2237,7 +2402,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cancel_sign_in() and 0xFFFF) != 46164) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() and 0xFFFF) != 20174) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() and 0xFFFF) != 5394) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_chosen_account_picture() and 0xFFFF) != 17557) {
@@ -2267,7 +2432,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_create_tag() and 0xFFFF) != 12145) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_delete_draft() and 0xFFFF) != 54643) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_delete_draft() and 0xFFFF) != 331) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_delete_label() and 0xFFFF) != 31199) {
@@ -2354,7 +2519,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_relabel_many() and 0xFFFF) != 63193) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_remove_account() and 0xFFFF) != 19448) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_remove_account() and 0xFFFF) != 44739) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_remove_alias() and 0xFFFF) != 10695) {
@@ -2363,10 +2528,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_rename_label() and 0xFFFF) != 64902) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_save_draft() and 0xFFFF) != 13909) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_save_draft() and 0xFFFF) != 49151) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_search() and 0xFFFF) != 19124) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_search() and 0xFFFF) != 6806) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_sender_picture() and 0xFFFF) != 63247) {
@@ -2429,7 +2594,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_unsnooze() and 0xFFFF) != 38640) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_update_imap_password() and 0xFFFF) != 12633) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_update_imap_password() and 0xFFFF) != 63732) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_update_imap_passwords() and 0xFFFF) != 10499) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_update_jmap_token() and 0xFFFF) != 17388) {
@@ -2456,7 +2624,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_counts() and 0xFFFF) != 424) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_every_mailbox() and 0xFFFF) != 13853) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_every_mailbox() and 0xFFFF) != 59578) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cached_thread() and 0xFFFF) != 43404) {
@@ -2492,7 +2660,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_read_message() and 0xFFFF) != 37646) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_search_messages() and 0xFFFF) != 9683) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_search_messages() and 0xFFFF) != 59208) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_note() and 0xFFFF) != 2192) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_notes() and 0xFFFF) != 29700) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_search_notes() and 0xFFFF) != 64004) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_note() and 0xFFFF) != 14297) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_attached_openpgp_key() and 0xFFFF) != 41589) {
@@ -2585,10 +2765,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_default_protection() and 0xFFFF) != 8790) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cancel_scheduled() and 0xFFFF) != 22653) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cancel_scheduled() and 0xFFFF) != 16787) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_catch_up() and 0xFFFF) != 11260) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cancel_send() and 0xFFFF) != 14691) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_catch_up() and 0xFFFF) != 29231) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_file_sent_copies() and 0xFFFF) != 37490) {
@@ -2597,10 +2780,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_pending_work() and 0xFFFF) != 54464) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_queue_send() and 0xFFFF) != 14636) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_queue_send() and 0xFFFF) != 31712) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_schedule_send() and 0xFFFF) != 43306) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_reschedule() and 0xFFFF) != 37469) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_schedule_send() and 0xFFFF) != 2460) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_scheduled_sends() and 0xFFFF) != 31601) {
@@ -2610,6 +2796,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_send_due_with_report() and 0xFFFF) != 50095) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_send_scheduled_now() and 0xFFFF) != 13862) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_unsent() and 0xFFFF) != 56495) {
@@ -2729,7 +2918,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_outgoingsend_subject() and 0xFFFF) != 39023) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_outgoingsend_undo() and 0xFFFF) != 64646) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_outgoingsend_undo() and 0xFFFF) != 51039) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_changewatch_cancel() and 0xFFFF) != 12391) {
@@ -4037,6 +4226,13 @@ public interface EngineInterface {
     fun `roleFolders`(`accountId`: kotlin.String): List<RoleFolder>
     
     /**
+     * Sets the name mail from the account's own address goes out with ("Your name",
+     * `Account::name`): one line, trimmed, not too long; empty sends the bare address. For
+     * every kind of account but Gmail, which uses the name in its own settings. Disk.
+     */
+    fun `setAccountName`(`accountId`: kotlin.String, `name`: kotlin.String)
+    
+    /**
      * Sets the addresses every message the account sends gets as Bcc (Always Bcc): each
      * trimmed, kept only when it is an address and once (case aside), in the order given;
      * none turns it off. The app puts them in Bcc as a message from the account starts
@@ -4053,6 +4249,13 @@ public interface EngineInterface {
     fun `setAvatarColor`(`address`: kotlin.String, `color`: kotlin.String?)
     
     /**
+     * Chooses the address new mail from the account starts from (`Account::default_from`):
+     * its own or one of its aliases (`Account::aliases`), else `invalid`. `None` goes back
+     * to the provider's choice (Gmail's default alias, else its own address). Disk.
+     */
+    fun `setDefaultFrom`(`accountId`: kotlin.String, `address`: kotlin.String?)
+    
+    /**
      * Chooses the folder (`label_id`, one of the account's `labels`) the account uses for
      * `role`, or the server's own with `None`. A folder chosen for another role is taken
      * off it: one folder does one job. Gmail takes only Archive (`unsupported` for the
@@ -4060,6 +4263,13 @@ public interface EngineInterface {
      * Disk.
      */
     fun `setRoleFolder`(`accountId`: kotlin.String, `role`: FolderRole, `labelId`: kotlin.String?)
+    
+    /**
+     * Lets every account use a signature ("Use in every account", `SignatureInfo::shared`),
+     * each choosing its own default, or gives it back to `account_id` alone (the one whose
+     * signatures are shown). `invalid` when there is no such signature. Disk.
+     */
+    fun `setSignatureShared`(`signatureId`: kotlin.String, `shared`: kotlin.Boolean, `accountId`: kotlin.String)
     
     /**
      * Turns an account off: it stays with its sign-in, kept mail and settings
@@ -4085,7 +4295,9 @@ public interface EngineInterface {
      * and for each account how it is reached (Gmail, its servers, its JMAP server: never
      * its password or token), its name, nickname, colour, typed aliases, signatures and
      * label colours, by its address. The Mac imports it, and keeps its own preferences
-     * for what this app does not set. Memory only.
+     * for what this app does not set. The user's notes on conversations are in it, in plain
+     * text like the rest: the app says so where it offers the export. Disk and Keychain
+     * (the notes, the first time).
      */
     fun `exportSettings`(): kotlin.ByteArray
     
@@ -4095,8 +4307,9 @@ public interface EngineInterface {
      * connection for that are not (their sign-in is all that is left: `SignedOut` for each
      * until then). Accounts here that the file does not have keep theirs. Every value is
      * checked and held to what Settings allows; signatures are cleaned as typed ones are.
-     * What it did, as `review_settings_backup` said. Read `accounts` and `preferences`
-     * again after. Disk.
+     * Its notes on conversations are added to those here: where both have one, the newer
+     * stays. What it did, as `review_settings_backup` said. Read `accounts` and
+     * `preferences` again after. Disk and Keychain.
      */
     fun `importSettingsBackup`(`bytes`: kotlin.ByteArray): BackupReview
     
@@ -4188,6 +4401,61 @@ public interface EngineInterface {
     fun `startAnswer`(`accountId`: kotlin.String, `threadId`: kotlin.String, `kind`: AnswerKind, `dateText`: kotlin.String): DraftStart
     
     /**
+     * `start_answer` for any message of a conversation, not only its latest: Reply, Reply
+     * all and Forward on the message with this `message_key` in `thread_id`, on every kind of
+     * account: its `MailMessage::row_id`, or its `key` for one without. With an account's own
+     * servers and with Microsoft, a message's key changes when it moves to another folder and
+     * its row id does not: only by its row id is one found that moved since the thread was
+     * read. The answer still joins the conversation. A
+     * message its thread no longer has is `not_found`, never another one answered in its
+     * place. From the device when the thread is kept with its messages; else network.
+     */
+    fun `startAnswerTo`(`accountId`: kotlin.String, `threadId`: kotlin.String, `messageKey`: kotlin.String, `kind`: AnswerKind, `dateText`: kotlin.String): DraftStart
+    
+    /**
+     * `apply` on a row that stands for several accounts' copies of an email
+     * (`ThreadRow::copies`), or on several such rows at once (their copies together): done
+     * to each copy, in its own account, as the Mac does. A copy already starred, read and
+     * so on is left alone and is not in the answer, so Undo leaves it as it was. One
+     * outcome for each other copy, in order; an account that cannot be opened or that
+     * refuses never holds up the others. Offline, each waits in its account's queue.
+     * Keep the answer for Undo (`undo_on_copies`). Snooze and the labels are one account's:
+     * snooze the row's own thread, and the other copies leave the list until it wakes.
+     * Network.
+     */
+    fun `applyToCopies`(`copies`: List<RowCopy>, `action`: ThreadAction): List<CopyOutcome>
+    
+    /**
+     * The same for rows the app put together itself: every account's messages one row each
+     * (`messages_page` of each account's `mailbox`, with conversations off), each with its
+     * `account_id`. `rows` come back as they are, newest first, while
+     * `Preferences::deduplicate_mail` is off or for a mailbox that is not an inbox. Conversations'
+     * rows are combined where they are listed already (`every_mailbox`). Disk.
+     */
+    fun `combineRows`(`mailbox`: Mailbox, `rows`: List<ThreadRow>): CombinedRows
+    
+    /**
+     * Which copy of an email a reply to it goes from (`start_answer` with its account and
+     * thread): the account the email was sent to, by its To, else the one it was delivered
+     * to, else the copy shown (the first). `None` only for no copies. The first copy's
+     * messages must have been read (`cached_thread`), else it is that one. Disk.
+     */
+    fun `copyToAnswer`(`copies`: List<RowCopy>): RowCopy?
+    
+    /**
+     * How many unread emails All inboxes counts more than once when the accounts' unread
+     * is added up, as kept: take it off that sum (`AllInboxesPage::duplicate_unread` says
+     * it for a page just listed). 0 while `Preferences::deduplicate_mail` is off. Disk.
+     */
+    fun `duplicateUnread`(): kotlin.UInt
+    
+    /**
+     * Undoes what `apply_to_copies` did, on each copy it changed (not those that failed),
+     * with one tap. Nothing for an action without an Undo (`undo_action`). Network.
+     */
+    fun `undoOnCopies`(`done`: List<CopyOutcome>): List<CopyOutcome>
+    
+    /**
      * Asks the provider for the account's profile photo (Gmail's profile, Microsoft
      * Graph's `/me/photo`), and keeps what it answered for `kept_account_photo`. When it
      * has none, the photo on the user's own card in Apple Contacts shows (read on the
@@ -4218,6 +4486,15 @@ public interface EngineInterface {
      * after checking that both servers take the password. Network.
      */
     fun `addImapAccount`(`email`: kotlin.String, `servers`: MailServers, `password`: kotlin.String): Account
+    
+    /**
+     * `add_imap_account` for servers whose outgoing one signs in with a name and password of
+     * its own (`MailServers::smtp_username`, `smtp_password`), as some relays do. Both are
+     * kept in the Keychain. A name there without a password is `invalid`, and so is that
+     * sign-in when the server refuses it, with words to show (`SignedOut` stays the
+     * account's own). Without a name `smtp_password` is not used. Network.
+     */
+    fun `addImapAccountWithSmtpPassword`(`email`: kotlin.String, `servers`: MailServers, `password`: kotlin.String, `smtpPassword`: kotlin.String?): Account
     
     /**
      * Adds a JMAP account (Fastmail's, say) with an API token, at `session_url` (as
@@ -4263,14 +4540,16 @@ public interface EngineInterface {
     
     /**
      * Done, star, read and the like. Offline, it waits in the account's queue and is made
-     * once the server can be reached (`catch_up`), as on the Mac. Network.
+     * once the server can be reached (`catch_up`), as on the Mac. So does one on a thread
+     * that has a change waiting already, also online: an Undo is made after what it undoes
+     * (`Queued`; call `catch_up`). Network.
      */
     fun `apply`(`accountId`: kotlin.String, `threadId`: kotlin.String, `action`: ThreadAction): ActionOutcome
     
     /**
      * `apply` for many threads at once (a selection): sent in a few requests where the
      * server can, with one outcome for each thread, in order. Those that could not go out
-     * for the connection wait in the queue together. Send a few hundred at most at a
+     * for the connection, or that have a change waiting already, wait in the queue. Send a few hundred at most at a
      * time, so the app can show progress and stop between batches. Network.
      */
     fun `applyMany`(`accountId`: kotlin.String, `threadIds`: List<kotlin.String>, `action`: ThreadAction): List<ThreadOutcome>
@@ -4288,7 +4567,9 @@ public interface EngineInterface {
      * (`badge_all_folders`) each account's unread in its own folders and labels as
      * `count_unread_elsewhere` last counted it; 0 when the badge is off. As on the Mac,
      * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
-     * muted or kept off the badge (`hide_space_from_badge`). Disk.
+     * muted or kept off the badge (`hide_space_from_badge`). With
+     * `Preferences::deduplicate_mail` on, the same email in several of their inboxes counts
+     * once, as far as the inboxes kept show it. Disk.
      */
     fun `badgeCount`(): kotlin.UInt
     
@@ -4362,7 +4643,8 @@ public interface EngineInterface {
      * read) is put away. `SyncResult::notify` is false for an account muted on its own
      * (`mute_account`) or in a muted Space, and for one turned off. For an account that
      * notifies only about important mail (`set_important_only`), only that is named and
-     * counted. Network.
+     * counted. With `Preferences::deduplicate_mail` on, an email that another account's
+     * notification named, or that was read there, is not named again. Network.
      */
     fun `checkForChanges`(`accountId`: kotlin.String, `cursor`: kotlin.String?): SyncResult
     
@@ -4452,7 +4734,8 @@ public interface EngineInterface {
     fun `createTag`(`accountId`: kotlin.String, `name`: kotlin.String): Label
     
     /**
-     * Network.
+     * Deletes a draft, and takes it off the send-later list if it is there. `Invalid`, with
+     * nothing deleted, while it is being sent. Network.
      */
     fun `deleteDraft`(`accountId`: kotlin.String, `draftId`: kotlin.String)
     
@@ -4672,7 +4955,7 @@ public interface EngineInterface {
     
     /**
      * Removes an account from this device: its sign-in, its stored mail and its
-     * signatures, and with the last account Apple Contacts as handed over
+     * signatures, its conversations' notes, and with the last account Apple Contacts as handed over
      * (`set_system_contacts`). A Google sign-in is ended at Google first
      * (`accounts::sign_out`). Disk and Keychain; network (Google, best effort).
      */
@@ -4696,14 +4979,29 @@ public interface EngineInterface {
     
     /**
      * Saves a draft, new or over `draft_id`. Where it is now: its id, and the thread
-     * Drafts lists it in. Network.
+     * Drafts lists it in. One to send later stays so: its entry on the send-later list
+     * follows it to its new id (IMAP and JMAP give one at each save), with its time and the
+     * new subject; should the list not be written, `SavedDraft::stale_schedule` says so.
+     * When this edit takes someone out, moves them to another field or changes the
+     * protection, the entry leaves the list before the save and is put back after it, so
+     * the version before never goes: should the app end in between, it is in Drafts, not
+     * scheduled, and should the list not be written then, `SavedDraft::unscheduled` says so.
+     * One that could not be sent as it is now (`schedule_send` would refuse it) is taken off
+     * that list before it is saved, so no version of it goes by itself:
+     * `SavedDraft::unscheduled` says so. When the save fails (`Offline`, say), it stays on
+     * the list as last saved only if its recipients and protection are still the same, as
+     * `schedule_send` has it: after an error, `scheduled_sends` says.
+     * `Invalid`, with nothing saved, while that message is being sent: ask again in a
+     * moment (`NotFound` then says it went). Network.
      */
     fun `saveDraft`(`accountId`: kotlin.String, `draftId`: kotlin.String?, `message`: OutgoingMessage): SavedDraft
     
     /**
      * Searches the account's mail with Gmail-style search words (`from:`, `in:`, `before:`,
      * `-`, `OR`...), which every kind of account answers in its own way (`nimbra_core::query`).
-     * Network.
+     * `has:note` alone or with words finds the conversations with a note (`note`) that has
+     * them, without asking the server's search; plain words also find conversations by
+     * their notes, added to the first page. Network.
      */
     fun `search`(`accountId`: kotlin.String, `query`: kotlin.String, `page`: kotlin.String?, `limit`: kotlin.UInt): ThreadPage
     
@@ -4864,9 +5162,20 @@ public interface EngineInterface {
      * of the old one; the account keeps its id, its stored mail, its signatures and
      * whatever waits to be sent. A refused password is `SignedOut` for this account, and
      * the old one is kept. Not for Gmail or Microsoft accounts, which sign in again in
-     * the browser. Network.
+     * the browser. An account whose outgoing server signs in apart
+     * (`Account::smtp_username`) and has no password kept for it (just brought by a backup,
+     * say) is `invalid`, before either server is asked: ask for it, and call
+     * `update_imap_passwords`. Network.
      */
     fun `updateImapPassword`(`accountId`: kotlin.String, `password`: kotlin.String): Account
+    
+    /**
+     * `update_imap_password` for an account whose outgoing server has a sign-in of its own
+     * (`Account::smtp_username`), with that server's password too: `None` keeps (and checks)
+     * the one kept, and is `invalid`, before either server is asked, when none is. A refused one is `invalid`, with words to show, and both old ones are
+     * kept. For any other account `smtp_password` is not used. Network and Keychain.
+     */
+    fun `updateImapPasswords`(`accountId`: kotlin.String, `password`: kotlin.String, `smtpPassword`: kotlin.String?): Account
     
     /**
      * Signs in to a JMAP account again with a new API token, or its password for an account
@@ -4940,7 +5249,9 @@ public interface EngineInterface {
      * Every account's `mailbox` as kept, newest first, each row with its account: the
      * accounts of the Space shown (`space_accounts`). The inbox categories leave out the
      * accounts that have none, and Important the accounts with their own servers. Not for a
-     * label: labels are each account's own. Disk.
+     * label: labels are each account's own. With `Preferences::deduplicate_mail` on, the
+     * same email in several accounts' inboxes is one row (`ThreadRow::copies`), here and in
+     * `every_mailbox`. Disk.
      */
     fun `cachedEveryMailbox`(`mailbox`: Mailbox): List<ThreadRow>
     
@@ -5048,9 +5359,40 @@ public interface EngineInterface {
      * `search`, one row for each message found rather than for its conversation, for a
      * list with conversations off: rows as `messages_page` gives them, newest first. The
      * same search words; nothing typed finds nothing, without the network. `limit` is 1 to
-     * 100. Network, as `messages_page` (IMAP: a search in each folder it looks in).
+     * 100. Conversations found by their notes are among them, as in `search`. Network,
+     * as `messages_page` (IMAP: a search in each folder it looks in).
      */
     fun `searchMessages`(`accountId`: kotlin.String, `query`: kotlin.String, `page`: kotlin.String?, `limit`: kotlin.UInt): ThreadPage
+    
+    /**
+     * The note on a conversation, if it has one (`thread_id`: its row's `id`). Disk and
+     * Keychain the first time notes are asked for, then memory only. Notes that cannot be
+     * read (the Keychain is locked) are an error, never "no note".
+     */
+    fun `note`(`accountId`: kotlin.String, `threadId`: kotlin.String): ConversationNote?
+    
+    /**
+     * Every note of an account, newest first: for its rows, and to list them. Disk and
+     * Keychain the first time, then memory only, as `note`.
+     */
+    fun `notes`(`accountId`: kotlin.String): List<ConversationNote>
+    
+    /**
+     * The account's notes whose text or subject has every word of `query` (any case),
+     * newest first; all of them for a blank one. Disk and Keychain the first time, then
+     * memory only, as `note`.
+     */
+    fun `searchNotes`(`accountId`: kotlin.String, `query`: kotlin.String): List<ConversationNote>
+    
+    /**
+     * Writes the note on a conversation (one for each: it takes the place of the one
+     * there), or removes it when `text` is blank. `subject` is the conversation's, to list
+     * the note by. Trimmed, and cut at `note_max_chars`. Whether it changed. Kept encrypted
+     * on this device only, by account and thread: nobody else sees it. Written in the
+     * background: `flush` when the app leaves the foreground, as for everything else. Disk
+     * (Keychain the first time).
+     */
+    fun `setNote`(`accountId`: kotlin.String, `threadId`: kotlin.String, `text`: kotlin.String, `subject`: kotlin.String): kotlin.Boolean
     
     /**
      * Add key, under a message with a key attached (`is_openpgp_key_file`): downloads the
@@ -5286,15 +5628,32 @@ public interface EngineInterface {
     fun `setDefaultProtection`(`accountId`: kotlin.String, `sign`: kotlin.Boolean, `encrypt`: kotlin.Boolean)
     
     /**
-     * Takes a message off the send-later list. Its draft stays in Drafts. Disk.
+     * Takes a message off the send-later list. Its draft stays in Drafts. Nothing to do when
+     * it is not on it; `Invalid` when it is too late (it is being sent), with the entry as it
+     * was. Disk.
      */
     fun `cancelScheduled`(`accountId`: kotlin.String, `draftId`: kotlin.String)
+    
+    /**
+     * Cancels a message that waits to be sent (its undo time runs, or it waits for the
+     * connection), so it goes to Drafts instead, as the Mac's Cancel in Actions does. From
+     * here on it is never sent: it is written down as one for Drafts before anything else.
+     * `Waiting` when the server could not save the draft now (offline): it stays kept on
+     * the device, `catch_up` puts it in Drafts, and after a restart `unsent` does. Should the
+     * device have no room to write that down, `OutgoingSend::is_kept` is then false: it is
+     * still never sent, but quitting before it is in Drafts loses it, so say so.
+     * `NotWaiting` when it is too late (it is out, or sent): nothing changes. For Undo
+     * while the app still shows the message, `OutgoingSend::undo` gives it back instead.
+     * Network, after disk.
+     */
+    fun `cancelSend`(`send`: OutgoingSend): CancelOutcome
     
     /**
      * Back online (or `pending_work` said so): makes the changes that waited, in order,
      * then sends the messages that waited. Fails as offline while the server cannot be
      * reached. One the server answers but never takes is set aside after a few tries
-     * (`outbox::TRIES`): a change is counted as made, a message goes to Drafts. Network.
+     * (`outbox::TRIES`): a change is counted as made, a message goes to Drafts. Messages
+     * cancelled meanwhile (`cancel_send`) go to Drafts too. Network.
      */
     fun `catchUp`(`accountId`: kotlin.String): CatchUpResult
     
@@ -5319,14 +5678,43 @@ public interface EngineInterface {
      * Send: checks the message as the Mac does (its signing and encryption too:
      * `NimbraError::Protection`), keeps it on the device and hands it back, held.
      * `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or `undo`
-     * it before. `draft_id` is its saved draft, which sending uses up. Disk and
-     * Keychain.
+     * it before. `draft_id` is its saved draft, which sending uses up: one to be sent later
+     * leaves that list here, so it goes once (`undo` puts it back), and while it is being
+     * sent at its time this is `Invalid`. Bcc recipients who were sent a message of their own
+     * already, when it was sent at its time and the rest failed (S/MIME), are left out. An
+     * error means it is not on its way, and an entry it had is as it was. Disk and Keychain.
      */
     fun `queueSend`(`accountId`: kotlin.String, `message`: OutgoingMessage, `draftId`: kotlin.String?): OutgoingSend
     
     /**
+     * Change time: a message on the send-later list goes at `at_ms` instead. Its draft is not
+     * saved again and keeps its id. `Invalid` for a time that has passed and while it is
+     * being sent; `NotFound` when it is no longer on the list (sent, or taken off). On any
+     * error it keeps the time it had. Disk.
+     */
+    fun `reschedule`(`accountId`: kotlin.String, `draftId`: kotlin.String, `atMs`: kotlin.Long): ScheduledSend
+    
+    /**
      * Send later: saves the draft and keeps it on the list for `at_ms`. The app sends what
-     * is due with `send_due`. Network.
+     * is due with `send_due`. One already on the list takes the new time in the same write,
+     * also when the save gives it another draft id, so it is there once. To change the time
+     * alone: `reschedule`. One whose edit takes someone out, moves them to another field or
+     * changes the protection leaves the list before the save and is put back after it: should
+     * the app end in between, it is in Drafts, not scheduled.
+     *
+     * On an error it is not scheduled for `at_ms`, and an entry it already had, which is of
+     * the message before this edit, is left as follows; `scheduled_sends` says how it ended.
+     * - `Protection`, and `Invalid` for the message itself (no recipient, nothing written,
+     * too large): taken off the list, nothing saved.
+     * - The save failed (`Offline`, `Busy`, the server's refusal): kept, for its old time,
+     * only if its recipients and protection are still those of the version last saved, by
+     * what the device keeps of it (for one scheduled by an earlier version, by the draft on
+     * the server). Taken off the list otherwise, and when that cannot be told.
+     * - `Invalid` as it is being sent: left alone, nothing saved.
+     * - The list itself could not be written: still there if the draft was not saved, or the
+     * edit only changed the text or added people; else taken off it.
+     *
+     * Network.
      */
     fun `scheduleSend`(`accountId`: kotlin.String, `message`: OutgoingMessage, `draftId`: kotlin.String?, `atMs`: kotlin.Long): ScheduledSend
     
@@ -5351,6 +5739,16 @@ public interface EngineInterface {
      * Network.
      */
     fun `sendDueWithReport`(`accountId`: kotlin.String): List<ScheduledReport>
+    
+    /**
+     * Send now: sends one message on the send-later list, whatever its time, and nothing
+     * else, as `send_due_with_report` would: once at most, signed and encrypted as its draft
+     * says. What became of it once it left the list, or `None` when it was not on it any
+     * more (sent or taken off meanwhile). An error means it was not sent and stays on the
+     * list for the time it had: `Offline`, `Protection`, `Failed` with the server's refusal,
+     * or `Invalid` while it is being sent already. Network.
+     */
+    fun `sendScheduledNow`(`accountId`: kotlin.String, `draftId`: kotlin.String): ScheduledReport?
     
     /**
      * What an earlier run left unsent for this account, as the Mac picks it up: what never
@@ -5807,6 +6205,26 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Sets the name mail from the account's own address goes out with ("Your name",
+     * `Account::name`): one line, trimmed, not too long; empty sends the bare address. For
+     * every kind of account but Gmail, which uses the name in its own settings. Disk.
+     */
+    @Throws(NimbraException::class)override fun `setAccountName`(`accountId`: kotlin.String, `name`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_account_name(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`name`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Sets the addresses every message the account sends gets as Bcc (Always Bcc): each
      * trimmed, kept only when it is an address and once (case aside), in the order given;
      * none turns it off. The app puts them in Bcc as a message from the account starts
@@ -5850,6 +6268,26 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Chooses the address new mail from the account starts from (`Account::default_from`):
+     * its own or one of its aliases (`Account::aliases`), else `invalid`. `None` goes back
+     * to the provider's choice (Gmail's default alias, else its own address). Disk.
+     */
+    @Throws(NimbraException::class)override fun `setDefaultFrom`(`accountId`: kotlin.String, `address`: kotlin.String?)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_default_from(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterOptionalString.lower(`address`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Chooses the folder (`label_id`, one of the account's `labels`) the account uses for
      * `role`, or the server's own with `None`. A folder chosen for another role is taken
      * off it: one folder does one job. Gmail takes only Archive (`unsupported` for the
@@ -5866,6 +6304,27 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         FfiConverterString.lower(`accountId`),
         FfiConverterTypeFolderRole.lower(`role`),
         FfiConverterOptionalString.lower(`labelId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Lets every account use a signature ("Use in every account", `SignatureInfo::shared`),
+     * each choosing its own default, or gives it back to `account_id` alone (the one whose
+     * signatures are shown). `invalid` when there is no such signature. Disk.
+     */
+    @Throws(NimbraException::class)override fun `setSignatureShared`(`signatureId`: kotlin.String, `shared`: kotlin.Boolean, `accountId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_signature_shared(
+        it,
+        
+        FfiConverterString.lower(`signatureId`),
+        FfiConverterBoolean.lower(`shared`),
+        FfiConverterString.lower(`accountId`),_status)
 }
     }
     
@@ -5922,7 +6381,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * and for each account how it is reached (Gmail, its servers, its JMAP server: never
      * its password or token), its name, nickname, colour, typed aliases, signatures and
      * label colours, by its address. The Mac imports it, and keeps its own preferences
-     * for what this app does not set. Memory only.
+     * for what this app does not set. The user's notes on conversations are in it, in plain
+     * text like the rest: the app says so where it offers the export. Disk and Keychain
+     * (the notes, the first time).
      */
     @Throws(NimbraException::class)override fun `exportSettings`(): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
@@ -5944,8 +6405,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * connection for that are not (their sign-in is all that is left: `SignedOut` for each
      * until then). Accounts here that the file does not have keep theirs. Every value is
      * checked and held to what Settings allows; signatures are cleaned as typed ones are.
-     * What it did, as `review_settings_backup` said. Read `accounts` and `preferences`
-     * again after. Disk.
+     * Its notes on conversations are added to those here: where both have one, the newer
+     * stays. What it did, as `review_settings_backup` said. Read `accounts` and
+     * `preferences` again after. Disk and Keychain.
      */
     @Throws(NimbraException::class)override fun `importSettingsBackup`(`bytes`: kotlin.ByteArray): BackupReview {
             return FfiConverterTypeBackupReview.lift(
@@ -6159,6 +6621,139 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * `start_answer` for any message of a conversation, not only its latest: Reply, Reply
+     * all and Forward on the message with this `message_key` in `thread_id`, on every kind of
+     * account: its `MailMessage::row_id`, or its `key` for one without. With an account's own
+     * servers and with Microsoft, a message's key changes when it moves to another folder and
+     * its row id does not: only by its row id is one found that moved since the thread was
+     * read. The answer still joins the conversation. A
+     * message its thread no longer has is `not_found`, never another one answered in its
+     * place. From the device when the thread is kept with its messages; else network.
+     */
+    @Throws(NimbraException::class)override fun `startAnswerTo`(`accountId`: kotlin.String, `threadId`: kotlin.String, `messageKey`: kotlin.String, `kind`: AnswerKind, `dateText`: kotlin.String): DraftStart {
+            return FfiConverterTypeDraftStart.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_start_answer_to(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`threadId`),
+        FfiConverterString.lower(`messageKey`),
+        FfiConverterTypeAnswerKind.lower(`kind`),
+        FfiConverterString.lower(`dateText`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * `apply` on a row that stands for several accounts' copies of an email
+     * (`ThreadRow::copies`), or on several such rows at once (their copies together): done
+     * to each copy, in its own account, as the Mac does. A copy already starred, read and
+     * so on is left alone and is not in the answer, so Undo leaves it as it was. One
+     * outcome for each other copy, in order; an account that cannot be opened or that
+     * refuses never holds up the others. Offline, each waits in its account's queue.
+     * Keep the answer for Undo (`undo_on_copies`). Snooze and the labels are one account's:
+     * snooze the row's own thread, and the other copies leave the list until it wakes.
+     * Network.
+     */override fun `applyToCopies`(`copies`: List<RowCopy>, `action`: ThreadAction): List<CopyOutcome> {
+            return FfiConverterSequenceTypeCopyOutcome.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_apply_to_copies(
+        it,
+        
+        FfiConverterSequenceTypeRowCopy.lower(`copies`),
+        FfiConverterTypeThreadAction.lower(`action`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The same for rows the app put together itself: every account's messages one row each
+     * (`messages_page` of each account's `mailbox`, with conversations off), each with its
+     * `account_id`. `rows` come back as they are, newest first, while
+     * `Preferences::deduplicate_mail` is off or for a mailbox that is not an inbox. Conversations'
+     * rows are combined where they are listed already (`every_mailbox`). Disk.
+     */override fun `combineRows`(`mailbox`: Mailbox, `rows`: List<ThreadRow>): CombinedRows {
+            return FfiConverterTypeCombinedRows.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_combine_rows(
+        it,
+        
+        FfiConverterTypeMailbox.lower(`mailbox`),
+        FfiConverterSequenceTypeThreadRow.lower(`rows`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Which copy of an email a reply to it goes from (`start_answer` with its account and
+     * thread): the account the email was sent to, by its To, else the one it was delivered
+     * to, else the copy shown (the first). `None` only for no copies. The first copy's
+     * messages must have been read (`cached_thread`), else it is that one. Disk.
+     */override fun `copyToAnswer`(`copies`: List<RowCopy>): RowCopy? {
+            return FfiConverterOptionalTypeRowCopy.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_copy_to_answer(
+        it,
+        
+        FfiConverterSequenceTypeRowCopy.lower(`copies`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * How many unread emails All inboxes counts more than once when the accounts' unread
+     * is added up, as kept: take it off that sum (`AllInboxesPage::duplicate_unread` says
+     * it for a page just listed). 0 while `Preferences::deduplicate_mail` is off. Disk.
+     */override fun `duplicateUnread`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_duplicate_unread(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Undoes what `apply_to_copies` did, on each copy it changed (not those that failed),
+     * with one tap. Nothing for an action without an Undo (`undo_action`). Network.
+     */override fun `undoOnCopies`(`done`: List<CopyOutcome>): List<CopyOutcome> {
+            return FfiConverterSequenceTypeCopyOutcome.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_undo_on_copies(
+        it,
+        
+        FfiConverterSequenceTypeCopyOutcome.lower(`done`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Asks the provider for the account's profile photo (Gmail's profile, Microsoft
      * Graph's `/me/photo`), and keeps what it answered for `kept_account_photo`. When it
      * has none, the photo on the user's own card in Apple Contacts shows (read on the
@@ -6236,6 +6831,31 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         FfiConverterString.lower(`email`),
         FfiConverterTypeMailServers.lower(`servers`),
         FfiConverterString.lower(`password`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * `add_imap_account` for servers whose outgoing one signs in with a name and password of
+     * its own (`MailServers::smtp_username`, `smtp_password`), as some relays do. Both are
+     * kept in the Keychain. A name there without a password is `invalid`, and so is that
+     * sign-in when the server refuses it, with words to show (`SignedOut` stays the
+     * account's own). Without a name `smtp_password` is not used. Network.
+     */
+    @Throws(NimbraException::class)override fun `addImapAccountWithSmtpPassword`(`email`: kotlin.String, `servers`: MailServers, `password`: kotlin.String, `smtpPassword`: kotlin.String?): Account {
+            return FfiConverterTypeAccount.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_add_imap_account_with_smtp_password(
+        it,
+        
+        FfiConverterString.lower(`email`),
+        FfiConverterTypeMailServers.lower(`servers`),
+        FfiConverterString.lower(`password`),
+        FfiConverterOptionalString.lower(`smtpPassword`),_status)
 }
     }
     )
@@ -6344,7 +6964,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
     /**
      * Done, star, read and the like. Offline, it waits in the account's queue and is made
-     * once the server can be reached (`catch_up`), as on the Mac. Network.
+     * once the server can be reached (`catch_up`), as on the Mac. So does one on a thread
+     * that has a change waiting already, also online: an Undo is made after what it undoes
+     * (`Queued`; call `catch_up`). Network.
      */
     @Throws(NimbraException::class)override fun `apply`(`accountId`: kotlin.String, `threadId`: kotlin.String, `action`: ThreadAction): ActionOutcome {
             return FfiConverterTypeActionOutcome.lift(
@@ -6366,7 +6988,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     /**
      * `apply` for many threads at once (a selection): sent in a few requests where the
      * server can, with one outcome for each thread, in order. Those that could not go out
-     * for the connection wait in the queue together. Send a few hundred at most at a
+     * for the connection, or that have a change waiting already, wait in the queue. Send a few hundred at most at a
      * time, so the app can show progress and stop between batches. Network.
      */
     @Throws(NimbraException::class)override fun `applyMany`(`accountId`: kotlin.String, `threadIds`: List<kotlin.String>, `action`: ThreadAction): List<ThreadOutcome> {
@@ -6410,7 +7032,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * (`badge_all_folders`) each account's unread in its own folders and labels as
      * `count_unread_elsewhere` last counted it; 0 when the badge is off. As on the Mac,
      * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
-     * muted or kept off the badge (`hide_space_from_badge`). Disk.
+     * muted or kept off the badge (`hide_space_from_badge`). With
+     * `Preferences::deduplicate_mail` on, the same email in several of their inboxes counts
+     * once, as far as the inboxes kept show it. Disk.
      */
     @Throws(NimbraException::class)override fun `badgeCount`(): kotlin.UInt {
             return FfiConverterUInt.lift(
@@ -6590,7 +7214,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * read) is put away. `SyncResult::notify` is false for an account muted on its own
      * (`mute_account`) or in a muted Space, and for one turned off. For an account that
      * notifies only about important mail (`set_important_only`), only that is named and
-     * counted. Network.
+     * counted. With `Preferences::deduplicate_mail` on, an email that another account's
+     * notification named, or that was read there, is not named again. Network.
      */
     @Throws(NimbraException::class)override fun `checkForChanges`(`accountId`: kotlin.String, `cursor`: kotlin.String?): SyncResult {
             return FfiConverterTypeSyncResult.lift(
@@ -6807,7 +7432,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * Network.
+     * Deletes a draft, and takes it off the send-later list if it is there. `Invalid`, with
+     * nothing deleted, while it is being sent. Network.
      */
     @Throws(NimbraException::class)override fun `deleteDraft`(`accountId`: kotlin.String, `draftId`: kotlin.String)
         = 
@@ -7417,7 +8043,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
     /**
      * Removes an account from this device: its sign-in, its stored mail and its
-     * signatures, and with the last account Apple Contacts as handed over
+     * signatures, its conversations' notes, and with the last account Apple Contacts as handed over
      * (`set_system_contacts`). A Google sign-in is ended at Google first
      * (`accounts::sign_out`). Disk and Keychain; network (Google, best effort).
      */
@@ -7480,7 +8106,20 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
     /**
      * Saves a draft, new or over `draft_id`. Where it is now: its id, and the thread
-     * Drafts lists it in. Network.
+     * Drafts lists it in. One to send later stays so: its entry on the send-later list
+     * follows it to its new id (IMAP and JMAP give one at each save), with its time and the
+     * new subject; should the list not be written, `SavedDraft::stale_schedule` says so.
+     * When this edit takes someone out, moves them to another field or changes the
+     * protection, the entry leaves the list before the save and is put back after it, so
+     * the version before never goes: should the app end in between, it is in Drafts, not
+     * scheduled, and should the list not be written then, `SavedDraft::unscheduled` says so.
+     * One that could not be sent as it is now (`schedule_send` would refuse it) is taken off
+     * that list before it is saved, so no version of it goes by itself:
+     * `SavedDraft::unscheduled` says so. When the save fails (`Offline`, say), it stays on
+     * the list as last saved only if its recipients and protection are still the same, as
+     * `schedule_send` has it: after an error, `scheduled_sends` says.
+     * `Invalid`, with nothing saved, while that message is being sent: ask again in a
+     * moment (`NotFound` then says it went). Network.
      */
     @Throws(NimbraException::class)override fun `saveDraft`(`accountId`: kotlin.String, `draftId`: kotlin.String?, `message`: OutgoingMessage): SavedDraft {
             return FfiConverterTypeSavedDraft.lift(
@@ -7502,7 +8141,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     /**
      * Searches the account's mail with Gmail-style search words (`from:`, `in:`, `before:`,
      * `-`, `OR`...), which every kind of account answers in its own way (`nimbra_core::query`).
-     * Network.
+     * `has:note` alone or with words finds the conversations with a note (`note`) that has
+     * them, without asking the server's search; plain words also find conversations by
+     * their notes, added to the first page. Network.
      */
     @Throws(NimbraException::class)override fun `search`(`accountId`: kotlin.String, `query`: kotlin.String, `page`: kotlin.String?, `limit`: kotlin.UInt): ThreadPage {
             return FfiConverterTypeThreadPage.lift(
@@ -7947,7 +8588,10 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * of the old one; the account keeps its id, its stored mail, its signatures and
      * whatever waits to be sent. A refused password is `SignedOut` for this account, and
      * the old one is kept. Not for Gmail or Microsoft accounts, which sign in again in
-     * the browser. Network.
+     * the browser. An account whose outgoing server signs in apart
+     * (`Account::smtp_username`) and has no password kept for it (just brought by a backup,
+     * say) is `invalid`, before either server is asked: ask for it, and call
+     * `update_imap_passwords`. Network.
      */
     @Throws(NimbraException::class)override fun `updateImapPassword`(`accountId`: kotlin.String, `password`: kotlin.String): Account {
             return FfiConverterTypeAccount.lift(
@@ -7958,6 +8602,29 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         
         FfiConverterString.lower(`accountId`),
         FfiConverterString.lower(`password`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * `update_imap_password` for an account whose outgoing server has a sign-in of its own
+     * (`Account::smtp_username`), with that server's password too: `None` keeps (and checks)
+     * the one kept, and is `invalid`, before either server is asked, when none is. A refused one is `invalid`, with words to show, and both old ones are
+     * kept. For any other account `smtp_password` is not used. Network and Keychain.
+     */
+    @Throws(NimbraException::class)override fun `updateImapPasswords`(`accountId`: kotlin.String, `password`: kotlin.String, `smtpPassword`: kotlin.String?): Account {
+            return FfiConverterTypeAccount.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_update_imap_passwords(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`password`),
+        FfiConverterOptionalString.lower(`smtpPassword`),_status)
 }
     }
     )
@@ -8148,7 +8815,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * Every account's `mailbox` as kept, newest first, each row with its account: the
      * accounts of the Space shown (`space_accounts`). The inbox categories leave out the
      * accounts that have none, and Important the accounts with their own servers. Not for a
-     * label: labels are each account's own. Disk.
+     * label: labels are each account's own. With `Preferences::deduplicate_mail` on, the
+     * same email in several accounts' inboxes is one row (`ThreadRow::copies`), here and in
+     * `every_mailbox`. Disk.
      */
     @Throws(NimbraException::class)override fun `cachedEveryMailbox`(`mailbox`: Mailbox): List<ThreadRow> {
             return FfiConverterSequenceTypeThreadRow.lift(
@@ -8426,7 +9095,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * `search`, one row for each message found rather than for its conversation, for a
      * list with conversations off: rows as `messages_page` gives them, newest first. The
      * same search words; nothing typed finds nothing, without the network. `limit` is 1 to
-     * 100. Network, as `messages_page` (IMAP: a search in each folder it looks in).
+     * 100. Conversations found by their notes are among them, as in `search`. Network,
+     * as `messages_page` (IMAP: a search in each folder it looks in).
      */
     @Throws(NimbraException::class)override fun `searchMessages`(`accountId`: kotlin.String, `query`: kotlin.String, `page`: kotlin.String?, `limit`: kotlin.UInt): ThreadPage {
             return FfiConverterTypeThreadPage.lift(
@@ -8439,6 +9109,93 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         FfiConverterString.lower(`query`),
         FfiConverterOptionalString.lower(`page`),
         FfiConverterUInt.lower(`limit`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The note on a conversation, if it has one (`thread_id`: its row's `id`). Disk and
+     * Keychain the first time notes are asked for, then memory only. Notes that cannot be
+     * read (the Keychain is locked) are an error, never "no note".
+     */
+    @Throws(NimbraException::class)override fun `note`(`accountId`: kotlin.String, `threadId`: kotlin.String): ConversationNote? {
+            return FfiConverterOptionalTypeConversationNote.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_note(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`threadId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Every note of an account, newest first: for its rows, and to list them. Disk and
+     * Keychain the first time, then memory only, as `note`.
+     */
+    @Throws(NimbraException::class)override fun `notes`(`accountId`: kotlin.String): List<ConversationNote> {
+            return FfiConverterSequenceTypeConversationNote.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_notes(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The account's notes whose text or subject has every word of `query` (any case),
+     * newest first; all of them for a blank one. Disk and Keychain the first time, then
+     * memory only, as `note`.
+     */
+    @Throws(NimbraException::class)override fun `searchNotes`(`accountId`: kotlin.String, `query`: kotlin.String): List<ConversationNote> {
+            return FfiConverterSequenceTypeConversationNote.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_search_notes(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`query`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Writes the note on a conversation (one for each: it takes the place of the one
+     * there), or removes it when `text` is blank. `subject` is the conversation's, to list
+     * the note by. Trimmed, and cut at `note_max_chars`. Whether it changed. Kept encrypted
+     * on this device only, by account and thread: nobody else sees it. Written in the
+     * background: `flush` when the app leaves the foreground, as for everything else. Disk
+     * (Keychain the first time).
+     */
+    @Throws(NimbraException::class)override fun `setNote`(`accountId`: kotlin.String, `threadId`: kotlin.String, `text`: kotlin.String, `subject`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_note(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`threadId`),
+        FfiConverterString.lower(`text`),
+        FfiConverterString.lower(`subject`),_status)
 }
     }
     )
@@ -9074,7 +9831,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * Takes a message off the send-later list. Its draft stays in Drafts. Disk.
+     * Takes a message off the send-later list. Its draft stays in Drafts. Nothing to do when
+     * it is not on it; `Invalid` when it is too late (it is being sent), with the entry as it
+     * was. Disk.
      */
     @Throws(NimbraException::class)override fun `cancelScheduled`(`accountId`: kotlin.String, `draftId`: kotlin.String)
         = 
@@ -9092,10 +9851,37 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Cancels a message that waits to be sent (its undo time runs, or it waits for the
+     * connection), so it goes to Drafts instead, as the Mac's Cancel in Actions does. From
+     * here on it is never sent: it is written down as one for Drafts before anything else.
+     * `Waiting` when the server could not save the draft now (offline): it stays kept on
+     * the device, `catch_up` puts it in Drafts, and after a restart `unsent` does. Should the
+     * device have no room to write that down, `OutgoingSend::is_kept` is then false: it is
+     * still never sent, but quitting before it is in Drafts loses it, so say so.
+     * `NotWaiting` when it is too late (it is out, or sent): nothing changes. For Undo
+     * while the app still shows the message, `OutgoingSend::undo` gives it back instead.
+     * Network, after disk.
+     */override fun `cancelSend`(`send`: OutgoingSend): CancelOutcome {
+            return FfiConverterTypeCancelOutcome.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_cancel_send(
+        it,
+        
+        FfiConverterTypeOutgoingSend.lower(`send`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Back online (or `pending_work` said so): makes the changes that waited, in order,
      * then sends the messages that waited. Fails as offline while the server cannot be
      * reached. One the server answers but never takes is set aside after a few tries
-     * (`outbox::TRIES`): a change is counted as made, a message goes to Drafts. Network.
+     * (`outbox::TRIES`): a change is counted as made, a message goes to Drafts. Messages
+     * cancelled meanwhile (`cancel_send`) go to Drafts too. Network.
      */
     @Throws(NimbraException::class)override fun `catchUp`(`accountId`: kotlin.String): CatchUpResult {
             return FfiConverterTypeCatchUpResult.lift(
@@ -9159,8 +9945,11 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * Send: checks the message as the Mac does (its signing and encryption too:
      * `NimbraError::Protection`), keeps it on the device and hands it back, held.
      * `deliver` it at `deliver_at_ms` (now plus the undo time in Preferences), or `undo`
-     * it before. `draft_id` is its saved draft, which sending uses up. Disk and
-     * Keychain.
+     * it before. `draft_id` is its saved draft, which sending uses up: one to be sent later
+     * leaves that list here, so it goes once (`undo` puts it back), and while it is being
+     * sent at its time this is `Invalid`. Bcc recipients who were sent a message of their own
+     * already, when it was sent at its time and the rest failed (S/MIME), are left out. An
+     * error means it is not on its way, and an entry it had is as it was. Disk and Keychain.
      */
     @Throws(NimbraException::class)override fun `queueSend`(`accountId`: kotlin.String, `message`: OutgoingMessage, `draftId`: kotlin.String?): OutgoingSend {
             return FfiConverterTypeOutgoingSend.lift(
@@ -9180,8 +9969,49 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Change time: a message on the send-later list goes at `at_ms` instead. Its draft is not
+     * saved again and keeps its id. `Invalid` for a time that has passed and while it is
+     * being sent; `NotFound` when it is no longer on the list (sent, or taken off). On any
+     * error it keeps the time it had. Disk.
+     */
+    @Throws(NimbraException::class)override fun `reschedule`(`accountId`: kotlin.String, `draftId`: kotlin.String, `atMs`: kotlin.Long): ScheduledSend {
+            return FfiConverterTypeScheduledSend.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_reschedule(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`draftId`),
+        FfiConverterLong.lower(`atMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Send later: saves the draft and keeps it on the list for `at_ms`. The app sends what
-     * is due with `send_due`. Network.
+     * is due with `send_due`. One already on the list takes the new time in the same write,
+     * also when the save gives it another draft id, so it is there once. To change the time
+     * alone: `reschedule`. One whose edit takes someone out, moves them to another field or
+     * changes the protection leaves the list before the save and is put back after it: should
+     * the app end in between, it is in Drafts, not scheduled.
+     *
+     * On an error it is not scheduled for `at_ms`, and an entry it already had, which is of
+     * the message before this edit, is left as follows; `scheduled_sends` says how it ended.
+     * - `Protection`, and `Invalid` for the message itself (no recipient, nothing written,
+     * too large): taken off the list, nothing saved.
+     * - The save failed (`Offline`, `Busy`, the server's refusal): kept, for its old time,
+     * only if its recipients and protection are still those of the version last saved, by
+     * what the device keeps of it (for one scheduled by an earlier version, by the draft on
+     * the server). Taken off the list otherwise, and when that cannot be told.
+     * - `Invalid` as it is being sent: left alone, nothing saved.
+     * - The list itself could not be written: still there if the draft was not saved, or the
+     * edit only changed the text or added people; else taken off it.
+     *
+     * Network.
      */
     @Throws(NimbraException::class)override fun `scheduleSend`(`accountId`: kotlin.String, `message`: OutgoingMessage, `draftId`: kotlin.String?, `atMs`: kotlin.Long): ScheduledSend {
             return FfiConverterTypeScheduledSend.lift(
@@ -9255,6 +10085,30 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         it,
         
         FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Send now: sends one message on the send-later list, whatever its time, and nothing
+     * else, as `send_due_with_report` would: once at most, signed and encrypted as its draft
+     * says. What became of it once it left the list, or `None` when it was not on it any
+     * more (sent or taken off meanwhile). An error means it was not sent and stays on the
+     * list for the time it had: `Offline`, `Protection`, `Failed` with the server's refusal,
+     * or `Invalid` while it is being sent already. Network.
+     */
+    @Throws(NimbraException::class)override fun `sendScheduledNow`(`accountId`: kotlin.String, `draftId`: kotlin.String): ScheduledReport? {
+            return FfiConverterOptionalTypeScheduledReport.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_send_scheduled_now(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`draftId`),_status)
 }
     }
     )
@@ -9901,7 +10755,13 @@ public interface OutgoingSendInterface {
     
     /**
      * Undo send, or taking a refused message back to edit: nothing is left of it on the
-     * device. Whether it was taken back (not once it has left). Disk.
+     * device. Whether it was taken back (not once it has left). One that was to be sent
+     * later (`queue_send` took it off that list) is on the list again for its time, unless
+     * that has passed, or this message went to others or was protected in another way than
+     * the draft scheduled: `scheduled_sends` says. Bcc recipients who were sent a message of their
+     * own already (S/MIME, when sending the rest failed) are not in `message` any more, and
+     * are not sent another if its draft goes after all. Disk; network only for one scheduled by an
+     * earlier version.
      */
     fun `undo`(): kotlin.Boolean
     
@@ -10186,7 +11046,13 @@ open class OutgoingSend: Disposable, AutoCloseable, OutgoingSendInterface
     
     /**
      * Undo send, or taking a refused message back to edit: nothing is left of it on the
-     * device. Whether it was taken back (not once it has left). Disk.
+     * device. Whether it was taken back (not once it has left). One that was to be sent
+     * later (`queue_send` took it off that list) is on the list again for its time, unless
+     * that has passed, or this message went to others or was protected in another way than
+     * the draft scheduled: `scheduled_sends` says. Bcc recipients who were sent a message of their
+     * own already (S/MIME, when sending the rest failed) are not in `message` any more, and
+     * are not sent another if its draft goes after all. Disk; network only for one scheduled by an
+     * earlier version.
      */override fun `undo`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithHandle {
@@ -11375,6 +12241,33 @@ data class Account (
      * address, in the order added. Empty for any other kind of account.
      */
     var `sharedMailboxes`: List<kotlin.String> = listOf() 
+    , 
+    /**
+     * "Your name": the name mail from the account's own address goes out with on an account
+     * with its own servers, a Microsoft or a JMAP account; empty sends the bare address. A
+     * Gmail account ignores it (Gmail puts on the name from its own settings). An alias has
+     * its own (`Alias::name`). Set with `Engine::set_account_name`.
+     */
+    var `name`: kotlin.String = "" 
+    , 
+    /**
+     * The address chosen for new mail to start from (`Engine::set_default_from`): its own
+     * or an alias's; empty for the provider's choice.
+     */
+    var `defaultFrom`: kotlin.String = "" 
+    , 
+    /**
+     * The address a new message from it starts from: `default_from`, else the alias Gmail
+     * starts new mail from, else its own address.
+     */
+    var `newMailFrom`: kotlin.String = "" 
+    , 
+    /**
+     * The user name its outgoing server signs in with, when it has a sign-in of its own
+     * (`MailServers::smtp_username`): Sign in again asks for that server's password too
+     * (`Engine::update_imap_passwords`). `None`: the account's own sign-in.
+     */
+    var `smtpUsername`: kotlin.String? = null 
     
 ){
     
@@ -11407,6 +12300,10 @@ public object FfiConverterTypeAccount: FfiConverterRustBuffer<Account> {
             FfiConverterBoolean.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -11426,7 +12323,11 @@ public object FfiConverterTypeAccount: FfiConverterRustBuffer<Account> {
             FfiConverterBoolean.allocationSize(value.`off`) +
             FfiConverterBoolean.allocationSize(value.`muted`) +
             FfiConverterSequenceString.allocationSize(value.`alwaysBcc`) +
-            FfiConverterSequenceString.allocationSize(value.`sharedMailboxes`)
+            FfiConverterSequenceString.allocationSize(value.`sharedMailboxes`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`defaultFrom`) +
+            FfiConverterString.allocationSize(value.`newMailFrom`) +
+            FfiConverterOptionalString.allocationSize(value.`smtpUsername`)
     )
 
     override fun write(value: Account, buf: ByteBuffer) {
@@ -11446,6 +12347,10 @@ public object FfiConverterTypeAccount: FfiConverterRustBuffer<Account> {
             FfiConverterBoolean.write(value.`muted`, buf)
             FfiConverterSequenceString.write(value.`alwaysBcc`, buf)
             FfiConverterSequenceString.write(value.`sharedMailboxes`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`defaultFrom`, buf)
+            FfiConverterString.write(value.`newMailFrom`, buf)
+            FfiConverterOptionalString.write(value.`smtpUsername`, buf)
     }
 }
 
@@ -11732,6 +12637,13 @@ data class AllInboxesPage (
      * Accounts that could not be listed (left out). All of them failing is an error.
      */
     var `failedAccounts`: kotlin.UInt
+    , 
+    /**
+     * While the same email in several accounts is one row (`Preferences::deduplicate_mail`):
+     * how many of the unread counted in `unread` are such copies (or copies of an email
+     * snoozed in another account), to take off their sum for All inboxes' own count.
+     */
+    var `duplicateUnread`: kotlin.UInt = 0u 
     
 ){
     
@@ -11751,19 +12663,22 @@ public object FfiConverterTypeAllInboxesPage: FfiConverterRustBuffer<AllInboxesP
             FfiConverterSequenceTypeThreadRow.read(buf),
             FfiConverterSequenceTypeLabelCount.read(buf),
             FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
     override fun allocationSize(value: AllInboxesPage) = (
             FfiConverterSequenceTypeThreadRow.allocationSize(value.`threads`) +
             FfiConverterSequenceTypeLabelCount.allocationSize(value.`unread`) +
-            FfiConverterUInt.allocationSize(value.`failedAccounts`)
+            FfiConverterUInt.allocationSize(value.`failedAccounts`) +
+            FfiConverterUInt.allocationSize(value.`duplicateUnread`)
     )
 
     override fun write(value: AllInboxesPage, buf: ByteBuffer) {
             FfiConverterSequenceTypeThreadRow.write(value.`threads`, buf)
             FfiConverterSequenceTypeLabelCount.write(value.`unread`, buf)
             FfiConverterUInt.write(value.`failedAccounts`, buf)
+            FfiConverterUInt.write(value.`duplicateUnread`, buf)
     }
 }
 
@@ -11938,6 +12853,12 @@ data class BackupReview (
      * yours."); 0 when it has fewer than two, and the device's are left as they are.
      */
     var `spaces`: kotlin.UInt = 0u 
+    , 
+    /**
+     * How many of the file's notes cannot be read (damaged, or another version's): they are
+     * left out, and everything else is imported.
+     */
+    var `unreadableNotes`: kotlin.UInt = 0u 
     
 ){
     
@@ -11958,6 +12879,7 @@ public object FfiConverterTypeBackupReview: FfiConverterRustBuffer<BackupReview>
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
@@ -11965,7 +12887,8 @@ public object FfiConverterTypeBackupReview: FfiConverterRustBuffer<BackupReview>
             FfiConverterSequenceString.allocationSize(value.`accounts`) +
             FfiConverterSequenceString.allocationSize(value.`added`) +
             FfiConverterSequenceString.allocationSize(value.`missing`) +
-            FfiConverterUInt.allocationSize(value.`spaces`)
+            FfiConverterUInt.allocationSize(value.`spaces`) +
+            FfiConverterUInt.allocationSize(value.`unreadableNotes`)
     )
 
     override fun write(value: BackupReview, buf: ByteBuffer) {
@@ -11973,6 +12896,7 @@ public object FfiConverterTypeBackupReview: FfiConverterRustBuffer<BackupReview>
             FfiConverterSequenceString.write(value.`added`, buf)
             FfiConverterSequenceString.write(value.`missing`, buf)
             FfiConverterUInt.write(value.`spaces`, buf)
+            FfiConverterUInt.write(value.`unreadableNotes`, buf)
     }
 }
 
@@ -12044,6 +12968,11 @@ data class CatchUpResult (
      * `SavedLocally`. `None`: each was filed, or none was sent.
      */
     var `sentCopy`: SentCopy? = null 
+    , 
+    /**
+     * Messages cancelled while waiting (`Engine::cancel_send`) that are in Drafts now.
+     */
+    var `calledBack`: kotlin.UInt = 0u 
     
 ){
     
@@ -12065,6 +12994,7 @@ public object FfiConverterTypeCatchUpResult: FfiConverterRustBuffer<CatchUpResul
             FfiConverterSequenceTypeMovedToDrafts.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalTypeSentCopy.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
@@ -12073,7 +13003,8 @@ public object FfiConverterTypeCatchUpResult: FfiConverterRustBuffer<CatchUpResul
             FfiConverterUInt.allocationSize(value.`sent`) +
             FfiConverterSequenceTypeMovedToDrafts.allocationSize(value.`movedToDrafts`) +
             FfiConverterBoolean.allocationSize(value.`done`) +
-            FfiConverterOptionalTypeSentCopy.allocationSize(value.`sentCopy`)
+            FfiConverterOptionalTypeSentCopy.allocationSize(value.`sentCopy`) +
+            FfiConverterUInt.allocationSize(value.`calledBack`)
     )
 
     override fun write(value: CatchUpResult, buf: ByteBuffer) {
@@ -12082,6 +13013,54 @@ public object FfiConverterTypeCatchUpResult: FfiConverterRustBuffer<CatchUpResul
             FfiConverterSequenceTypeMovedToDrafts.write(value.`movedToDrafts`, buf)
             FfiConverterBoolean.write(value.`done`, buf)
             FfiConverterOptionalTypeSentCopy.write(value.`sentCopy`, buf)
+            FfiConverterUInt.write(value.`calledBack`, buf)
+    }
+}
+
+
+
+/**
+ * Rows with the same email in several accounts as one (`Engine::combine_rows`).
+ */
+data class CombinedRows (
+    /**
+     * Newest first.
+     */
+    var `threads`: List<ThreadRow>
+    , 
+    /**
+     * How many unread copies are not shown, as `AllInboxesPage::duplicate_unread`.
+     */
+    var `duplicateUnread`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCombinedRows: FfiConverterRustBuffer<CombinedRows> {
+    override fun read(buf: ByteBuffer): CombinedRows {
+        return CombinedRows(
+            FfiConverterSequenceTypeThreadRow.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CombinedRows) = (
+            FfiConverterSequenceTypeThreadRow.allocationSize(value.`threads`) +
+            FfiConverterUInt.allocationSize(value.`duplicateUnread`)
+    )
+
+    override fun write(value: CombinedRows, buf: ByteBuffer) {
+            FfiConverterSequenceTypeThreadRow.write(value.`threads`, buf)
+            FfiConverterUInt.write(value.`duplicateUnread`, buf)
     }
 }
 
@@ -12124,6 +13103,121 @@ public object FfiConverterTypeContactEmail: FfiConverterRustBuffer<ContactEmail>
     override fun write(value: ContactEmail, buf: ByteBuffer) {
             FfiConverterString.write(value.`address`, buf)
             FfiConverterString.write(value.`label`, buf)
+    }
+}
+
+
+
+/**
+ * The note on a conversation.
+ */
+data class ConversationNote (
+    /**
+     * The conversation (or the message listed on its own) it is on: its row's `id`.
+     */
+    var `threadId`: kotlin.String
+    , 
+    var `text`: kotlin.String
+    , 
+    /**
+     * The conversation's subject when the note was written, to list the notes by; empty for
+     * one from a backup.
+     */
+    var `subject`: kotlin.String
+    , 
+    /**
+     * When it was last written, ms since 1970.
+     */
+    var `updatedMs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeConversationNote: FfiConverterRustBuffer<ConversationNote> {
+    override fun read(buf: ByteBuffer): ConversationNote {
+        return ConversationNote(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ConversationNote) = (
+            FfiConverterString.allocationSize(value.`threadId`) +
+            FfiConverterString.allocationSize(value.`text`) +
+            FfiConverterString.allocationSize(value.`subject`) +
+            FfiConverterLong.allocationSize(value.`updatedMs`)
+    )
+
+    override fun write(value: ConversationNote, buf: ByteBuffer) {
+            FfiConverterString.write(value.`threadId`, buf)
+            FfiConverterString.write(value.`text`, buf)
+            FfiConverterString.write(value.`subject`, buf)
+            FfiConverterLong.write(value.`updatedMs`, buf)
+    }
+}
+
+
+
+/**
+ * What became of one copy (`Engine::apply_to_copies`), to hand back to `undo_on_copies`.
+ */
+data class CopyOutcome (
+    var `accountId`: kotlin.String
+    , 
+    var `threadId`: kotlin.String
+    , 
+    /**
+     * What was asked of it.
+     */
+    var `action`: ThreadAction
+    , 
+    var `outcome`: ThreadOutcome
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCopyOutcome: FfiConverterRustBuffer<CopyOutcome> {
+    override fun read(buf: ByteBuffer): CopyOutcome {
+        return CopyOutcome(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterTypeThreadAction.read(buf),
+            FfiConverterTypeThreadOutcome.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CopyOutcome) = (
+            FfiConverterString.allocationSize(value.`accountId`) +
+            FfiConverterString.allocationSize(value.`threadId`) +
+            FfiConverterTypeThreadAction.allocationSize(value.`action`) +
+            FfiConverterTypeThreadOutcome.allocationSize(value.`outcome`)
+    )
+
+    override fun write(value: CopyOutcome, buf: ByteBuffer) {
+            FfiConverterString.write(value.`accountId`, buf)
+            FfiConverterString.write(value.`threadId`, buf)
+            FfiConverterTypeThreadAction.write(value.`action`, buf)
+            FfiConverterTypeThreadOutcome.write(value.`outcome`, buf)
     }
 }
 
@@ -13078,6 +14172,30 @@ data class MailMessage (
      * before it said, until its thread is read again.
      */
     var `draft`: kotlin.Boolean = false 
+    , 
+    /**
+     * `unsubscribe` can be asked with one press, without opening the list's page
+     * (`leave_mailing_list`): the list takes it (RFC 8058) at a public https address, and
+     * the sender is not known to be forged. False for a message kept before it said.
+     */
+    var `oneClick`: kotlin.Boolean = false 
+    , 
+    /**
+     * Where its trailing quoted history starts, as an index into `blocks`: fold the blocks
+     * from there behind "•••", as the Mac's reader does. `None` when it has none to fold
+     * (a message that is all quote shows whole), as when the history is left out of
+     * `blocks` already: Gmail's own quote, and in plain text "On …, Ana wrote:" with its
+     * "> " lines.
+     */
+    var `quotedFrom`: kotlin.UInt? = null 
+    , 
+    /**
+     * Its own row's id (as `messages_page` lists it), for `start_answer`, `read_message` and
+     * the changes that take a row's id. `None` when the server gives no way to name it (an
+     * IMAP or Microsoft message without a Message-ID; `start_answer_to` still answers it),
+     * when it was kept by an earlier version, and for a file opened as a message.
+     */
+    var `rowId`: kotlin.String? = null 
     
 ){
     
@@ -13118,6 +14236,9 @@ public object FfiConverterTypeMailMessage: FfiConverterRustBuffer<MailMessage> {
             FfiConverterOptionalTypeMessageSecurity.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -13145,7 +14266,10 @@ public object FfiConverterTypeMailMessage: FfiConverterRustBuffer<MailMessage> {
             FfiConverterBoolean.allocationSize(value.`unread`) +
             FfiConverterOptionalTypeMessageSecurity.allocationSize(value.`security`) +
             FfiConverterOptionalString.allocationSize(value.`protectedSubject`) +
-            FfiConverterBoolean.allocationSize(value.`draft`)
+            FfiConverterBoolean.allocationSize(value.`draft`) +
+            FfiConverterBoolean.allocationSize(value.`oneClick`) +
+            FfiConverterOptionalUInt.allocationSize(value.`quotedFrom`) +
+            FfiConverterOptionalString.allocationSize(value.`rowId`)
     )
 
     override fun write(value: MailMessage, buf: ByteBuffer) {
@@ -13173,6 +14297,9 @@ public object FfiConverterTypeMailMessage: FfiConverterRustBuffer<MailMessage> {
             FfiConverterOptionalTypeMessageSecurity.write(value.`security`, buf)
             FfiConverterOptionalString.write(value.`protectedSubject`, buf)
             FfiConverterBoolean.write(value.`draft`, buf)
+            FfiConverterBoolean.write(value.`oneClick`, buf)
+            FfiConverterOptionalUInt.write(value.`quotedFrom`, buf)
+            FfiConverterOptionalString.write(value.`rowId`, buf)
     }
 }
 
@@ -13230,6 +14357,13 @@ data class MailServers (
     var `imap`: MailServer
     , 
     var `smtp`: MailServer
+    , 
+    /**
+     * The user name for the outgoing server when it signs in apart from the account (its
+     * password: `Engine::add_imap_account_with_smtp_password`); `None` or blank for the
+     * account's own sign-in.
+     */
+    var `smtpUsername`: kotlin.String? = null 
     
 ){
     
@@ -13249,19 +14383,22 @@ public object FfiConverterTypeMailServers: FfiConverterRustBuffer<MailServers> {
             FfiConverterString.read(buf),
             FfiConverterTypeMailServer.read(buf),
             FfiConverterTypeMailServer.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
     override fun allocationSize(value: MailServers) = (
             FfiConverterString.allocationSize(value.`username`) +
             FfiConverterTypeMailServer.allocationSize(value.`imap`) +
-            FfiConverterTypeMailServer.allocationSize(value.`smtp`)
+            FfiConverterTypeMailServer.allocationSize(value.`smtp`) +
+            FfiConverterOptionalString.allocationSize(value.`smtpUsername`)
     )
 
     override fun write(value: MailServers, buf: ByteBuffer) {
             FfiConverterString.write(value.`username`, buf)
             FfiConverterTypeMailServer.write(value.`imap`, buf)
             FfiConverterTypeMailServer.write(value.`smtp`, buf)
+            FfiConverterOptionalString.write(value.`smtpUsername`, buf)
     }
 }
 
@@ -13678,6 +14815,55 @@ public object FfiConverterTypeMxRecord: FfiConverterRustBuffer<MxRecord> {
 
 
 /**
+ * A link in a note (`note_links`). `start` and `end` are UTF-8 byte offsets into its text.
+ */
+data class NoteLink (
+    var `start`: kotlin.UInt
+    , 
+    var `end`: kotlin.UInt
+    , 
+    /**
+     * Where it goes: http, https, mailto or a link to an email, as `TextSpan::link`.
+     */
+    var `link`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNoteLink: FfiConverterRustBuffer<NoteLink> {
+    override fun read(buf: ByteBuffer): NoteLink {
+        return NoteLink(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NoteLink) = (
+            FfiConverterUInt.allocationSize(value.`start`) +
+            FfiConverterUInt.allocationSize(value.`end`) +
+            FfiConverterString.allocationSize(value.`link`)
+    )
+
+    override fun write(value: NoteLink, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`start`, buf)
+            FfiConverterUInt.write(value.`end`, buf)
+            FfiConverterString.write(value.`link`, buf)
+    }
+}
+
+
+
+/**
  * A key, as the user is shown it: the account's own, or one in the key book.
  */
 data class OpenPgpKey (
@@ -14038,6 +15224,9 @@ public object FfiConverterTypePaletteColor: FfiConverterRustBuffer<PaletteColor>
 data class PendingWork (
     var `queuedChanges`: kotlin.UInt
     , 
+    /**
+     * Messages that wait to be sent, and cancelled ones that wait to be in Drafts.
+     */
     var `waitingMessages`: kotlin.UInt
     , 
     /**
@@ -14239,6 +15428,24 @@ data class Preferences (
      * text. Off unless turned on.
      */
     var `attachmentsAbove`: kotlin.Boolean = false 
+    , 
+    /**
+     * The same email in several accounts is one row in every account's inboxes
+     * (`ThreadRow::copies`), counts once on the badge, and is told about once. Only one whose
+     * sender both providers vouch for (`Authenticity::Pass`). Off unless turned on.
+     */
+    var `deduplicateMail`: kotlin.Boolean = false 
+    , 
+    /**
+     * The notes' colour, as one of `color_palette()` (`#rrggbb`); `None` for
+     * `note_default_color()`. Another colour is taken as `None`.
+     */
+    var `noteColor`: kotlin.String? = null 
+    , 
+    /**
+     * Notes show only in their conversation, not under its row. Off unless turned on.
+     */
+    var `hideRowNotes`: kotlin.Boolean = false 
     
 ){
     
@@ -14277,6 +15484,9 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -14302,7 +15512,10 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.allocationSize(value.`notifyAllFolders`) +
             FfiConverterBoolean.allocationSize(value.`readerImages`) +
             FfiConverterBoolean.allocationSize(value.`conversations`) +
-            FfiConverterBoolean.allocationSize(value.`attachmentsAbove`)
+            FfiConverterBoolean.allocationSize(value.`attachmentsAbove`) +
+            FfiConverterBoolean.allocationSize(value.`deduplicateMail`) +
+            FfiConverterOptionalString.allocationSize(value.`noteColor`) +
+            FfiConverterBoolean.allocationSize(value.`hideRowNotes`)
     )
 
     override fun write(value: Preferences, buf: ByteBuffer) {
@@ -14328,6 +15541,9 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.write(value.`readerImages`, buf)
             FfiConverterBoolean.write(value.`conversations`, buf)
             FfiConverterBoolean.write(value.`attachmentsAbove`, buf)
+            FfiConverterBoolean.write(value.`deduplicateMail`, buf)
+            FfiConverterOptionalString.write(value.`noteColor`, buf)
+            FfiConverterBoolean.write(value.`hideRowNotes`, buf)
     }
 }
 
@@ -14661,6 +15877,53 @@ public object FfiConverterTypePushTarget: FfiConverterRustBuffer<PushTarget> {
 
 
 
+/**
+ * An email's HTML in two pages (`split_quoted_html`).
+ */
+data class QuotedHtml (
+    /**
+     * The email without its trailing history.
+     */
+    var `written`: kotlin.String
+    , 
+    /**
+     * The history alone.
+     */
+    var `quoted`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeQuotedHtml: FfiConverterRustBuffer<QuotedHtml> {
+    override fun read(buf: ByteBuffer): QuotedHtml {
+        return QuotedHtml(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: QuotedHtml) = (
+            FfiConverterString.allocationSize(value.`written`) +
+            FfiConverterString.allocationSize(value.`quoted`)
+    )
+
+    override fun write(value: QuotedHtml, buf: ByteBuffer) {
+            FfiConverterString.write(value.`written`, buf)
+            FfiConverterString.write(value.`quoted`, buf)
+    }
+}
+
+
+
 data class ReplyRef (
     var `threadId`: kotlin.String
     , 
@@ -14775,6 +16038,60 @@ public object FfiConverterTypeRoleFolder: FfiConverterRustBuffer<RoleFolder> {
 
 
 /**
+ * One account's copy of an email that several accounts have (`ThreadRow::copies`).
+ */
+data class RowCopy (
+    var `accountId`: kotlin.String
+    , 
+    var `threadId`: kotlin.String
+    , 
+    /**
+     * This copy's own state (the row's is that of all of them).
+     */
+    var `unread`: kotlin.Boolean
+    , 
+    var `starred`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRowCopy: FfiConverterRustBuffer<RowCopy> {
+    override fun read(buf: ByteBuffer): RowCopy {
+        return RowCopy(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RowCopy) = (
+            FfiConverterString.allocationSize(value.`accountId`) +
+            FfiConverterString.allocationSize(value.`threadId`) +
+            FfiConverterBoolean.allocationSize(value.`unread`) +
+            FfiConverterBoolean.allocationSize(value.`starred`)
+    )
+
+    override fun write(value: RowCopy, buf: ByteBuffer) {
+            FfiConverterString.write(value.`accountId`, buf)
+            FfiConverterString.write(value.`threadId`, buf)
+            FfiConverterBoolean.write(value.`unread`, buf)
+            FfiConverterBoolean.write(value.`starred`, buf)
+    }
+}
+
+
+
+/**
  * Where a draft is once saved (`save_draft`). Gmail gives a draft a new message at every
  * save and, for one that is not a reply, often a new thread: Drafts lists it under
  * `thread_id` from then on (empty where the provider did not say), and `id` stays.
@@ -14785,6 +16102,23 @@ data class SavedDraft (
     var `messageId`: kotlin.String
     , 
     var `threadId`: kotlin.String
+    , 
+    /**
+     * `None` but for a message to send later whose draft was saved while the send-later
+     * list could not be written (the disk is full, say): the entry the list still has. When
+     * its `draft_id` is not `id`, that draft is gone and the message will not be sent by
+     * itself: call `schedule_send` with `id` and the entry's `at_ms`, then
+     * `cancel_scheduled` with the entry's `draft_id`, and tell the user if that fails.
+     */
+    var `staleSchedule`: ScheduledSend? = null 
+    , 
+    /**
+     * It was to be sent later and is not any more: what was saved cannot be sent as it is (no
+     * recipient, too large, no key for the protection it asks for), it was taken off the list
+     * meanwhile, or it could not be put back on it after an edit of who it goes to or how it
+     * is protected (the disk is full, say). Say so; `schedule_send` with `id` schedules it once it can go.
+     */
+    var `unscheduled`: kotlin.Boolean = false 
     
 ){
     
@@ -14804,19 +16138,25 @@ public object FfiConverterTypeSavedDraft: FfiConverterRustBuffer<SavedDraft> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalTypeScheduledSend.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: SavedDraft) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`messageId`) +
-            FfiConverterString.allocationSize(value.`threadId`)
+            FfiConverterString.allocationSize(value.`threadId`) +
+            FfiConverterOptionalTypeScheduledSend.allocationSize(value.`staleSchedule`) +
+            FfiConverterBoolean.allocationSize(value.`unscheduled`)
     )
 
     override fun write(value: SavedDraft, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`messageId`, buf)
             FfiConverterString.write(value.`threadId`, buf)
+            FfiConverterOptionalTypeScheduledSend.write(value.`staleSchedule`, buf)
+            FfiConverterBoolean.write(value.`unscheduled`, buf)
     }
 }
 
@@ -15232,6 +16572,12 @@ data class SignatureInfo (
     var `html`: kotlin.String
     , 
     var `isDefault`: kotlin.Boolean
+    , 
+    /**
+     * Every account can use it, not only `account_id` ("Use in every account"), each with a
+     * default of its own. Set with `Engine::set_signature_shared`.
+     */
+    var `shared`: kotlin.Boolean = false 
     
 ){
     
@@ -15253,6 +16599,7 @@ public object FfiConverterTypeSignatureInfo: FfiConverterRustBuffer<SignatureInf
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -15261,7 +16608,8 @@ public object FfiConverterTypeSignatureInfo: FfiConverterRustBuffer<SignatureInf
             FfiConverterString.allocationSize(value.`accountId`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterString.allocationSize(value.`html`) +
-            FfiConverterBoolean.allocationSize(value.`isDefault`)
+            FfiConverterBoolean.allocationSize(value.`isDefault`) +
+            FfiConverterBoolean.allocationSize(value.`shared`)
     )
 
     override fun write(value: SignatureInfo, buf: ByteBuffer) {
@@ -15270,6 +16618,7 @@ public object FfiConverterTypeSignatureInfo: FfiConverterRustBuffer<SignatureInf
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`html`, buf)
             FfiConverterBoolean.write(value.`isDefault`, buf)
+            FfiConverterBoolean.write(value.`shared`, buf)
     }
 }
 
@@ -15969,6 +17318,21 @@ data class ThreadRow (
      * `apply` and the like take to change only that message. `None` for a conversation.
      */
     var `messageKey`: kotlin.String? = null 
+    , 
+    /**
+     * The latest message's Message-ID, when known: with the sender, what tells the same
+     * email in another account (`Engine::combine_rows`).
+     */
+    var `latestMessageId`: kotlin.String? = null 
+    , 
+    /**
+     * The accounts' copies this row stands for, the one shown first, when several accounts
+     * have the email and `Preferences::deduplicate_mail` is on; empty for any other row.
+     * `unread`, `starred`, `has_attachments`, `has_invite` and `timestamp_ms` are then of
+     * all of them together. Change them with `Engine::apply_to_copies`, and answer from
+     * `Engine::copy_to_answer`.
+     */
+    var `copies`: List<RowCopy> = listOf() 
     
 ){
     
@@ -16006,6 +17370,8 @@ public object FfiConverterTypeThreadRow: FfiConverterRustBuffer<ThreadRow> {
             FfiConverterSequenceTypePerson.read(buf),
             FfiConverterSequenceTypePerson.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceTypeRowCopy.read(buf),
         )
     }
 
@@ -16030,7 +17396,9 @@ public object FfiConverterTypeThreadRow: FfiConverterRustBuffer<ThreadRow> {
             FfiConverterBoolean.allocationSize(value.`draft`) +
             FfiConverterSequenceTypePerson.allocationSize(value.`senders`) +
             FfiConverterSequenceTypePerson.allocationSize(value.`recipients`) +
-            FfiConverterOptionalString.allocationSize(value.`messageKey`)
+            FfiConverterOptionalString.allocationSize(value.`messageKey`) +
+            FfiConverterOptionalString.allocationSize(value.`latestMessageId`) +
+            FfiConverterSequenceTypeRowCopy.allocationSize(value.`copies`)
     )
 
     override fun write(value: ThreadRow, buf: ByteBuffer) {
@@ -16055,6 +17423,8 @@ public object FfiConverterTypeThreadRow: FfiConverterRustBuffer<ThreadRow> {
             FfiConverterSequenceTypePerson.write(value.`senders`, buf)
             FfiConverterSequenceTypePerson.write(value.`recipients`, buf)
             FfiConverterOptionalString.write(value.`messageKey`, buf)
+            FfiConverterOptionalString.write(value.`latestMessageId`, buf)
+            FfiConverterSequenceTypeRowCopy.write(value.`copies`, buf)
     }
 }
 
@@ -16724,6 +18094,105 @@ public object FfiConverterTypeBlockKind : FfiConverterRustBuffer<BlockKind>{
 
 
 /**
+ * What became of a message cancelled while it waited (`Engine::cancel_send`).
+ */
+sealed class CancelOutcome {
+    
+    /**
+     * It is in Drafts.
+     */
+    data class InDrafts(
+        val `draftId`: kotlin.String) : CancelOutcome()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * It will not be sent, and goes to Drafts once the server can be reached.
+     */
+    object Waiting : CancelOutcome()
+    
+    
+    /**
+     * It was not waiting: it is on its way, or sent.
+     */
+    object NotWaiting : CancelOutcome()
+    
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCancelOutcome : FfiConverterRustBuffer<CancelOutcome>{
+    override fun read(buf: ByteBuffer): CancelOutcome {
+        return when(buf.getInt()) {
+            1 -> CancelOutcome.InDrafts(
+                FfiConverterString.read(buf),
+                )
+            2 -> CancelOutcome.Waiting
+            3 -> CancelOutcome.NotWaiting
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: CancelOutcome): ULong = when(value) {
+        is CancelOutcome.InDrafts -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`draftId`)
+            )
+        }
+        is CancelOutcome.Waiting -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is CancelOutcome.NotWaiting -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: CancelOutcome, buf: ByteBuffer) {
+        when(value) {
+            is CancelOutcome.InDrafts -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`draftId`, buf)
+                Unit
+            }
+            is CancelOutcome.Waiting -> {
+                buf.putInt(2)
+                Unit
+            }
+            is CancelOutcome.NotWaiting -> {
+                buf.putInt(3)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
  * How an account's inbox is divided (`Engine::set_category_style`).
  */
 
@@ -17346,6 +18815,50 @@ public object FfiConverterTypeLeftBehind: FfiConverterRustBuffer<LeftBehind> {
     override fun allocationSize(value: LeftBehind) = 4UL
 
     override fun write(value: LeftBehind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * What a list said to `leave_mailing_list`.
+ */
+
+enum class LeftList {
+    
+    /**
+     * It took the request.
+     */
+    LEFT,
+    /**
+     * It did not (or its address may not be asked): offer its page instead
+     * (`unsubscribe_action`), which may still do it.
+     */
+    REFUSED;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLeftList: FfiConverterRustBuffer<LeftList> {
+    override fun read(buf: ByteBuffer) = try {
+        LeftList.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: LeftList) = 4UL
+
+    override fun write(value: LeftList, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -18701,7 +20214,8 @@ sealed class ScheduledOutcome {
     
     
     /**
-     * Its draft is gone: sent already, or deleted. It left the list.
+     * Its draft is gone: sent already, deleted, or taken by a message on its way that has it
+     * (`Engine::unsent`). It left the list.
      */
     object Gone : ScheduledOutcome()
     
@@ -20319,6 +21833,123 @@ public object FfiConverterTypeThreadOutcome : FfiConverterRustBuffer<ThreadOutco
 
 
 /**
+ * A JMAP server's address as typed (`typed_jmap_server`).
+ */
+sealed class TypedJmapServer {
+    
+    /**
+     * The session URL to add the account with, once the user agreed to its host
+     * (`jmap_foreign_host`).
+     */
+    data class Session(
+        val `url`: kotlin.String) : TypedJmapServer()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * Nothing was typed.
+     */
+    object Empty : TypedJmapServer()
+    
+    
+    /**
+     * Not https: a password or token never goes there.
+     */
+    object NotHttps : TypedJmapServer()
+    
+    
+    /**
+     * Not a server's address.
+     */
+    object Invalid : TypedJmapServer()
+    
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTypedJmapServer : FfiConverterRustBuffer<TypedJmapServer>{
+    override fun read(buf: ByteBuffer): TypedJmapServer {
+        return when(buf.getInt()) {
+            1 -> TypedJmapServer.Session(
+                FfiConverterString.read(buf),
+                )
+            2 -> TypedJmapServer.Empty
+            3 -> TypedJmapServer.NotHttps
+            4 -> TypedJmapServer.Invalid
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: TypedJmapServer): ULong = when(value) {
+        is TypedJmapServer.Session -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`url`)
+            )
+        }
+        is TypedJmapServer.Empty -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is TypedJmapServer.NotHttps -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is TypedJmapServer.Invalid -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: TypedJmapServer, buf: ByteBuffer) {
+        when(value) {
+            is TypedJmapServer.Session -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`url`, buf)
+                Unit
+            }
+            is TypedJmapServer.Empty -> {
+                buf.putInt(2)
+                Unit
+            }
+            is TypedJmapServer.NotHttps -> {
+                buf.putInt(3)
+                Unit
+            }
+            is TypedJmapServer.Invalid -> {
+                buf.putInt(4)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
  * How to leave a mailing list (`MailMessage.unsubscribe`).
  */
 sealed class Unsubscribe {
@@ -20643,6 +22274,38 @@ public object FfiConverterOptionalTypeSecretStore: FfiConverterRustBuffer<Secret
         } else {
             buf.put(1)
             FfiConverterTypeSecretStore.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeConversationNote: FfiConverterRustBuffer<ConversationNote?> {
+    override fun read(buf: ByteBuffer): ConversationNote? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeConversationNote.read(buf)
+    }
+
+    override fun allocationSize(value: ConversationNote?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeConversationNote.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ConversationNote?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeConversationNote.write(value, buf)
         }
     }
 }
@@ -21133,6 +22796,38 @@ public object FfiConverterOptionalTypePushRegistration: FfiConverterRustBuffer<P
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeQuotedHtml: FfiConverterRustBuffer<QuotedHtml?> {
+    override fun read(buf: ByteBuffer): QuotedHtml? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeQuotedHtml.read(buf)
+    }
+
+    override fun allocationSize(value: QuotedHtml?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeQuotedHtml.allocationSize(value)
+        }
+    }
+
+    override fun write(value: QuotedHtml?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeQuotedHtml.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeReplyRef: FfiConverterRustBuffer<ReplyRef?> {
     override fun read(buf: ByteBuffer): ReplyRef? {
         if (buf.get().toInt() == 0) {
@@ -21155,6 +22850,102 @@ public object FfiConverterOptionalTypeReplyRef: FfiConverterRustBuffer<ReplyRef?
         } else {
             buf.put(1)
             FfiConverterTypeReplyRef.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeRowCopy: FfiConverterRustBuffer<RowCopy?> {
+    override fun read(buf: ByteBuffer): RowCopy? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRowCopy.read(buf)
+    }
+
+    override fun allocationSize(value: RowCopy?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRowCopy.allocationSize(value)
+        }
+    }
+
+    override fun write(value: RowCopy?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRowCopy.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeScheduledReport: FfiConverterRustBuffer<ScheduledReport?> {
+    override fun read(buf: ByteBuffer): ScheduledReport? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeScheduledReport.read(buf)
+    }
+
+    override fun allocationSize(value: ScheduledReport?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeScheduledReport.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ScheduledReport?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeScheduledReport.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeScheduledSend: FfiConverterRustBuffer<ScheduledSend?> {
+    override fun read(buf: ByteBuffer): ScheduledSend? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeScheduledSend.read(buf)
+    }
+
+    override fun allocationSize(value: ScheduledSend?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeScheduledSend.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ScheduledSend?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeScheduledSend.write(value, buf)
         }
     }
 }
@@ -21961,6 +23752,62 @@ public object FfiConverterSequenceTypeContactEmail: FfiConverterRustBuffer<List<
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeConversationNote: FfiConverterRustBuffer<List<ConversationNote>> {
+    override fun read(buf: ByteBuffer): List<ConversationNote> {
+        val len = buf.getInt()
+        return List<ConversationNote>(len) {
+            FfiConverterTypeConversationNote.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<ConversationNote>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeConversationNote.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<ConversationNote>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeConversationNote.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeCopyOutcome: FfiConverterRustBuffer<List<CopyOutcome>> {
+    override fun read(buf: ByteBuffer): List<CopyOutcome> {
+        val len = buf.getInt()
+        return List<CopyOutcome>(len) {
+            FfiConverterTypeCopyOutcome.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<CopyOutcome>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeCopyOutcome.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<CopyOutcome>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeCopyOutcome.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeFoundPerson: FfiConverterRustBuffer<List<FoundPerson>> {
     override fun read(buf: ByteBuffer): List<FoundPerson> {
         val len = buf.getInt()
@@ -22185,6 +24032,34 @@ public object FfiConverterSequenceTypeMxRecord: FfiConverterRustBuffer<List<MxRe
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeNoteLink: FfiConverterRustBuffer<List<NoteLink>> {
+    override fun read(buf: ByteBuffer): List<NoteLink> {
+        val len = buf.getInt()
+        return List<NoteLink>(len) {
+            FfiConverterTypeNoteLink.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<NoteLink>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeNoteLink.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<NoteLink>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeNoteLink.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeOpenPgpKey: FfiConverterRustBuffer<List<OpenPgpKey>> {
     override fun read(buf: ByteBuffer): List<OpenPgpKey> {
         val len = buf.getInt()
@@ -22343,6 +24218,34 @@ public object FfiConverterSequenceTypeRoleFolder: FfiConverterRustBuffer<List<Ro
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeRoleFolder.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeRowCopy: FfiConverterRustBuffer<List<RowCopy>> {
+    override fun read(buf: ByteBuffer): List<RowCopy> {
+        val len = buf.getInt()
+        return List<RowCopy>(len) {
+            FfiConverterTypeRowCopy.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<RowCopy>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeRowCopy.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<RowCopy>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeRowCopy.write(it, buf)
         }
     }
 }
@@ -23075,6 +24978,23 @@ public object FfiConverterSequenceOptionalTypeThreadRow: FfiConverterRustBuffer<
     
 
         /**
+         * The JMAP session URL for a server typed in, for `Engine::add_jmap_account` and
+         * `add_jmap_password_account` when `Engine::discover_jmap` found none (or the wrong one), as
+         * the Mac reads it: a host, "mail.example.com:8443" or an https URL. One without a path gets
+         * `/.well-known/jmap`. Memory only.
+         */ fun `typedJmapServer`(`typed`: kotlin.String): TypedJmapServer {
+            return FfiConverterTypeTypedJmapServer.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_typed_jmap_server(
+    
+        
+        FfiConverterString.lower(`typed`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The action that undoes `action`, if there is one (Undo after Done is Move to Inbox).
          * Memory only.
          */ fun `undoAction`(`action`: ThreadAction): ThreadAction? {
@@ -23236,6 +25156,26 @@ public object FfiConverterSequenceOptionalTypeThreadRow: FfiConverterRustBuffer<
     
 
         /**
+         * Leaves a mailing list with one press: asks the list itself (RFC 8058), at the message's
+         * `unsubscribe`, without opening its page. **Only when the user presses Unsubscribe on that
+         * message, never by itself**, and only for one whose `MailMessage::one_click` is true: the
+         * sender chose the address, and asking it tells them the mail was read. It is held to that:
+         * https on a public host only, no cookie or sign-in sent, no redirect followed. `offline`
+         * when the list could not be reached. Network.
+         */
+    @Throws(NimbraException::class) fun `leaveMailingList`(`link`: kotlin.String): LeftList {
+            return FfiConverterTypeLeftList.lift(
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_leave_mailing_list(
+    
+        
+        FfiConverterString.lower(`link`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The `nimbra://message/…` link to the email with this Message-ID (with or without its
          * angle brackets), to copy and open again in Nimbra on any device that has it; `None`
          * when it is not a Message-ID. The link names the email only: opening one only ever shows
@@ -23373,6 +25313,63 @@ public object FfiConverterSequenceOptionalTypeThreadRow: FfiConverterRustBuffer<
     
 
         /**
+         * The colour notes have until another is chosen (`Preferences::note_color`), as `#rrggbb`:
+         * the yellow of `color_palette()`. Memory only.
+         */ fun `noteDefaultColor`(): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_note_default_color(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * A note on one line, as a list row shows it: its lines run on with a dot between them.
+         * Memory only.
+         */ fun `noteLine`(`text`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_note_line(
+    
+        
+        FfiConverterString.lower(`text`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The links in a note, in order: web and email addresses, found as in plain-text mail.
+         * Memory only.
+         */ fun `noteLinks`(`text`: kotlin.String): List<NoteLink> {
+            return FfiConverterSequenceTypeNoteLink.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_note_links(
+    
+        
+        FfiConverterString.lower(`text`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The longest note kept, in characters: what is past it is cut. Memory only.
+         */ fun `noteMaxChars`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_note_max_chars(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
          * Whether an attachment's type is an OpenPGP key someone sent (`application/pgp-keys`):
          * offer Add key under its message (`add_attached_openpgp_key`) for an account with a key
          * of its own. Memory only.
@@ -23404,6 +25401,63 @@ public object FfiConverterSequenceOptionalTypeThreadRow: FfiConverterRustBuffer<
         FfiConverterString.lower(`folder`),_status)
 }
     
+    
+
+        /**
+         * The word that says a file comes with a message, when what was written has one ("attached",
+         * "Anhang"), for the question before it goes with none (`Preferences::attachment_reminder`).
+         * `language` is the app's, as a language tag ("de", "pt-BR", "zh-Hant-TW"); the English words
+         * are looked for too. Give it only what was typed, without the signature and the quote.
+         * Memory only.
+         */ fun `mentionsAttachment`(`written`: kotlin.String, `language`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_mentions_attachment(
+    
+        
+        FfiConverterString.lower(`written`),
+        FfiConverterString.lower(`language`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The sign-in or verification code a message gives, for a card with Copy code under the
+         * subject, as the Mac shows it for a conversation's latest message (`subject` is the
+         * conversation's): 4 to 8 digits it names as a code, in any language Nimbra speaks. `None`
+         * when it gives none or two different ones, and always for a message in Spam, one that
+         * failed its sender check (`Authenticity::Fail`) and the account's own. Copy it only when
+         * the user taps. Leave the card out while Spam or Drafts is shown. Read here: nothing is
+         * sent anywhere. Memory only.
+         */ fun `signInCode`(`subject`: kotlin.String, `message`: MailMessage): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_sign_in_code(
+    
+        
+        FfiConverterString.lower(`subject`),
+        FfiConverterTypeMailMessage.lower(`message`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The email's HTML without its trailing history (what `MailMessage::quoted_from` folds in
+         * the reader), and that history alone, for the original view's "•••". `None` when it has
+         * none: show all of it. Both are still the sender's HTML, for the same locked-down web
+         * view. Memory only; parses the whole email, so call it off the main thread.
+         */ fun `splitQuotedHtml`(`html`: kotlin.String): QuotedHtml? {
+            return FfiConverterOptionalTypeQuotedHtml.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_func_split_quoted_html(
+    
+        
+        FfiConverterString.lower(`html`),_status)
+}
+    )
+    }
     
 
         /**

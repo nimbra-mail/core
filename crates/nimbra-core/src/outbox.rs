@@ -105,6 +105,37 @@ pub fn queue_all(store: &Store, changes: Vec<(String, Action)>) -> anyhow::Resul
     Ok(())
 }
 
+/// Queues `change` for each of `ids` (rows) that a change waits for already, on it or on its
+/// conversation, after that one: sent ahead of it, it would be undone by it. Which of them:
+/// the others are to be sent. Blocking (disk).
+pub fn queue_behind(
+    store: &Store,
+    ids: &[String],
+    change: mail::Change,
+) -> anyhow::Result<Vec<bool>> {
+    let behind = |outbox: &Outbox| -> Vec<bool> {
+        let waits: std::collections::HashSet<&str> = outbox
+            .changes
+            .iter()
+            .map(|(id, _)| mail::thread_of_row(id))
+            .collect();
+        ids.iter()
+            .map(|id| waits.contains(mail::thread_of_row(id)))
+            .collect()
+    };
+    let mut queued = behind(&load(store));
+    if queued.contains(&true) {
+        // As it is now: a catch-up may have made them since.
+        store.update(RECORD, |outbox: &mut Outbox| {
+            queued = behind(outbox);
+            let ids = ids.iter().zip(&queued).filter(|(_, queued)| **queued);
+            let waiting: Vec<_> = ids.map(|(id, _)| (id.clone(), change.into())).collect();
+            outbox.changes.extend(waiting);
+        })?;
+    }
+    Ok(queued)
+}
+
 /// The record of changes on their way to the server (`setting_out`).
 pub const ON_THE_WAY: &str = "on-the-way";
 

@@ -38,7 +38,8 @@ use crate::mail::{
     OutgoingFile, Photo, Provider, SavedDraft, SearchCount, Summary, View,
 };
 use crate::scoping::{
-    Points, Route, Scoped, Unscoped, each, is_system_label, refs, scoped, split, split_row,
+    Points, Route, Scoped, Unscoped, each, is_system_label, refs, scoped, scoped_row, split,
+    split_row,
 };
 use crate::store::Store;
 
@@ -602,6 +603,18 @@ impl Provider for Delegated {
             || None,
             |share, threads| self.client(share).message_rows(threads, recipient),
         )
+    }
+
+    fn message_row_of(&self, thread: &str, key: &str, message_id: &str) -> Option<String> {
+        match self.route(thread) {
+            Route::Own => self.own.message_row_of(thread, key, message_id),
+            Route::Shared(share, thread) => {
+                let key = split(key).map_or(key, |(_, key)| key);
+                let row = share.client.message_row_of(&thread, key, message_id)?;
+                Some(scoped_row(&share.id, &row))
+            }
+            Route::Gone => None,
+        }
     }
 
     fn message(&self, id: &str) -> Result<Message> {

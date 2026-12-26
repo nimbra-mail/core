@@ -520,6 +520,19 @@ impl Row {
         self.arrange(messages);
     }
 
+    /// The conversation as if it held only its message with this `key` (`Header::key`), to
+    /// answer that one: a reply still goes in the conversation. `None` when it has no such
+    /// message here (its messages are not read, or it is gone).
+    pub fn only(&self, key: &str) -> Option<Row> {
+        if key.is_empty() {
+            return None;
+        }
+        let message = self.messages().into_iter().find(|m| m.header.key == key)?;
+        let mut row = self.clone();
+        row.arrange(vec![message]);
+        Some(row)
+    }
+
     /// Every message it holds, oldest first: those shown and those set aside.
     pub fn messages(&self) -> Vec<Earlier> {
         let latest =
@@ -972,6 +985,64 @@ pub fn duplicate_unread_overlap<T: Listed>(groups: &[Grouped<T>]) -> u32 {
             raw_unread.saturating_sub(u32::from(group.unread))
         })
         .fold(0u32, u32::saturating_add)
+}
+
+/// The rows of several accounts' inboxes with the same email in several of them as one row
+/// (`deduplicate`), and how many unread copies the list then does not show, to take off the
+/// accounts' unread added up. A thread listed twice is one row. The other accounts' copies
+/// of an email snoozed in one (`snoozed`: its key and the account) are left out until it
+/// wakes, or a new message comes and makes it another email.
+pub fn combine_copies<T: Listed>(
+    mut rows: Vec<T>,
+    snoozed: &[(mail::EmailKey, String)],
+    account_rank: impl Fn(Option<&str>) -> usize,
+) -> (Vec<Grouped<T>>, u32) {
+    let mut listed = HashSet::new();
+    rows.retain(|row| {
+        let row = row.as_ref();
+        listed.insert((row.account.clone(), row.id.clone()))
+    });
+    let mut asleep: HashMap<&mail::EmailKey, Vec<&str>> = HashMap::new();
+    for (email, account) in snoozed {
+        asleep.entry(email).or_default().push(account);
+    }
+    let mut hidden = 0u32;
+    if !asleep.is_empty() {
+        rows.retain(|row| {
+            let row = row.as_ref();
+            let account = row.account.as_deref().unwrap_or_default();
+            let copy_of_snoozed = row
+                .email_key()
+                .and_then(|email| asleep.get(&email))
+                .is_some_and(|owners| !owners.contains(&account));
+            hidden += u32::from(copy_of_snoozed && row.unread);
+            !copy_of_snoozed
+        });
+    }
+    let groups = deduplicate(rows, account_rank);
+    let overlap = hidden.saturating_add(duplicate_unread_overlap(&groups));
+    (groups, overlap)
+}
+
+/// Which of the accounts with a copy of an email a reply to it goes from (`accounts`: each
+/// copy's account id and address, the shown copy's first): the one it was sent to, by To,
+/// else the one it was delivered to. `None`: the shown copy's.
+pub fn reply_account<'a>(header: &Header, accounts: &[(&'a str, &str)]) -> Option<&'a str> {
+    let sent_to = |address: &str| {
+        let mut to = header.to.iter().map(|p| p.address.as_str());
+        to.any(|a| a.trim().eq_ignore_ascii_case(address))
+    };
+    let delivered_to = |address: &str| {
+        let mut to = header.delivered_to.iter();
+        to.any(|a| a.trim().eq_ignore_ascii_case(address))
+    };
+    let of = |found: &dyn Fn(&str) -> bool| {
+        accounts
+            .iter()
+            .find(|(_, address)| !address.trim().is_empty() && found(address.trim()))
+            .map(|(id, _)| *id)
+    };
+    of(&sent_to).or_else(|| of(&delivered_to))
 }
 
 // ------------------------------------------------------------------ records
@@ -3090,6 +3161,7 @@ mod tests {
     fn dedup_row(account: Option<&str>, id: &str, ids: &[&str], timestamp_ms: i64) -> Row {
         Row {
             sender_address: "ana@example.com".into(),
+            authenticity: mail::Authenticity::Pass,
             id: Some(id.to_string()),
             account: account.map(str::to_string),
             message_ids: ids.iter().map(|s| s.to_string()).collect(),
@@ -3259,20 +3331,26 @@ mod tests {
         assert_eq!(real.email_key(), other.email_key());
         other.sender_address = "mallory@example.net".into();
         assert_ne!(real.email_key(), other.email_key());
-        // Nor one that names the sender but fails their domain's check.
+        // Nor one whose sender is not verified.
         other.sender_address = "Ana@Example.com".into();
         assert_eq!(real.email_key(), other.email_key());
-        other.authenticity = mail::Authenticity::Fail;
-        assert_ne!(real.email_key(), other.email_key());
-        assert_eq!(
-            deduplicate(vec![real.clone(), other.clone()], |_| 0).len(),
-            2
-        );
-        // Where one copy is vouched for, that is the one shown.
-        other.authenticity = mail::Authenticity::Pass;
-        let groups = deduplicate(vec![real, other], |_| 0);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].primary.id.as_deref(), Some("other"));
+        for unvouched in [mail::Authenticity::Fail, mail::Authenticity::Unknown] {
+            other.authenticity = unvouched;
+            assert_eq!(other.email_key(), None);
+            let rows = vec![real.clone(), other.clone()];
+            assert_eq!(deduplicate(rows.clone(), |_| 0).len(), 2);
+            // Nor with one of them snoozed.
+            let snoozed: Vec<_> = other
+                .email_key()
+                .map(|key| (key, "b".into()))
+                .into_iter()
+                .collect();
+            assert_eq!(combine_copies(rows, &snoozed, |_| 0).0.len(), 2);
+        }
+        // Nor two that are both unverified.
+        let mut real = real;
+        real.authenticity = mail::Authenticity::Unknown;
+        assert_eq!(deduplicate(vec![real, other], |_| 0).len(), 2);
     }
 
     #[test]
@@ -3367,5 +3445,50 @@ mod tests {
         assert_eq!(grouped.len(), 1);
         assert_eq!(grouped[0].primary.tag, "first");
         assert_eq!(grouped[0].duplicates[0].tag, "second");
+    }
+
+    #[test]
+    fn copies_of_an_email_snoozed_elsewhere_are_left_out_and_counted() {
+        let row = |account: &str, id: &str, email: &str, unread| Row {
+            unread,
+            ..dedup_row(Some(account), id, &[email], 100)
+        };
+        let rows = vec![
+            row("a", "a1", "<both@x>", true),
+            row("b", "b1", "<both@x>", true),
+            row("b", "b1", "<both@x>", true),
+            row("b", "b2", "<asleep@x>", true),
+            row("c", "c1", "<asleep@x>", false),
+        ];
+        let asleep = row("a", "a2", "<asleep@x>", false).email_key().unwrap();
+        let snoozed = [(asleep.clone(), "a".to_string())];
+        let (groups, overlap) = combine_copies(rows.clone(), &snoozed, |_| 0);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].duplicates.len(), 1);
+        assert_eq!(overlap, 2, "one copy, and one hidden");
+        // The account it is snoozed in keeps its own row (a new message, say).
+        let snoozed = [(asleep, "b".to_string())];
+        let (groups, overlap) = combine_copies(rows, &snoozed, |_| 0);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(overlap, 1);
+    }
+
+    #[test]
+    fn a_reply_goes_from_the_account_the_email_names() {
+        let person = |address: &str| crate::mail::Person {
+            name: String::new(),
+            address: address.into(),
+        };
+        let accounts = [("a", "ana@x.example"), ("b", "ben@x.example")];
+        let mut header = Header {
+            to: vec![person("Ben@x.example")],
+            delivered_to: vec!["ana@x.example".into()],
+            ..Header::default()
+        };
+        assert_eq!(reply_account(&header, &accounts), Some("b"));
+        header.to = vec![person("list@x.example")];
+        assert_eq!(reply_account(&header, &accounts), Some("a"));
+        header.delivered_to.clear();
+        assert_eq!(reply_account(&header, &accounts), None);
     }
 }

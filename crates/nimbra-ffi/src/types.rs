@@ -105,6 +105,25 @@ pub struct Account {
     /// address, in the order added. Empty for any other kind of account.
     #[uniffi(default = [])]
     pub shared_mailboxes: Vec<String>,
+    /// "Your name": the name mail from the account's own address goes out with on an account
+    /// with its own servers, a Microsoft or a JMAP account; empty sends the bare address. A
+    /// Gmail account ignores it (Gmail puts on the name from its own settings). An alias has
+    /// its own (`Alias::name`). Set with `Engine::set_account_name`.
+    #[uniffi(default = "")]
+    pub name: String,
+    /// The address chosen for new mail to start from (`Engine::set_default_from`): its own
+    /// or an alias's; empty for the provider's choice.
+    #[uniffi(default = "")]
+    pub default_from: String,
+    /// The address a new message from it starts from: `default_from`, else the alias Gmail
+    /// starts new mail from, else its own address.
+    #[uniffi(default = "")]
+    pub new_mail_from: String,
+    /// The user name its outgoing server signs in with, when it has a sign-in of its own
+    /// (`MailServers::smtp_username`): Sign in again asks for that server's password too
+    /// (`Engine::update_imap_passwords`). `None`: the account's own sign-in.
+    #[uniffi(default = None)]
+    pub smtp_username: Option<String>,
 }
 
 /// A named group of accounts the app shows one at a time (`Engine::spaces`).
@@ -221,6 +240,11 @@ pub struct MailServers {
     pub username: String,
     pub imap: MailServer,
     pub smtp: MailServer,
+    /// The user name for the outgoing server when it signs in apart from the account (its
+    /// password: `Engine::add_imap_account_with_smtp_password`); `None` or blank for the
+    /// account's own sign-in.
+    #[uniffi(default = None)]
+    pub smtp_username: Option<String>,
 }
 
 /// What was found for an address.
@@ -475,6 +499,17 @@ pub struct ThreadRow {
     /// `apply` and the like take to change only that message. `None` for a conversation.
     #[uniffi(default = None)]
     pub message_key: Option<String>,
+    /// The latest message's Message-ID, when known: with the sender, what tells the same
+    /// email in another account (`Engine::combine_rows`).
+    #[uniffi(default = None)]
+    pub latest_message_id: Option<String>,
+    /// The accounts' copies this row stands for, the one shown first, when several accounts
+    /// have the email and `Preferences::deduplicate_mail` is on; empty for any other row.
+    /// `unread`, `starred`, `has_attachments`, `has_invite` and `timestamp_ms` are then of
+    /// all of them together. Change them with `Engine::apply_to_copies`, and answer from
+    /// `Engine::copy_to_answer`.
+    #[uniffi(default = [])]
+    pub copies: Vec<crate::copies::RowCopy>,
 }
 
 /// What `attachment_facts` found of one row: files other than an invitation
@@ -528,6 +563,11 @@ pub struct AllInboxesPage {
     pub unread: Vec<LabelCount>,
     /// Accounts that could not be listed (left out). All of them failing is an error.
     pub failed_accounts: u32,
+    /// While the same email in several accounts is one row (`Preferences::deduplicate_mail`):
+    /// how many of the unread counted in `unread` are such copies (or copies of an email
+    /// snoozed in another account), to take off their sum for All inboxes' own count.
+    #[uniffi(default = 0)]
+    pub duplicate_unread: u32,
 }
 
 /// What changed since a sync point (`Engine::check_for_changes`).
@@ -680,6 +720,24 @@ pub struct MailMessage {
     /// before it said, until its thread is read again.
     #[uniffi(default = false)]
     pub draft: bool,
+    /// `unsubscribe` can be asked with one press, without opening the list's page
+    /// (`leave_mailing_list`): the list takes it (RFC 8058) at a public https address, and
+    /// the sender is not known to be forged. False for a message kept before it said.
+    #[uniffi(default = false)]
+    pub one_click: bool,
+    /// Where its trailing quoted history starts, as an index into `blocks`: fold the blocks
+    /// from there behind "•••", as the Mac's reader does. `None` when it has none to fold
+    /// (a message that is all quote shows whole), as when the history is left out of
+    /// `blocks` already: Gmail's own quote, and in plain text "On …, Ana wrote:" with its
+    /// "> " lines.
+    #[uniffi(default = None)]
+    pub quoted_from: Option<u32>,
+    /// Its own row's id (as `messages_page` lists it), for `start_answer`, `read_message` and
+    /// the changes that take a row's id. `None` when the server gives no way to name it (an
+    /// IMAP or Microsoft message without a Message-ID; `start_answer_to` still answers it),
+    /// when it was kept by an earlier version, and for a file opened as a message.
+    #[uniffi(default = None)]
+    pub row_id: Option<String>,
 }
 
 /// Whether a draft being edited is still there (`Engine::draft_state`).
@@ -899,6 +957,19 @@ pub struct SavedDraft {
     pub id: String,
     pub message_id: String,
     pub thread_id: String,
+    /// `None` but for a message to send later whose draft was saved while the send-later
+    /// list could not be written (the disk is full, say): the entry the list still has. When
+    /// its `draft_id` is not `id`, that draft is gone and the message will not be sent by
+    /// itself: call `schedule_send` with `id` and the entry's `at_ms`, then
+    /// `cancel_scheduled` with the entry's `draft_id`, and tell the user if that fails.
+    #[uniffi(default = None)]
+    pub stale_schedule: Option<ScheduledSend>,
+    /// It was to be sent later and is not any more: what was saved cannot be sent as it is (no
+    /// recipient, too large, no key for the protection it asks for), it was taken off the list
+    /// meanwhile, or it could not be put back on it after an edit of who it goes to or how it
+    /// is protected (the disk is full, say). Say so; `schedule_send` with `id` schedules it once it can go.
+    #[uniffi(default = false)]
+    pub unscheduled: bool,
 }
 
 impl From<mail::SavedDraft> for SavedDraft {
@@ -907,6 +978,8 @@ impl From<mail::SavedDraft> for SavedDraft {
             id: saved.id,
             message_id: saved.message_id,
             thread_id: saved.thread_id,
+            stale_schedule: None,
+            unscheduled: false,
         }
     }
 }
@@ -1000,7 +1073,8 @@ pub enum ScheduledOutcome {
     /// gone. It left the list and its draft stays in Drafts; it is never sent again by
     /// itself. Tell the user to check Sent.
     Unknown,
-    /// Its draft is gone: sent already, or deleted. It left the list.
+    /// Its draft is gone: sent already, deleted, or taken by a message on its way that has it
+    /// (`Engine::unsent`). It left the list.
     Gone,
 }
 
@@ -1057,12 +1131,16 @@ pub struct CatchUpResult {
     /// `SavedLocally`. `None`: each was filed, or none was sent.
     #[uniffi(default = None)]
     pub sent_copy: Option<SentCopy>,
+    /// Messages cancelled while waiting (`Engine::cancel_send`) that are in Drafts now.
+    #[uniffi(default = 0)]
+    pub called_back: u32,
 }
 
 /// What waits for an account, and when to look again (`Engine::pending_work`).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct PendingWork {
     pub queued_changes: u32,
+    /// Messages that wait to be sent, and cancelled ones that wait to be in Drafts.
     pub waiting_messages: u32,
     /// The soonest snooze, send later or retry (ms since 1970); `None`: nothing is due.
     pub next_deadline_ms: Option<i64>,
@@ -1082,7 +1160,7 @@ pub struct SendLaterTime {
     pub at_ms: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ScheduledSend {
     pub draft_id: String,
     pub at_ms: i64,
@@ -1099,6 +1177,10 @@ pub struct SignatureInfo {
     /// Already cleaned: safe to show and send.
     pub html: String,
     pub is_default: bool,
+    /// Every account can use it, not only `account_id` ("Use in every account"), each with a
+    /// default of its own. Set with `Engine::set_signature_shared`.
+    #[uniffi(default = false)]
+    pub shared: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -1173,6 +1255,18 @@ pub struct Preferences {
     /// text. Off unless turned on.
     #[uniffi(default = false)]
     pub attachments_above: bool,
+    /// The same email in several accounts is one row in every account's inboxes
+    /// (`ThreadRow::copies`), counts once on the badge, and is told about once. Only one whose
+    /// sender both providers vouch for (`Authenticity::Pass`). Off unless turned on.
+    #[uniffi(default = false)]
+    pub deduplicate_mail: bool,
+    /// The notes' colour, as one of `color_palette()` (`#rrggbb`); `None` for
+    /// `note_default_color()`. Another colour is taken as `None`.
+    #[uniffi(default = None)]
+    pub note_color: Option<String>,
+    /// Notes show only in their conversation, not under its row. Off unless turned on.
+    #[uniffi(default = false)]
+    pub hide_row_notes: bool,
 }
 
 /// The size of mail text in the reader, from smallest to largest. The Mac draws them at
@@ -1431,6 +1525,7 @@ impl From<&servers::Servers> for MailServers {
             username: servers.username.clone(),
             imap: (&servers.imap).into(),
             smtp: (&servers.smtp).into(),
+            smtp_username: servers.smtp.username.clone(),
         }
     }
 }
@@ -1440,7 +1535,8 @@ impl From<&MailServers> for servers::Servers {
         servers::Servers {
             username: servers.username.trim().to_string(),
             imap: (&servers.imap).into(),
-            smtp: (&servers.smtp).into(),
+            smtp: servers::Server::from(&servers.smtp)
+                .signing_in_as(servers.smtp_username.as_deref().unwrap_or_default()),
         }
     }
 }
@@ -1568,6 +1664,12 @@ impl From<&listing::Row> for ThreadRow {
             senders: row.cast.senders.iter().map(Person::from).collect(),
             recipients: row.cast.recipients.iter().map(Person::from).collect(),
             message_key: row.message.clone(),
+            latest_message_id: row
+                .latest_message_id
+                .as_deref()
+                .or(row.message_id())
+                .map(String::from),
+            copies: Vec::new(),
         }
     }
 }
@@ -1579,6 +1681,11 @@ fn latest_is_draft(row: &listing::Row) -> bool {
         .iter()
         .rfind(|labels| mail::Bin::of_labels(labels) == row.listed_in)
         .is_some_and(|labels| mail::is_unsent(labels))
+}
+
+/// Where a message's trailing history starts (`MailMessage::quoted_from`).
+fn quoted_from(blocks: &[rich::Block]) -> Option<u32> {
+    u32::try_from(nimbra_core::quoted::history_block(blocks)?).ok()
 }
 
 impl MailMessage {
@@ -1612,7 +1719,24 @@ impl MailMessage {
             security: crate::security::message_security(&header.security),
             protected_subject: header.protected_subject.clone(),
             draft: header.draft,
+            one_click: header.one_click,
+            quoted_from: quoted_from(blocks),
+            row_id: None,
         }
+    }
+}
+
+impl MailThread {
+    /// With each message's `row_id`, as `client` names its rows. Memory only.
+    pub(crate) fn named(mut self, client: &mail::Client) -> Self {
+        for message in &mut self.messages {
+            message.row_id = if mail::is_message_row(&self.id) {
+                Some(self.id.clone())
+            } else {
+                client.message_row_of(&self.id, &message.key, &message.message_id)
+            };
+        }
+        self
     }
 }
 
@@ -1782,6 +1906,9 @@ impl From<&mail::Message> for MailMessage {
             security: crate::security::message_security(&message.security),
             protected_subject: message.protected_subject.clone(),
             draft: message.draft,
+            one_click: message.one_click,
+            quoted_from: quoted_from(&message.blocks),
+            row_id: None,
         }
     }
 }
@@ -2011,6 +2138,9 @@ impl From<&settings::Settings> for Preferences {
             secure_dns: settings.secure_dns,
             conversations: settings.conversations,
             attachments_above: settings.attachments_above,
+            deduplicate_mail: settings.deduplicate_mail,
+            note_color: settings.note_color.map(crate::notes::hex),
+            hide_row_notes: settings.hide_row_notes,
         }
     }
 }
@@ -2048,6 +2178,12 @@ impl Preferences {
         settings.secure_dns = self.secure_dns;
         settings.conversations = self.conversations;
         settings.attachments_above = self.attachments_above;
+        settings.deduplicate_mail = self.deduplicate_mail;
+        settings.note_color = self
+            .note_color
+            .as_deref()
+            .and_then(crate::notes::note_color);
+        settings.hide_row_notes = self.hide_row_notes;
     }
 }
 

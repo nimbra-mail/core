@@ -20,14 +20,17 @@ mod account_settings;
 mod backup;
 mod categories;
 mod composing;
+mod copies;
 mod dns;
 mod engine;
 mod error;
 mod links;
 mod mailboxes;
 mod messages;
+mod notes;
 mod openpgp;
 mod push;
+mod reading;
 mod secrets;
 mod security;
 mod sending;
@@ -44,16 +47,20 @@ pub use categories::{CategoryStyle, InboxCategories, InboxCategory};
 pub use composing::{
     draft_parts, message_html, message_html_quoting, split_draft_html, text_to_html,
 };
+pub use copies::{CombinedRows, CopyOutcome, RowCopy};
 pub use dns::{DnsError, DnsResolver, MxRecord, use_dns_resolver};
 pub use engine::Engine;
 pub use error::{AppPasswordProvider, NimbraError};
 pub use links::{
-    MailtoDraft, Unsubscribe, fetch_remote_image, is_nimbra_link, message_link, parse_mailto,
-    parse_message_link, unsubscribe_action,
+    LeftList, MailtoDraft, Unsubscribe, fetch_remote_image, is_nimbra_link, leave_mailing_list,
+    message_link, parse_mailto, parse_message_link, unsubscribe_action,
 };
 pub use messages::{
     CalendarDay, LinkedMessage, SnoozeGuess, SnoozeLabel, next_time_of_day, parse_snooze_text,
     parse_time_of_day, snooze_text_examples,
+};
+pub use notes::{
+    ConversationNote, NoteLink, note_default_color, note_line, note_links, note_max_chars,
 };
 pub use openpgp::{
     KnownOpenPgpKey, OpenPgpKey, OpenPgpKeyOrigin, OpenPgpKeyTrust, is_openpgp_key_file,
@@ -62,12 +69,13 @@ pub use push::{
     GmailPushMode, PushEnvironment, PushItem, PushNews, PushPeek, PushPictures, PushProvider,
     PushRegistration, PushServer, PushTarget, use_shared_folder,
 };
+pub use reading::{QuotedHtml, mentions_attachment, sign_in_code, split_quoted_html};
 pub use secrets::{SecretError, SecretStore};
 pub use security::{
     AccountSecurity, EncryptionState, KeyImportProblem, MessageProtection, MessageSecurity,
     MessageSignature, ProtectionProblem, SecurityCertificate, SecurityScheme, SignatureVerdict,
 };
-pub use sending::{OutgoingSend, send_later_times};
+pub use sending::{CancelOutcome, OutgoingSend, send_later_times};
 pub use signature_pictures::{
     KeptSignaturePicture, SignaturePicturePlacement, SignaturePictureSize, add_signature_picture,
     signature_html_shown, signature_picture_data_uri, signature_picture_html,
@@ -114,6 +122,35 @@ pub fn known_servers(email: String) -> Option<Discovery> {
 #[uniffi::export]
 pub fn jmap_foreign_host(session_url: String, email: String) -> Option<String> {
     nimbra_core::jmap::foreign_host(&session_url, &email)
+}
+
+/// A JMAP server's address as typed (`typed_jmap_server`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum TypedJmapServer {
+    /// The session URL to add the account with, once the user agreed to its host
+    /// (`jmap_foreign_host`).
+    Session { url: String },
+    /// Nothing was typed.
+    Empty,
+    /// Not https: a password or token never goes there.
+    NotHttps,
+    /// Not a server's address.
+    Invalid,
+}
+
+/// The JMAP session URL for a server typed in, for `Engine::add_jmap_account` and
+/// `add_jmap_password_account` when `Engine::discover_jmap` found none (or the wrong one), as
+/// the Mac reads it: a host, "mail.example.com:8443" or an https URL. One without a path gets
+/// `/.well-known/jmap`. Memory only.
+#[uniffi::export]
+pub fn typed_jmap_server(typed: String) -> TypedJmapServer {
+    use nimbra_core::jmap::{JmapUrlError, normalize_jmap_url};
+    match normalize_jmap_url(&typed) {
+        Ok(url) => TypedJmapServer::Session { url },
+        Err(JmapUrlError::Empty) => TypedJmapServer::Empty,
+        Err(JmapUrlError::NotHttps) => TypedJmapServer::NotHttps,
+        Err(JmapUrlError::Invalid) => TypedJmapServer::Invalid,
+    }
 }
 
 /// Whether a message from `address` shows its remote images: every message's with
@@ -250,6 +287,25 @@ pub fn people_search_query(address: String) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_jmap_server_becomes_its_session_url() {
+        assert_eq!(
+            typed_jmap_server(" mail.example.com ".into()),
+            TypedJmapServer::Session {
+                url: "https://mail.example.com/.well-known/jmap".into()
+            }
+        );
+        assert_eq!(typed_jmap_server("  ".into()), TypedJmapServer::Empty);
+        assert_eq!(
+            typed_jmap_server("http://mail.example.com".into()),
+            TypedJmapServer::NotHttps
+        );
+        assert_eq!(
+            typed_jmap_server("https://ana:secret@mail.example.com".into()),
+            TypedJmapServer::Invalid
+        );
+    }
 
     const SAMPLE: &[u8] = b"From: Ana Lima <ana@example.com>\r\n\
 To: Ben <ben@example.org>\r\n\

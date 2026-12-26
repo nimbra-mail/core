@@ -16,6 +16,8 @@ use crate::store::Store;
 
 mod keychain;
 pub use keychain::keychain_in_memory;
+mod login;
+pub use login::LoginServer;
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -76,6 +78,17 @@ pub struct Fake {
     /// Done is the Archive folder alone, as on an IMAP server that keeps mail in folders
     /// (`Provider::done_is_archive`).
     pub done_is_archive: AtomicBool,
+    /// The server refuses every message sent (`550`) while it answers the rest.
+    pub refuses_sending: AtomicBool,
+    /// The server refuses every save of a draft while it answers the rest.
+    pub refuses_saving: AtomicBool,
+    /// Each save of a draft makes another, in place of the one before, as on IMAP and JMAP.
+    pub new_draft_each_save: AtomicBool,
+    /// Runs as a draft is saved, before the server has it.
+    pub on_save: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Messages that moved to another folder, as on IMAP: their id (`add_message`) and the
+    /// key each has now. Their row ids stay.
+    pub moved_keys: Mutex<HashMap<String, String>>,
     /// `wait_for_change` says there was one.
     pub changed: AtomicBool,
     /// How many times `counts` was asked.
@@ -127,6 +140,11 @@ impl Fake {
             offline: AtomicBool::new(false),
             rate_limited: AtomicBool::new(false),
             downloaded: AtomicU64::new(0),
+            refuses_sending: AtomicBool::new(false),
+            refuses_saving: AtomicBool::new(false),
+            new_draft_each_save: AtomicBool::new(false),
+            on_save: Mutex::new(None),
+            moved_keys: Mutex::new(HashMap::new()),
             unreachable_threads: Mutex::new(Vec::new()),
             refused_threads: Mutex::new(Vec::new()),
             empty_threads: Mutex::new(Vec::new()),
@@ -268,6 +286,9 @@ impl Fake {
 
     /// Refused before anything is sent, as sealing it is (`protection::seal`).
     fn sealed(&self, outgoing: &Outgoing) -> Result<()> {
+        if self.refuses_sending.load(Ordering::SeqCst) {
+            anyhow::bail!("550 no such mailbox");
+        }
         match outgoing.hidden_apart()? {
             Some(_) => Err(crate::protection::ShowsBcc.into()),
             None => Ok(()),
@@ -346,7 +367,13 @@ impl Fake {
             address: summary.sender_address.clone(),
         };
         Message {
-            key: crate::mail::message_row(id).map_or_else(|| format!("{id}-1"), |(_, m)| m.into()),
+            key: crate::mail::message_row(id).map_or_else(
+                || format!("{id}-1"),
+                |(_, m)| {
+                    let moved = locked(&self.moved_keys).get(m).cloned();
+                    moved.unwrap_or_else(|| m.into())
+                },
+            ),
             from: from.clone(),
             to: vec![Person {
                 name: String::new(),
@@ -528,6 +555,12 @@ impl Provider for Fake {
             })
             .collect())
     }
+    fn message_row_of(&self, thread: &str, key: &str, _: &str) -> Option<String> {
+        let moved = locked(&self.moved_keys);
+        let id = moved.iter().find(|(_, now)| *now == key);
+        let id = id.map_or(key, |(id, _)| id);
+        (!thread.is_empty() && !id.is_empty()).then(|| crate::mail::message_row_id(thread, id))
+    }
     fn message(&self, id: &str) -> Result<Message> {
         self.online()?;
         let summary = locked(&self.messages)
@@ -659,8 +692,20 @@ impl Provider for Fake {
         {
             return Err(crate::mail::DraftGone.into());
         }
+        if self.refuses_saving.load(Ordering::SeqCst) {
+            anyhow::bail!("the mailbox is full");
+        }
+        if let Some(on_save) = locked(&self.on_save).as_ref() {
+            on_save();
+        }
         let serial = self.serial.fetch_add(1, Ordering::SeqCst);
+        let before = id.filter(|_| self.new_draft_each_save.load(Ordering::SeqCst));
+        if let Some(before) = before {
+            locked(&self.drafts).remove(before);
+            locked(&self.draft_threads).remove(before);
+        }
         let id = id
+            .filter(|_| before.is_none())
             .map(String::from)
             .unwrap_or_else(|| format!("draft-{serial}"));
         let thread_id = match &outgoing.reply {

@@ -131,6 +131,17 @@ pub struct Settings {
     /// A message's attachments show between its sender and its text, rather than under its
     /// text. Off unless turned on.
     pub attachments_above: bool,
+    /// In every account's inboxes, the same email in several accounts is one row
+    /// (`listing::combine_copies`), and what is done to it is done to each copy. Off unless
+    /// turned on. For the phone apps: the desktop app keeps its own beside its list's look,
+    /// so it is not among a backup's preferences.
+    pub deduplicate_mail: bool,
+    /// The notes' colour (`notes`), as `0xrrggbb` from the labels' colours; `None` for
+    /// yellow (`notes::YELLOW`). The phone apps', as `deduplicate_mail`.
+    pub note_color: Option<u32>,
+    /// Conversations' notes only in the conversation, not under their rows. The phone
+    /// apps', as `deduplicate_mail`.
+    pub hide_row_notes: bool,
     /// How often to check Gmail for new mail, in seconds.
     pub check_every: u32,
     /// How long a sent message can still be taken back, in seconds (0: sent at once).
@@ -1549,6 +1560,9 @@ impl Default for Settings {
             mark_read: MarkRead::Open,
             space_next_unread: false,
             attachments_above: false,
+            deduplicate_mail: false,
+            note_color: None,
+            hide_row_notes: false,
             check_every: 30,
             undo_send: 6,
             quote_replies: true,
@@ -1720,6 +1734,19 @@ impl Settings {
             .as_deref()
             .filter(|id| self.on_accounts().any(|a| a.id == *id))
             .or_else(|| self.on_accounts().next().map(|a| a.id.as_str()))
+    }
+
+    /// How an account ranks when one of several accounts' copies of an email is shown for
+    /// all of them (`listing::deduplicate`): the default account first, then in their order,
+    /// one not here last.
+    pub fn account_rank(&self, account: &str) -> usize {
+        if self.default_account() == Some(account) {
+            return 0;
+        }
+        self.accounts
+            .iter()
+            .position(|a| a.id == account)
+            .map_or(usize::MAX, |i| 1 + i)
     }
 
     /// The accounts that are on (all but those turned off), in their order: the ones to
@@ -2528,14 +2555,24 @@ fn path() -> Option<PathBuf> {
 
 /// The saved settings, or the defaults.
 pub fn load() -> Settings {
-    let mut settings: Settings = path()
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| from_file(&bytes))
-        .unwrap_or_default();
+    load_checked().0
+}
+
+/// `load`, and whether they were read from the file. When not (it is missing, damaged or
+/// locked), their accounts say nothing of which accounts were here.
+pub fn load_checked() -> (Settings, bool) {
+    let file = path().and_then(|path| std::fs::read(path).ok());
+    let (mut settings, read) = of_file(file.as_deref());
     settings.migrate();
     #[cfg(not(test))]
     crate::private_net::set_route(settings.picture_route());
-    settings
+    (settings, read)
+}
+
+fn of_file(bytes: Option<&[u8]>) -> (Settings, bool) {
+    let settings = bytes.and_then(from_file);
+    let read = settings.is_some();
+    (settings.unwrap_or_default(), read)
 }
 
 /// Saves the settings on a writer thread and returns at once. Changes that come faster than
@@ -2908,6 +2945,14 @@ mod tests {
         s.save_template("A", "Untitled", "S", "<p>a</p>").unwrap();
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.templates, s.templates);
+    }
+
+    #[test]
+    fn settings_that_were_not_read_say_so() {
+        let file = to_file(&Settings::default()).unwrap();
+        assert!(of_file(Some(&file)).1);
+        assert!(!of_file(Some(b"{\"accounts\": 3")).1);
+        assert!(!of_file(None).1);
     }
 
     #[test]

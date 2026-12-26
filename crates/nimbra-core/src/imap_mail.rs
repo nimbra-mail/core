@@ -7854,6 +7854,13 @@ impl Provider for Client {
             .collect())
     }
 
+    /// By its Message-ID, as its row is. One that came without has an id made up from headers
+    /// that are not kept with it: it cannot be named.
+    fn message_row_of(&self, thread: &str, _key: &str, message_id: &str) -> Option<String> {
+        (is_thread_id(thread) && crate::mail::is_message_id(message_id))
+            .then(|| crate::mail::message_row_id(thread, &message_hash(message_id)))
+    }
+
     /// Its copies' one message, read as `thread` reads each (the copy outside Trash when
     /// there is one).
     fn message(&self, id: &str) -> Result<Message> {
@@ -17701,6 +17708,10 @@ mod tests {
             .unwrap()
             .push_back((message_key("Sent", 7, 3), Arc::new(raw.to_vec())));
         let id = crate::mail::message_row_id(&thread, &message_hash("<b@x>"));
+        // The id a message of the thread is given is the one its row has.
+        let named = |message_id: &str| client.message_row_of(&thread, "any key", message_id);
+        assert_eq!(named("<b@x>").as_deref(), Some(&*id));
+        assert_eq!(named(""), None);
         let message = client.message(&id).unwrap();
         // Its copy in Sent makes it the account's own, as in its thread, and is the one read.
         assert_eq!(message.key, message_key("Sent", 7, 3));

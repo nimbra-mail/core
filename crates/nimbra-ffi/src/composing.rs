@@ -33,6 +33,46 @@ fn row_to_answer(open: &Open, id: &str) -> Result<listing::Row> {
     Ok(row)
 }
 
+/// The row of `id` as if its message with this `key` (or row id, `mail::message_row_id`) were
+/// all it held (`Row::only`), from the device when it is kept there, else fetched.
+fn message_to_answer(open: &Open, id: &str, key: &str) -> Result<listing::Row> {
+    if key.is_empty() {
+        return Err(NimbraError::NotFound);
+    }
+    if let Some((thread, _)) = mail::message_row(key) {
+        if id != thread && id != key {
+            return Err(NimbraError::NotFound);
+        }
+        // On IMAP made of its Message-ID, so it finds the message in whichever folder.
+        let kept = listing::kept_thread(&open.store, thread).and_then(|row| {
+            let message = row.messages().into_iter().find(|message| {
+                let header = &message.header;
+                let row = open
+                    .client
+                    .message_row_of(thread, &header.key, &header.message_id);
+                row.as_deref() == Some(key)
+            })?;
+            row.only(&message.header.key)
+        });
+        return kept.map_or_else(|| row_to_answer(open, key), Ok);
+    }
+    if mail::message_row(id).is_some() {
+        // A message listed on its own is the only one there.
+        return row_to_answer(open, id)?
+            .only(key)
+            .ok_or(NimbraError::NotFound);
+    }
+    if let Some(row) = listing::kept_thread(&open.store, id).and_then(|row| row.only(key)) {
+        return Ok(row);
+    }
+    let mut row = match listing::find_kept(&open.store, id) {
+        Some(row) => row,
+        None => listing::Row::from_summary(open.client.summary(id, false)?),
+    };
+    row.fill(open.client.thread(id)?);
+    row.only(key).ok_or(NimbraError::NotFound)
+}
+
 #[uniffi::export]
 impl Engine {
     /// What a reply, reply-all or forward of a thread's latest message starts with: its
@@ -59,6 +99,40 @@ impl Engine {
     ) -> Result<DraftStart> {
         let open = self.connect(&account_id)?;
         let row = row_to_answer(&open, &thread_id)?;
+        self.answer_row(account_id, row, kind, date_text)
+    }
+
+    /// `start_answer` for any message of a conversation, not only its latest: Reply, Reply
+    /// all and Forward on the message with this `message_key` in `thread_id`, on every kind of
+    /// account: its `MailMessage::row_id`, or its `key` for one without. With an account's own
+    /// servers and with Microsoft, a message's key changes when it moves to another folder and
+    /// its row id does not: only by its row id is one found that moved since the thread was
+    /// read. The answer still joins the conversation. A
+    /// message its thread no longer has is `not_found`, never another one answered in its
+    /// place. From the device when the thread is kept with its messages; else network.
+    pub fn start_answer_to(
+        &self,
+        account_id: String,
+        thread_id: String,
+        message_key: String,
+        kind: AnswerKind,
+        date_text: String,
+    ) -> Result<DraftStart> {
+        let open = self.connect(&account_id)?;
+        let row = message_to_answer(&open, &thread_id, &message_key)?;
+        self.answer_row(account_id, row, kind, date_text)
+    }
+}
+
+impl Engine {
+    /// What an answer to the message `row` reads starts with. Memory only.
+    fn answer_row(
+        &self,
+        account_id: String,
+        row: listing::Row,
+        kind: AnswerKind,
+        date_text: String,
+    ) -> Result<DraftStart> {
         let account = self
             .account(&account_id)?
             .ok_or_else(|| NimbraError::invalid("There is no such account."))?;
@@ -215,6 +289,88 @@ mod tests {
         };
         assert_eq!(start("binned").unwrap().to, ["binned@example.com"]);
         assert!(matches!(start("deleted"), Err(NimbraError::NotFound)));
+        engine.remove_account(id).unwrap();
+    }
+
+    #[test]
+    fn a_message_that_moved_since_it_was_read_is_answered_by_its_row_id() {
+        let engine = engine();
+        let (id, fake) = two(&engine, "answer-moved@example.com");
+        let to = |message: &str| {
+            let reply = AnswerKind::Reply;
+            engine
+                .start_answer_to(id.clone(), "t".into(), message.into(), reply, "".into())
+                .map(|start| start.to)
+        };
+        let read = engine.read_thread(id.clone(), "t".into()).unwrap();
+        let row = read.messages[0].row_id.clone().unwrap();
+        let moved = |key: &str| {
+            let mut keys = fake.moved_keys.lock().unwrap();
+            keys.insert("old".into(), key.into());
+        };
+        // Archived: fetched again, it has another key.
+        moved("archived");
+        assert!(matches!(to("old"), Err(NimbraError::NotFound)));
+        assert_eq!(to(&row).unwrap(), ["old@example.com"]);
+        // And as kept, offline too.
+        engine.refresh_mailbox(id.clone(), Mailbox::Inbox).unwrap();
+        engine.read_thread(id.clone(), "t".into()).unwrap();
+        fake.offline
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(to(&row).unwrap(), ["old@example.com"]);
+        fake.offline
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        // Never another message in place of one that is gone, or of another conversation's.
+        for gone in [
+            mail::message_row_id("t", "x"),
+            mail::message_row_id("u", "old"),
+        ] {
+            assert!(matches!(to(&gone), Err(NimbraError::NotFound)));
+        }
+        engine.remove_account(id).unwrap();
+    }
+
+    #[test]
+    fn any_message_of_a_conversation_is_answered_by_its_key() {
+        let engine = engine();
+        let (id, fake) = two(&engine, "answer-key@example.com");
+        let start = |key: &str, kind| {
+            engine.start_answer_to(id.clone(), "t".into(), key.into(), kind, "Mon".into())
+        };
+        engine.refresh_mailbox(id.clone(), Mailbox::Inbox).unwrap();
+        let read = engine.read_thread(id.clone(), "t".into()).unwrap();
+        let keys: Vec<&str> = read.messages.iter().map(|m| m.key.as_str()).collect();
+        assert_eq!(keys, ["old", "new"]);
+        // Or by its row's id, which a message has as read, as kept and on its own.
+        let row = read.messages[0].row_id.clone().unwrap();
+        assert_eq!(row, mail::message_row_id("t", "old"));
+        let answer = engine.start_answer(id.clone(), row.clone(), AnswerKind::Reply, "".into());
+        assert_eq!(answer.unwrap().to, ["old@example.com"]);
+        let kept = engine.cached_thread(id.clone(), "t".into()).unwrap();
+        assert_eq!(kept.unwrap().messages[0].row_id.as_ref(), Some(&row));
+        let alone = engine.read_message(id.clone(), row.clone()).unwrap();
+        assert_eq!(alone.messages[0].row_id, Some(row));
+        // As kept: also offline.
+        fake.offline
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let old = start("old", AnswerKind::Reply).unwrap();
+        assert_eq!(old.to, ["old@example.com"]);
+        assert_eq!(old.reply.unwrap().thread_id, "t");
+        assert_eq!(
+            start("new", AnswerKind::Reply).unwrap().to,
+            ["new@example.com"]
+        );
+        let forward = start("old", AnswerKind::Forward).unwrap();
+        assert!(forward.quoted.unwrap().contains("old@example.com"));
+        fake.offline
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        // Never another message in place of one that is gone.
+        for gone in ["deleted", ""] {
+            assert!(matches!(
+                start(gone, AnswerKind::Reply),
+                Err(NimbraError::NotFound)
+            ));
+        }
         engine.remove_account(id).unwrap();
     }
 }

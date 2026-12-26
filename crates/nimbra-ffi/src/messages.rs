@@ -9,6 +9,7 @@ use nimbra_core::snooze_text;
 
 use crate::engine::{Engine, locked};
 use crate::error::{NimbraError, Result};
+use crate::notes::{self, ByNotes};
 use crate::types::*;
 
 /// The email a Nimbra link names, found in one of the accounts (`Engine::find_linked_message`).
@@ -203,6 +204,19 @@ pub fn snooze_text_examples(english: bool, brief: bool) -> String {
     snooze_text::examples_in(english, brief, chrono::Local::now())
 }
 
+/// `found` (by their notes) among a search's rows, newest first, each once.
+pub(crate) fn add_found(rows: &mut Vec<ThreadRow>, found: Vec<ThreadRow>) {
+    if found.is_empty() {
+        return;
+    }
+    for row in found {
+        if !rows.iter().any(|r| r.id == row.id) {
+            rows.push(row);
+        }
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse(row.timestamp_ms));
+}
+
 impl Engine {
     /// A page of the messages `view` lists, one row each (`Provider::messages_page`), an
     /// inbox's without blocked mail.
@@ -227,6 +241,12 @@ impl Engine {
             ),
             next_page,
         })
+    }
+
+    /// A search's rows (`shown_rows`).
+    pub(crate) fn found_rows(&self, account_id: &str, rows: &[mail::Summary]) -> Vec<ThreadRow> {
+        let rows = rows.iter().map(ThreadRow::from).collect();
+        self.shown_rows(Some(account_id), View::Search, rows)
     }
 
     /// Rows as a list of `view` shows them, as the Mac's list tells a draft
@@ -293,7 +313,8 @@ impl Engine {
     /// `search`, one row for each message found rather than for its conversation, for a
     /// list with conversations off: rows as `messages_page` gives them, newest first. The
     /// same search words; nothing typed finds nothing, without the network. `limit` is 1 to
-    /// 100. Network, as `messages_page` (IMAP: a search in each folder it looks in).
+    /// 100. Conversations found by their notes are among them, as in `search`. Network,
+    /// as `messages_page` (IMAP: a search in each folder it looks in).
     pub fn search_messages(
         &self,
         account_id: String,
@@ -308,7 +329,21 @@ impl Engine {
                 next_page: None,
             });
         }
-        self.message_list(account_id, View::Search, Some(query), page, limit)
+        let open = self.connect(&account_id)?;
+        let also = match notes::found(self, &open, &account_id, query, page.as_deref())? {
+            ByNotes::Only(rows) => {
+                return Ok(ThreadPage {
+                    threads: self.found_rows(&account_id, &rows),
+                    next_page: None,
+                });
+            }
+            ByNotes::Also(rows) => rows,
+        };
+        let mut found =
+            self.message_list(account_id.clone(), View::Search, Some(query), page, limit)?;
+        let also = self.found_rows(&account_id, &also);
+        add_found(&mut found.threads, also);
+        Ok(found)
     }
 
     /// The message a row of `messages_page` lists (`row_id`, the row's `id`), as a
@@ -322,7 +357,8 @@ impl Engine {
         Ok(MailThread {
             id: row_id,
             messages: vec![MailMessage::from(&message)],
-        })
+        }
+        .named(&*open.client))
     }
 
     /// Finds the email a Nimbra link names (`message_id`, as `parse_message_link` gives it),

@@ -2099,8 +2099,8 @@ pub fn dedup_message_id(raw: &str) -> Option<String> {
 }
 
 /// What makes two accounts' emails the same one: the latest message's Message-ID and who
-/// sent it. The sender writes the Message-ID, so it alone says nothing, and an email whose
-/// sender check failed (`Authenticity::Fail`) has no key: it is never taken for another.
+/// sent it. Only an email whose sender is verified (`Authenticity::Pass`) has a key: mail from
+/// a provider that does not check senders is not combined.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EmailKey {
     message_id: String,
@@ -2114,7 +2114,7 @@ impl EmailKey {
         authenticity: Authenticity,
     ) -> Option<Self> {
         let sender = sender.trim().to_lowercase();
-        if sender.is_empty() || authenticity == Authenticity::Fail {
+        if sender.is_empty() || authenticity != Authenticity::Pass {
             return None;
         }
         Some(Self {
@@ -3064,6 +3064,12 @@ pub trait Provider: Send + Sync {
         _recipient: bool,
     ) -> Result<Vec<Option<Vec<Summary>>>> {
         Ok(threads.iter().map(|_| Some(Vec::new())).collect())
+    }
+    /// The row id (`message_row_id`) of a message of `thread`, by its key and its
+    /// Message-ID as `thread` gave them, for `message` and the like; `None` when it cannot be
+    /// named. The default's is made of its key (Gmail's and JMAP's are). Memory only.
+    fn message_row_of(&self, thread: &str, key: &str, _message_id: &str) -> Option<String> {
+        (!thread.is_empty() && !key.is_empty()).then(|| message_row_id(thread, key))
     }
     /// One message, for a message row (`id` its row id, `message_row_id`): what a
     /// conversation of it alone holds. The default reads its thread and keeps the message

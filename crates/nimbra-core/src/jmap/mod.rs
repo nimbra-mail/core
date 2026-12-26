@@ -54,6 +54,7 @@ mod scheduler;
 mod send;
 mod shared;
 mod sync;
+mod typed;
 mod websocket;
 mod write;
 
@@ -68,6 +69,7 @@ pub use discover::{
     Discovered, check_login, check_password_login, check_password_or_token, discover, foreign_host,
     is_fastmail_address,
 };
+pub use typed::{JmapUrlError, normalize_jmap_url};
 
 const KEYCHAIN_SERVICE: &str = "nimbra";
 const KEYCHAIN_USER: &str = "jmap-token";

@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nimbra_core::imap_mail::Credential;
-use nimbra_core::notifying::new_important_mail;
+use nimbra_core::notifying::{self, new_important_mail};
+use nimbra_core::scheduled::{Audience, Scheduled};
 use nimbra_core::settings::{AccountRef, Settings};
 use nimbra_core::store::Store;
 use nimbra_core::{
@@ -22,6 +23,7 @@ use nimbra_core::{
 };
 
 use crate::error::{NimbraError, Result};
+use crate::notes::{self, ByNotes};
 use crate::secrets::{self, SecretStore};
 use crate::types::*;
 
@@ -68,6 +70,8 @@ pub struct Engine {
     google: Option<gmail::Config>,
     microsoft: Option<microsoft::Config>,
     pub(crate) settings: Mutex<Settings>,
+    /// The settings were read from their file as the engine opened (`settings::load_checked`).
+    pub(crate) settings_read: bool,
     /// The app shows each account's inbox categories (`EngineConfig::inbox_categories`).
     pub(crate) categories_on: bool,
     pub(crate) open: Mutex<HashMap<String, Arc<Open>>>,
@@ -79,6 +83,12 @@ pub struct Engine {
     /// The messages handed out to send (`queue_send`, `unsent`), while the app holds them:
     /// one still held or out keeps its account from being turned off.
     pub(crate) in_flight: Mutex<Vec<std::sync::Weak<sending::Job>>>,
+    /// Messages cancelled while they waited (`cancel_send`) that are not in Drafts yet, by
+    /// account: `catch_up` puts them there.
+    pub(crate) called_back: Mutex<HashMap<String, Vec<Arc<sending::Job>>>>,
+    /// The emails notified about lately, in whichever account (`Preferences::
+    /// deduplicate_mail`).
+    told: Mutex<notifying::Deduplicator>,
     /// Each account's catch-ups that stopped while its server answered (`outbox::Stuck`).
     pub(crate) stuck: Mutex<HashMap<String, nimbra_core::outbox::Stuck>>,
     /// Brand logos, kept once for every account (`Store::open_shared`), opened on first use.
@@ -116,18 +126,21 @@ impl Engine {
             secrets::install(store);
         }
         let (google, microsoft) = clients(&config)?;
-        let mut settings = settings::load();
+        let (mut settings, settings_read) = settings::load_checked();
         settings.migrate();
         Ok(Arc::new(Engine {
             google,
             microsoft,
             settings: Mutex::new(settings),
+            settings_read,
             categories_on: config.inbox_categories,
             open: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             sends: Mutex::new(0),
             waiting: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(Vec::new()),
+            called_back: Mutex::new(HashMap::new()),
+            told: Mutex::new(notifying::Deduplicator::new()),
             stuck: Mutex::new(HashMap::new()),
             brands: Mutex::new(None),
             avatars: Mutex::new(None),
@@ -569,6 +582,21 @@ impl Engine {
         servers: MailServers,
         password: String,
     ) -> Result<Account> {
+        self.add_imap_account_with_smtp_password(email, servers, password, None)
+    }
+
+    /// `add_imap_account` for servers whose outgoing one signs in with a name and password of
+    /// its own (`MailServers::smtp_username`, `smtp_password`), as some relays do. Both are
+    /// kept in the Keychain. A name there without a password is `invalid`, and so is that
+    /// sign-in when the server refuses it, with words to show (`SignedOut` stays the
+    /// account's own). Without a name `smtp_password` is not used. Network.
+    pub fn add_imap_account_with_smtp_password(
+        &self,
+        email: String,
+        servers: MailServers,
+        password: String,
+        smtp_password: Option<String>,
+    ) -> Result<Account> {
         let email = email.trim().to_string();
         if !mail::is_address(&email) {
             return Err(NimbraError::invalid("That is not an email address."));
@@ -584,9 +612,11 @@ impl Engine {
         servers
             .check()
             .map_err(|e| NimbraError::invalid(e.to_string()))?;
-        check_password(&servers, &password)?;
+        let smtp_password = own_smtp_password(&servers, smtp_password)?;
+        check_password(&servers, &password, smtp_password.as_deref())?;
         let id = mail::new_account_id()?;
-        servers::store_password(&id, &password)?;
+        store_passwords(&id, &password, smtp_password.as_deref())
+            .inspect_err(|_| servers::forget_password(&id))?;
         self.keep_account(AccountRef {
             space: None,
             shared_mailboxes: Vec::new(),
@@ -733,7 +763,11 @@ impl Engine {
         self.accounts()
             .into_iter()
             .find(|a| a.id == account_id)
-            .ok_or_else(|| NimbraError::invalid("That account was removed meanwhile."))
+            .ok_or_else(|| {
+                // Nothing would ever forget it.
+                jmap::forget_token(&account_id);
+                NimbraError::invalid("That account was removed meanwhile.")
+            })
     }
 
     /// Signs in to an account with its own servers again, with a new password (it was
@@ -742,8 +776,24 @@ impl Engine {
     /// of the old one; the account keeps its id, its stored mail, its signatures and
     /// whatever waits to be sent. A refused password is `SignedOut` for this account, and
     /// the old one is kept. Not for Gmail or Microsoft accounts, which sign in again in
-    /// the browser. Network.
+    /// the browser. An account whose outgoing server signs in apart
+    /// (`Account::smtp_username`) and has no password kept for it (just brought by a backup,
+    /// say) is `invalid`, before either server is asked: ask for it, and call
+    /// `update_imap_passwords`. Network.
     pub fn update_imap_password(&self, account_id: String, password: String) -> Result<Account> {
+        self.update_imap_passwords(account_id, password, None)
+    }
+
+    /// `update_imap_password` for an account whose outgoing server has a sign-in of its own
+    /// (`Account::smtp_username`), with that server's password too: `None` keeps (and checks)
+    /// the one kept, and is `invalid`, before either server is asked, when none is. A refused one is `invalid`, with words to show, and both old ones are
+    /// kept. For any other account `smtp_password` is not used. Network and Keychain.
+    pub fn update_imap_passwords(
+        &self,
+        account_id: String,
+        password: String,
+        smtp_password: Option<String>,
+    ) -> Result<Account> {
         let account = self
             .account(&account_id)?
             .ok_or_else(|| NimbraError::invalid("There is no such account."))?;
@@ -759,18 +809,29 @@ impl Engine {
         if password.is_empty() {
             return Err(NimbraError::invalid("The password is empty."));
         }
-        check_password(&servers, &password).map_err(|e| e.for_account(&account_id))?;
-        servers::store_password(&account_id, &password)?;
+        let typed = smtp_password.filter(|typed| !typed.trim().is_empty());
+        let smtp_password = match typed {
+            None if servers.smtp_has_own_login() => servers::stored_smtp_password(&account_id)?,
+            typed => typed,
+        };
+        let smtp_password = own_smtp_password(&servers, smtp_password)?;
+        check_password(&servers, &password, smtp_password.as_deref())
+            .map_err(|e| e.for_account(&account_id))?;
+        store_passwords(&account_id, &password, smtp_password.as_deref())?;
         // The connection opens again with it; the store stays as it is.
         locked(&self.open).remove(&account_id);
         self.accounts()
             .into_iter()
             .find(|a| a.id == account_id)
-            .ok_or_else(|| NimbraError::invalid("That account was removed meanwhile."))
+            .ok_or_else(|| {
+                // Nothing would ever forget it.
+                servers::forget_password(&account_id);
+                NimbraError::invalid("That account was removed meanwhile.")
+            })
     }
 
     /// Removes an account from this device: its sign-in, its stored mail and its
-    /// signatures, and with the last account Apple Contacts as handed over
+    /// signatures, its conversations' notes, and with the last account Apple Contacts as handed over
     /// (`set_system_contacts`). A Google sign-in is ended at Google first
     /// (`accounts::sign_out`). Disk and Keychain; network (Google, best effort).
     pub fn remove_account(&self, account_id: String) -> Result<()> {
@@ -785,7 +846,14 @@ impl Engine {
         {
             job.forget();
         }
+        for job in locked(&self.called_back)
+            .remove(&account_id)
+            .unwrap_or_default()
+        {
+            job.forget();
+        }
         accounts::sign_out(&account_id);
+        notes::forget_account(self, &account_id);
         self.change_settings(|settings| {
             accounts::remove(settings, &account_id);
             Ok(())
@@ -907,7 +975,9 @@ impl Engine {
 
     /// Searches the account's mail with Gmail-style search words (`from:`, `in:`, `before:`,
     /// `-`, `OR`...), which every kind of account answers in its own way (`nimbra_core::query`).
-    /// Network.
+    /// `has:note` alone or with words finds the conversations with a note (`note`) that has
+    /// them, without asking the server's search; plain words also find conversations by
+    /// their notes, added to the first page. Network.
     pub fn search(
         &self,
         account_id: String,
@@ -923,18 +993,22 @@ impl Engine {
             });
         }
         let open = self.connect(&account_id)?;
+        let also = match notes::found(self, &open, &account_id, query, page.as_deref())? {
+            ByNotes::Only(rows) => {
+                return Ok(ThreadPage {
+                    threads: self.found_rows(&account_id, &rows),
+                    next_page: None,
+                });
+            }
+            ByNotes::Also(rows) => rows,
+        };
         let limit = limit.clamp(1, 100) as usize;
         let (threads, next_page) =
             open.client
                 .threads_page(mail::View::Search, Some(query), limit, page.as_deref())?;
-        Ok(ThreadPage {
-            threads: self.shown_rows(
-                Some(&account_id),
-                mail::View::Search,
-                threads.iter().map(ThreadRow::from).collect(),
-            ),
-            next_page,
-        })
+        let mut threads = self.found_rows(&account_id, &threads);
+        crate::messages::add_found(&mut threads, self.found_rows(&account_id, &also));
+        Ok(ThreadPage { threads, next_page })
     }
 
     /// One thread's row, fresh; for a message's row id (`messages_page`), that message's
@@ -977,7 +1051,8 @@ impl Engine {
     /// read) is put away. `SyncResult::notify` is false for an account muted on its own
     /// (`mute_account`) or in a muted Space, and for one turned off. For an account that
     /// notifies only about important mail (`set_important_only`), only that is named and
-    /// counted. Network.
+    /// counted. With `Preferences::deduplicate_mail` on, an email that another account's
+    /// notification named, or that was read there, is not named again. Network.
     pub fn check_for_changes(
         &self,
         account_id: String,
@@ -1033,6 +1108,11 @@ impl Engine {
                     }
                     new_important_mail(&*open.client, Some(&open.store), inbox.clone(), only)
                 };
+                let news = if notify {
+                    self.told_once(&account_id, news)
+                } else {
+                    news
+                };
                 let (new_unread_inbox, new_unread_elsewhere) =
                     news.fresh.into_iter().partition(|t| inbox.contains(t));
                 Ok(SyncResult {
@@ -1056,7 +1136,9 @@ impl Engine {
     /// (`badge_all_folders`) each account's unread in its own folders and labels as
     /// `count_unread_elsewhere` last counted it; 0 when the badge is off. As on the Mac,
     /// accounts turned off or muted (`mute_account`) do not count, nor those of a Space
-    /// muted or kept off the badge (`hide_space_from_badge`). Disk.
+    /// muted or kept off the badge (`hide_space_from_badge`). With
+    /// `Preferences::deduplicate_mail` on, the same email in several of their inboxes counts
+    /// once, as far as the inboxes kept show it. Disk.
     pub fn badge_count(&self) -> Result<u32> {
         let preferences = self.preferences();
         if !preferences.badge {
@@ -1070,6 +1152,7 @@ impl Engine {
             accounts.retain(|a| crate::account_settings::badges(&settings, &a.id));
             accounts
         };
+        let overlap = self.inbox_overlap(&accounts);
         for account in accounts {
             // One that cannot be opened (signed out, or removed meanwhile) does not count.
             let Ok(open) = self.connect(&account.id) else {
@@ -1094,7 +1177,8 @@ impl Engine {
             &unread,
             &elsewhere,
             |_| true,
-        ))
+        )
+        .saturating_sub(overlap))
     }
 
     /// Asks the server how many unread conversations the account has in the user's own
@@ -1133,7 +1217,9 @@ impl Engine {
     // -------------------------------------------------------------- actions
 
     /// Done, star, read and the like. Offline, it waits in the account's queue and is made
-    /// once the server can be reached (`catch_up`), as on the Mac. Network.
+    /// once the server can be reached (`catch_up`), as on the Mac. So does one on a thread
+    /// that has a change waiting already, also online: an Undo is made after what it undoes
+    /// (`Queued`; call `catch_up`). Network.
     pub fn apply(
         &self,
         account_id: String,
@@ -1141,6 +1227,10 @@ impl Engine {
         action: ThreadAction,
     ) -> Result<ActionOutcome> {
         let open = self.connect(&account_id)?;
+        let one = std::slice::from_ref(&thread_id);
+        if nimbra_core::outbox::queue_behind(&open.store, one, action.change())?[0] {
+            return Ok(ActionOutcome::Queued);
+        }
         match open.client.change(&thread_id, action.change()) {
             Ok(()) => {
                 if action.changes_counts() {
@@ -1159,7 +1249,7 @@ impl Engine {
 
     /// `apply` for many threads at once (a selection): sent in a few requests where the
     /// server can, with one outcome for each thread, in order. Those that could not go out
-    /// for the connection wait in the queue together. Send a few hundred at most at a
+    /// for the connection, or that have a change waiting already, wait in the queue. Send a few hundred at most at a
     /// time, so the app can show progress and stop between batches. Network.
     pub fn apply_many(
         &self,
@@ -1169,19 +1259,39 @@ impl Engine {
     ) -> Result<Vec<ThreadOutcome>> {
         let open = self.connect(&account_id)?;
         let change = action.change();
-        let results = open.client.change_many(&thread_ids, change);
+        let behind = nimbra_core::outbox::queue_behind(&open.store, &thread_ids, change)?;
+        let now: Vec<String> = thread_ids
+            .iter()
+            .zip(&behind)
+            .filter(|(_, behind)| !**behind)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut results = if now.is_empty() {
+            Vec::new()
+        } else {
+            open.client.change_many(&now, change)
+        }
+        .into_iter();
         let mut waiting = Vec::new();
         let outcomes: Vec<ThreadOutcome> = thread_ids
             .iter()
-            .zip(results)
+            .zip(behind)
+            .map(|(id, behind)| {
+                if behind {
+                    return (id, None);
+                }
+                let unanswered = || Err(anyhow::anyhow!("The change could not be made."));
+                (id, Some(results.next().unwrap_or_else(unanswered)))
+            })
             .map(|(id, result)| match result {
-                Ok(()) => ThreadOutcome::Done,
+                None => ThreadOutcome::Queued,
+                Some(Ok(())) => ThreadOutcome::Done,
                 // Offline, or the server too busy for it now: it waits.
-                Err(error) if mail::retry_later(&error) => {
+                Some(Err(error)) if mail::retry_later(&error) => {
                     waiting.push((id.clone(), change.into()));
                     ThreadOutcome::Queued
                 }
-                Err(error) => ThreadOutcome::Failed {
+                Some(Err(error)) => ThreadOutcome::Failed {
                     reason: NimbraError::from(error).to_string(),
                 },
             })
@@ -1549,7 +1659,20 @@ impl Engine {
     }
 
     /// Saves a draft, new or over `draft_id`. Where it is now: its id, and the thread
-    /// Drafts lists it in. Network.
+    /// Drafts lists it in. One to send later stays so: its entry on the send-later list
+    /// follows it to its new id (IMAP and JMAP give one at each save), with its time and the
+    /// new subject; should the list not be written, `SavedDraft::stale_schedule` says so.
+    /// When this edit takes someone out, moves them to another field or changes the
+    /// protection, the entry leaves the list before the save and is put back after it, so
+    /// the version before never goes: should the app end in between, it is in Drafts, not
+    /// scheduled, and should the list not be written then, `SavedDraft::unscheduled` says so.
+    /// One that could not be sent as it is now (`schedule_send` would refuse it) is taken off
+    /// that list before it is saved, so no version of it goes by itself:
+    /// `SavedDraft::unscheduled` says so. When the save fails (`Offline`, say), it stays on
+    /// the list as last saved only if its recipients and protection are still the same, as
+    /// `schedule_send` has it: after an error, `scheduled_sends` says.
+    /// `Invalid`, with nothing saved, while that message is being sent: ask again in a
+    /// moment (`NotFound` then says it went). Network.
     pub fn save_draft(
         &self,
         account_id: String,
@@ -1558,10 +1681,44 @@ impl Engine {
     ) -> Result<SavedDraft> {
         let open = self.connect(&account_id)?;
         let outgoing = self.outgoing(&account_id, &message);
-        Ok(open
-            .client
-            .save_draft(draft_id.as_deref(), &outgoing)?
-            .into())
+        // Held from before the save, which can take the draft a send would read.
+        let mut held = self.hold_draft(&account_id, &open, draft_id.as_deref())?;
+        let mut unscheduled = false;
+        // Off first: killed before the save, what was there before this edit never goes.
+        if held.is_some() && self.cannot_go(&account_id, &outgoing) {
+            held.take().map(|held| held.release()).transpose()?;
+            unscheduled = true;
+        }
+        let (saved, held) = crate::sending::save_held(
+            &*open.client,
+            &open.store,
+            draft_id.as_deref(),
+            &outgoing,
+            held,
+        )?;
+        let mut saved: SavedDraft = saved.into();
+        if let Some(held) = held {
+            let before = held.item().clone();
+            let was_off = held.is_aside();
+            let now = Scheduled {
+                draft_id: saved.id.clone(),
+                subject: outgoing.subject.clone(),
+                ..before.clone()
+            };
+            match held.replace(now, false, Audience::of(&outgoing).as_ref()) {
+                Ok(kept) => unscheduled = kept.is_none(),
+                Err(_) => {
+                    eprintln!("nimbra: could not save the send-later list");
+                    if was_off {
+                        unscheduled = true;
+                    } else {
+                        saved.stale_schedule = Some((&before).into());
+                    }
+                }
+            }
+        }
+        saved.unscheduled = unscheduled;
+        Ok(saved)
     }
 
     /// Whether a draft being edited is still in the account's Drafts, to ask now and then
@@ -1597,11 +1754,17 @@ impl Engine {
         })
     }
 
-    /// Network.
+    /// Deletes a draft, and takes it off the send-later list if it is there. `Invalid`, with
+    /// nothing deleted, while it is being sent. Network.
     pub fn delete_draft(&self, account_id: String, draft_id: String) -> Result<()> {
         let open = self.connect(&account_id)?;
-        open.client.delete_draft(&draft_id)?;
-        Ok(())
+        let held = self.hold_draft(&account_id, &open, Some(&draft_id))?;
+        let deleted = open.client.delete_draft(&draft_id);
+        if deleted.as_ref().err().is_none_or(mail::is_gone) {
+            held.map(|held| held.release()).transpose()?;
+            nimbra_core::scheduled::keep_served(&open.store, &draft_id, &[])?;
+        }
+        Ok(deleted?)
     }
 
     // -------------------------------------------------------------- contacts
@@ -1671,6 +1834,7 @@ impl Engine {
                 name: s.name.clone(),
                 html: s.html.clone(),
                 is_default: default.as_deref() == Some(s.id.as_str()),
+                shared: s.shared,
             })
             .collect()
     }
@@ -1723,6 +1887,7 @@ impl Engine {
             is_default: settings
                 .default_signature(&account_id)
                 .is_some_and(|d| d.id == signature.id),
+            shared: signature.shared,
         })
     }
 
@@ -2019,17 +2184,77 @@ pub(crate) fn clients(
 }
 
 /// Checks that both servers take the password (`accounts::check_password`), incoming
-/// first. A certificate for other names says which server and the name to offer
+/// first, which with a sign-in of its own takes `smtp_password` instead. A certificate
+/// for other names says which server and the name to offer
 /// (`NimbraError::CertificateName`). Network.
-fn check_password(servers: &servers::Servers, password: &str) -> Result<()> {
+fn check_password(
+    servers: &servers::Servers,
+    password: &str,
+    smtp_password: Option<&str>,
+) -> Result<()> {
+    // Before anything is asked of either.
+    let smtp_secret = smtp_secret(servers, password, smtp_password)?;
     imap_mail::check_login(servers, Credential::Password(password.to_string()))
         .map_err(|error| certificate_name(servers, error, true))?;
-    nimbra_core::smtp::check_login(
-        &servers.smtp,
-        servers.smtp_username(),
-        &servers::Secret::Password(password.to_string()),
+    nimbra_core::smtp::check_login(&servers.smtp, servers.smtp_username(), &smtp_secret).map_err(
+        |error| {
+            // Not the account's own password: said as it is, not as signed out.
+            if smtp_password.is_some() && error.is::<nimbra_core::smtp::AuthFailed>() {
+                return NimbraError::invalid(
+                    "The outgoing server did not accept its user name and password.",
+                );
+            }
+            certificate_name(servers, error, false)
+        },
     )
-    .map_err(|error| certificate_name(servers, error, false))
+}
+
+/// What the outgoing server is given: its own password when it has a sign-in of its own
+/// (`invalid` without one), else the account's.
+fn smtp_secret(
+    servers: &servers::Servers,
+    password: &str,
+    smtp_password: Option<&str>,
+) -> Result<servers::Secret> {
+    let password = if servers.smtp_has_own_login() {
+        smtp_password.ok_or_else(|| NimbraError::invalid(NEEDS_SMTP_PASSWORD))?
+    } else {
+        password
+    };
+    Ok(servers::Secret::Password(password.to_string()))
+}
+
+const NEEDS_SMTP_PASSWORD: &str = "The outgoing server needs its own password.";
+
+/// The outgoing server's own password, when it has a sign-in of its own: `None` when it has
+/// not, `invalid` when it has and no password came with it.
+fn own_smtp_password(servers: &servers::Servers, typed: Option<String>) -> Result<Option<String>> {
+    if !servers.smtp_has_own_login() {
+        return Ok(None);
+    }
+    let password = servers.normalize_password(&typed.unwrap_or_default());
+    if password.trim().is_empty() {
+        return Err(NimbraError::invalid(NEEDS_SMTP_PASSWORD));
+    }
+    Ok(Some(password))
+}
+
+/// Keeps an account's password, and its outgoing server's own or none: both, or on an error
+/// neither. Keychain.
+fn store_passwords(account_id: &str, password: &str, smtp_password: Option<&str>) -> Result<()> {
+    let before = servers::stored_smtp_password(account_id)?;
+    match smtp_password {
+        Some(password) => servers::store_smtp_password(account_id, password)?,
+        None => servers::forget_smtp_password(account_id),
+    }
+    if let Err(error) = servers::store_password(account_id, password) {
+        match before {
+            Some(before) => servers::store_smtp_password(account_id, &before)?,
+            None => servers::forget_smtp_password(account_id),
+        }
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 /// `error` from checking the incoming (`incoming`) or outgoing server, with the name to
@@ -2117,6 +2342,15 @@ pub(crate) fn accounts_of(settings: &Settings) -> Vec<Account> {
                 .iter()
                 .map(|m| m.address.clone())
                 .collect(),
+            name: account.name.clone(),
+            default_from: account.default_from.clone(),
+            new_mail_from: account
+                .default_from()
+                .map_or_else(|| account.email.clone(), |from| from.address),
+            smtp_username: account
+                .servers
+                .as_ref()
+                .and_then(|servers| servers.smtp.username.clone()),
         })
         .collect()
 }
@@ -2137,18 +2371,43 @@ impl Engine {
     }
 
     /// `message` as it is sent from `account_id`: with the Reply-To of the alias it is from
-    /// (`AccountRef::reply_to`) when it names none. Memory only.
+    /// (`AccountRef::reply_to`) when it names none, and from the account's own address with
+    /// its name (`AccountRef::sent_from`), as the Mac sends it. Memory only.
     pub(crate) fn outgoing(&self, account_id: &str, message: &OutgoingMessage) -> mail::Outgoing {
         let mut outgoing = mail::Outgoing::from(message);
+        let settings = locked(&self.settings);
+        let Some(account) = settings.accounts.iter().find(|a| a.id == account_id) else {
+            return outgoing;
+        };
         if outgoing.reply_to.is_none() {
-            let settings = locked(&self.settings);
-            outgoing.reply_to = settings
-                .accounts
-                .iter()
-                .find(|a| a.id == account_id)
-                .and_then(|a| a.reply_to(outgoing.from.as_ref()));
+            outgoing.reply_to = account.reply_to(outgoing.from.as_ref());
         }
+        // The account's own address without a name is no alias: it goes out with the
+        // account's name, where the provider does not put its own.
+        let alias = outgoing.from.take().filter(|from| {
+            !from.name.trim().is_empty()
+                || !from.address.trim().eq_ignore_ascii_case(&account.email)
+        });
+        outgoing.from = account.sent_from(alias.as_ref());
         outgoing
+    }
+
+    /// `news` of an account that notifies, without what another account's notification told
+    /// or was read there, while the same email in several accounts is one; `fresh` stays
+    /// whole, for the lists. Disk.
+    fn told_once(&self, account_id: &str, news: notifying::NewMail) -> notifying::NewMail {
+        {
+            let settings = locked(&self.settings);
+            if !settings.deduplicate_mail || settings.accounts.len() < 2 || news.named.is_empty() {
+                return news;
+            }
+        }
+        let read = self.read_elsewhere(account_id);
+        let told = locked(&self.told).filter_new_mail(&news, |email| read.contains(email), true);
+        notifying::NewMail {
+            fresh: news.fresh,
+            ..told
+        }
     }
 
     /// Clears what one account keeps on the device (`clear_kept_mail`).
@@ -2496,12 +2755,15 @@ pub(crate) mod tests {
             google: shared.google.clone(),
             microsoft: shared.microsoft.clone(),
             settings: Mutex::new(settings),
+            settings_read: true,
             categories_on: false,
             open: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             sends: Mutex::new(0),
             waiting: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(Vec::new()),
+            called_back: Mutex::new(HashMap::new()),
+            told: Mutex::new(notifying::Deduplicator::new()),
             stuck: Mutex::new(HashMap::new()),
             brands: Mutex::new(None),
             avatars: Mutex::new(None),
@@ -3561,6 +3823,7 @@ pub(crate) mod tests {
                 port: 10587,
                 security: ServerSecurity::StartTls,
             },
+            smtp_username: None,
         };
         let account = engine
             .add_imap_account(user.clone(), servers, "pass".into())
@@ -4515,5 +4778,216 @@ pub(crate) mod tests {
 
     fn url_of(text: &str) -> url::Url {
         url::Url::parse(text).unwrap()
+    }
+
+    #[test]
+    fn an_outgoing_server_with_its_own_sign_in_needs_its_password() {
+        let servers = |own: Option<&str>| MailServers {
+            smtp_username: own.map(String::from),
+            ..gmail_servers("ana@example.com")
+        };
+        let of = |own, typed: Option<&str>| {
+            own_smtp_password(
+                &servers::Servers::from(&servers(own)),
+                typed.map(String::from),
+            )
+        };
+        assert_eq!(of(None, Some("typed")).unwrap(), None);
+        assert_eq!(of(Some("  "), Some("typed")).unwrap(), None);
+        assert_eq!(
+            of(Some("relay"), Some("typed")).unwrap().as_deref(),
+            Some("typed")
+        );
+        for missing in [None, Some(""), Some("  ")] {
+            assert!(matches!(
+                of(Some("relay"), missing),
+                Err(NimbraError::Invalid { .. })
+            ));
+        }
+        let secret =
+            |own, typed| smtp_secret(&servers::Servers::from(&servers(own)), "mailbox", typed);
+        assert!(matches!(
+            secret(Some("relay"), None),
+            Err(NimbraError::Invalid { .. })
+        ));
+        for (own, typed, given) in [
+            (Some("relay"), Some("typed"), "typed"),
+            (None, None, "mailbox"),
+        ] {
+            let Ok(servers::Secret::Password(password)) = secret(own, typed) else {
+                panic!("no password");
+            };
+            assert_eq!(password, given);
+        }
+        // It goes there and back, and the app is told which accounts have one.
+        let both = servers(Some(" relay "));
+        let kept = servers::Servers::from(&both);
+        assert_eq!(kept.smtp_username(), "relay");
+        assert_eq!(
+            MailServers::from(&kept).smtp_username.as_deref(),
+            Some("relay")
+        );
+        let mut account = imap_account("s1", "ana@example.com");
+        account.servers = Some(kept);
+        let engine = engine_over(Settings {
+            accounts: vec![account, imap_account("s2", "ben@example.com")],
+            ..Settings::default()
+        });
+        let listed = engine.accounts();
+        assert_eq!(listed[0].smtp_username.as_deref(), Some("relay"));
+        assert_eq!(listed[1].smtp_username, None);
+    }
+
+    /// An account whose servers are `imap` and, with a sign-in of its own, `smtp`, with
+    /// "main-old" and "relay-old" kept.
+    fn relayed_account(
+        engine: &Engine,
+        imap: &nimbra_core::testing::LoginServer,
+        smtp: &nimbra_core::testing::LoginServer,
+    ) -> String {
+        let id = mail::new_account_id().unwrap();
+        let mut account = imap_account(&id, &format!("{id}@example.com"));
+        account.servers = Some(servers::Servers {
+            username: "ana".into(),
+            imap: imap.server.clone(),
+            smtp: smtp.server.clone().signing_in_as("relay"),
+        });
+        engine
+            .change_settings(|settings| {
+                settings.accounts.push(account);
+                Ok(())
+            })
+            .unwrap();
+        store_passwords(&id, "main-old", Some("relay-old")).unwrap();
+        id
+    }
+
+    fn kept_passwords(id: &str) -> (Option<String>, Option<String>) {
+        (
+            servers::stored_password(id).unwrap(),
+            servers::stored_smtp_password(id).unwrap(),
+        )
+    }
+
+    #[test]
+    fn new_passwords_are_kept_only_when_both_servers_take_theirs() {
+        use nimbra_core::testing::LoginServer;
+        let engine = engine();
+        let imap = LoginServer::new(true, "main-new", || {});
+        let smtp = LoginServer::new(false, "relay-new", || {});
+        let id = relayed_account(&engine, &imap, &smtp);
+        let update = |main: &str, relay: Option<&str>| {
+            engine.update_imap_passwords(id.clone(), main.into(), relay.map(String::from))
+        };
+        let both = |main: &str, relay: &str| (Some(main.to_string()), Some(relay.to_string()));
+        // One right, the other refused, each way round; and the relay's as kept, refused.
+        for (main, relay) in [("main-new", Some("wrong")), ("main-new", None)] {
+            assert!(matches!(
+                update(main, relay),
+                Err(NimbraError::Invalid { .. })
+            ));
+            assert_eq!(kept_passwords(&id), both("main-old", "relay-old"));
+        }
+        assert!(matches!(
+            update("wrong", Some("relay-new")),
+            Err(NimbraError::SignedOut { .. })
+        ));
+        assert_eq!(kept_passwords(&id), both("main-old", "relay-old"));
+        update("main-new", Some("relay-new")).unwrap();
+        assert_eq!(kept_passwords(&id), both("main-new", "relay-new"));
+        // With none for the relay, nobody is asked.
+        servers::forget_smtp_password(&id);
+        let asked = (imap.given().len(), smtp.given().len());
+        assert!(matches!(
+            update("main-new", None),
+            Err(NimbraError::Invalid { .. })
+        ));
+        assert_eq!((imap.given().len(), smtp.given().len()), asked);
+        assert!(smtp.given().iter().all(|given| !given.starts_with("main")));
+        assert!(imap.given().iter().all(|given| !given.starts_with("relay")));
+        engine.remove_account(id).unwrap();
+    }
+
+    #[test]
+    fn an_account_removed_as_its_passwords_are_checked_leaves_none() {
+        use nimbra_core::testing::LoginServer;
+        let engine = engine();
+        let id: Arc<Mutex<Option<String>>> = Arc::default();
+        let imap = LoginServer::new(true, "main-new", || {});
+        let smtp = LoginServer::new(false, "relay-new", {
+            let (engine, id) = (engine.clone(), id.clone());
+            move || {
+                if let Some(id) = locked(&id).take() {
+                    engine.remove_account(id).unwrap();
+                }
+            }
+        });
+        let account = relayed_account(&engine, &imap, &smtp);
+        *locked(&id) = Some(account.clone());
+        assert!(matches!(
+            engine.update_imap_passwords(
+                account.clone(),
+                "main-new".into(),
+                Some("relay-new".into())
+            ),
+            Err(NimbraError::Invalid { .. })
+        ));
+        assert_eq!(kept_passwords(&account), (None, None));
+    }
+
+    #[test]
+    fn a_password_that_cannot_be_kept_leaves_the_outgoing_servers_as_it_was() {
+        let _engine = engine();
+        let memory = crate::secrets::tests::memory();
+        let id = mail::new_account_id().unwrap();
+        servers::store_password(&id, "main-old").unwrap();
+        let item = |id: &str| {
+            let items = memory.0.lock().unwrap();
+            let mut names = items.keys().filter(|(_, name)| name.ends_with(id));
+            names.next().cloned().unwrap().1
+        };
+        let main = item(&id);
+        servers::store_smtp_password(&id, "relay-old").unwrap();
+        memory.1.lock().unwrap().push(main);
+        assert!(store_passwords(&id, "main-new", Some("relay-new")).is_err());
+        assert!(store_passwords(&id, "main-new", None).is_err());
+        assert_eq!(
+            kept_passwords(&id),
+            (Some("main-old".into()), Some("relay-old".into()))
+        );
+        memory.1.lock().unwrap().clear();
+        servers::forget_password(&id);
+    }
+
+    #[test]
+    fn an_email_told_about_in_one_account_is_not_told_about_in_another() {
+        let mut settings = Settings {
+            accounts: vec![
+                imap_account("d1", "ana@example.com"),
+                imap_account("d2", "ben@example.com"),
+            ],
+            deduplicate_mail: true,
+            ..Settings::default()
+        };
+        let news = |id: &str| {
+            let mut named = nimbra_core::testing::Fake::thread(id, &["INBOX", "UNREAD"], 5);
+            named.sender_address = "carl@example.com".into();
+            named.authenticity = mail::Authenticity::Pass;
+            named.message_ids = vec!["<told@example.com>".into()];
+            notifying::NewMail {
+                fresh: vec![id.into()],
+                named: vec![named],
+                more: 0,
+            }
+        };
+        let engine = engine_over(settings.clone());
+        assert_eq!(engine.told_once("d1", news("t1")).named.len(), 1);
+        let again = engine.told_once("d2", news("t2"));
+        assert!(again.named.is_empty());
+        assert_eq!(again.fresh, ["t2"], "the lists still get it");
+        settings.deduplicate_mail = false;
+        let engine = engine_over(settings);
+        assert_eq!(engine.told_once("d1", news("t1")).named.len(), 1);
+        assert_eq!(engine.told_once("d2", news("t2")).named.len(), 1);
     }
 }
