@@ -61,12 +61,12 @@ export CARGO_PROFILE_RELEASE_STRIP=false
 
 for target in "${TARGETS[@]}"; do
   echo "Building nimbra-ffi for $target ($PROFILE)"
-  cargo build -p nimbra-ffi --lib "${flags[@]}" --target "$target"
+  cargo build -p nimbra-ffi --lib ${flags[@]+"${flags[@]}"} --target "$target"
 done
 
 # The bindings come from the library's own metadata, read from a host build of it.
 echo "Generating the Swift bindings"
-cargo build -p nimbra-ffi --lib "${flags[@]}"
+cargo build -p nimbra-ffi --lib ${flags[@]+"${flags[@]}"}
 GENERATED="$CARGO_TARGET_DIR/swift"
 rm -rf "$GENERATED"
 cargo run -q -p nimbra-ffi --features bindgen --bin uniffi-bindgen -- \

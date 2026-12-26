@@ -6822,6 +6822,169 @@ public func FfiConverterTypeOutgoingSend_lift(_ handle: UInt64) throws -> Outgoi
 
 
 /**
+ * One scan. Make another for the next.
+ */
+public protocol PhoneSetupProtocol: AnyObject, Sendable {
+    
+    /**
+     * Ends `receive`, from another thread: it then fails with `Cancelled`.
+     */
+    func cancel() 
+    
+    /**
+     * The settings of the computer showing `code`, as a backup's bytes for
+     * `Engine::review_settings_backup` and `import_settings_backup`. `device_name` is what
+     * the computer shows this phone as. Changes nothing here. Local network: it blocks for
+     * up to half a minute while the computer does not answer (the first time, iOS asks
+     * whether the app may use the local network meanwhile).
+     */
+    func receive(code: String, deviceName: String) throws  -> Data
+    
+}
+/**
+ * One scan. Make another for the next.
+ */
+open class PhoneSetup: PhoneSetupProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_nimbra_ffi_fn_clone_phonesetup(self.handle, $0) }
+    }
+public convenience init() {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_constructor_phonesetup_new(uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_nimbra_ffi_fn_free_phonesetup(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Ends `receive`, from another thread: it then fails with `Cancelled`.
+     */
+open func cancel()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_phonesetup_cancel(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The settings of the computer showing `code`, as a backup's bytes for
+     * `Engine::review_settings_backup` and `import_settings_backup`. `device_name` is what
+     * the computer shows this phone as. Changes nothing here. Local network: it blocks for
+     * up to half a minute while the computer does not answer (the first time, iOS asks
+     * whether the app may use the local network meanwhile).
+     */
+open func receive(code: String, deviceName: String)throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypePhoneSetupError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_phonesetup_receive(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(code),
+        FfiConverterString.lower(deviceName),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePhoneSetup: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = PhoneSetup
+
+    public static func lift(_ handle: UInt64) throws -> PhoneSetup {
+        return PhoneSetup(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: PhoneSetup) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PhoneSetup {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: PhoneSetup, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePhoneSetup_lift(_ handle: UInt64) throws -> PhoneSetup {
+    return try FfiConverterTypePhoneSetup.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePhoneSetup_lower(_ value: PhoneSetup) -> UInt64 {
+    return FfiConverterTypePhoneSetup.lower(value)
+}
+
+
+
+
+
+
+/**
  * What the Notification Service Extension reads when a push comes in: the new mail, for
  * the notification. It opens no settings, store or folder of the app's, only the sign-ins
  * in the Keychain (the app's `SecretStore`, shared with the extension) and the network.
@@ -17659,6 +17822,121 @@ public func FfiConverterTypeOpenPgpKeyTrust_lift(_ buf: RustBuffer) throws -> Op
 
 
 /**
+ * Why the settings did not come, for the app to say in its own words.
+ */
+public 
+enum PhoneSetupError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    /**
+     * Not a code from Nimbra on a computer.
+     */
+    case NotACode
+    /**
+     * Made by a newer version of Nimbra: update this app.
+     */
+    case Newer
+    /**
+     * The computer did not answer: not on the same Wi-Fi, a network that keeps devices
+     * apart, local network access refused in the system's settings, or an expired code.
+     */
+    case NotFound
+    /**
+     * The computer answered but the settings did not come: the code was already used, or the
+     * connection was lost. A new code is needed if this one was used.
+     */
+    case Interrupted
+    /**
+     * `cancel` was called.
+     */
+    case Cancelled
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension PhoneSetupError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePhoneSetupError: FfiConverterRustBuffer {
+    typealias SwiftType = PhoneSetupError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PhoneSetupError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .NotACode
+        case 2: return .Newer
+        case 3: return .NotFound
+        case 4: return .Interrupted
+        case 5: return .Cancelled
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PhoneSetupError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case .NotACode:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .Newer:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .NotFound:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .Interrupted:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .Cancelled:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePhoneSetupError_lift(_ buf: RustBuffer) throws -> PhoneSetupError {
+    return try FfiConverterTypePhoneSetupError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePhoneSetupError_lower(_ value: PhoneSetupError) -> RustBuffer {
+    return FfiConverterTypePhoneSetupError.lower(value)
+}
+
+
+/**
  * Why a message cannot be signed or encrypted as it asks (`NimbraError::Protection`,
  * `Engine::protection_problem`). Nothing was sent or saved.
  */
@@ -22861,6 +23139,18 @@ public func isOpenpgpKeyFile(mime: String) -> Bool  {
 })
 }
 /**
+ * Whether a scanned text is a computer's code, of any version: pass over every other code
+ * the camera sees. Memory only.
+ */
+public func isPhoneSetupCode(text: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_func_is_phone_setup_code(
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+/**
  * Keeps the senders' pictures store in `folder` instead of the engine's data folder (the
  * other stores stay there): the iOS app's App Group, so that its Notification Service
  * Extension can read the pictures (`PushPictures`). Before the `Engine` is made; the same
@@ -23132,6 +23422,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_is_openpgp_key_file() != 37096) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_func_is_phone_setup_code() != 23890) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_use_shared_folder() != 1751) {
@@ -23794,6 +24087,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_watch() != 41545) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_nimbra_ffi_checksum_method_phonesetup_cancel() != 23579) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_phonesetup_receive() != 46234) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_nimbra_ffi_checksum_method_pushpeek_peek_gmail() != 23684) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23852,6 +24151,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_constructor_engine_new() != 64115) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_constructor_phonesetup_new() != 23229) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_constructor_pushpeek_new() != 35778) {

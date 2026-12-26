@@ -19,6 +19,8 @@ chrono = "0.4.45"
 futures = "0.3"
 getrandom = "0.4"
 html2text = "0.17.4"
+# This computer's addresses on its network, for a phone to reach it (`phone_setup`).
+if-addrs = "0.16"
 # Accents taken off for matching names (`contacts::fold`). Both are built already, for `url`.
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_properties = "2.4"

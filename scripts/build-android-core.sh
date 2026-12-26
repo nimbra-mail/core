@@ -74,12 +74,12 @@ rm -rf "$OUT/jniLibs"
 abi_flags=()
 for abi in "${ABIS[@]}"; do abi_flags+=(-t "$abi"); done
 echo "Building nimbra-ffi for ${ABIS[*]} ($PROFILE)"
-cargo ndk "${abi_flags[@]}" -P "$API_LEVEL" -o "$OUT/jniLibs" build -p nimbra-ffi --lib "${flags[@]}"
+cargo ndk "${abi_flags[@]}" -P "$API_LEVEL" -o "$OUT/jniLibs" build -p nimbra-ffi --lib ${flags[@]+"${flags[@]}"}
 
 # The bindings come from the library's own metadata, read from a host build of it.
 echo "Generating the Kotlin bindings"
 HOST_TARGET_DIR="target/ios"
-CARGO_TARGET_DIR="$HOST_TARGET_DIR" cargo build -p nimbra-ffi --lib "${flags[@]}"
+CARGO_TARGET_DIR="$HOST_TARGET_DIR" cargo build -p nimbra-ffi --lib ${flags[@]+"${flags[@]}"}
 HOST_LIB="$HOST_TARGET_DIR/$PROFILE/libnimbra_ffi.dylib"
 [ -f "$HOST_LIB" ] || HOST_LIB="$HOST_TARGET_DIR/$PROFILE/libnimbra_ffi.so"
 GENERATED="$CARGO_TARGET_DIR/kotlin"

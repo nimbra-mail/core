@@ -49,6 +49,8 @@
 //! - `push` (iOS only): new mail pushed the moment it arrives, through Nimbra's push server
 //!   (a Gmail watch, a Microsoft Graph subscription), and what a push is about, read for the
 //!   notification without the store.
+//! - `backup`, `phone_setup`: the settings as a file, and handed to a phone over the local
+//!   network after it scans a code.
 //! - `paths`: where the files go, for a front end other than the Mac app.
 //! - `testing` (with `test-support`): a mail server and a keychain in memory, for tests.
 
@@ -88,6 +90,7 @@ pub mod oauth;
 pub mod openpgp;
 pub mod outbox;
 pub mod paths;
+pub mod phone_setup;
 pub mod private_net;
 pub mod protection;
 pub mod push;

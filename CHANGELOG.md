@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+
+- **Set up a phone from a computer.** `phone_setup::Offer` shows a code to scan and hands the settings to one phone over the local network, sealed with a key only the code has, within two minutes and without a server. `PhoneSetup::receive` fetches them on the phone, as a backup for `import_settings_backup`: no password or sign-in is ever in it. `backup::only_accounts` leaves out the accounts the user did not pick, and everything set up for them.
+
 ## [0.1.131] - 2026-12-26
 
 ### Added
