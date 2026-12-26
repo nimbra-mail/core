@@ -177,7 +177,34 @@ fn load(store: &Store) -> Kept {
 /// Saves a filter: replaces the one with its id, or adds it at the end (made now, with a
 /// new id, when it has none). Refused when it matches nothing sure or does nothing.
 /// Gives back the filter as saved. Blocking (disk).
-pub fn save(store: &Store, mut filter: Filter) -> Result<Filter> {
+pub fn save(store: &Store, filter: Filter) -> Result<Filter> {
+    let filter = checked(filter)?;
+    let mut saved = filter.clone();
+    let mut full = false;
+    store.update(KEY, |kept: &mut Kept| {
+        if let Some(old) = kept
+            .filters
+            .iter_mut()
+            .find(|f| !saved.id.is_empty() && f.id == saved.id)
+        {
+            saved.made_ms = old.made_ms;
+            *old = saved.clone();
+            return;
+        }
+        if kept.filters.len() >= MAX {
+            full = true;
+            return;
+        }
+        saved = kept.add(filter);
+    })?;
+    if full {
+        bail!("An account keeps at most {MAX} filters.");
+    }
+    Ok(saved)
+}
+
+/// A filter as `save` keeps it, or why it cannot be: to show one, or ask about it, before.
+pub fn checked(mut filter: Filter) -> Result<Filter> {
     filter.query = filter
         .query
         .split_whitespace()
@@ -195,31 +222,82 @@ pub fn save(store: &Store, mut filter: Filter) -> Result<Filter> {
     if filter.move_to.is_some() {
         filter.archive = false;
     }
-    let mut saved = filter.clone();
-    let mut full = false;
-    store.update(KEY, |kept: &mut Kept| {
-        if let Some(old) = kept
-            .filters
-            .iter_mut()
-            .find(|f| !saved.id.is_empty() && f.id == saved.id)
-        {
-            saved.made_ms = old.made_ms;
-            *old = saved.clone();
-            return;
+    Ok(filter)
+}
+
+/// What adding filters from elsewhere (a backup) comes to (`missing_from`).
+#[derive(Debug, Default)]
+pub(crate) struct Brought {
+    /// Those to add, in order, as they are saved.
+    pub add: Vec<Filter>,
+    /// How many cannot be: not valid, or over `MAX`.
+    pub skipped: usize,
+}
+
+/// Which of `brought` an account that keeps `kept` does not have: one with the same search
+/// that does the same is there already.
+pub(crate) fn missing_from(kept: &[Filter], brought: &[Filter]) -> Brought {
+    let same = |filter: &Filter| {
+        let mut same = filter.clone();
+        same.id = String::new();
+        same.made_ms = 0;
+        same.labels.sort();
+        same.labels.dedup();
+        // As it is read, however it was typed.
+        let query = filter.search().ok();
+        if query.is_some() {
+            same.query = String::new();
         }
-        if kept.filters.len() >= MAX {
-            full = true;
-            return;
+        (query, same)
+    };
+    let mut there: Vec<_> = kept.iter().map(same).collect();
+    let mut found = Brought::default();
+    for filter in brought {
+        let Ok(filter) = checked(filter.clone()) else {
+            found.skipped += 1;
+            continue;
+        };
+        let this = same(&filter);
+        if there.contains(&this) {
+            continue;
         }
-        let now = chrono::Utc::now().timestamp_millis();
-        saved.made_ms = now;
-        saved.id = new_id(now, &kept.filters);
-        kept.filters.push(saved.clone());
-    })?;
-    if full {
-        bail!("An account keeps at most {MAX} filters.");
+        if kept.len() + found.add.len() >= MAX {
+            found.skipped += 1;
+            continue;
+        }
+        there.push(this);
+        found.add.push(filter);
     }
-    Ok(saved)
+    found
+}
+
+/// Adds the filters of `brought` the account does not have (`missing_from`) after its own,
+/// made now: mail already there is left as it is. Gives back those added. Blocking (disk).
+pub(crate) fn add_missing(store: &Store, brought: &[Filter]) -> Result<Brought> {
+    // Most often nothing to write.
+    let found = missing_from(&list(store), brought);
+    if found.add.is_empty() {
+        return Ok(found);
+    }
+    let mut found = Brought::default();
+    store.update(KEY, |kept: &mut Kept| {
+        found = missing_from(&kept.filters, brought);
+        for filter in &mut found.add {
+            *filter = kept.add(filter.clone());
+        }
+    })?;
+    Ok(found)
+}
+
+impl Kept {
+    /// Puts a filter at the end, made now, with an id of its own.
+    fn add(&mut self, mut filter: Filter) -> Filter {
+        let now = chrono::Utc::now().timestamp_millis();
+        filter.made_ms = now;
+        filter.id = new_id(now, &self.filters);
+        self.filters.push(filter.clone());
+        filter
+    }
 }
 
 fn new_id(now: i64, filters: &[Filter]) -> String {

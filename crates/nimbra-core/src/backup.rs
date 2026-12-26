@@ -3,7 +3,8 @@
 //!
 //! It holds the preferences, and for each account how it is reached (`Connection`: Gmail,
 //! its servers, or its JMAP server) and what is set up for it (its name, the addresses
-//! typed for it, its signatures, its label colours and the order of its labels), kept by
+//! typed for it, its signatures, its label colours, the order of its labels and its
+//! filters), kept by
 //! the account's address: account ids are made on each device, so another device knows the
 //! same account by another id. It never holds a sign-in (passwords and tokens stay in the
 //! keychain), mail, or what belongs to one device (window and column sizes, recent
@@ -27,6 +28,7 @@ use anyhow::Result;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::filters::Filter;
 use crate::servers::Servers;
 use crate::settings::{
     AccountRef, AliasSource, AvatarSourceSetting, BadgeCount, CustomColors, MarkRead, NotifyAbout,
@@ -54,6 +56,11 @@ const MAX_SPACES: usize = 50;
 const MAX_SPACE_ID: usize = 32;
 /// Label colours, or labels in a sidebar order, read for an account.
 const MAX_LABELS: usize = 2000;
+/// The longest search, and the longest label or folder id (an IMAP folder's is twice its
+/// name), of a filter read, in bytes, and the most labels it adds.
+const MAX_FILTER_QUERY: usize = 4 * crate::query::MAX_LEN;
+const MAX_FILTER_ID: usize = 2048;
+const MAX_FILTER_LABELS: usize = 100;
 /// Names in one list (folded sections, hidden mailboxes, an order).
 const MAX_LIST: usize = 500;
 /// The longest name or id kept from a list, in characters.
@@ -102,7 +109,7 @@ pub struct Backup {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spaces: Vec<SpaceBackup>,
     /// The composer's templates, in order (`Settings::templates`). Empty: none, or a file
-    /// made before templates; importing it leaves this device's as they are.
+    /// made before templates. Importing adds those this device does not have.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub templates: Vec<Template>,
     /// What only one app keeps, by name, as that app wrote it: the app reads and checks it.
@@ -258,6 +265,80 @@ pub struct SpaceBackup {
     pub off_badge: bool,
 }
 
+/// A filter (`filters::Filter`): its search and what it does. Not when it was made nor its
+/// id, which are the device's. The labels and folders are named by the ids the mail server
+/// has for them (an IMAP folder's is made of its path, a tag's of its keyword), so they are
+/// the same on every device; one that is gone is skipped, as a deleted label's is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterBackup {
+    pub query: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archive: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub star: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    #[serde(rename = "move", skip_serializing_if = "Option::is_none")]
+    pub move_to: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trash: bool,
+}
+
+impl FilterBackup {
+    fn of(filter: &Filter) -> FilterBackup {
+        FilterBackup {
+            query: filter.query.clone(),
+            archive: filter.archive,
+            read: filter.read,
+            star: filter.star,
+            labels: filter.labels.clone(),
+            move_to: filter.move_to.clone(),
+            trash: filter.trash,
+        }
+    }
+
+    /// The filter, to be checked as a typed one is. One with anything too long is given back
+    /// empty, which is no filter: without a part of it, it would do something else.
+    fn filter(&self) -> Filter {
+        let id_ok = |id: &String| {
+            !id.is_empty() && id.len() <= MAX_FILTER_ID && !id.contains(char::is_control)
+        };
+        if self.query.len() > MAX_FILTER_QUERY
+            || self.labels.len() > MAX_FILTER_LABELS
+            || !self.labels.iter().chain(&self.move_to).all(id_ok)
+        {
+            return Filter::default();
+        }
+        Filter {
+            query: self.query.clone(),
+            archive: self.archive,
+            read: self.read,
+            star: self.star,
+            labels: self.labels.clone(),
+            move_to: self.move_to.clone(),
+            trash: self.trash,
+            ..Filter::default()
+        }
+    }
+}
+
+/// An account's filters in a file: one that cannot be read (a newer version's, say) is an
+/// empty one, which is counted and skipped as any that is not valid.
+fn filters_in<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<FilterBackup>, D::Error> {
+    let list = match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(list) => list,
+        _ => return Ok(Vec::new()),
+    };
+    Ok(list
+        .into_iter()
+        .take(crate::filters::MAX)
+        .map(|filter| serde_json::from_value(filter).unwrap_or_default())
+        .collect())
+}
+
 /// What is set up for one account.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -323,6 +404,10 @@ pub struct AccountBackup {
     /// The Space it is in, by the file's id (`Backup::spaces`). None: the first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    /// Its filters, in order (`filters::list`, `export_with`). Importing adds those it does
+    /// not have (`Backup::add_filters`).
+    #[serde(deserialize_with = "filters_in", skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<FilterBackup>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -580,13 +665,79 @@ pub struct Plan {
     /// for them): nothing of theirs comes back until they are added and the file is
     /// imported again (shared signatures go to another account).
     pub missing: Vec<String>,
+    /// What the file's templates do: this device's stay, whatever the file has.
+    pub templates: TemplatePlan,
+    /// What the file's filters do to each account that gets some, or has some that cannot be
+    /// used. Filled in by `plan_with` alone.
+    pub filters: Vec<FilterPlan>,
 }
 
-/// The file's bytes for `settings`, with `app` (what only the app keeps, by name). Accounts
+/// What importing does to the composer's templates (`Backup::templates`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TemplatePlan {
+    /// How many are added after this device's own.
+    pub added: usize,
+    /// How many are not valid, or more than are kept, and are left out.
+    pub skipped: usize,
+}
+
+/// A template's name with a number after it, within the longest kept.
+fn numbered(name: &str, number: usize) -> String {
+    let number = format!(" {number}");
+    let room = crate::settings::MAX_TEMPLATE_NAME - number.len();
+    let name: String = name.chars().take(room).collect();
+    format!("{}{number}", name.trim_end())
+}
+
+/// What importing does to one account's filters. They are added after its own, which stay as
+/// they are; one that is there already is not added again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilterPlan {
+    /// The account, as the file writes its address.
+    pub email: String,
+    /// How many are added.
+    pub added: usize,
+    /// How many of those move mail to Trash: worth saying before the user goes ahead.
+    pub trash: usize,
+    /// How many are not valid, or more than an account keeps, and are left out.
+    pub skipped: usize,
+    /// The account's store could not be read or written, so none were added
+    /// (`Backup::add_filters`).
+    pub failed: bool,
+}
+
+impl FilterPlan {
+    fn of(email: &str, brought: &crate::filters::Brought) -> FilterPlan {
+        FilterPlan {
+            email: email.to_string(),
+            added: brought.add.len(),
+            trash: brought.add.iter().filter(|f| f.trash).count(),
+            skipped: brought.skipped,
+            failed: false,
+        }
+    }
+
+    fn says_something(&self) -> bool {
+        self.added > 0 || self.skipped > 0 || self.failed
+    }
+}
+
+/// `export_with` for an app without filters.
+pub fn export(settings: &Settings, app: BTreeMap<String, serde_json::Value>) -> Result<Vec<u8>> {
+    export_with(settings, app, |_| Vec::new())
+}
+
+/// The file's bytes for `settings`, with `app` (what only the app keeps, by name) and each
+/// account's filters: `filters` gives them by the account's id (`filters::list` of its
+/// store, which the settings do not have). Accounts
 /// turned off go in as the others do, but not that they are off: that is this device's, as
 /// the account shown is, and an import turns no account on or off (it could otherwise turn
 /// off the one shown, or every one).
-pub fn export(settings: &Settings, app: BTreeMap<String, serde_json::Value>) -> Result<Vec<u8>> {
+pub fn export_with(
+    settings: &Settings,
+    app: BTreeMap<String, serde_json::Value>,
+    filters: impl Fn(&str) -> Vec<Filter>,
+) -> Result<Vec<u8>> {
     // The one chosen, even while it is off.
     let default = settings
         .default_account
@@ -668,6 +819,7 @@ pub fn export(settings: &Settings, app: BTreeMap<String, serde_json::Value>) -> 
                 space: settings
                     .spaces_on()
                     .then(|| settings.space_of(id).to_string()),
+                filters: filters(id).iter().map(FilterBackup::of).collect(),
             }
         })
         .collect();
@@ -697,6 +849,12 @@ pub fn export(settings: &Settings, app: BTreeMap<String, serde_json::Value>) -> 
         app,
     };
     Ok(serde_json::to_vec_pretty(&backup)?)
+}
+
+impl AccountBackup {
+    fn brought(&self) -> Vec<Filter> {
+        self.filters.iter().map(FilterBackup::filter).collect()
+    }
 }
 
 /// What a file says it is, read before the rest.
@@ -742,7 +900,63 @@ impl Backup {
             .map(|a| a.id.as_str())
     }
 
-    /// What `apply` would do to `settings`.
+    /// `plan`, with what `add_filters` would do (`Plan::filters`). `filters` gives an
+    /// account's own, by its id, as for `export_with`.
+    pub fn plan_with(&self, settings: &Settings, filters: impl Fn(&str) -> Vec<Filter>) -> Plan {
+        let mut plan = self.plan(settings);
+        for account in self.accounts.iter().filter(|a| !a.filters.is_empty()) {
+            let email = account.email.trim();
+            let kept = match Self::local(settings, account) {
+                Some(id) => filters(id),
+                None if plan.added.iter().any(|a| a == email) => Vec::new(),
+                None => continue,
+            };
+            let found = FilterPlan::of(
+                email,
+                &crate::filters::missing_from(&kept, &account.brought()),
+            );
+            if found.says_something() {
+                plan.filters.push(found);
+            }
+        }
+        plan
+    }
+
+    /// Adds the file's filters to its accounts that are in `settings`: called after `apply`,
+    /// with the settings it made, so accounts it added get theirs before they are signed in
+    /// to. An account keeps the ones it has; those it lacks go after them, made now, so mail
+    /// already there is left as it is, and importing again adds nothing. `store` opens an
+    /// account's store by its id; `None` when it cannot be (`FilterPlan::failed`). Says what
+    /// was done, as `plan_with` did. Blocking (disk, and the keychain for a store not open).
+    pub fn add_filters<S: std::ops::Deref<Target = crate::store::Store>>(
+        &self,
+        settings: &Settings,
+        store: impl Fn(&str) -> Option<S>,
+    ) -> Vec<FilterPlan> {
+        let mut done = Vec::new();
+        for account in self.accounts.iter().filter(|a| !a.filters.is_empty()) {
+            let Some(id) = Self::local(settings, account) else {
+                continue;
+            };
+            let email = account.email.trim();
+            let added = store(id)
+                .and_then(|store| crate::filters::add_missing(&store, &account.brought()).ok());
+            let plan = match added {
+                Some(added) => FilterPlan::of(email, &added),
+                None => FilterPlan {
+                    email: email.to_string(),
+                    failed: true,
+                    ..FilterPlan::default()
+                },
+            };
+            if plan.says_something() {
+                done.push(plan);
+            }
+        }
+        done
+    }
+
+    /// What `apply` would do to `settings`. Without the filters (`plan_with`).
     pub fn plan(&self, settings: &Settings) -> Plan {
         let mut plan = Plan::default();
         for account in &self.accounts {
@@ -760,6 +974,10 @@ impl Backup {
                 plan.missing.push(email);
             }
         }
+        plan.templates = self.add_templates(&mut Settings {
+            templates: settings.templates.clone(),
+            ..Settings::default()
+        });
         plan
     }
 
@@ -930,26 +1148,49 @@ impl Backup {
             }
         }
         settings.migrate_spaces();
-        self.put_templates(settings);
+        plan.templates = self.add_templates(settings);
         plan
     }
 
-    /// Replaces this device's templates with the file's, when it has some: each cleaned and
-    /// held to what Settings allows, as one saved here is (`Settings::save_template`). A file
-    /// with none that can be kept leaves this device's as they are.
-    fn put_templates(&self, settings: &mut Settings) {
-        let mut read = Settings::default();
+    /// Adds the file's templates this device does not have after its own, which stay as they
+    /// are: each cleaned and held to what Settings allows, as one saved here is
+    /// (`Settings::save_template`). One whose name another has here comes as "Name 2" (or
+    /// the next number free), unless that one is the same. Importing again adds nothing.
+    fn add_templates(&self, settings: &mut Settings) -> TemplatePlan {
+        let mut plan = TemplatePlan::default();
         for template in &self.templates {
-            let _ = read.save_template(
+            let mut read = Settings::default();
+            let saved = read.save_template(
                 &template.name,
                 "Untitled",
                 &template.subject,
                 &template.html,
             );
+            let Some(read) = saved.ok().and(read.templates.pop()) else {
+                plan.skipped += 1;
+                continue;
+            };
+            let same = |t: &Template| t.subject == read.subject && t.html == read.html;
+            let mut name = read.name.clone();
+            let mut number = 2;
+            let there = loop {
+                match settings.template_named(&name) {
+                    None => break false,
+                    Some(kept) if same(kept) => break true,
+                    Some(_) => name = numbered(&read.name, number),
+                }
+                number += 1;
+            };
+            if there {
+                continue;
+            }
+            match settings.save_template(&name, "Untitled", &read.subject, &read.html) {
+                Ok(_) => plan.added += 1,
+                // More, or larger together, than are kept.
+                Err(_) => plan.skipped += 1,
+            }
         }
-        if !read.templates.is_empty() {
-            settings.templates = read.templates;
-        }
+        plan
     }
 
     /// Replaces this device's Spaces with the file's, when it has two or more: their names,
@@ -1200,34 +1441,87 @@ mod tests {
         assert_eq!(into.active_space_id(), work);
     }
 
+    /// The templates' names and HTML, in order.
+    fn templates(settings: &Settings) -> Vec<(&str, &str)> {
+        let list = settings.templates.iter();
+        list.map(|t| (t.name.as_str(), t.html.as_str())).collect()
+    }
+
     #[test]
-    fn templates_come_back_and_a_file_without_them_leaves_the_ones_here() {
+    fn templates_are_added_after_the_ones_here_which_stay() {
         let mut from = set_up();
-        from.save_template("Hi", "Untitled", "Hello", "<p>Hi <b>you</b></p>")
-            .unwrap();
+        for (name, html) in [("Hi", "<p>Hi <b>you</b></p>"), ("Bye", "<p>Bye</p>")] {
+            from.save_template(name, "Untitled", "Hello", html).unwrap();
+        }
         let mut into = set_up();
         into.save_template("Mine", "Untitled", "", "<p>m</p>")
             .unwrap();
-        round_trip(&from, &mut into);
-        assert_eq!(into.templates.len(), 1);
-        assert_eq!(into.templates[0].name, "Hi");
-        assert_eq!(into.templates[0].subject, "Hello");
-        assert_eq!(into.templates[0].html, from.templates[0].html);
-        let none = set_up();
-        round_trip(&none, &mut into);
-        assert_eq!(into.templates[0].name, "Hi");
-        // Edited by hand: cleaned as one saved here is.
+        into.save_template("hi", "Untitled", "", "<p>Another</p>")
+            .unwrap();
+        into.save_template("Bye", "Untitled", "Hello", "<p>Bye</p>")
+            .unwrap();
+        let backup = Backup::read(&export(&from, BTreeMap::new()).unwrap()).unwrap();
+        let added = TemplatePlan {
+            added: 1,
+            skipped: 0,
+        };
+        assert_eq!(backup.plan(&into).templates, added);
+        assert_eq!(into.templates.len(), 3, "a plan changes nothing");
+        assert_eq!(backup.apply(&mut into).templates, added);
+        // The one of the same name is another: both are kept. The same one is not doubled.
+        assert_eq!(
+            templates(&into),
+            [
+                ("Mine", "<p>m</p>"),
+                ("hi", "<p>Another</p>"),
+                ("Bye", "<p>Bye</p>"),
+                ("Hi 2", from.templates[0].html.as_str()),
+            ]
+        );
+        assert_eq!(into.templates[3].subject, "Hello");
+        let ids: std::collections::HashSet<_> = into.templates.iter().map(|t| &t.id).collect();
+        assert_eq!(ids.len(), 4);
+        // Again: nothing more.
+        assert_eq!(backup.plan(&into).templates, TemplatePlan::default());
+        backup.apply(&mut into);
+        assert_eq!(into.templates.len(), 4);
+        // A file without any leaves them.
+        round_trip(&set_up(), &mut into);
+        assert_eq!(into.templates.len(), 4);
+    }
+
+    #[test]
+    fn templates_from_a_file_are_cleaned_and_those_that_cannot_be_kept_counted() {
+        let mut from = set_up();
+        from.save_template("Hi", "Untitled", "", "<p>x</p>")
+            .unwrap();
         let mut backup = Backup::read(&export(&from, BTreeMap::new()).unwrap()).unwrap();
+        // Edited by hand.
         backup.templates[0].html = "<p>ok</p><script>x()</script>".into();
         backup.templates.push(Template::default());
-        backup.apply(&mut into);
-        assert_eq!(into.templates.len(), 1);
-        assert!(!into.templates[0].html.contains("script"));
-        // None that can be kept: the ones here stay.
-        backup.templates = vec![Template::default()];
-        backup.apply(&mut into);
-        assert_eq!(into.templates.len(), 1);
-        assert_eq!(into.templates[0].name, "Hi");
+        let mut into = set_up();
+        let plan = backup.apply(&mut into);
+        assert_eq!((plan.templates.added, plan.templates.skipped), (1, 1));
+        assert_eq!(templates(&into), [("Hi", "<p>ok</p>")]);
+        // Full: this device's stay, and those with no room are counted.
+        let mut full = set_up();
+        for i in 0..crate::settings::MAX_TEMPLATES {
+            full.save_template(&format!("T{i}"), "Untitled", "", "<p>t</p>")
+                .unwrap();
+        }
+        let before = full.templates.clone();
+        let plan = backup.apply(&mut full);
+        assert_eq!((plan.templates.added, plan.templates.skipped), (0, 2));
+        assert_eq!(full.templates, before);
+    }
+
+    #[test]
+    fn a_number_after_the_longest_name_fits() {
+        let long = "n".repeat(crate::settings::MAX_TEMPLATE_NAME);
+        let name = numbered(&long, 12);
+        assert_eq!(name.len(), crate::settings::MAX_TEMPLATE_NAME);
+        assert!(name.ends_with("n 12"));
+        assert_eq!(numbered("Hi", 2), "Hi 2");
     }
 
     #[test]
@@ -1755,5 +2049,243 @@ mod tests {
         let signature: SignatureBackup = serde_json::from_slice(new).unwrap();
         assert_eq!(signature.pictures, vec!["AAAA".to_string()]);
         assert!(signature.picture.is_none());
+    }
+
+    use crate::store::Store;
+    use std::sync::Arc;
+
+    fn filter(query: &str, set: impl FnOnce(&mut Filter)) -> Filter {
+        let mut filter = Filter {
+            query: query.into(),
+            ..Filter::default()
+        };
+        set(&mut filter);
+        filter
+    }
+
+    fn queries(store: &Store) -> Vec<String> {
+        let list = crate::filters::list(store);
+        list.into_iter().map(|f| f.query).collect()
+    }
+
+    /// The file of an account "ana@example.com" with `filters`, as written.
+    fn file_with(filters: serde_json::Value) -> Backup {
+        let one = Settings {
+            accounts: vec![account("x", "ana@example.com")],
+            ..Settings::default()
+        };
+        let bytes = export(&one, BTreeMap::new()).unwrap();
+        let mut file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        file["accounts"][0]["filters"] = filters;
+        Backup::read(&serde_json::to_vec(&file).unwrap()).unwrap()
+    }
+
+    fn here() -> (Settings, Arc<Store>) {
+        let settings = Settings {
+            accounts: vec![account("here", "Ana@Example.com")],
+            ..Settings::default()
+        };
+        (settings, Arc::new(Store::temp()))
+    }
+
+    #[test]
+    fn filters_come_back_whole_after_the_ones_here_and_only_once() {
+        let there = Store::temp();
+        let made = [
+            filter("from:shop -subject:\"your order\"", |f| {
+                f.read = true;
+                f.labels = vec!["Label_1".into(), "Label_2".into()];
+            }),
+            filter("from:parcel OR from:post", |f| {
+                f.move_to = Some("f576f726b".into())
+            }),
+            filter("newsletter", |f| f.trash = true),
+            filter("from:mine", |f| f.star = true),
+        ];
+        for filter in made.clone() {
+            crate::filters::save(&there, filter).unwrap();
+        }
+        let from = Settings {
+            accounts: vec![account("there", "ana@example.com")],
+            ..Settings::default()
+        };
+        let bytes = export_with(&from, BTreeMap::new(), |id| {
+            assert_eq!(id, "there");
+            crate::filters::list(&there)
+        })
+        .unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        // The device's own: when each was made, its id, what was filtered.
+        for own in ["made_ms", "handled", "swept_ms"] {
+            assert!(!text.contains(own), "{own}");
+        }
+
+        let (settings, store) = here();
+        // One of them is here, typed another way.
+        let mine = filter("  FROM:mine ", |f| f.star = true);
+        crate::filters::save(&store, mine).unwrap();
+        let before = chrono::Utc::now().timestamp_millis();
+        let backup = Backup::read(&bytes).unwrap();
+        let expected = [FilterPlan {
+            email: "ana@example.com".into(),
+            added: 3,
+            trash: 1,
+            ..FilterPlan::default()
+        }];
+        let plan = backup.plan_with(&settings, |_| crate::filters::list(&store));
+        assert_eq!(plan.filters, expected);
+        assert_eq!(queries(&store).len(), 1, "a plan changes nothing");
+
+        let done = backup.add_filters(&settings, |id| {
+            assert_eq!(id, "here");
+            Some(store.clone())
+        });
+        assert_eq!(done, expected);
+        let kept = crate::filters::list(&store);
+        assert_eq!(kept.len(), 4);
+        for (kept, made) in kept[1..].iter().zip(&made) {
+            assert!(kept.made_ms >= before && !kept.id.is_empty());
+            let same = Filter {
+                id: String::new(),
+                made_ms: 0,
+                ..kept.clone()
+            };
+            assert_eq!(same, *made);
+        }
+        let ids: std::collections::HashSet<_> = kept.iter().map(|f| &f.id).collect();
+        assert_eq!(ids.len(), 4);
+
+        // Again: nothing to do, nor to say.
+        let plan = backup.plan_with(&settings, |_| crate::filters::list(&store));
+        assert!(plan.filters.is_empty());
+        let again = backup.add_filters(&settings, |_| Some(store.clone()));
+        assert!(again.is_empty());
+        assert_eq!(crate::filters::list(&store), kept);
+    }
+
+    #[test]
+    fn a_file_without_filters_has_no_sign_of_them_and_leaves_the_ones_here() {
+        let (settings, store) = here();
+        crate::filters::save(&store, filter("a", |f| f.star = true)).unwrap();
+        let bytes = export(&settings, BTreeMap::new()).unwrap();
+        assert!(
+            !String::from_utf8(bytes.clone())
+                .unwrap()
+                .contains("filters")
+        );
+        let backup = Backup::read(&bytes).unwrap();
+        let done = backup.add_filters(&settings, |_| -> Option<Arc<Store>> {
+            panic!("no store is opened for nothing")
+        });
+        assert!(done.is_empty());
+        assert_eq!(queries(&store), ["a"]);
+    }
+
+    #[test]
+    fn filters_that_are_not_valid_are_counted_and_the_rest_come() {
+        let long = "a".repeat(MAX_FILTER_ID + 1);
+        let backup = file_with(serde_json::json!([
+            {"query": "from:a", "star": true},
+            {"query": "from:a", "star": true},
+            {"query": "-from:a", "trash": true},
+            {"query": "in:inbox", "trash": true},
+            {"query": "from:b"},
+            {"query": 7, "trash": true},
+            "nonsense",
+            {"query": "x".repeat(MAX_FILTER_QUERY + 1), "trash": true},
+            {"query": "from:c", "labels": [long]},
+            {"query": "from:c", "labels": vec!["l"; MAX_FILTER_LABELS + 1]},
+            {"query": "from:c", "move": "a\nb"},
+            {"query": "from:d", "trash": true, "id": "f1", "made_ms": 1, "later": {}},
+        ]));
+        let (settings, store) = here();
+        let expected = [FilterPlan {
+            email: "ana@example.com".into(),
+            added: 2,
+            trash: 1,
+            skipped: 9,
+            failed: false,
+        }];
+        let plan = backup.plan_with(&settings, |_| Vec::new());
+        assert_eq!(plan.filters, expected);
+        let done = backup.add_filters(&settings, |_| Some(store.clone()));
+        assert_eq!(done, expected);
+        assert_eq!(queries(&store), ["from:a", "from:d"]);
+        // Never when it was made as the file says: it would filter older mail.
+        assert!(crate::filters::list(&store).iter().all(|f| f.made_ms > 1));
+        // What is no list at all costs nothing else in the file.
+        let odd = file_with(serde_json::json!("nonsense"));
+        assert_eq!(odd.accounts.len(), 1);
+        assert!(odd.accounts[0].filters.is_empty());
+    }
+
+    #[test]
+    fn an_account_keeps_no_more_filters_than_it_may() {
+        let (settings, store) = here();
+        for i in 0..crate::filters::MAX - 1 {
+            crate::filters::save(&store, filter(&format!("mine{i}"), |f| f.star = true)).unwrap();
+        }
+        let backup = file_with(serde_json::json!([
+            {"query": "from:a", "star": true},
+            {"query": "from:b", "star": true},
+        ]));
+        let done = backup.add_filters(&settings, |_| Some(store.clone()));
+        assert_eq!((done[0].added, done[0].skipped), (1, 1));
+        let kept = queries(&store);
+        assert_eq!(kept.len(), crate::filters::MAX);
+        assert_eq!(
+            (&kept[0][..], &kept[kept.len() - 1][..]),
+            ("mine0", "from:a")
+        );
+    }
+
+    #[test]
+    fn an_account_the_file_adds_has_its_filters_when_it_is_first_signed_in_to() {
+        let backup = file_with(serde_json::json!([{"query": "from:new", "archive": true}]));
+        let mut settings = Settings::default();
+        let plan = backup.plan_with(&settings, |_| panic!("it is not here"));
+        assert_eq!(plan.added, ["ana@example.com"]);
+        assert_eq!(plan.filters[0].added, 1);
+        backup.apply(&mut settings);
+        let store = Arc::new(Store::temp());
+        let id = settings.accounts[0].id.clone();
+        backup.add_filters(&settings, |of| {
+            assert_eq!(of, id);
+            Some(store.clone())
+        });
+
+        // Its first look at the server: what is there stays, what comes after is filtered.
+        let fake = crate::testing::Fake::new("ana@example.com");
+        let hour = 60 * 60 * 1000;
+        let now = chrono::Utc::now().timestamp_millis();
+        let thread = |id: &str, at| crate::testing::Fake::thread(id, &["INBOX", "UNREAD"], at);
+        fake.add(crate::mail::Summary {
+            sender_address: "new@example.com".into(),
+            ..thread("before", now - hour)
+        });
+        let client: Arc<crate::mail::Client> = fake.clone();
+        crate::listing::refresh(&*client, &store, crate::mail::View::Inbox, None).unwrap();
+        assert_eq!(queries(&store), ["from:new"]);
+        assert_eq!(crate::filters::sweep(&*client, &store), 0);
+        assert!(fake.labels_of("before").contains(&"INBOX".to_string()));
+        fake.add(thread("new", now + 1));
+        assert_eq!(crate::filters::sweep(&*client, &store), 1);
+        assert!(!fake.labels_of("new").contains(&"INBOX".to_string()));
+    }
+
+    #[test]
+    fn filters_of_an_account_not_here_or_whose_store_fails_go_nowhere_and_say_so() {
+        let mut backup = file_with(serde_json::json!([{"query": "from:a", "star": true}]));
+        let (settings, _) = here();
+        let done = backup.add_filters(&settings, |_| None::<Arc<Store>>);
+        assert!(done.len() == 1 && done[0].failed && done[0].added == 0);
+        // One the file cannot add.
+        backup.accounts[0].connection = None;
+        let none = Settings::default();
+        let plan = backup.plan_with(&none, |_| Vec::new());
+        assert_eq!(plan.missing, ["ana@example.com"]);
+        assert!(plan.filters.is_empty());
+        let done = backup.add_filters(&none, |_| None::<Arc<Store>>);
+        assert!(done.is_empty());
     }
 }
