@@ -33,7 +33,9 @@ const INBOX_MOST: usize = 300;
 /// How many threads a search for a sender lists: one is enough, and a few of them may be
 /// someone else's (a server may find part of an address).
 const FOUND_MOST: usize = 3;
-/// How many senders are looked up at a time (two searches each): the others wait, and are
+/// The same for the day the Screener was turned on, whose later mail is found first.
+const FOUND_THAT_DAY: usize = 10;
+/// How many senders are looked up at a time (three searches each): the others wait, and are
 /// looked up at the next call.
 const LOOKUPS_MOST: usize = 25;
 /// How many lookups may fail before the rest are left for the next call.
@@ -339,8 +341,8 @@ struct Look<'a> {
     store: &'a Store,
     lookups: usize,
     failures: usize,
-    /// The account's own address, once it was needed.
-    own: Option<String>,
+    /// The account's own addresses, its aliases too, once they were needed.
+    own: Option<Vec<String>>,
     /// The threads judged so far: not read again for a sender not looked up.
     judged: HashSet<String>,
 }
@@ -358,7 +360,7 @@ impl<'a> Look<'a> {
     }
 
     /// Whether a sender is known. `None`: the server could not say, or was asked enough for
-    /// now. Blocking (network: two searches at most, and the account's address once).
+    /// now. Blocking (network: three searches at most, and the account's addresses once).
     fn known(&mut self, gate: &Gate, unblocked: &[String], address: &str) -> Option<bool> {
         // Let in by a contact saved, or mail written, since they were looked up.
         if self.client.contacts().is_some_and(|c| c.wrote_to(address))
@@ -385,9 +387,13 @@ impl<'a> Look<'a> {
 
     fn look_up(&mut self, since_ms: i64, address: &str) -> Result<bool> {
         if self.own.is_none() {
-            self.own = Some(bare(&self.client.profile()?.0));
+            let mut own = vec![bare(&self.client.profile()?.0)];
+            // Not every server has them, nor every sign-in may read them.
+            let aliases = self.client.send_as().unwrap_or_default();
+            own.extend(aliases.iter().map(|alias| bare(&alias.address)));
+            self.own = Some(own);
         }
-        if self.own.as_deref() == Some(address) {
+        if self.own.as_ref().is_some_and(|own| has(own, address)) {
             return Ok(true);
         }
         Ok(wrote_before(self.client, since_ms, address)? || written_to(self.client, address)?)
@@ -584,9 +590,10 @@ fn counts(thread: &Summary) -> bool {
     !has(&thread.labels, "SPAM") && !has(&thread.labels, "TRASH")
 }
 
-/// Whether mail came from `address` before the day the Screener was turned on. The server
-/// is asked by when it took the mail in, so a date the sender made up does not count.
-/// Blocking (network: one search).
+/// Whether mail came from `address` before the Screener was turned on. The server is asked
+/// by when it took the mail in, so a date the sender made up does not count. A search knows
+/// only days: of the day it was turned on, a thread counts when all of it is from before.
+/// Blocking (network: two searches at most).
 fn wrote_before(client: &Client, since_ms: i64, address: &str) -> Result<bool> {
     let (Some(address), Some(since)) = (
         mail::searchable_address(address),
@@ -594,18 +601,33 @@ fn wrote_before(client: &Client, since_ms: i64, address: &str) -> Result<bool> {
     ) else {
         return Ok(false);
     };
-    let day = since.with_timezone(&chrono::Local).format("%Y-%m-%d");
-    let words = format!("from:{address} before:{day}");
-    let (found, _) = client.threads_page(View::Search, Some(&words), FOUND_MOST, None)?;
-    Ok(found.iter().filter(|t| counts(t)).any(|t| {
-        // A server may find part of an address, or go by the message's own date.
-        t.senders.iter().any(|s| s == address)
-            && (t.message_count > 1 || arrived(t) <= since_ms)
+    let day = since.with_timezone(&chrono::Local).date_naive();
+    let found = |before: chrono::NaiveDate, most: usize| -> Result<Vec<Summary>> {
+        let words = format!("from:{address} before:{}", before.format("%Y-%m-%d"));
+        let (found, _) = client.threads_page(View::Search, Some(&words), most, None)?;
+        Ok(found)
+    };
+    // A server may find part of an address, or go by the message's own date.
+    let theirs = |t: &Summary| {
+        counts(t)
+            && t.senders.iter().any(|s| s == address)
             && (t.people.is_empty()
                 || t.people.iter().any(|met| {
                     met.timestamp_ms <= since_ms && met.from.address.eq_ignore_ascii_case(address)
                 }))
-    }))
+    };
+    if found(day, FOUND_MOST)?
+        .iter()
+        .any(|t| theirs(t) && (t.message_count > 1 || arrived(t) <= since_ms))
+    {
+        return Ok(true);
+    }
+    let Some(next) = day.succ_opt() else {
+        return Ok(false);
+    };
+    Ok(found(next, FOUND_THAT_DAY)?
+        .iter()
+        .any(|t| theirs(t) && arrived(t) <= since_ms))
 }
 
 /// Whether the user wrote to `address`. Blocking (network: one search).
@@ -922,6 +944,31 @@ mod tests {
         let (fake, client, store) = account();
         fake.add(Fake::thread("new", &["INBOX"], NOW + 200));
         fake.add(mail_from("new@example.com", NOW + 100));
+        assert!(inbox(&*client, &store).is_empty());
+        assert_eq!(waiting(&store), ["new"]);
+    }
+
+    #[test]
+    fn someone_who_wrote_earlier_the_day_it_was_turned_on_is_known() {
+        let (fake, client, store) = account();
+        // Their mail since, that same day, is found before it.
+        for n in 1..=FOUND_MOST {
+            fake.add(Summary {
+                id: format!("later{n}"),
+                ..mail_from("new@example.com", NOW + n as i64)
+            });
+        }
+        fake.add(mail_from("new@example.com", NOW - 100));
+        fake.add(Fake::thread("new", &["INBOX"], NOW + 100));
+        assert_eq!(inbox(&*client, &store), ["new"]);
+
+        // A conversation begun since says nothing, however many messages it has.
+        let (fake, client, store) = account();
+        fake.add(Summary {
+            message_count: 2,
+            ..mail_from("new@example.com", NOW + 50)
+        });
+        fake.add(Fake::thread("new", &["INBOX"], NOW + 100));
         assert!(inbox(&*client, &store).is_empty());
         assert_eq!(waiting(&store), ["new"]);
     }

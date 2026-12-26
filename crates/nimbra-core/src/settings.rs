@@ -321,8 +321,10 @@ pub const MAX_TEMPLATES_BYTES: usize = 2 * 1024 * 1024;
 pub enum TemplateError {
     /// Nothing written, or nothing left once cleaned.
     Empty,
-    /// Over `MAX_TEMPLATE_BYTES`, or all templates would be over `MAX_TEMPLATES_BYTES`.
+    /// Over `MAX_TEMPLATE_BYTES`.
     TooLarge,
+    /// It fits, but not beside the others: together they would be over `MAX_TEMPLATES_BYTES`.
+    NoRoom,
     /// `MAX_TEMPLATES` already.
     Full,
     /// Another template has the name (a rename).
@@ -366,8 +368,9 @@ impl Settings {
         subject: &str,
         html: &str,
     ) -> Result<String, TemplateError> {
-        // Past what cleaning reads (it would come back empty): too large, not empty.
-        if html.len() > 4 * MAX_TEMPLATE_BYTES {
+        // Past what cleaning writes, it leaves out what does not fit (a large picture) and
+        // gives back the rest: too large, rather than saved without it.
+        if html.len() > 2 * MAX_TEMPLATE_BYTES - 64 * 1024 {
             return Err(TemplateError::TooLarge);
         }
         let html = crate::signature::clean_template(html);
@@ -399,7 +402,7 @@ impl Settings {
             .map(|t| t.html.len())
             .sum();
         if others + html.len() > MAX_TEMPLATES_BYTES {
-            return Err(TemplateError::TooLarge);
+            return Err(TemplateError::NoRoom);
         }
         if let Some(id) = replaced {
             let template = self
@@ -447,17 +450,22 @@ impl Settings {
         Some((at, self.templates.remove(at)))
     }
 
-    /// Puts a deleted template back in its place, unless one of its name (or id) has been
-    /// made since.
-    pub fn restore_template(&mut self, at: usize, template: Template) {
-        if self.template(&template.id).is_some()
-            || self.template_named(&template.name).is_some()
-            || self.templates.len() >= MAX_TEMPLATES
-        {
-            return;
+    /// Puts a deleted template back in its place, or says why it cannot be: one of its name
+    /// (or id) has been made since, or there is no room for it any more.
+    pub fn restore_template(&mut self, at: usize, template: Template) -> Result<(), TemplateError> {
+        if self.template(&template.id).is_some() || self.template_named(&template.name).is_some() {
+            return Err(TemplateError::NameTaken);
+        }
+        if self.templates.len() >= MAX_TEMPLATES {
+            return Err(TemplateError::Full);
+        }
+        let others: usize = self.templates.iter().map(|t| t.html.len()).sum();
+        if others + template.html.len() > MAX_TEMPLATES_BYTES {
+            return Err(TemplateError::NoRoom);
         }
         let at = at.min(self.templates.len());
         self.templates.insert(at, template);
+        Ok(())
     }
 
     fn new_template_id(&self) -> String {
@@ -2881,6 +2889,15 @@ mod tests {
             ),
             Err(TemplateError::TooLarge)
         );
+        // A picture too large to keep is said, not left out of a template saved without it.
+        let photo = format!(
+            "<p>Hello</p><img src=\"data:image/png;base64,iVBORw0KGgo{}\">",
+            "A".repeat(5 * MAX_TEMPLATE_BYTES / 2)
+        );
+        assert_eq!(
+            s.save_template("Photo", "Untitled", "", &photo),
+            Err(TemplateError::TooLarge)
+        );
         let long = "s".repeat(MAX_TEMPLATE_SUBJECT + 1);
         let id = s
             .save_template("Long", "Untitled", &long, "<p>x</p>")
@@ -2896,7 +2913,7 @@ mod tests {
         s.save_template("H2", "Untitled", "", &half).unwrap();
         assert_eq!(
             s.save_template("H3", "Untitled", "", &half),
-            Err(TemplateError::TooLarge)
+            Err(TemplateError::NoRoom)
         );
         // Replacing one is measured without the one it replaces.
         assert!(s.save_template("H2", "Untitled", "", &half).is_ok());
@@ -2924,13 +2941,13 @@ mod tests {
         assert_eq!(s.template(&a).unwrap().name, "a");
         let (at, gone) = s.delete_template(&a).unwrap();
         assert_eq!((at, s.templates.len()), (0, 1));
-        s.restore_template(at, gone.clone());
+        assert_eq!(s.restore_template(at, gone.clone()), Ok(()));
         assert_eq!(s.templates[0].id, a);
         assert_eq!(s.templates[1].id, b);
         // Not back when one of its name was made meanwhile.
         let (at, gone) = s.delete_template(&a).unwrap();
         s.save_template("A", "Untitled", "", "<p>new</p>").unwrap();
-        s.restore_template(at, gone);
+        assert_eq!(s.restore_template(at, gone), Err(TemplateError::NameTaken));
         assert_eq!(s.templates.len(), 2);
         assert!(s.delete_template("nope").is_none());
     }

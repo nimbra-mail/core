@@ -1084,17 +1084,14 @@ fn remember(store: &Store, handled: Vec<String>, swept_ms: Option<i64>) {
     }
 }
 
-/// Does a filter to conversations already there ("also to the ones that match now"):
-/// what it does, to each whole conversation, as the app's own actions do, with its label
-/// or folder skipped when gone. Gives back how many it changed. Blocking (network, in the
-/// background: the labels, then a change or two for every few hundred where the server
-/// takes them together, else for each).
-pub fn apply_to(
-    client: &mail::Client,
-    _store: &Store,
-    filter: &Filter,
-    threads: &[String],
-) -> usize {
+/// Does a filter to mail already there ("also to the ones that match now"): what it
+/// does, to each row given, as the app's own actions do, with its label or folder skipped
+/// when gone. A message's row (`mail::message_row`, as `messages_page` lists them) is that
+/// message alone; a thread's is its whole conversation, the user's own mail in it too.
+/// Gives back how many it changed. Blocking (network, in the background: the labels, then
+/// a change or two for every few hundred where the server takes them together, else for
+/// each).
+pub fn apply_to(client: &mail::Client, _store: &Store, filter: &Filter, rows: &[String]) -> usize {
     crate::quota::background(|| {
         let places = if filter.places().next().is_some() {
             let Ok(places) = places_now(client) else {
@@ -1108,8 +1105,7 @@ pub fn apply_to(
         if plan.is_empty() {
             return 0;
         }
-        threads
-            .chunks(APPLY_CHUNK)
+        rows.chunks(APPLY_CHUNK)
             .map(|ids| plan.apply_many(client, ids))
             .sum()
     })
