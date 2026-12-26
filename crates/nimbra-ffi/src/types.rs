@@ -1587,12 +1587,13 @@ impl Mailbox {
             mail::View::AllMail => Mailbox::AllMail,
             mail::View::Spam => Mailbox::Spam,
             mail::View::Trash => Mailbox::Trash,
-            // Sent later from the Mac only: the mobile apps have no Scheduled.
+            // Sent later from the Mac only: the mobile apps have no Scheduled (nor Files).
             mail::View::Every(_)
             | mail::View::Search
             | mail::View::Label(_)
             | mail::View::Scheduled
-            | mail::View::Screener => return None,
+            | mail::View::Screener
+            | mail::View::Files => return None,
         })
     }
 

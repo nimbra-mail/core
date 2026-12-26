@@ -501,7 +501,8 @@ impl Mailboxes {
             | View::Snoozed
             | View::Reminders
             | View::Scheduled
-            | View::Screener => None,
+            | View::Screener
+            | View::Files => None,
         })
     }
 }

@@ -309,7 +309,9 @@ fn step(
     let now = progress(db)?;
     if now.done {
         // Last, from what is kept: whether each thread has files (`settle_attachments`).
-        return Ok(match db.settle_attachments(SETTLE_A_STEP)? {
+        // And the index of their files (`settle_files`).
+        let settled = db.settle_attachments(SETTLE_A_STEP)? + db.settle_files(SETTLE_A_STEP)?;
+        return Ok(match settled {
             0 => Step::Done,
             _ => Step::More,
         });

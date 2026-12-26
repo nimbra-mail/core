@@ -19,6 +19,7 @@
 //! ids or keys.
 
 mod backfill;
+mod files;
 mod import;
 mod network;
 
@@ -43,6 +44,7 @@ use crate::store::{DbKey, Store};
 pub use backfill::{
     Backfill, Pace, Progress, Stalled, Step, Window, backfill_step, progress as backfill_progress,
 };
+pub use files::{FileFilter, FileFrom, FileSender, KeptFile};
 pub use network::{
     Page, Synced, attachment_flags, initial_page, messages_page, page, recheck, relist_kept, sync,
 };
@@ -1424,6 +1426,7 @@ fn tidy(connection: &mut Connection) -> Result<()> {
     keep_decrypted(connection)?;
     keep_listed(connection)?;
     keep_message_ids(connection)?;
+    files::keep_files(connection)?;
     forget_misnamed(connection)?;
     if get_value::<bool>(connection, LEFT_SPAM_AND_TRASH)?.is_some() {
         return Ok(());
@@ -3045,6 +3048,7 @@ fn put_data(
         .chain(content.aside.iter().map(|e| &e.header));
     put_message_ids(tx, kept.rowid, headers.map(|h| h.message_id.as_str()))?;
     put_decrypted(tx, kept.rowid, content)?;
+    files::put_files(tx, kept.rowid, content)?;
     let (files, invite) = content.attached();
     tx.execute(
         "UPDATE threads SET attachments = ?2, invite = ?3 WHERE rowid = ?1",

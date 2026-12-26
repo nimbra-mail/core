@@ -4003,3 +4003,192 @@ fn has_attachment_is_answered_by_the_messages_kept() {
     assert_eq!(found("has:attachment"), ["invite", "file"]);
     remove_db(&db);
 }
+
+#[test]
+fn the_files_of_kept_mail_are_listed_filtered_and_counted() {
+    use crate::mail::{Attachment, Bin, FileKind, Person};
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("plans", &["INBOX"], 1_000),
+        ("sent", &["SENT"], 2_000),
+        ("binned", &["TRASH"], 3_000),
+        ("later", &["INBOX"], 4_000),
+    ]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    page(&*fake, &db, View::Sent, None, None, 10).unwrap();
+    page(&*fake, &db, View::Trash, None, None, 10).unwrap();
+    let file = |m: &crate::mail::Message, id: &str, name: &str, mime: &str, size: u64| Attachment {
+        message_id: m.key.clone(),
+        attachment_id: id.into(),
+        name: name.into(),
+        mime: mime.into(),
+        size,
+        rfc_message_id: None,
+    };
+    let ana = Person {
+        name: "Ana".into(),
+        address: "Ana@Example.com".into(),
+    };
+    // A thread of three: Ana's plan and photo, the reply that carries the plan again, and
+    // a draft with a file of its own.
+    let message = || fake.thread("plans").unwrap().remove(0);
+    let mut ana_first = message();
+    ana_first.from = ana.clone();
+    ana_first.attachments = vec![
+        file(&ana_first, "2", "Plan.pdf", "application/pdf", 900),
+        file(&ana_first, "3", "photo.JPG", "", 2_000),
+    ];
+    let mut reply = message();
+    reply.key = "plans-2".into();
+    reply.message_id = "<plans-2@example.com>".into();
+    reply.timestamp_ms += 100;
+    reply.attachments = vec![file(&reply, "2", "plan.pdf", "application/pdf", 900)];
+    let mut draft = message();
+    draft.key = "plans-3".into();
+    draft.message_id = "<plans-3@example.com>".into();
+    draft.draft = true;
+    draft.timestamp_ms += 200;
+    draft.attachments = vec![file(&draft, "2", "draft.docx", "", 10)];
+    assert!(
+        db.keep_thread("plans", vec![draft, reply, ana_first])
+            .unwrap()
+    );
+    let mut sent = fake.thread("sent").unwrap().remove(0);
+    sent.attachments = vec![file(&sent, "2", "budget.xlsx", "", 50)];
+    assert!(sent.own_copy);
+    assert!(db.keep_thread("sent", vec![sent]).unwrap());
+    let mut binned = fake.thread("binned").unwrap().remove(0);
+    binned.attachments = vec![file(&binned, "2", "old.zip", "", 5)];
+    assert_eq!(binned.bin, Some(Bin::Trash));
+    assert!(db.keep_thread("binned", vec![binned]).unwrap());
+    let mut later = fake.thread("later").unwrap().remove(0);
+    later.from = ana.clone();
+    later.attachments = vec![file(&later, "2", "invite.ics", "text/calendar", 1)];
+    assert!(db.keep_thread("later", vec![later]).unwrap());
+
+    let names = |filter: &FileFilter| -> Vec<String> {
+        db.files(filter, 10)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.attachment.name)
+            .collect()
+    };
+    let all = FileFilter::default();
+    // Newest first; the plan once, at Ana's message; no draft's, nothing in Trash.
+    assert_eq!(
+        names(&all),
+        ["invite.ics", "budget.xlsx", "Plan.pdf", "photo.JPG"]
+    );
+    let listed = db.files(&all, 10).unwrap();
+    let plan = &listed[2];
+    assert_eq!(plan.thread_id, "plans");
+    assert_eq!(plan.attachment.message_id, "plans-1");
+    assert_eq!(plan.attachment.attachment_id, "2");
+    assert_eq!(plan.kind, FileKind::Pdf);
+    assert_eq!(plan.from, ana);
+    assert!(!plan.own && listed[1].own);
+    assert_eq!(listed[3].kind, FileKind::Image);
+    assert_eq!(names(&all).len(), 4);
+    assert_eq!(db.files(&all, 2).unwrap().len(), 2);
+
+    let only = |kinds: &[FileKind], from: Option<FileFrom>, name: &str| FileFilter {
+        kinds: kinds.to_vec(),
+        from,
+        name: name.into(),
+    };
+    assert_eq!(names(&only(&[FileKind::Pdf], None, "")), ["Plan.pdf"]);
+    assert_eq!(
+        names(&only(&[FileKind::Video, FileKind::Image], None, "")),
+        ["photo.JPG"]
+    );
+    assert_eq!(names(&only(&[], Some(FileFrom::Me), "")), ["budget.xlsx"]);
+    let from_ana = Some(FileFrom::Address("ana@example.COM".into()));
+    assert_eq!(
+        names(&only(&[], from_ana.clone(), "")),
+        ["invite.ics", "Plan.pdf", "photo.JPG"]
+    );
+    assert_eq!(names(&only(&[], None, "PLAN")), ["Plan.pdf"]);
+    assert_eq!(
+        names(&only(&[], from_ana.clone(), " budget ")),
+        Vec::<String>::new()
+    );
+
+    // Counts leave out the filter's own kinds, and senders its own sender.
+    let kinds = db
+        .file_kinds(&only(&[FileKind::Pdf], from_ana.clone(), ""))
+        .unwrap();
+    assert_eq!(
+        kinds,
+        [
+            (FileKind::Image, 1),
+            (FileKind::Pdf, 1),
+            (FileKind::Invite, 1)
+        ]
+    );
+    let senders = db.file_senders(&only(&[], from_ana, ""), 10).unwrap();
+    assert_eq!(senders.len(), 2);
+    assert_eq!(senders[0].from, FileFrom::Me);
+    assert_eq!(senders[0].files, 1);
+    assert_eq!(senders[1].from, FileFrom::Address("ana@example.com".into()));
+    assert_eq!(senders[1].person.name, "Ana");
+    assert_eq!(senders[1].files, 3);
+    let pdf_senders = db
+        .file_senders(&only(&[FileKind::Pdf], None, ""), 10)
+        .unwrap();
+    assert_eq!(pdf_senders.len(), 1);
+
+    // A thread moved to Trash after it was kept: its files go from the list, and back.
+    db.relabel("later", &["TRASH"], &["INBOX"]).unwrap();
+    assert_eq!(names(&all), ["budget.xlsx", "Plan.pdf", "photo.JPG"]);
+    db.relabel("later", &["INBOX"], &["TRASH"]).unwrap();
+    assert_eq!(names(&all)[0], "invite.ics");
+    // Deleted for good: its files go with it.
+    db.forget_thread("sent").unwrap();
+    assert_eq!(names(&all), ["invite.ics", "Plan.pdf", "photo.JPG"]);
+
+    // Kept before the index was: put in from the messages kept, a few at a time.
+    assert!(db.files_settled().unwrap() || db.settle_files(10).unwrap() > 0);
+    db.write(|tx| {
+        tx.execute("DELETE FROM files", [])?;
+        tx.execute(
+            "DELETE FROM state WHERE key IN ('files_settled', 'files_settled_to')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(names(&all).is_empty());
+    assert!(!db.files_settled().unwrap());
+    assert_eq!(db.settle_files(2).unwrap(), 2);
+    assert!(!db.files_settled().unwrap());
+    assert_eq!(db.settle_files(2).unwrap(), 1);
+    assert!(db.files_settled().unwrap());
+    assert_eq!(db.settle_files(2).unwrap(), 0);
+    assert_eq!(names(&all), ["invite.ics", "Plan.pdf", "photo.JPG"]);
+    remove_db(&db);
+}
+
+#[test]
+fn a_files_kind_goes_by_its_extension_then_its_type() {
+    use crate::mail::FileKind;
+    for (name, mime, kind) in [
+        ("a.PDF", "", FileKind::Pdf),
+        ("scan", "application/pdf", FileKind::Pdf),
+        ("a.heic", "", FileKind::Image),
+        ("clip.mov", "", FileKind::Video),
+        ("song.m4a", "", FileKind::Audio),
+        ("notes.docx", "", FileKind::Document),
+        ("readme", "text/plain", FileKind::Document),
+        ("q4.numbers", "", FileKind::Sheet),
+        ("deck.key", "", FileKind::Slides),
+        ("all.7z", "", FileKind::Archive),
+        ("x", "application/x-zip-compressed", FileKind::Archive),
+        ("invite.ics", "", FileKind::Invite),
+        ("", "text/calendar", FileKind::Invite),
+        ("main.rs", "", FileKind::Code),
+        ("mystery.bin", "application/octet-stream", FileKind::Other),
+    ] {
+        assert_eq!(FileKind::of(name, mime), kind, "{name} {mime}");
+        assert_eq!(FileKind::from_number(kind.number()), kind);
+    }
+}

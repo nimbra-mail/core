@@ -117,6 +117,8 @@ pub struct Fake {
     pub sorts: AtomicBool,
     /// The senders put in a category, in order (`Provider::choose_category`).
     pub chosen: Mutex<Vec<(String, Option<crate::sorting::Category>)>>,
+    /// The files of each thread's message, by thread id (none unless a test adds them).
+    pub files: Mutex<HashMap<String, Vec<crate::mail::Attachment>>>,
     clock: crate::listing::CountClock,
     serial: AtomicU64,
 }
@@ -173,6 +175,7 @@ impl Fake {
             fill_page: AtomicUsize::new(50),
             sorts: AtomicBool::new(false),
             chosen: Mutex::new(Vec::new()),
+            files: Mutex::new(HashMap::new()),
             clock: crate::listing::CountClock::default(),
             serial: AtomicU64::new(0),
         })
@@ -443,7 +446,7 @@ impl Fake {
             cc: Vec::new(),
             bcc: Vec::new(),
             reply_to: None,
-            attachments: Vec::new(),
+            attachments: locked(&self.files).get(id).cloned().unwrap_or_default(),
             unsubscribe: None,
             one_click: false,
             address: from.address.clone(),

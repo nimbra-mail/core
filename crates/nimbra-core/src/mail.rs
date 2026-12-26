@@ -114,6 +114,7 @@ impl View {
             View::Reminders => 15,
             View::Scheduled => 16,
             View::Screener => 19,
+            View::Files => 20,
             View::Drafts => 7,
             View::Sent => 8,
             View::Done => 9,
@@ -148,6 +149,7 @@ impl View {
             17 => View::Other,
             18 => View::Priority,
             19 => View::Screener,
+            20 => View::Files,
             100..10_000 => View::Label(number - 100),
             _ => View::Inbox,
         }
@@ -203,6 +205,7 @@ impl View {
             | View::Reminders
             | View::Scheduled
             | View::Screener
+            | View::Files
             | View::Done
             | View::Search
             | View::AllMail => {
@@ -1768,6 +1771,93 @@ pub struct Attachment {
     pub rfc_message_id: Option<String>,
 }
 
+/// What a file is, by its name's extension or else its type: the groups the Files view
+/// filters by, and the look an app gives each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, Deserialize)]
+pub enum FileKind {
+    // Numbered as the mail store keeps them: never renumber one.
+    Pdf = 0,
+    Image = 1,
+    Video = 2,
+    Audio = 3,
+    Document = 4,
+    Sheet = 5,
+    Slides = 6,
+    Archive = 7,
+    /// A calendar invitation (`is_invite_file`).
+    Invite = 8,
+    Code = 9,
+    Other = 10,
+}
+
+impl FileKind {
+    /// Every kind, in the order a list of them shows.
+    pub const ALL: [FileKind; 11] = [
+        FileKind::Image,
+        FileKind::Pdf,
+        FileKind::Document,
+        FileKind::Sheet,
+        FileKind::Slides,
+        FileKind::Video,
+        FileKind::Audio,
+        FileKind::Archive,
+        FileKind::Invite,
+        FileKind::Code,
+        FileKind::Other,
+    ];
+
+    pub fn of(name: &str, mime: &str) -> FileKind {
+        if is_invite_file(name, mime) {
+            return FileKind::Invite;
+        }
+        let ext = name
+            .trim()
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "pdf" => return FileKind::Pdf,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "bmp" | "tif" | "tiff"
+            | "svg" => return FileKind::Image,
+            "mov" | "mp4" | "m4v" | "webm" | "avi" | "mkv" => return FileKind::Video,
+            "mp3" | "m4a" | "wav" | "aac" | "flac" | "ogg" | "aiff" => return FileKind::Audio,
+            "doc" | "docx" | "pages" | "rtf" | "odt" | "txt" | "md" => return FileKind::Document,
+            "xls" | "xlsx" | "numbers" | "csv" | "ods" | "tsv" => return FileKind::Sheet,
+            "ppt" | "pptx" | "key" | "odp" => return FileKind::Slides,
+            "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "dmg" => {
+                return FileKind::Archive;
+            }
+            "ics" => return FileKind::Invite,
+            "json" | "xml" | "html" | "htm" | "css" | "js" | "ts" | "rs" | "py" | "sh"
+            | "swift" | "yml" | "yaml" | "toml" => return FileKind::Code,
+            _ => {}
+        }
+        let mime = mime.trim().to_ascii_lowercase();
+        match mime.split('/').next().unwrap_or("") {
+            _ if mime == "application/pdf" => FileKind::Pdf,
+            "image" => FileKind::Image,
+            "video" => FileKind::Video,
+            "audio" => FileKind::Audio,
+            _ if mime == "text/calendar" => FileKind::Invite,
+            "text" => FileKind::Document,
+            _ if mime.contains("zip") || mime.contains("compressed") => FileKind::Archive,
+            _ => FileKind::Other,
+        }
+    }
+
+    /// Its number in the mail store.
+    pub(crate) fn number(self) -> i64 {
+        self as i64
+    }
+
+    pub(crate) fn from_number(number: i64) -> FileKind {
+        FileKind::ALL
+            .into_iter()
+            .find(|kind| kind.number() == number)
+            .unwrap_or(FileKind::Other)
+    }
+}
+
 /// The attachment id that stands for a whole message as it arrived: `Provider::download`
 /// gives its raw bytes (RFC 5322), for forwarding it as an attachment.
 pub const ORIGINAL: &str = "nimbra-original";
@@ -2203,6 +2293,9 @@ pub enum View {
     Scheduled,
     /// Mail from senders the user does not know yet, waiting for a yes or a no (`screener`).
     Screener,
+    /// Every file attached to the mail kept on the device (`MailStore::files`): a list of
+    /// files, not of threads, so no provider lists it.
+    Files,
     Drafts,
     Sent,
     Done,

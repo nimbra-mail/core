@@ -4512,7 +4512,8 @@ impl Client {
             | View::Snoozed
             | View::Reminders
             | View::Scheduled
-            | View::Screener => Vec::new(),
+            | View::Screener
+            | View::Files => Vec::new(),
         })
     }
 
