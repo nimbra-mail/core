@@ -70,6 +70,12 @@ pub struct Settings {
     pub images_from: Vec<String>,
     /// In dark theme, give light emails a dark page in the original view.
     pub dark_emails: bool,
+    /// The engine that draws HTML emails in the original view (desktop app): the platform's
+    /// default unless one was chosen.
+    pub html_renderer: HtmlRenderer,
+    /// The editor that writes messages in the composer (desktop app): the platform's default
+    /// unless one was chosen.
+    pub composer_editor: ComposerEditor,
     /// Light, dark, or follow the system.
     pub theme: ThemeChoice,
     /// The colours of the light and dark themes.
@@ -1429,12 +1435,48 @@ impl AccountRef {
     }
 }
 
+/// The engine that draws HTML emails. `Default` leaves it to the app, which may pick a
+/// different one per platform and change it in a later version; the others are a choice the
+/// user made, kept as it is. Unknown names (an engine from a newer version) read as
+/// `Default`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HtmlRenderer {
+    /// The platform's own web view: WebKit on macOS and Linux, WebView2 on Windows.
+    WebView,
+    /// Blitz, an engine in Rust that lays out and paints HTML and CSS itself, with no web
+    /// view and no scripts.
+    Blitz,
+    // Last, for `serde(other)`.
+    #[default]
+    #[serde(other)]
+    Default,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
     System,
     Light,
     Dark,
+}
+
+/// The editor that writes messages in the composer. `Default` leaves it to the app, which may
+/// pick a different one per platform and change it in a later version; the others are a
+/// choice the user made, kept as it is. Unknown names (an editor from a newer version) read
+/// as `Default`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ComposerEditor {
+    /// An editing page in the platform's own web view: WebKit on macOS and Linux, WebView2
+    /// on Windows.
+    WebView,
+    /// The app's own editor, drawn by the app itself, with no web view.
+    Native,
+    // Last, for `serde(other)`.
+    #[default]
+    #[serde(other)]
+    Default,
 }
 
 /// A set of colours, each with a light and a dark version. Unknown names (a set from a
@@ -1545,6 +1587,8 @@ impl Default for Settings {
             reader_images: true,
             images_from: Vec::new(),
             dark_emails: true,
+            html_renderer: HtmlRenderer::Default,
+            composer_editor: ComposerEditor::Default,
             theme: ThemeChoice::System,
             theme_colors: ThemeColors::Nimbra,
             custom_colors: None,
@@ -3733,6 +3777,61 @@ mod tests {
     }
 
     #[test]
+    fn the_composer_editor_left_to_the_app_stays_left_to_it() {
+        let old = from_file(br#"{"signature":"Luan"}"#).unwrap();
+        assert_eq!(old.composer_editor, ComposerEditor::Default);
+        let saved = to_file(&old).unwrap();
+        let file: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(file["composer_editor"], "default");
+        assert_eq!(
+            from_file(&saved).unwrap().composer_editor,
+            ComposerEditor::Default
+        );
+        for (chosen, name) in [
+            (ComposerEditor::WebView, "webview"),
+            (ComposerEditor::Native, "native"),
+        ] {
+            let saved = to_file(&Settings {
+                composer_editor: chosen,
+                ..Settings::default()
+            })
+            .unwrap();
+            let file: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(file["composer_editor"], name);
+            assert_eq!(from_file(&saved).unwrap().composer_editor, chosen);
+        }
+    }
+
+    #[test]
+    fn the_html_renderer_left_to_the_app_stays_left_to_it() {
+        // Settings saved before the choice leave the engine to the app.
+        let old = from_file(br#"{"signature":"Luan"}"#).unwrap();
+        assert_eq!(old.html_renderer, HtmlRenderer::Default);
+        // Saved as `default`, not as the engine it stands for today, and read back so.
+        let saved = to_file(&old).unwrap();
+        let file: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(file["html_renderer"], "default");
+        assert_eq!(
+            from_file(&saved).unwrap().html_renderer,
+            HtmlRenderer::Default
+        );
+        // A choice is kept as made.
+        for (chosen, name) in [
+            (HtmlRenderer::WebView, "webview"),
+            (HtmlRenderer::Blitz, "blitz"),
+        ] {
+            let saved = to_file(&Settings {
+                html_renderer: chosen,
+                ..Settings::default()
+            })
+            .unwrap();
+            let file: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(file["html_renderer"], name);
+            assert_eq!(from_file(&saved).unwrap().html_renderer, chosen);
+        }
+    }
+
+    #[test]
     fn conversations_stay_on_for_settings_kept_before_the_choice() {
         let old: Settings = serde_json::from_str(r#"{"list_width":500}"#).unwrap();
         assert!(old.conversations);
@@ -3865,6 +3964,16 @@ mod tests {
         assert!(!settings.attachments_above);
         // The composer opens in the main window until asked to open in its own.
         assert!(!settings.compose_in_window);
+        // The app's own engine unless one was chosen; one from a newer version is the app's.
+        assert_eq!(settings.html_renderer, HtmlRenderer::Default);
+        let blitz: Settings = serde_json::from_str(r#"{"html_renderer":"blitz"}"#).unwrap();
+        assert_eq!(blitz.html_renderer, HtmlRenderer::Blitz);
+        let newer: Settings = serde_json::from_str(r#"{"html_renderer":"later"}"#).unwrap();
+        assert_eq!(newer.html_renderer, HtmlRenderer::Default);
+        assert_eq!(
+            serde_json::to_value(HtmlRenderer::WebView).unwrap(),
+            serde_json::json!("webview")
+        );
         // The sidebar starts docked until it has been put in auto-hide.
         assert!(!settings.sidebar_auto_hide);
         let hidden: Settings = serde_json::from_str(r#"{"sidebar_auto_hide":true}"#).unwrap();
@@ -3873,6 +3982,12 @@ mod tests {
         assert!(settings.dark_emails);
         let off: Settings = serde_json::from_str(r#"{"dark_emails":false}"#).unwrap();
         assert!(!off.dark_emails);
+        // The app's editor unless one was chosen; a newer name reads as the app's.
+        assert_eq!(settings.composer_editor, ComposerEditor::Default);
+        let native: Settings = serde_json::from_str(r#"{"composer_editor":"native"}"#).unwrap();
+        assert_eq!(native.composer_editor, ComposerEditor::Native);
+        let later: Settings = serde_json::from_str(r#"{"composer_editor":"later"}"#).unwrap();
+        assert_eq!(later.composer_editor, ComposerEditor::Default);
         assert_eq!(settings.theme, ThemeChoice::System);
         assert_eq!(settings.theme_colors, ThemeColors::Nimbra);
         let nord: Settings = serde_json::from_str(r#"{"theme_colors":"nord"}"#).unwrap();
