@@ -31,6 +31,7 @@ mod notes;
 mod openpgp;
 mod push;
 mod reading;
+mod screener;
 mod secrets;
 mod security;
 mod sending;

@@ -1233,6 +1233,20 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_renew_push(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_block_waiting_sender(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_check_screener(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_let_sender_in(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_screener_on(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_screener_waiting(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_screener(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_undo_sender_answer(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_account_security(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_choose_security_scheme(
@@ -1732,6 +1746,20 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_renew_push(`ptr`: Long,`accountId`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`registration`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_block_waiting_sender(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_check_screener(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_let_sender_in(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_screener_on(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_nimbra_ffi_fn_method_engine_screener_waiting(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_screener(`ptr`: Long,`accountId`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_undo_sender_answer(`ptr`: Long,`accountId`: RustBuffer.ByValue,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_account_security(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_choose_security_scheme(`ptr`: Long,`accountId`: RustBuffer.ByValue,`scheme`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -2378,7 +2406,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_avatar_sources() and 0xFFFF) != 27559) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_badge_count() and 0xFFFF) != 34086) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_badge_count() and 0xFFFF) != 20246) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_begin_google_sign_in() and 0xFFFF) != 22136) {
@@ -2402,7 +2430,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_cancel_sign_in() and 0xFFFF) != 46164) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() and 0xFFFF) != 5394) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() and 0xFFFF) != 49560) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_chosen_account_picture() and 0xFFFF) != 17557) {
@@ -2423,7 +2451,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_count_unread_elsewhere() and 0xFFFF) != 43971) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_counts() and 0xFFFF) != 57660) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_counts() and 0xFFFF) != 38578) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_create_label() and 0xFFFF) != 37073) {
@@ -2645,7 +2673,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_read_thread() and 0xFFFF) != 31198) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() and 0xFFFF) != 61458) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() and 0xFFFF) != 8412) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_search_attachment_facts() and 0xFFFF) != 8277) {
@@ -2748,6 +2776,27 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_renew_push() and 0xFFFF) != 41384) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_block_waiting_sender() and 0xFFFF) != 7649) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_check_screener() and 0xFFFF) != 49223) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_let_sender_in() and 0xFFFF) != 51567) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_screener_on() and 0xFFFF) != 49111) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_screener_waiting() and 0xFFFF) != 5140) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_screener() and 0xFFFF) != 5208) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_undo_sender_answer() and 0xFFFF) != 8724) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_account_security() and 0xFFFF) != 33911) {
@@ -4569,7 +4618,8 @@ public interface EngineInterface {
      * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
      * muted or kept off the badge (`hide_space_from_badge`). With
      * `Preferences::deduplicate_mail` on, the same email in several of their inboxes counts
-     * once, as far as the inboxes kept show it. Disk.
+     * once, as far as the inboxes kept show it. Mail that waits in the Screener does not
+     * count. Disk.
      */
     fun `badgeCount`(): kotlin.UInt
     
@@ -4644,7 +4694,8 @@ public interface EngineInterface {
      * (`mute_account`) or in a muted Space, and for one turned off. For an account that
      * notifies only about important mail (`set_important_only`), only that is named and
      * counted. With `Preferences::deduplicate_mail` on, an email that another account's
-     * notification named, or that was read there, is not named again. Network.
+     * notification named, or that was read there, is not named again. Mail that waits in the
+     * Screener (`set_screener`) is not named nor counted. Network.
      */
     fun `checkForChanges`(`accountId`: kotlin.String, `cursor`: kotlin.String?): SyncResult
     
@@ -4714,7 +4765,7 @@ public interface EngineInterface {
      * that is several labels' is their sum: Notifications `CATEGORY_UPDATES`,
      * `CATEGORY_FORUMS` and `CATEGORY_SOCIAL`; `Priority` `CATEGORY_PERSONAL` and
      * `CATEGORY_UPDATES`; `Other` `CATEGORY_FORUMS`, `CATEGORY_PROMOTIONS` and
-     * `CATEGORY_SOCIAL`.
+     * `CATEGORY_SOCIAL`. Mail that waits in the Screener is in none of these.
      */
     fun `counts`(`accountId`: kotlin.String, `labelIds`: List<kotlin.String>): List<LabelCount>
     
@@ -5313,7 +5364,8 @@ public interface EngineInterface {
      * with the changes made. Snoozed and Reminders also have the snoozes kept here.
      * `next_page` is where the page after those threads starts: hand it to `load_more`;
      * `None` when the server has no more. An inbox never lists blocked mail (in the
-     * Blocked label, or from a blocked sender), so it may hold fewer threads than a page,
+     * Blocked label, or from a blocked sender) nor mail that waits in the Screener
+     * (`screener_waiting`), so it may hold fewer threads than a page,
      * even none, with a `next_page` still after them. Nothing is kept when it fails.
      * Network.
      */
@@ -5588,6 +5640,56 @@ public interface EngineInterface {
      * the push server).
      */
     fun `renewPush`(`accountId`: kotlin.String, `target`: PushTarget, `registration`: PushRegistration): PushRegistration
+    
+    /**
+     * Block, for a sender who waits: as `block_sender`, all of their threads that wait put
+     * away in the Blocked label. When it fails (offline, say) nobody is blocked and they
+     * wait for an answer again. Network.
+     */
+    fun `blockWaitingSender`(`accountId`: kotlin.String, `address`: kotlin.String)
+    
+    /**
+     * `screener_waiting`, once the inboxes were looked through again for who waits: for
+     * when the user opens the list. Offline, it is as it was. Network (nothing for an
+     * account whose Screener is off).
+     */
+    fun `checkScreener`(`accountId`: kotlin.String?): List<ThreadRow>
+    
+    /**
+     * Accept: the sender's mail reaches the inbox, what waited and from now on. It is in
+     * `cached_threads` at once, also offline. Disk.
+     */
+    fun `letSenderIn`(`accountId`: kotlin.String, `address`: kotlin.String)
+    
+    /**
+     * Whether the account holds back mail from people the user does not know. Off until
+     * `set_screener`. Each device has its own, with its own answers: no server keeps them,
+     * and a settings backup does not carry them. Disk.
+     */
+    fun `screenerOn`(`accountId`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * The conversations that wait for an answer, newest first: an account's, or with `nil`
+     * those of every account of the Space shown (`space_accounts`), each with its account.
+     * As last looked up: listing an inbox, `check_for_changes` and `check_screener` bring
+     * it up to date. They open and take actions as any other. Disk.
+     */
+    fun `screenerWaiting`(`accountId`: kotlin.String?): List<ThreadRow>
+    
+    /**
+     * Turns the account's Screener on, for mail that comes from now on, or off: then what
+     * waited is in the inbox again, as unread as it was. The senders let in are kept for
+     * the next time. List the inbox again after. Disk.
+     */
+    fun `setScreener`(`accountId`: kotlin.String, `on`: kotlin.Boolean)
+    
+    /**
+     * Undoes `let_sender_in` or `block_waiting_sender`: the sender waits for an answer
+     * again, and blocked mail is back in the inbox on the server, as unread as it was. For
+     * the Undo offered right after an answer: once the app was closed, `invalid`. Network
+     * (after Accept it works offline too).
+     */
+    fun `undoSenderAnswer`(`accountId`: kotlin.String, `address`: kotlin.String)
     
     /**
      * Whether the account has an OpenPGP key and an S/MIME certificate here, the standard
@@ -7034,7 +7136,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
      * muted or kept off the badge (`hide_space_from_badge`). With
      * `Preferences::deduplicate_mail` on, the same email in several of their inboxes counts
-     * once, as far as the inboxes kept show it. Disk.
+     * once, as far as the inboxes kept show it. Mail that waits in the Screener does not
+     * count. Disk.
      */
     @Throws(NimbraException::class)override fun `badgeCount`(): kotlin.UInt {
             return FfiConverterUInt.lift(
@@ -7215,7 +7318,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * (`mute_account`) or in a muted Space, and for one turned off. For an account that
      * notifies only about important mail (`set_important_only`), only that is named and
      * counted. With `Preferences::deduplicate_mail` on, an email that another account's
-     * notification named, or that was read there, is not named again. Network.
+     * notification named, or that was read there, is not named again. Mail that waits in the
+     * Screener (`set_screener`) is not named nor counted. Network.
      */
     @Throws(NimbraException::class)override fun `checkForChanges`(`accountId`: kotlin.String, `cursor`: kotlin.String?): SyncResult {
             return FfiConverterTypeSyncResult.lift(
@@ -7370,7 +7474,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * that is several labels' is their sum: Notifications `CATEGORY_UPDATES`,
      * `CATEGORY_FORUMS` and `CATEGORY_SOCIAL`; `Priority` `CATEGORY_PERSONAL` and
      * `CATEGORY_UPDATES`; `Other` `CATEGORY_FORUMS`, `CATEGORY_PROMOTIONS` and
-     * `CATEGORY_SOCIAL`.
+     * `CATEGORY_SOCIAL`. Mail that waits in the Screener is in none of these.
      */
     @Throws(NimbraException::class)override fun `counts`(`accountId`: kotlin.String, `labelIds`: List<kotlin.String>): List<LabelCount> {
             return FfiConverterSequenceTypeLabelCount.lift(
@@ -8976,7 +9080,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * with the changes made. Snoozed and Reminders also have the snoozes kept here.
      * `next_page` is where the page after those threads starts: hand it to `load_more`;
      * `None` when the server has no more. An inbox never lists blocked mail (in the
-     * Blocked label, or from a blocked sender), so it may hold fewer threads than a page,
+     * Blocked label, or from a blocked sender) nor mail that waits in the Screener
+     * (`screener_waiting`), so it may hold fewer threads than a page,
      * even none, with a `next_page` still after them. Nothing is kept when it fails.
      * Network.
      */
@@ -9721,6 +9826,147 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Block, for a sender who waits: as `block_sender`, all of their threads that wait put
+     * away in the Blocked label. When it fails (offline, say) nobody is blocked and they
+     * wait for an answer again. Network.
+     */
+    @Throws(NimbraException::class)override fun `blockWaitingSender`(`accountId`: kotlin.String, `address`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_block_waiting_sender(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * `screener_waiting`, once the inboxes were looked through again for who waits: for
+     * when the user opens the list. Offline, it is as it was. Network (nothing for an
+     * account whose Screener is off).
+     */
+    @Throws(NimbraException::class)override fun `checkScreener`(`accountId`: kotlin.String?): List<ThreadRow> {
+            return FfiConverterSequenceTypeThreadRow.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_check_screener(
+        it,
+        
+        FfiConverterOptionalString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Accept: the sender's mail reaches the inbox, what waited and from now on. It is in
+     * `cached_threads` at once, also offline. Disk.
+     */
+    @Throws(NimbraException::class)override fun `letSenderIn`(`accountId`: kotlin.String, `address`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_let_sender_in(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Whether the account holds back mail from people the user does not know. Off until
+     * `set_screener`. Each device has its own, with its own answers: no server keeps them,
+     * and a settings backup does not carry them. Disk.
+     */
+    @Throws(NimbraException::class)override fun `screenerOn`(`accountId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_screener_on(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The conversations that wait for an answer, newest first: an account's, or with `nil`
+     * those of every account of the Space shown (`space_accounts`), each with its account.
+     * As last looked up: listing an inbox, `check_for_changes` and `check_screener` bring
+     * it up to date. They open and take actions as any other. Disk.
+     */
+    @Throws(NimbraException::class)override fun `screenerWaiting`(`accountId`: kotlin.String?): List<ThreadRow> {
+            return FfiConverterSequenceTypeThreadRow.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_screener_waiting(
+        it,
+        
+        FfiConverterOptionalString.lower(`accountId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Turns the account's Screener on, for mail that comes from now on, or off: then what
+     * waited is in the inbox again, as unread as it was. The senders let in are kept for
+     * the next time. List the inbox again after. Disk.
+     */
+    @Throws(NimbraException::class)override fun `setScreener`(`accountId`: kotlin.String, `on`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_screener(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Undoes `let_sender_in` or `block_waiting_sender`: the sender waits for an answer
+     * again, and blocked mail is back in the inbox on the server, as unread as it was. For
+     * the Undo offered right after an answer: once the app was closed, `invalid`. Network
+     * (after Accept it works offline too).
+     */
+    @Throws(NimbraException::class)override fun `undoSenderAnswer`(`accountId`: kotlin.String, `address`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_undo_sender_answer(
+        it,
+        
+        FfiConverterString.lower(`accountId`),
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    
     
 
     

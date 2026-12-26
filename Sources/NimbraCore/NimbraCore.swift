@@ -1517,7 +1517,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
      * muted or kept off the badge (`hide_space_from_badge`). With
      * `Preferences::deduplicate_mail` on, the same email in several of their inboxes counts
-     * once, as far as the inboxes kept show it. Disk.
+     * once, as far as the inboxes kept show it. Mail that waits in the Screener does not
+     * count. Disk.
      */
     func badgeCount() throws  -> UInt32
     
@@ -1592,7 +1593,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * (`mute_account`) or in a muted Space, and for one turned off. For an account that
      * notifies only about important mail (`set_important_only`), only that is named and
      * counted. With `Preferences::deduplicate_mail` on, an email that another account's
-     * notification named, or that was read there, is not named again. Network.
+     * notification named, or that was read there, is not named again. Mail that waits in the
+     * Screener (`set_screener`) is not named nor counted. Network.
      */
     func checkForChanges(accountId: String, cursor: String?) throws  -> SyncResult
     
@@ -1662,7 +1664,7 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * that is several labels' is their sum: Notifications `CATEGORY_UPDATES`,
      * `CATEGORY_FORUMS` and `CATEGORY_SOCIAL`; `Priority` `CATEGORY_PERSONAL` and
      * `CATEGORY_UPDATES`; `Other` `CATEGORY_FORUMS`, `CATEGORY_PROMOTIONS` and
-     * `CATEGORY_SOCIAL`.
+     * `CATEGORY_SOCIAL`. Mail that waits in the Screener is in none of these.
      */
     func counts(accountId: String, labelIds: [String]) throws  -> [LabelCount]
     
@@ -2261,7 +2263,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * with the changes made. Snoozed and Reminders also have the snoozes kept here.
      * `next_page` is where the page after those threads starts: hand it to `load_more`;
      * `None` when the server has no more. An inbox never lists blocked mail (in the
-     * Blocked label, or from a blocked sender), so it may hold fewer threads than a page,
+     * Blocked label, or from a blocked sender) nor mail that waits in the Screener
+     * (`screener_waiting`), so it may hold fewer threads than a page,
      * even none, with a `next_page` still after them. Nothing is kept when it fails.
      * Network.
      */
@@ -2536,6 +2539,56 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * the push server).
      */
     func renewPush(accountId: String, target: PushTarget, registration: PushRegistration) throws  -> PushRegistration
+    
+    /**
+     * Block, for a sender who waits: as `block_sender`, all of their threads that wait put
+     * away in the Blocked label. When it fails (offline, say) nobody is blocked and they
+     * wait for an answer again. Network.
+     */
+    func blockWaitingSender(accountId: String, address: String) throws 
+    
+    /**
+     * `screener_waiting`, once the inboxes were looked through again for who waits: for
+     * when the user opens the list. Offline, it is as it was. Network (nothing for an
+     * account whose Screener is off).
+     */
+    func checkScreener(accountId: String?) throws  -> [ThreadRow]
+    
+    /**
+     * Accept: the sender's mail reaches the inbox, what waited and from now on. It is in
+     * `cached_threads` at once, also offline. Disk.
+     */
+    func letSenderIn(accountId: String, address: String) throws 
+    
+    /**
+     * Whether the account holds back mail from people the user does not know. Off until
+     * `set_screener`. Each device has its own, with its own answers: no server keeps them,
+     * and a settings backup does not carry them. Disk.
+     */
+    func screenerOn(accountId: String) throws  -> Bool
+    
+    /**
+     * The conversations that wait for an answer, newest first: an account's, or with `nil`
+     * those of every account of the Space shown (`space_accounts`), each with its account.
+     * As last looked up: listing an inbox, `check_for_changes` and `check_screener` bring
+     * it up to date. They open and take actions as any other. Disk.
+     */
+    func screenerWaiting(accountId: String?) throws  -> [ThreadRow]
+    
+    /**
+     * Turns the account's Screener on, for mail that comes from now on, or off: then what
+     * waited is in the inbox again, as unread as it was. The senders let in are kept for
+     * the next time. List the inbox again after. Disk.
+     */
+    func setScreener(accountId: String, on: Bool) throws 
+    
+    /**
+     * Undoes `let_sender_in` or `block_waiting_sender`: the sender waits for an answer
+     * again, and blocked mail is back in the inbox on the server, as unread as it was. For
+     * the Undo offered right after an answer: once the app was closed, `invalid`. Network
+     * (after Accept it works offline too).
+     */
+    func undoSenderAnswer(accountId: String, address: String) throws 
     
     /**
      * Whether the account has an OpenPGP key and an S/MIME certificate here, the standard
@@ -3716,7 +3769,8 @@ open func avatarSources() -> [AvatarSource]  {
      * accounts turned off or muted (`mute_account`) do not count, nor those of a Space
      * muted or kept off the badge (`hide_space_from_badge`). With
      * `Preferences::deduplicate_mail` on, the same email in several of their inboxes counts
-     * once, as far as the inboxes kept show it. Disk.
+     * once, as far as the inboxes kept show it. Mail that waits in the Screener does not
+     * count. Disk.
      */
 open func badgeCount()throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3859,7 +3913,8 @@ open func cancelSignIn(requestId: String)  {try! rustCall() {
      * (`mute_account`) or in a muted Space, and for one turned off. For an account that
      * notifies only about important mail (`set_important_only`), only that is named and
      * counted. With `Preferences::deduplicate_mail` on, an email that another account's
-     * notification named, or that was read there, is not named again. Network.
+     * notification named, or that was read there, is not named again. Mail that waits in the
+     * Screener (`set_screener`) is not named nor counted. Network.
      */
 open func checkForChanges(accountId: String, cursor: String?)throws  -> SyncResult  {
     return try  FfiConverterTypeSyncResult_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3980,7 +4035,7 @@ open func countUnreadElsewhere(accountId: String)throws  -> UInt32  {
      * that is several labels' is their sum: Notifications `CATEGORY_UPDATES`,
      * `CATEGORY_FORUMS` and `CATEGORY_SOCIAL`; `Priority` `CATEGORY_PERSONAL` and
      * `CATEGORY_UPDATES`; `Other` `CATEGORY_FORUMS`, `CATEGORY_PROMOTIONS` and
-     * `CATEGORY_SOCIAL`.
+     * `CATEGORY_SOCIAL`. Mail that waits in the Screener is in none of these.
      */
 open func counts(accountId: String, labelIds: [String])throws  -> [LabelCount]  {
     return try  FfiConverterSequenceTypeLabelCount.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -5223,7 +5278,8 @@ open func readThread(accountId: String, threadId: String)throws  -> MailThread  
      * with the changes made. Snoozed and Reminders also have the snoozes kept here.
      * `next_page` is where the page after those threads starts: hand it to `load_more`;
      * `None` when the server has no more. An inbox never lists blocked mail (in the
-     * Blocked label, or from a blocked sender), so it may hold fewer threads than a page,
+     * Blocked label, or from a blocked sender) nor mail that waits in the Screener
+     * (`screener_waiting`), so it may hold fewer threads than a page,
      * even none, with a `next_page` still after them. Nothing is kept when it fails.
      * Network.
      */
@@ -5800,6 +5856,112 @@ open func renewPush(accountId: String, target: PushTarget, registration: PushReg
         FfiConverterTypePushRegistration_lower(registration),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Block, for a sender who waits: as `block_sender`, all of their threads that wait put
+     * away in the Blocked label. When it fails (offline, say) nobody is blocked and they
+     * wait for an answer again. Network.
+     */
+open func blockWaitingSender(accountId: String, address: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_block_waiting_sender(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * `screener_waiting`, once the inboxes were looked through again for who waits: for
+     * when the user opens the list. Offline, it is as it was. Network (nothing for an
+     * account whose Screener is off).
+     */
+open func checkScreener(accountId: String?)throws  -> [ThreadRow]  {
+    return try  FfiConverterSequenceTypeThreadRow.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_check_screener(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Accept: the sender's mail reaches the inbox, what waited and from now on. It is in
+     * `cached_threads` at once, also offline. Disk.
+     */
+open func letSenderIn(accountId: String, address: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_let_sender_in(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Whether the account holds back mail from people the user does not know. Off until
+     * `set_screener`. Each device has its own, with its own answers: no server keeps them,
+     * and a settings backup does not carry them. Disk.
+     */
+open func screenerOn(accountId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_screener_on(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The conversations that wait for an answer, newest first: an account's, or with `nil`
+     * those of every account of the Space shown (`space_accounts`), each with its account.
+     * As last looked up: listing an inbox, `check_for_changes` and `check_screener` bring
+     * it up to date. They open and take actions as any other. Disk.
+     */
+open func screenerWaiting(accountId: String?)throws  -> [ThreadRow]  {
+    return try  FfiConverterSequenceTypeThreadRow.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_screener_waiting(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(accountId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Turns the account's Screener on, for mail that comes from now on, or off: then what
+     * waited is in the inbox again, as unread as it was. The senders let in are kept for
+     * the next time. List the inbox again after. Disk.
+     */
+open func setScreener(accountId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_screener(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Undoes `let_sender_in` or `block_waiting_sender`: the sender waits for an answer
+     * again, and blocked mail is back in the inbox on the server, as unread as it was. For
+     * the Undo offered right after an answer: once the app was closed, `invalid`. Network
+     * (after Accept it works offline too).
+     */
+open func undoSenderAnswer(accountId: String, address: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_undo_sender_answer(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -23302,7 +23464,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_avatar_sources() != 27559) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_badge_count() != 34086) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_badge_count() != 20246) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_begin_google_sign_in() != 22136) {
@@ -23326,7 +23488,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_cancel_sign_in() != 46164) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() != 5394) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_check_for_changes() != 49560) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_chosen_account_picture() != 17557) {
@@ -23347,7 +23509,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_count_unread_elsewhere() != 43971) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_counts() != 57660) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_counts() != 38578) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_create_label() != 37073) {
@@ -23569,7 +23731,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_read_thread() != 31198) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() != 61458) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_refresh_mailbox() != 8412) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_search_attachment_facts() != 8277) {
@@ -23672,6 +23834,27 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_renew_push() != 41384) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_block_waiting_sender() != 7649) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_check_screener() != 49223) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_let_sender_in() != 51567) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_screener_on() != 49111) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_screener_waiting() != 5140) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_screener() != 5208) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_undo_sender_answer() != 8724) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_account_security() != 33911) {
