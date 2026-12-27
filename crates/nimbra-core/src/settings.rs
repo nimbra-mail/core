@@ -85,7 +85,7 @@ pub struct Settings {
     /// new messages are from it. `None`, or one signed out since: the first account.
     pub default_account: Option<String>,
     /// The Spaces accounts are grouped into, in the order they are shown. Empty: none, and
-    /// every account is in the one implicit Space. Never just one (`migrate`).
+    /// every account is in the one implicit Space. One alone holds every account.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spaces: Vec<Space>,
     /// The Space shown, by id. Empty or unknown: the first (`active_space_id`).
@@ -1832,10 +1832,10 @@ impl Settings {
 }
 
 impl Settings {
-    /// Whether accounts are grouped into Spaces: two or more. With fewer, every account is in
-    /// the one implicit Space and nothing is scoped.
+    /// Whether accounts are grouped into Spaces: one or more (one alone holds every account).
+    /// With none, every account is in the one implicit Space and nothing is scoped.
     pub fn spaces_on(&self) -> bool {
-        self.spaces.len() >= 2
+        !self.spaces.is_empty()
     }
 
     fn space(&self, id: &str) -> Option<&Space> {
@@ -1957,22 +1957,21 @@ impl Settings {
         }
     }
 
-    /// Removes a Space: its accounts go to the first one left, which is shown if it was. The
-    /// last Space is never removed. Down to one, there are no Spaces any more: `spaces`, each
-    /// account's Space, the one shown and the muted ones are cleared. Whether it was removed.
+    /// Removes a Space: its accounts go to the first one left, which is shown if it was. With
+    /// the last one, there are no Spaces any more: each account's Space, the one shown and the
+    /// muted ones are cleared. Whether it was removed.
     pub fn remove_space(&mut self, id: &str) -> bool {
-        if self.spaces.len() < 2 || self.space(id).is_none() {
+        if self.space(id).is_none() {
             return false;
         }
         self.pin_spaces();
         self.spaces.retain(|s| s.id != id);
         self.muted_spaces.remove(id);
         self.unbadged_spaces.remove(id);
-        if self.spaces.len() < 2 {
+        let Some(first) = self.spaces.first().map(|s| s.id.clone()) else {
             self.clear_spaces();
             return true;
-        }
-        let first = self.spaces[0].id.clone();
+        };
         for account in &mut self.accounts {
             if account.space.as_deref() == Some(id) {
                 account.space = Some(first.clone());
@@ -2064,14 +2063,10 @@ impl Settings {
     }
 
     /// Keeps the Spaces to what is consistent: each id once, accounts' Spaces, the one shown
-    /// and the muted and unbadged ones among them, and no Spaces at all with fewer than two.
+    /// and the muted and unbadged ones among them.
     pub(crate) fn migrate_spaces(&mut self) {
         let mut seen = std::collections::BTreeSet::new();
         self.spaces.retain(|s| seen.insert(s.id.clone()));
-        if self.spaces.len() < 2 {
-            self.clear_spaces();
-            return;
-        }
         let ids: std::collections::BTreeSet<String> =
             self.spaces.iter().map(|s| s.id.clone()).collect();
         for account in &mut self.accounts {
@@ -3218,7 +3213,15 @@ mod tests {
         assert_eq!(settings.active_space_id(), work);
         assert_eq!(settings.spaces.len(), 2);
         assert!(settings.remove_space(&work));
-        // Down to one: no Spaces.
+        // Down to one: it stays, with every account.
+        assert!(settings.spaces_on());
+        assert_eq!(settings.spaces.len(), 1);
+        assert_eq!(settings.active_space_id(), side);
+        assert_eq!(ids(settings.space_accounts()), ["a", "b", "c"]);
+        settings.mute_space(&side, true);
+        settings.hide_space_from_badge(&side, true);
+        // The last one removed: no Spaces.
+        assert!(settings.remove_space(&side));
         assert!(settings.spaces.is_empty());
         assert!(settings.active_space.is_empty());
         assert!(settings.muted_spaces.is_empty());
@@ -3374,7 +3377,7 @@ mod tests {
     }
 
     #[test]
-    fn migrating_drops_what_names_no_space_and_a_lone_space() {
+    fn migrating_drops_what_names_no_space_and_keeps_a_lone_space() {
         let mut settings = three();
         let work = settings.add_space("Personal", "Work", None, None);
         settings.accounts[1].space = Some("gone".into());
@@ -3390,10 +3393,19 @@ mod tests {
         assert_eq!(settings.muted_spaces, [work.clone()].into());
         assert_eq!(settings.unbadged_spaces, [work].into());
 
-        // One Space alone is none (a file edited by hand, or an older version's removal).
+        // One Space alone stays, holding every account.
         settings.spaces.truncate(1);
+        let lone = settings.spaces.clone();
         settings.migrate();
-        assert!(settings.spaces.is_empty());
+        assert_eq!(settings.spaces, lone);
+        assert_eq!(ids(settings.space_accounts()), ["a", "b", "c"]);
+        assert!(settings.muted_spaces.is_empty());
+        assert!(settings.unbadged_spaces.is_empty());
+
+        // None: nothing of them is left.
+        settings.spaces.clear();
+        settings.migrate();
+        assert!(settings.active_space.is_empty());
         assert!(settings.muted_spaces.is_empty());
         assert!(settings.unbadged_spaces.is_empty());
         assert!(settings.accounts.iter().all(|a| a.space.is_none()));

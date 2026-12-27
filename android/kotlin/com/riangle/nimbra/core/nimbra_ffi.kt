@@ -2983,7 +2983,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_mute_space() and 0xFFFF) != 62980) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_remove_space() and 0xFFFF) != 42496) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_remove_space() and 0xFFFF) != 63433) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_account_space() and 0xFFFF) != 45364) {
@@ -6110,8 +6110,8 @@ public interface EngineInterface {
     
     /**
      * Deletes a Space (no mail is touched): its accounts go to the first Space left, which
-     * is shown if it was. Down to one, there are no Spaces any more and every account is
-     * listed again. Disk.
+     * is shown if it was. With the last one, there are no Spaces any more and every account
+     * is listed again. Disk.
      */
     fun `removeSpace`(`spaceId`: kotlin.String)
     
@@ -10949,8 +10949,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
     /**
      * Deletes a Space (no mail is touched): its accounts go to the first Space left, which
-     * is shown if it was. Down to one, there are no Spaces any more and every account is
-     * listed again. Disk.
+     * is shown if it was. With the last one, there are no Spaces any more and every account
+     * is listed again. Disk.
      */
     @Throws(NimbraException::class)override fun `removeSpace`(`spaceId`: kotlin.String)
         = 
@@ -13907,7 +13907,7 @@ data class BackupReview (
     , 
     /**
      * How many Spaces the file brings, replacing the device's ("Its 3 Spaces replace
-     * yours."); 0 when it has fewer than two, and the device's are left as they are.
+     * yours."); 0 when it has none, and the device's are left as they are.
      */
     var `spaces`: kotlin.UInt = 0u 
     , 

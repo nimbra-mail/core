@@ -1241,7 +1241,7 @@ impl Backup {
         plan
     }
 
-    /// Replaces this device's Spaces with the file's, when it has two or more: their names,
+    /// Replaces this device's Spaces with the file's, when it has some: their names,
     /// icons, colours, order, mutes and which are off the badge. The Space shown stays when it is still one. Returns
     /// the file's Space ids turned into this device's, or None when the file has no Spaces
     /// (this device's are left as they are).
@@ -1289,7 +1289,7 @@ impl Backup {
             });
             ids.insert(space.id.clone(), id);
         }
-        if spaces.len() < 2 {
+        if spaces.is_empty() {
             return None;
         }
         settings.spaces = spaces;
@@ -1701,11 +1701,13 @@ mod tests {
         assert_eq!(into.space_of(""), first.id);
         assert_eq!(into.accounts[1].space, None);
 
-        // One Space alone is none.
+        // One Space alone comes back, and goes in the next backup.
         backup.spaces.truncate(1);
         let mut into = set_up();
         backup.apply(&mut into);
-        assert!(into.spaces.is_empty());
+        assert_eq!(into.spaces.len(), 1);
+        let again = Backup::read(&export(&into, BTreeMap::new()).unwrap()).unwrap();
+        assert_eq!(again.spaces.len(), 1);
     }
 
     #[test]

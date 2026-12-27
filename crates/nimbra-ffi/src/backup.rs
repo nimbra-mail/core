@@ -100,7 +100,7 @@ pub struct BackupReview {
     /// for them, as a file from before connections were kept): add them, then import again.
     pub missing: Vec<String>,
     /// How many Spaces the file brings, replacing the device's ("Its 3 Spaces replace
-    /// yours."); 0 when it has fewer than two, and the device's are left as they are.
+    /// yours."); 0 when it has none, and the device's are left as they are.
     #[uniffi(default = 0)]
     pub spaces: u32,
     /// How many of the file's notes cannot be read (damaged, or another version's): they are

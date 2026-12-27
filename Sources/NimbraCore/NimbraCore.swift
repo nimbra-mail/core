@@ -2879,8 +2879,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
     
     /**
      * Deletes a Space (no mail is touched): its accounts go to the first Space left, which
-     * is shown if it was. Down to one, there are no Spaces any more and every account is
-     * listed again. Disk.
+     * is shown if it was. With the last one, there are no Spaces any more and every account
+     * is listed again. Disk.
      */
     func removeSpace(spaceId: String) throws 
     
@@ -6642,8 +6642,8 @@ open func muteSpace(spaceId: String, muted: Bool)throws   {try rustCallWithError
     
     /**
      * Deletes a Space (no mail is touched): its accounts go to the first Space left, which
-     * is shown if it was. Down to one, there are no Spaces any more and every account is
-     * listed again. Disk.
+     * is shown if it was. With the last one, there are no Spaces any more and every account
+     * is listed again. Disk.
      */
 open func removeSpace(spaceId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
         uniffiCallStatus in
@@ -9043,7 +9043,7 @@ public struct BackupReview: Equatable, Hashable {
     public var missing: [String]
     /**
      * How many Spaces the file brings, replacing the device's ("Its 3 Spaces replace
-     * yours."); 0 when it has fewer than two, and the device's are left as they are.
+     * yours."); 0 when it has none, and the device's are left as they are.
      */
     public var spaces: UInt32
     /**
@@ -9092,7 +9092,7 @@ public struct BackupReview: Equatable, Hashable {
          */missing: [String], 
         /**
          * How many Spaces the file brings, replacing the device's ("Its 3 Spaces replace
-         * yours."); 0 when it has fewer than two, and the device's are left as they are.
+         * yours."); 0 when it has none, and the device's are left as they are.
          */spaces: UInt32 = UInt32(0), 
         /**
          * How many of the file's notes cannot be read (damaged, or another version's): they are
@@ -25231,7 +25231,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_mute_space() != 62980) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_remove_space() != 42496) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_remove_space() != 63433) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_set_account_space() != 45364) {

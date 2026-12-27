@@ -2,8 +2,8 @@
 //! groups them (`nimbra_core::settings::Space`). A Space is a scope, not a split of the
 //! mail: every account keeps its own store, connection and sync, and the Space shown
 //! decides which accounts the app lists (All inboxes and the other every-account
-//! mailboxes, the From menu, the accounts in Mailboxes). With fewer than two Spaces there
-//! are none, and nothing is scoped.
+//! mailboxes, the From menu, the accounts in Mailboxes). With no Spaces, nothing is
+//! scoped.
 
 use nimbra_core::settings::{self, Settings};
 
@@ -17,11 +17,8 @@ pub fn space_name_chars() -> u32 {
     settings::SPACE_NAME_CHARS as u32
 }
 
-/// The Spaces as the app shows them, in order; none with fewer than two.
+/// The Spaces as the app shows them, in order.
 pub(crate) fn spaces_of(settings: &Settings) -> Vec<Space> {
-    if !settings.spaces_on() {
-        return Vec::new();
-    }
     settings
         .spaces
         .iter()
@@ -43,11 +40,10 @@ pub(crate) fn listed_ids(settings: &Settings) -> Vec<String> {
 }
 
 /// How many Spaces a backup file brings, as the Mac counts them: its distinct Spaces up to
-/// the most it reads, and 0 with fewer than two (it leaves the device's alone then).
+/// the most it reads (with none, it leaves the device's alone).
 pub(crate) fn spaces_in(spaces: &[nimbra_core::backup::SpaceBackup]) -> u32 {
     let ids: std::collections::HashSet<&str> = spaces.iter().map(|s| s.id.as_str()).collect();
-    let n = ids.len().min(50);
-    if n >= 2 { n as u32 } else { 0 }
+    ids.len().min(50) as u32
 }
 
 fn no_such_space() -> NimbraError {
@@ -129,8 +125,8 @@ impl Engine {
     }
 
     /// Deletes a Space (no mail is touched): its accounts go to the first Space left, which
-    /// is shown if it was. Down to one, there are no Spaces any more and every account is
-    /// listed again. Disk.
+    /// is shown if it was. With the last one, there are no Spaces any more and every account
+    /// is listed again. Disk.
     pub fn remove_space(&self, space_id: String) -> Result<()> {
         self.change_settings(|settings| {
             if !settings.remove_space(&space_id) {
@@ -287,14 +283,14 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_brings_spaces_only_from_two() {
+    fn a_backup_brings_its_distinct_spaces() {
         let space = |id: &str| nimbra_core::backup::SpaceBackup {
             id: id.into(),
             ..Default::default()
         };
         assert_eq!(spaces_in(&[]), 0);
-        assert_eq!(spaces_in(&[space("a")]), 0);
-        assert_eq!(spaces_in(&[space("a"), space("a")]), 0);
+        assert_eq!(spaces_in(&[space("a")]), 1);
+        assert_eq!(spaces_in(&[space("a"), space("a")]), 1);
         assert_eq!(spaces_in(&[space("a"), space("b")]), 2);
     }
 }
