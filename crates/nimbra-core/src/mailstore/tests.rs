@@ -199,6 +199,26 @@ fn an_open_error_leaves_the_sidecars_alone() {
 }
 
 #[test]
+fn a_kept_statement_is_not_compiled_again_for_each_thread() {
+    fn again(db: &Connection) -> Result<i32> {
+        let sql = "SELECT t.id, c.data FROM threads t LEFT JOIN contents c ON c.thread = t.rowid
+                   WHERE t.id = ?1";
+        for n in 0..10 {
+            db.prepare_cached(sql)?
+                .query_row([format!("thread-{n}")], |_| Ok(()))
+                .optional()?;
+        }
+        Ok(db
+            .prepare_cached(sql)?
+            .get_status(rusqlite::StatementStatus::RePrepare))
+    }
+    let db = MailStore::temp();
+    assert_eq!(db.read(again).unwrap(), 0);
+    assert_eq!(db.write(|tx| again(tx)).unwrap(), 0);
+    remove_db(&db);
+}
+
+#[test]
 fn a_database_with_another_key_starts_afresh() {
     let db = MailStore::temp();
     let fake = fake_with(&[("a", &["INBOX"], 1_000)]);

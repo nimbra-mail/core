@@ -14963,6 +14963,12 @@ mod tests {
         );
         assert!(sent_after_sign_in(&sent).contains("UID SEARCH UID 1:49"));
 
+        // What it finds is not below: as good as nothing, and the end of it.
+        let mut answers = uid_answers("a3", []);
+        answers.push_str("* SEARCH 50 60 70\r\na4 OK done\r\n");
+        let mut session = scripted_session(&answers);
+        assert_eq!(uids_before(&mut session, 50, 3).unwrap(), (vec![], true));
+
         // It moved between the two asks (one before it went): searched, not trusted.
         let mut answers = uid_answers("a3", [(5, 50)]);
         answers.push_str(&uid_answers("a4", [(3, 30), (4, 50), (5, 60)]));

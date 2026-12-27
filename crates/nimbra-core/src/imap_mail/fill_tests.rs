@@ -816,6 +816,25 @@ fn a_fill_ends_when_older_messages_are_never_given() {
     remove(&db);
 }
 
+/// Nor when what it finds is not older: asked once, and what is indexed is kept.
+#[test]
+fn a_fill_ends_when_a_search_gives_messages_that_are_not_older() {
+    let (dove, client, db) = dove(MANY);
+    let folder = Folder::own("INBOX", Role::Inbox);
+    client
+        .with(true, |c| client.sync_folder(c, &folder))
+        .unwrap();
+    dove.rule(PLACES, usize::MAX, Does::Last);
+    let newer = Does::Says("* SEARCH 690 699 700 5000\r\n");
+    dove.rule("UID SEARCH UID 1:", usize::MAX, newer);
+    let job = Backfill::start_eager(client, db.clone(), FAST);
+    assert!(ended(&job).done);
+    for n in (1..FIRST as u32).step_by(2) {
+        assert_eq!(kept(&db, n), whole(n), "conversation {n}");
+    }
+    remove(&db);
+}
+
 /// Numbered anew each time it is opened: the fill waits between its tries.
 #[test]
 fn a_folder_numbered_anew_each_time_is_not_indexed_without_end() {

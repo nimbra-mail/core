@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+
+- The mail store no longer plans the same query again for each conversation (SQLite's query planner stability guarantee is on). In a test with 15 accounts, a first sync took about 16% less time and a third less processor time, and reading a conversation from the store about 40% less time.
+
 ## [0.1.133] - 2026-12-27
 
 ### Added

@@ -201,16 +201,18 @@ fn where_of(filter: &FileFilter, skip: &str) -> (String, Vec<rusqlite::types::Va
 impl MailStore {
     /// The newest `most` kept files `filter` lets through, newest first. Blocking (disk).
     pub fn files(&self, filter: &FileFilter, most: usize) -> Result<Vec<KeptFile>> {
-        let (matching, mut values) = where_of(filter, "");
-        values.push((most as i64).into());
+        let (matching, values) = where_of(filter, "");
+        // A number, not a parameter: `connect` has plans made without the values given, and
+        // this one turns on it. Without it, the newest are looked for along the index, which
+        // for a filter that finds few reads every file out of order.
+        let most = i64::try_from(most).unwrap_or(i64::MAX);
         let sql = format!(
             "SELECT t.id, t.subject, f.message, f.attachment, f.name, f.mime, f.kind, f.size,
                f.sender, f.sender_address, f.own, f.message_id, f.timestamp_ms, f.rfc_message_id
              FROM files f JOIN threads t ON t.rowid = f.thread
              WHERE {matching}
              ORDER BY f.timestamp_ms DESC, f.thread DESC, f.message, f.attachment
-             LIMIT ?{}",
-            values.len()
+             LIMIT {most}"
         );
         self.read(move |db| {
             let mut statement = db.prepare_cached(&sql)?;

@@ -37,6 +37,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -1273,6 +1274,11 @@ fn connect(path: &Path, key: &DbKey, writer: bool) -> Result<Connection> {
     stop_counting_memory();
     let connection =
         Connection::open_with_flags(path, flags).context("opening the mail database")?;
+    // Plans don't look at the values given to a statement. When they may, a lookup by a
+    // parameter joined to another table (`kept_row`) is compiled again each time it is taken
+    // from the cache: `prepare_cached` clears its parameters, and SQLite takes that for a
+    // value that could call for another plan.
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     // Before the first read: a file another connection holds for a moment is waited for,
     // not taken for one that does not open.
     connection.busy_timeout(Duration::from_secs(5))?;
