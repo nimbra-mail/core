@@ -56,8 +56,8 @@ fn has_space(settings: &Settings, id: &str) -> bool {
 
 #[uniffi::export]
 impl Engine {
-    /// The Spaces, in the order the switcher shows them; empty while there are fewer than
-    /// two (every account is then in the one implicit Space). Memory only.
+    /// The Spaces, in the order the switcher shows them; empty while there are none (every
+    /// account is then in the one implicit Space). One alone holds every account. Memory only.
     pub fn spaces(&self) -> Vec<Space> {
         spaces_of(&locked(&self.settings))
     }
@@ -84,7 +84,7 @@ impl Engine {
 
     /// Makes a Space at the end and returns its id. With no Spaces yet, a first one named
     /// `first_name` ("Personal", in the app's language) is made before it, holding every
-    /// account, so there are two. The name is kept as one line of at most
+    /// account, so there are two (`make_space` places accounts too). The name is kept as one line of at most
     /// `space_name_chars()`, trimmed; an empty one is refused (`invalid`). `icon` is the
     /// app's name for it (`None`: the name's first letter); a `color` that is not one of
     /// `color_palette()`'s is taken as `None`. It is not shown: `switch_space` to it. Disk.
@@ -101,6 +101,34 @@ impl Engine {
         let mut id = String::new();
         self.change_settings(|settings| {
             id = settings.add_space(&first_name, &name, icon, color);
+            Ok(())
+        })?;
+        Ok(id)
+    }
+
+    /// New Space: makes one at the end with these accounts in it, and returns its id. With no
+    /// Spaces yet, the accounts left out go in a first one named `first_name` ("Personal", in
+    /// the app's language), with the icon "house"; when none is left out, the new Space
+    /// stands alone. The name, icon and colour are kept as `add_space` keeps them; an empty
+    /// name or an unknown account is refused (`invalid`) and nothing is made. It is not
+    /// shown: `switch_space` to it. Disk.
+    pub fn make_space(
+        &self,
+        first_name: String,
+        name: String,
+        icon: Option<String>,
+        color: Option<String>,
+        account_ids: Vec<String>,
+    ) -> Result<String> {
+        if name.trim().is_empty() {
+            return Err(NimbraError::invalid("A Space needs a name."));
+        }
+        let mut id = String::new();
+        self.change_settings(|settings| {
+            if !(account_ids.iter()).all(|id| settings.accounts.iter().any(|a| &a.id == id)) {
+                return Err(NimbraError::invalid("There is no such account."));
+            }
+            id = settings.make_space(&first_name, &name, icon, color, &account_ids);
             Ok(())
         })?;
         Ok(id)

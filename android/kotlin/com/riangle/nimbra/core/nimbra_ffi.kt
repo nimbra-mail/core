@@ -1315,6 +1315,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_add_space(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_make_space(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_move_space(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_mute_space(
@@ -1861,6 +1863,8 @@ internal object UniffiLib {
     external fun uniffi_nimbra_ffi_fn_method_engine_active_space(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_add_space(`ptr`: Long,`firstName`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`icon`: RustBuffer.ByValue,`color`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_make_space(`ptr`: Long,`firstName`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`icon`: RustBuffer.ByValue,`color`: RustBuffer.ByValue,`accountIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_move_space(`ptr`: Long,`spaceId`: RustBuffer.ByValue,`to`: Int,uniffi_out_err: Pointer, 
     ): Unit
@@ -2974,7 +2978,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_active_space() and 0xFFFF) != 15915) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_space() and 0xFFFF) != 7382) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_add_space() and 0xFFFF) != 43122) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_make_space() and 0xFFFF) != 15034) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_move_space() and 0xFFFF) != 64742) {
@@ -2995,7 +3002,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_space_default_account() and 0xFFFF) != 19507) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_spaces() and 0xFFFF) != 55571) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_spaces() and 0xFFFF) != 8312) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_switch_space() and 0xFFFF) != 58112) {
@@ -6088,12 +6095,22 @@ public interface EngineInterface {
     /**
      * Makes a Space at the end and returns its id. With no Spaces yet, a first one named
      * `first_name` ("Personal", in the app's language) is made before it, holding every
-     * account, so there are two. The name is kept as one line of at most
+     * account, so there are two (`make_space` places accounts too). The name is kept as one line of at most
      * `space_name_chars()`, trimmed; an empty one is refused (`invalid`). `icon` is the
      * app's name for it (`None`: the name's first letter); a `color` that is not one of
      * `color_palette()`'s is taken as `None`. It is not shown: `switch_space` to it. Disk.
      */
     fun `addSpace`(`firstName`: kotlin.String, `name`: kotlin.String, `icon`: kotlin.String?, `color`: kotlin.String?): kotlin.String
+    
+    /**
+     * New Space: makes one at the end with these accounts in it, and returns its id. With no
+     * Spaces yet, the accounts left out go in a first one named `first_name` ("Personal", in
+     * the app's language), with the icon "house"; when none is left out, the new Space
+     * stands alone. The name, icon and colour are kept as `add_space` keeps them; an empty
+     * name or an unknown account is refused (`invalid`) and nothing is made. It is not
+     * shown: `switch_space` to it. Disk.
+     */
+    fun `makeSpace`(`firstName`: kotlin.String, `name`: kotlin.String, `icon`: kotlin.String?, `color`: kotlin.String?, `accountIds`: List<kotlin.String>): kotlin.String
     
     /**
      * Moves a Space to another place in the switcher: `to` is its place after the move (0
@@ -6134,8 +6151,8 @@ public interface EngineInterface {
     fun `spaceDefaultAccount`(): kotlin.String?
     
     /**
-     * The Spaces, in the order the switcher shows them; empty while there are fewer than
-     * two (every account is then in the one implicit Space). Memory only.
+     * The Spaces, in the order the switcher shows them; empty while there are none (every
+     * account is then in the one implicit Space). One alone holds every account. Memory only.
      */
     fun `spaces`(): List<Space>
     
@@ -10885,7 +10902,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     /**
      * Makes a Space at the end and returns its id. With no Spaces yet, a first one named
      * `first_name` ("Personal", in the app's language) is made before it, holding every
-     * account, so there are two. The name is kept as one line of at most
+     * account, so there are two (`make_space` places accounts too). The name is kept as one line of at most
      * `space_name_chars()`, trimmed; an empty one is refused (`invalid`). `icon` is the
      * app's name for it (`None`: the name's first letter); a `color` that is not one of
      * `color_palette()`'s is taken as `None`. It is not shown: `switch_space` to it. Disk.
@@ -10901,6 +10918,33 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         FfiConverterString.lower(`name`),
         FfiConverterOptionalString.lower(`icon`),
         FfiConverterOptionalString.lower(`color`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * New Space: makes one at the end with these accounts in it, and returns its id. With no
+     * Spaces yet, the accounts left out go in a first one named `first_name` ("Personal", in
+     * the app's language), with the icon "house"; when none is left out, the new Space
+     * stands alone. The name, icon and colour are kept as `add_space` keeps them; an empty
+     * name or an unknown account is refused (`invalid`) and nothing is made. It is not
+     * shown: `switch_space` to it. Disk.
+     */
+    @Throws(NimbraException::class)override fun `makeSpace`(`firstName`: kotlin.String, `name`: kotlin.String, `icon`: kotlin.String?, `color`: kotlin.String?, `accountIds`: List<kotlin.String>): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_make_space(
+        it,
+        
+        FfiConverterString.lower(`firstName`),
+        FfiConverterString.lower(`name`),
+        FfiConverterOptionalString.lower(`icon`),
+        FfiConverterOptionalString.lower(`color`),
+        FfiConverterSequenceString.lower(`accountIds`),_status)
 }
     }
     )
@@ -11020,8 +11064,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * The Spaces, in the order the switcher shows them; empty while there are fewer than
-     * two (every account is then in the one implicit Space). Memory only.
+     * The Spaces, in the order the switcher shows them; empty while there are none (every
+     * account is then in the one implicit Space). One alone holds every account. Memory only.
      */override fun `spaces`(): List<Space> {
             return FfiConverterSequenceTypeSpace.lift(
     callWithHandle {

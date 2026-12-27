@@ -1934,6 +1934,33 @@ impl Settings {
         id
     }
 
+    /// Makes a Space at the end with `accounts` in it, and returns its id: New Space, the same
+    /// in every app. With no Spaces yet, the accounts left out go in a first one, named
+    /// `first_name`, with a house for icon; when none is left out, the new Space stands alone.
+    pub fn make_space(
+        &mut self,
+        first_name: &str,
+        name: &str,
+        icon: Option<String>,
+        color: Option<String>,
+        accounts: &[String],
+    ) -> String {
+        let first = self.spaces.is_empty();
+        let id = self.add_space(first_name, name, icon, color);
+        for account in accounts {
+            self.set_account_space(account, &id);
+        }
+        if first {
+            let rest = self.spaces[0].id.clone();
+            if self.accounts_in_space(&rest).next().is_none() {
+                self.remove_space(&rest);
+            } else {
+                self.update_space(&rest, None, Some(Some("house".into())), None);
+            }
+        }
+        id
+    }
+
     /// Changes what is given of a Space: its name (one left empty is not taken), its icon and
     /// its colour (`Some(None)` clears them).
     pub fn update_space(
@@ -3374,6 +3401,30 @@ mod tests {
         assert_eq!(back.muted_spaces, settings.muted_spaces);
         assert_eq!(back.unbadged_spaces, settings.unbadged_spaces);
         assert_eq!(back.accounts, settings.accounts);
+    }
+
+    #[test]
+    fn making_the_first_space_keeps_a_companion_only_for_accounts_left_out() {
+        // Some left out: they are in Personal, with a house.
+        let mut settings = three();
+        let work = settings.make_space("Personal", "Work", None, None, &["b".into()]);
+        assert_eq!(settings.spaces.len(), 2);
+        assert_eq!(settings.spaces[0].name, "Personal");
+        assert_eq!(settings.spaces[0].icon.as_deref(), Some("house"));
+        assert_eq!(settings.spaces[1].id, work);
+        assert_eq!(ids(settings.accounts_in_space(&work)), ["b"]);
+        // Not the first: the others stay as they are, even one left with no account.
+        let all = ["a".to_string(), "b".into(), "c".into()];
+        let side = settings.make_space("Personal", "Side", None, None, &all);
+        assert_eq!(settings.spaces.len(), 3);
+        assert_eq!(ids(settings.accounts_in_space(&side)), ["a", "b", "c"]);
+
+        // Every account in it: it stands alone, and is the one shown.
+        let mut settings = three();
+        let work = settings.make_space("Personal", "Work", None, None, &all);
+        assert_eq!(settings.spaces.len(), 1);
+        assert_eq!(settings.active_space_id(), work);
+        assert_eq!(ids(settings.space_accounts()), ["a", "b", "c"]);
     }
 
     #[test]

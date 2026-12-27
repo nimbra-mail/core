@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+
+- **New Space, the same in every app.** `Settings::make_space` and, in the Swift and Kotlin API, `Engine::make_space` make a Space with its accounts in one call. The first one made comes with "Personal" only for the accounts left out of it, and stands alone when there are none.
+
 ### Fixed
 
 - **Deleting a Space no longer deletes the only other one.** One Space can now stand alone, with every account in it: `Settings::spaces_on` is true from one, `remove_space` clears the Spaces only with the last, and a settings backup carries a lone Space. In the Swift and Kotlin API, `Engine::spaces` can now list a single one.
