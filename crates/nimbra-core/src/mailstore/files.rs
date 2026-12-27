@@ -45,6 +45,12 @@ pub(super) fn keep_files(connection: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+/// Marks a store with nothing kept from before the index as all in it (`FILES_SETTLED`): a
+/// new one, or one just cleared. Never one with messages kept, whose files it would hide.
+pub(super) fn mark_settled(tx: &Transaction) -> Result<()> {
+    set_value(tx, FILES_SETTLED, &true)
+}
+
 /// Puts the files of thread `rowid`'s kept messages (`content`) in the index, in place of
 /// what it had for it. Left out, as a list of files leaves them out: drafts, messages in
 /// Trash or Spam (unless all of them are: `LISTED` hides those, and shows them once the

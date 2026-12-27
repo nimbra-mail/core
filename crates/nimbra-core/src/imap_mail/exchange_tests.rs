@@ -125,7 +125,7 @@ const NOT_MAIL: &[&str] = &[
 pub(super) struct Mail {
     pub(super) uid: u32,
     pub(super) seen: bool,
-    pub(super) internal_date: &'static str,
+    pub(super) internal_date: String,
     pub(super) raw: String,
     /// Its keywords, as the server spells them (none on Exchange: `keyword_tests`).
     pub(super) keywords: Vec<String>,
@@ -147,7 +147,7 @@ impl Mail {
             seen,
             keywords: Vec::new(),
             mod_seq: 1,
-            internal_date: "14-Dec-2026 09:30:00 +0000",
+            internal_date: "14-Dec-2026 09:30:00 +0000".into(),
             raw: format!(
                 "From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\n\
                  Date: Mon, 14 Dec 2026 09:{uid:02}:00 +0000\r\n\
@@ -164,6 +164,71 @@ impl Mail {
 
     fn text(&self) -> &str {
         &self.raw[self.header().len()..]
+    }
+
+    /// Its boundary and its parts, each from its MIME header on, when it is a multipart (of
+    /// one level: a part's own parts are not told apart).
+    fn parts(&self) -> Option<(&str, Vec<&str>)> {
+        let (_, after) = self.header().split_once("boundary=\"")?;
+        let boundary = after.split('"').next()?;
+        let mark = format!("--{boundary}");
+        let parts = self.text().split(mark.as_str()).skip(1);
+        let parts = parts
+            .take_while(|part| !part.starts_with("--"))
+            // The line break before a boundary belongs to it (RFC 2046, 5.1.1).
+            .map(|part| part.strip_prefix("\r\n").unwrap())
+            .map(|part| part.strip_suffix("\r\n").unwrap())
+            .collect();
+        Some((boundary, parts))
+    }
+
+    /// Its BODYSTRUCTURE. Each part's type and name are its header's.
+    fn structure(&self) -> String {
+        let Some((boundary, parts)) = self.parts() else {
+            return format!(
+                "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"us-ascii\") NIL NIL \"7BIT\" {} {} NIL NIL NIL NIL)",
+                self.text().len(),
+                self.text().matches("\r\n").count()
+            );
+        };
+        let described: String = parts
+            .iter()
+            .map(|part| {
+                let (header, content) = part.split_once("\r\n\r\n").unwrap();
+                let size = content.len();
+                let Some((_, name)) = header.split_once("filename=\"") else {
+                    let lines = content.matches("\r\n").count();
+                    return format!(
+                        "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"us-ascii\") NIL NIL \"7BIT\" {size} {lines} NIL NIL NIL NIL)"
+                    );
+                };
+                let name = name.split('"').next().unwrap();
+                format!(
+                    "(\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" {size} NIL (\"ATTACHMENT\" (\"FILENAME\" \"{name}\")) NIL NIL)"
+                )
+            })
+            .collect();
+        format!("({described} \"MIXED\" (\"BOUNDARY\" \"{boundary}\") NIL NIL NIL)")
+    }
+
+    /// A numbered part's content (`2`) or MIME header (`2.MIME`).
+    fn part(&self, section: &str) -> Option<String> {
+        let (number, mime) = match section.strip_suffix(".MIME") {
+            Some(number) => (number, true),
+            None => (section, false),
+        };
+        let number: usize = number.parse().ok()?;
+        let (_, parts) = self.parts()?;
+        let part = parts.get(number.checked_sub(1)?)?;
+        let content = part.find("\r\n\r\n").unwrap() + 4;
+        Some(
+            if mime {
+                &part[..content]
+            } else {
+                &part[content..]
+            }
+            .to_string(),
+        )
     }
 
     /// The header lines named (`HEADER.FIELDS (A B)`), and the blank line after them.
@@ -713,11 +778,7 @@ pub(super) fn fetched(seq: usize, m: &Mail, items: &str, by_uid: bool) -> String
             "MODSEQ" => parts.push(format!("MODSEQ ({})", m.mod_seq)),
             "INTERNALDATE" => parts.push(format!("INTERNALDATE \"{}\"", m.internal_date)),
             "RFC822.SIZE" => parts.push(format!("RFC822.SIZE {}", m.raw.len())),
-            "BODYSTRUCTURE" => parts.push(format!(
-                "BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"us-ascii\") NIL NIL \"7BIT\" {} {} NIL NIL NIL NIL)",
-                m.text().len(),
-                m.text().matches("\r\n").count()
-            )),
+            "BODYSTRUCTURE" => parts.push(format!("BODYSTRUCTURE {}", m.structure())),
             _ if upper.starts_with("BODY") => {
                 let open = upper.find('[').unwrap();
                 let close = upper.rfind(']').unwrap();
@@ -735,7 +796,7 @@ pub(super) fn fetched(seq: usize, m: &Mail, items: &str, by_uid: bool) -> String
                             .collect();
                         m.fields(&names)
                     }
-                    _ => String::new(),
+                    s => m.part(s).unwrap_or_default(),
                 };
                 let mut origin = String::new();
                 if let Some(range) = partial.strip_prefix('<').and_then(|p| p.strip_suffix('>')) {
@@ -1182,7 +1243,7 @@ fn exchange_shared_mailbox_rows_are_its_own_and_out_of_the_accounts_inbox() {
             "NAMESPACE",
             "SELECT \"INBOX\"",
             "FETCH 1:* UID",
-            "UID FETCH 3,7 (UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048> BODYSTRUCTURE)",
+            "UID FETCH 3,7 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048> BODYSTRUCTURE)",
         ]
     );
     assert!(

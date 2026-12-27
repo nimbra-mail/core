@@ -4,13 +4,14 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 
 use crate::mail::{
     Busy, Change, Changes, Draft, DraftGone, HistoryExpired, Label, Message, Offline, Outgoing,
-    Person, Provider, RateLimited, SavedDraft, SearchCount, Summary, View,
+    Person, Provider, RateLimited, SavedDraft, SearchCount, SignedOut, Summary, View,
 };
 use crate::store::Store;
 
@@ -25,6 +26,78 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The change feed point that is too old (`HistoryExpired`).
 pub const EXPIRED: &str = "expired";
+
+/// Holds what comes to it (a request of a fake server's) until the test opens it: the test
+/// then knows where the work is, without waiting for a time.
+#[derive(Default)]
+pub struct Gate {
+    /// How many came, and whether it is open.
+    state: Mutex<(usize, bool)>,
+    moved: Condvar,
+}
+
+impl Gate {
+    pub fn new() -> Arc<Self> {
+        Arc::default()
+    }
+
+    /// Comes to the gate, and goes on once it is open (or after a minute, so a test that
+    /// failed leaves nothing waiting for good).
+    pub fn pass(&self) {
+        let mut state = locked(&self.state);
+        state.0 += 1;
+        self.moved.notify_all();
+        let _open = self
+            .moved
+            .wait_timeout_while(state, Duration::from_secs(60), |(_, open)| !*open)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+
+    /// Waits until `count` came. Panics when they do not within half a minute.
+    #[track_caller]
+    pub fn wait_for(&self, count: usize) {
+        let state = locked(&self.state);
+        let (state, _) = self
+            .moved
+            .wait_timeout_while(state, Duration::from_secs(30), |(came, _)| *came < count)
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(state.0 >= count, "only {} of {count} came", state.0);
+    }
+
+    pub fn open(&self) {
+        locked(&self.state).1 = true;
+        self.moved.notify_all();
+    }
+}
+
+/// Why reading one thread fails (`Fake::fail_thread`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Offline,
+    RateLimited,
+    Busy,
+    SignedOut,
+    /// The server has no such thread any more.
+    Gone,
+    /// The thread's folder was numbered anew meanwhile.
+    Renumbered,
+}
+
+impl Failure {
+    fn error(self) -> anyhow::Error {
+        match self {
+            Failure::Offline => Offline.into(),
+            Failure::RateLimited => RateLimited.into(),
+            Failure::Busy => Busy.into(),
+            Failure::SignedOut => SignedOut {
+                account: String::new(),
+            }
+            .into(),
+            Failure::Gone => crate::mail::Answered::gone("no such thread").into(),
+            Failure::Renumbered => crate::mail::Renumbered::gone("no such thread"),
+        }
+    }
+}
 
 /// A provider in memory.
 pub struct Fake {
@@ -55,6 +128,10 @@ pub struct Fake {
     pub requests: AtomicU64,
     /// Searches fail (`Busy`) while the rest is answered.
     pub searches_fail: AtomicBool,
+    /// When the change feed was read, each time, whether or not it was answered.
+    pub feed_read: Mutex<Vec<Instant>>,
+    /// Reading the change feed fails so while the rest is answered.
+    pub feed_fails: Mutex<Option<Failure>>,
     /// Reading a thread's row fails (`Busy`) while the rest is answered.
     pub summaries_fail: AtomicBool,
     /// Everything fails as the server saying to slow down (`RateLimited`).
@@ -119,6 +196,17 @@ pub struct Fake {
     pub chosen: Mutex<Vec<(String, Option<crate::sorting::Category>)>>,
     /// The files of each thread's message, by thread id (none unless a test adds them).
     pub files: Mutex<HashMap<String, Vec<crate::mail::Attachment>>>,
+    /// How many threads a step of the background fill reads (`Provider::fill_threads`).
+    pub fill_threads: AtomicUsize,
+    /// `Provider::threads` answers for every thread asked for, as IMAP and JMAP do, rather
+    /// than stop at the first that fails, as Gmail's API does.
+    pub answers_every_thread: AtomicBool,
+    /// Threads whose reading fails, and how many times more (`fail_thread`).
+    failing: Mutex<HashMap<String, (Failure, usize)>>,
+    /// Threads whose reading waits at a gate (`gate_thread`).
+    gates: Mutex<HashMap<String, Arc<Gate>>>,
+    /// Every thread read, or tried, and when, in order (`threads_read`).
+    read: Mutex<Vec<(String, Instant)>>,
     clock: crate::listing::CountClock,
     serial: AtomicU64,
 }
@@ -148,6 +236,8 @@ impl Fake {
             offline: AtomicBool::new(false),
             requests: AtomicU64::new(0),
             searches_fail: AtomicBool::new(false),
+            feed_read: Mutex::new(Vec::new()),
+            feed_fails: Mutex::new(None),
             summaries_fail: AtomicBool::new(false),
             rate_limited: AtomicBool::new(false),
             downloaded: AtomicU64::new(0),
@@ -176,6 +266,11 @@ impl Fake {
             sorts: AtomicBool::new(false),
             chosen: Mutex::new(Vec::new()),
             files: Mutex::new(HashMap::new()),
+            fill_threads: AtomicUsize::new(10),
+            answers_every_thread: AtomicBool::new(false),
+            failing: Mutex::new(HashMap::new()),
+            gates: Mutex::new(HashMap::new()),
+            read: Mutex::new(Vec::new()),
             clock: crate::listing::CountClock::default(),
             serial: AtomicU64::new(0),
         })
@@ -276,6 +371,40 @@ impl Fake {
         let mut threads = locked(&self.threads);
         threads.retain(|t| t.id != summary.id);
         threads.push(summary);
+    }
+
+    /// The next `times` this thread's messages are read, it fails so; the others are read.
+    pub fn fail_thread(&self, id: &str, failure: Failure, times: usize) {
+        locked(&self.failing).insert(id.to_string(), (failure, times));
+    }
+
+    /// Reading this thread's messages waits at the gate given, before it is answered.
+    pub fn gate_thread(&self, id: &str) -> Arc<Gate> {
+        let gate = Gate::new();
+        locked(&self.gates).insert(id.to_string(), gate.clone());
+        gate
+    }
+
+    /// Every thread whose messages were asked for, and when, in order: those that failed
+    /// or wait at a gate too.
+    pub fn threads_read(&self) -> Vec<(String, Instant)> {
+        locked(&self.read).clone()
+    }
+
+    /// What `gate_thread` and `fail_thread` do to a thread being read.
+    fn reading(&self, id: &str) -> Result<()> {
+        locked(&self.read).push((id.to_string(), Instant::now()));
+        let gate = locked(&self.gates).get(id).cloned();
+        if let Some(gate) = gate {
+            gate.pass();
+        }
+        match locked(&self.failing).get_mut(id) {
+            Some((failure, times)) if *times > 0 => {
+                *times -= 1;
+                Err(failure.error())
+            }
+            _ => Ok(()),
+        }
     }
 
     pub fn labels_of(&self, id: &str) -> Vec<String> {
@@ -513,7 +642,11 @@ impl Provider for Fake {
     }
     fn keep_rows_in(&self, _: &Arc<Store>) {}
     fn history(&self, start: &str) -> Result<Changes> {
+        locked(&self.feed_read).push(Instant::now());
         self.online()?;
+        if let Some(failure) = *locked(&self.feed_fails) {
+            return Err(failure.error());
+        }
         if start == EXPIRED {
             return Err(HistoryExpired.into());
         }
@@ -526,7 +659,7 @@ impl Provider for Fake {
         *locked(&self.latest) = latest.clone();
         Ok(Changes { latest, ..changes })
     }
-    fn wait_for_change(&self, _: std::time::Duration) -> bool {
+    fn wait_for_change(&self, _: Duration) -> bool {
         self.changed.swap(false, Ordering::SeqCst)
     }
     /// What each thread's row says of its files, as Gmail's own list would answer.
@@ -678,7 +811,26 @@ impl Provider for Fake {
             .find(|thread| thread.message_ids.contains(&id))
             .map(|thread| thread.id.clone()))
     }
+    fn fill_threads(&self) -> usize {
+        self.fill_threads.load(Ordering::SeqCst)
+    }
+    fn threads(&self, ids: &[String]) -> Vec<Result<Vec<Message>>> {
+        let every = self.answers_every_thread.load(Ordering::SeqCst);
+        let mut all = Vec::new();
+        for id in ids {
+            let thread = crate::quota::go_on()
+                .map_err(anyhow::Error::from)
+                .and_then(|()| self.thread(id));
+            let failed = thread.is_err();
+            all.push(thread);
+            if failed && !every {
+                break;
+            }
+        }
+        all
+    }
     fn thread(&self, id: &str) -> Result<Vec<Message>> {
+        self.reading(id)?;
         let summary = self.summary(id, false)?;
         self.downloaded.fetch_add(1_000, Ordering::SeqCst);
         if locked(&self.empty_threads).iter().any(|t| t == id) {
