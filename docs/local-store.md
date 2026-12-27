@@ -82,6 +82,11 @@ file of the folder while a database may be open. Clearing kept mail
 - **Reads** use a small pool of read connections (WAL lets them run beside the writer).
   A read waits for the writes handed over before it, so a page read after a sync sees it.
   Reads are blocking: never on the main thread.
+- **The background fill's messages go in a lane of their own** (`lanes.rs`), which the
+  writer takes only while nothing else waits: reads and other writes never wait behind
+  them, but for the one being written. They may land after a write handed over later, so
+  each is checked again as it is written: a thread that changed, went, or was opened since
+  is left (`filling.rs`). `flush` and `close` wait for both lanes.
 - One `MailStore` per account and process: opening it again gives the same one (the
   macOS app often holds an account twice), keyed by its path.
 - `PRAGMA journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
@@ -288,8 +293,8 @@ change feed, which `mailstore::sync` reads like Gmail's. What changes there:
 `threads_page(View::AllMail, …)`), newest to oldest, from where it last stopped. On an
 IMAP server without an All Mail folder, that is every folder but Trash, Junk and Drafts,
 however many. Once All Mail is kept down to the window, it fetches the messages of every
-thread kept without them, `THREADS_A_STEP` (10) a step, newest first, as opening would
-(`Provider::thread`), and keeps them (`contents`): each thread then opens at once, offline
+thread kept without them, `Provider::fill_threads` a step, newest first
+(`Provider::threads`), and keeps them (`contents`): each thread then opens at once, offline
 too, and search finds the words in its messages.
 
 - **Resumable**: its cursor (All Mail's `next_page` and the oldest date reached) is kept in
@@ -301,11 +306,21 @@ too, and search finds the words in its messages.
   (or cannot give) is passed over until the next run. Offline, signed out or the rate
   limit stop the step, which is tried again as below.
 - **Bounded by Gmail's rate limit** (below): the fill's requests run at background
-  priority, so they wait for quota units and give way to everything else. `Pace::pause`
-  (1 s) only spaces out providers without a limiter (IMAP). Any failure waits twice as
-  long each time, up to `Pace::longest_wait` (10 minutes). A rate-limit answer is no
-  error to show: `progress().error` stays empty while it backs off. Offline or the
-  server not answering is shown ("offline", ...). Signed out stops it.
+  priority, so they wait for quota units and give way to everything else. Any failure
+  waits twice as long each time, up to `Pace::longest_wait` (10 minutes), and
+  `progress().stalled` says why. A pause never cuts a rate limit's wait short. Signed out
+  stops it.
+- **Three paces**, chosen by the app for each account. `Backfill::start` leaves
+  `Pace::pause` (1 s) between two steps. `start_adaptive` leaves as long as the step took,
+  up to that. `start_eager`, for an IMAP host with no limit to keep to, leaves none, and
+  fetches the next steps while the last is written (`overlap.rs`). A step that kept
+  nothing is still followed by a second's wait at least. After a slow-down, a lost
+  connection or no answer it goes as `start` does, until ten minutes passed without.
+- **Many accounts at once** share a few places to prepare and write messages, and a limit
+  on what has come and is not written yet (`overlap.rs`, `Cap`), neither held while
+  waiting for a server.
+- **Counted every 2 s at most** (`progress()`), when it goes from listing to downloading,
+  and at the end. `done` only once a fresh look finds no thread left to read.
 
 ## Gmail's rate limit
 

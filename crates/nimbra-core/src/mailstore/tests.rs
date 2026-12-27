@@ -7,6 +7,8 @@ use crate::listing::Meta;
 use crate::mail::{Change, Changes, Provider};
 use crate::testing::{EXPIRED, Fake};
 
+mod keeping;
+
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 /// Threads at these times, in milliseconds after a day ago (inside any window).
@@ -60,6 +62,15 @@ fn remove_db(db: &MailStore) {
     if let Some(dir) = db.path().parent() {
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// Counted, every allocation of every account's database waits on one mutex.
+#[test]
+fn sqlite_does_not_count_its_memory() {
+    let db = MailStore::temp();
+    // SAFETY: reads one number, and takes nothing.
+    assert_eq!(unsafe { rusqlite::ffi::sqlite3_memory_used() }, 0);
+    std::fs::remove_dir_all(db.path().parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -2174,13 +2185,13 @@ fn held_writer(db: &MailStore) -> std::sync::mpsc::Sender<()> {
 
 #[test]
 fn label_changes_waiting_together_go_in_one_write_up_to_the_next_other_one() {
-    let (sender, jobs) = std::sync::mpsc::channel::<Queued>();
+    let jobs = Lanes::<Queued>::new();
     let relabel = |n: usize| Relabel {
         id: n.to_string(),
         add: Vec::new(),
         remove: Vec::new(),
     };
-    let hand_over = |job: Job| sender.send((job, Location::caller())).unwrap();
+    let hand_over = |job: Job| assert!(jobs.hand_over(Lane::Main, (job, Location::caller())));
     let names = |relabels: &[Relabel]| -> Vec<usize> {
         relabels.iter().map(|r| r.id.parse().unwrap()).collect()
     };
@@ -2190,18 +2201,21 @@ fn label_changes_waiting_together_go_in_one_write_up_to_the_next_other_one() {
     }
     hand_over(Job::Alone(Box::new(|_| ())));
     hand_over(Job::Relabel(relabel(most + 3)));
-    let (first, next) = waiting_with(relabel(0), &jobs);
+    let next = || match jobs.next(Duration::ZERO) {
+        Next::Job(Lane::Main, (job, _)) => job,
+        _ => panic!("a write is waiting"),
+    };
+    let first = waiting_with(relabel(0), &jobs);
     assert_eq!(names(&first), (0..most).collect::<Vec<_>>());
-    assert!(next.is_none());
-    let Ok((Job::Relabel(more), _)) = jobs.try_recv() else {
+    let Job::Relabel(more) = next() else {
         panic!("the change after the most one write takes");
     };
-    let (second, next) = waiting_with(more, &jobs);
+    let second = waiting_with(more, &jobs);
     assert_eq!(names(&second), [most, most + 1, most + 2]);
-    assert!(matches!(next, Some((Job::Alone(_), _))));
-    let (last, next) = waiting_with(relabel(9), &jobs);
+    assert!(matches!(next(), Job::Alone(_)));
+    let last = waiting_with(relabel(9), &jobs);
     assert_eq!(names(&last), [9, most + 3]);
-    assert!(next.is_none());
+    assert!(matches!(jobs.next(Duration::ZERO), Next::Quiet));
 }
 
 #[test]
@@ -3562,11 +3576,11 @@ fn a_running_write_says_where_it_was_handed_over() {
         Ok(())
     });
     started.wait();
-    let (from, _) = locked(&db.tickets.running).expect("a write is running");
+    let (from, _) = locked(&db.running).expect("a write is running");
     assert_eq!(handed_from(from), format!("tests.rs:{line}"));
     go_on.send(()).unwrap();
     db.read(|_| Ok(())).unwrap();
-    assert!(locked(&db.tickets.running).is_none());
+    assert!(locked(&db.running).is_none());
     remove_db(&db);
 }
 

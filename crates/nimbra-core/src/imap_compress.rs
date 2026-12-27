@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
@@ -51,19 +51,29 @@ fn wanted_by(setting: Option<&OsStr>, failed: bool) -> bool {
     !failed && setting.is_none_or(|setting| setting != "off")
 }
 
-/// Tells a `Wire` that `COMPRESS DEFLATE` goes out next, so it listens for the answer.
+/// Tells a `Wire` that `COMPRESS DEFLATE` goes out next, so it listens for the answer, and
+/// is told by it how much has come.
 #[derive(Clone, Default)]
-pub(crate) struct Ask(Arc<AtomicBool>);
+pub(crate) struct Ask {
+    armed: Arc<AtomicBool>,
+    read: Arc<AtomicU64>,
+}
 
 impl Ask {
     /// Right before `COMPRESS DEFLATE` is sent.
     pub(crate) fn arm(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    /// The bytes the server's answers came to so far, as they are once inflated: those of an
+    /// answer cut off as well.
+    pub(crate) fn read(&self) -> u64 {
+        self.read.load(Ordering::Relaxed)
     }
 
     /// Whether it was armed, disarming it.
     fn take(&self) -> bool {
-        self.0.swap(false, Ordering::SeqCst)
+        self.armed.swap(false, Ordering::SeqCst)
     }
 }
 
@@ -170,6 +180,14 @@ impl<S: Read + Write> Wire<S> {
 
 impl<S: Read + Write> Read for Wire<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.give(buf)?;
+        self.ask.read.fetch_add(read as u64, Ordering::Relaxed);
+        Ok(read)
+    }
+}
+
+impl<S: Read + Write> Wire<S> {
+    fn give(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }

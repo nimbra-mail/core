@@ -4,6 +4,29 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+
+- `Backfill::start_eager` fills an IMAP account whose host sets no limit without pausing between steps, and fetches the next messages while the last are written. After a slow-down or a lost connection it goes at the usual pace for ten minutes. `start` and `start_adaptive` keep their pace.
+
+### Changed
+
+- The background download over IMAP asks for many messages at once and lists older mail in larger batches, with far fewer round trips, and lets other work use its connection between requests.
+- Older mail is kept with less work: what search needs is made ready before the database is written, and the background fill's messages are written behind everything else, so lists and changes no longer queue behind them.
+- Accounts filling side by side no longer wait on each other for SQLite's count of the memory it uses, which is now off.
+
+### Fixed
+
+- A folder renumbered by the server during the background download could leave a conversation with another message's text.
+- A flag changed while older messages were being indexed could be lost.
+- Indexing a large mailbox no longer fills the change feed, which made every mailbox be listed again.
+- A refused extra connection, or Cyrus's limit on open connections, no longer signs the account out.
+- The background fill no longer says it is done while conversations are still to come, and a busy account no longer makes it pass conversations over until its next run.
+- Pausing the fill no longer cuts short the wait a server asked for.
+- Messages that arrived before an error, a pause or a lost connection are kept, not always downloaded again, and cut-off answers count towards the daily limit.
+- After the first download, the files of all kept mail are no longer read a second time.
+- Mail kept after "clear kept mail" is no longer dropped and downloaded again the next time the app opens.
+- A draft saved again while the background fill was downloading it is no longer kept with its old text.
+
 ## [0.1.132] - 2026-12-26
 
 ### Added
