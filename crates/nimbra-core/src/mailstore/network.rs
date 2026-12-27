@@ -711,6 +711,43 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
     Ok(synced)
 }
 
+/// Brings the kept rows of the threads the feed names up to date, where their date, preview
+/// or number of messages is another now: over IMAP a row is listed before older messages of
+/// its conversation are found. The feed's point stays, so the app's next `sync` is told of
+/// all of it still (new mail to notify of, threads gone, lists of messages). One look at
+/// the feed, whatever the number of rows. Blocking (network).
+pub(super) fn put_rows_right(client: &mail::Client, db: &MailStore) -> Result<()> {
+    let Some(point) = db.history()? else {
+        return Ok(());
+    };
+    let mut threads = client.history(&point)?.threads;
+    threads.retain(|id| !mail::is_message_row(id));
+    if threads.is_empty() {
+        return Ok(());
+    }
+    let rows = summaries(client, &threads, false)?;
+    db.write(move |tx| {
+        // The app synced meanwhile: what it kept is newer than these rows.
+        if get_value::<String>(tx, HISTORY)?.as_ref() != Some(&point) {
+            return Ok(());
+        }
+        let all = mailboxes(tx)?;
+        let cutoff = cutoff_of(tx)?;
+        for row in rows.into_iter().flatten() {
+            let Some(kept) = stored_thread(tx, &row.id)? else {
+                continue;
+            };
+            let same = kept.summary.timestamp_ms == row.timestamp_ms
+                && kept.summary.message_count == row.message_count
+                && kept.summary.snippet == row.snippet;
+            if !same && in_window(&row, cutoff) {
+                apply(tx, &row.id, Some(&row), None, &all, cutoff)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 /// A message row as kept: its row, and for Sent and Drafts its recipient's name.
 type MessageRow = (Summary, Option<(String, String)>);
 

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 
+use super::backfill::{RENUMBERED_ROUNDS, RIGHT_TRIES};
 use super::*;
 use crate::testing::{Failure, Fake};
 
@@ -139,6 +140,147 @@ fn a_pause_keeps_what_came_and_nothing_is_asked_for_twice() {
     assert!(ended(&job).done);
     assert_eq!(asked(&fake, 60), [1; 60]);
     remove(&db);
+}
+
+/// `count` threads, in a store that has nothing of them yet.
+fn unlisted(count: usize) -> (Arc<Fake>, Arc<MailStore>) {
+    let (fake, db) = listed(count);
+    remove(&db);
+    let db = MailStore::temp();
+    db.set_window(Window::Everything).unwrap();
+    (fake, db)
+}
+
+/// Before it ends, the fill reads the change feed once to put its rows right. The fill at
+/// the usual pace, for servers that limit what is asked, asks for nothing more.
+#[test]
+fn only_the_eager_fill_reads_the_change_feed_and_once() {
+    let reads = |eager: bool| {
+        let (fake, db) = unlisted(25);
+        let start = if eager {
+            Backfill::start_eager
+        } else {
+            Backfill::start
+        };
+        assert!(ended(&start(fake.clone(), db.clone(), FAST)).done);
+        assert_eq!(db.counts().unwrap(), (25, 25));
+        remove(&db);
+        fake.feed_read.lock().unwrap().len()
+    };
+    assert_eq!((reads(false), reads(true)), (0, 1));
+}
+
+/// All was listed and the app quit while the messages came: the next run puts the rows
+/// right too. One with nothing to download asks for nothing.
+#[test]
+fn a_run_that_goes_on_with_the_messages_reads_the_change_feed_and_a_later_one_does_not() {
+    let (fake, db) = listed(25);
+    let run = || {
+        assert!(ended(&Backfill::start_eager(fake.clone(), db.clone(), FAST)).done);
+        let requests = fake.requests.swap(0, Ordering::SeqCst);
+        let reads = std::mem::take(&mut *fake.feed_read.lock().unwrap()).len();
+        (requests, reads)
+    };
+    assert_eq!(run().1, 1);
+    assert_eq!(db.counts().unwrap(), (25, 25));
+    assert_eq!(run(), (0, 0));
+    remove(&db);
+}
+
+/// The rows cannot be put right: the fill ends all the same, everything being here, after a
+/// few tries with a wait before each.
+#[test]
+fn a_change_feed_that_cannot_be_read_does_not_keep_the_fill_from_ending() {
+    for (failure, tries) in [
+        (Failure::Offline, RIGHT_TRIES),
+        (Failure::Busy, RIGHT_TRIES),
+        (Failure::Gone, 1),
+    ] {
+        let (fake, db) = unlisted(25);
+        *fake.feed_fails.lock().unwrap() = Some(failure);
+        let done = ended(&Backfill::start_eager(fake.clone(), db.clone(), FAST));
+        assert!(done.done && done.stalled.is_none(), "{done:?}");
+        assert_eq!(done.with_messages, 25);
+        let read = fake.feed_read.lock().unwrap().clone();
+        assert_eq!(read.len(), tries);
+        assert!(
+            read.windows(2)
+                .all(|two| two[1] - two[0] >= FAST.longest_wait)
+        );
+        remove(&db);
+    }
+}
+
+/// Nor does a feed that no longer goes back that far: the app lists it all again.
+#[test]
+fn an_expired_change_feed_does_not_keep_the_fill_from_ending() {
+    let (fake, db) = unlisted(25);
+    *fake.latest.lock().unwrap() = crate::testing::EXPIRED.into();
+    let done = ended(&Backfill::start_eager(fake.clone(), db.clone(), FAST));
+    assert!(done.done, "{done:?}");
+    assert_eq!(fake.feed_read.lock().unwrap().len(), 1);
+    assert_eq!(
+        db.history().unwrap().as_deref(),
+        Some(crate::testing::EXPIRED)
+    );
+    remove(&db);
+}
+
+/// Paused after the fill looked whether it was, and resumed before it looks again: nothing
+/// was asked for, which is not that nothing is wanted.
+#[test]
+fn a_pause_and_a_resume_before_anything_is_asked_for_do_not_end_it() {
+    let (fake, db) = listed(25);
+    let (give, given) = mpsc::channel::<Arc<Backfill>>();
+    let mut job = None;
+    let mut done = false;
+    let act: overlap::Between = Box::new(move |point| match point {
+        overlap::Point::BeforeFetching if !done => {
+            job = given.recv().ok();
+            job.as_ref().unwrap().pause();
+        }
+        overlap::Point::AfterFetching if !done => {
+            job.take().unwrap().resume();
+            done = true;
+        }
+        _ => {}
+    });
+    locked(&overlap::BETWEEN).push((db.path().to_path_buf(), act));
+    let job = Arc::new(Backfill::start_eager(fake.clone(), db.clone(), FAST));
+    give.send(job.clone()).unwrap();
+    let end = ended(&job);
+    locked(&overlap::BETWEEN).retain(|(path, _)| path.as_path() != db.path());
+    assert!(end.done, "{end:?}");
+    assert_eq!((end.with_messages, end.without_messages), (25, 0));
+    assert_eq!(asked(&fake, 25), [1; 25]);
+    remove(&db);
+}
+
+/// The thread of a folder numbered anew is asked for again once nothing else is wanted and
+/// the server was looked at again; twice at most, and never by the fill at the usual pace.
+#[test]
+fn threads_of_a_folder_numbered_anew_are_asked_for_again_but_not_for_ever() {
+    let fill = |eager: bool, times: usize| {
+        let (fake, db) = unlisted(25);
+        fake.fail_thread("t3", Failure::Renumbered, times);
+        let start = if eager {
+            Backfill::start_eager
+        } else {
+            Backfill::start
+        };
+        let done = ended(&start(fake.clone(), db.clone(), FAST));
+        assert!(done.done, "{done:?}");
+        remove(&db);
+        let looks = fake.feed_read.lock().unwrap().len();
+        (asked(&fake, 25)[3], done.with_messages, looks)
+    };
+    assert_eq!(fill(true, 1), (2, 25, 1));
+    assert_eq!(fill(true, 2), (3, 25, 2));
+    assert_eq!(
+        fill(true, usize::MAX),
+        (1 + RENUMBERED_ROUNDS, 24, RENUMBERED_ROUNDS)
+    );
+    assert_eq!(fill(false, 1), (1, 24, 0));
 }
 
 #[test]

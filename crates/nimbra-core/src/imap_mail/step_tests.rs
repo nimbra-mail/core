@@ -3,7 +3,7 @@
 //! indexed on the way. Against the scripted server (`dove`); `fill_tests` has the fill end
 //! to end.
 
-use super::dove::{Dove, DoveRunning, Setup};
+use super::dove::{Does, Dove, DoveRunning, Setup};
 use super::exchange_tests::Mail;
 use super::*;
 use crate::mailstore::{MailStore, Window};
@@ -547,4 +547,294 @@ fn gmail_and_microsoft_are_asked_for_no_more_a_step() {
         (10, false)
     );
     assert_eq!(on("imap.example.com", "smtp.example.com"), (500, true));
+}
+
+/// Indexes the inbox one batch further back, its older UIDs kept in `older` in between.
+fn batch(client: &Client, older: &mut HashMap<String, Older>) -> bool {
+    let inbox = [Folder::own("INBOX", Role::Inbox)];
+    crate::quota::background(|| client.index_next(&inbox, i64::MIN, older)).unwrap()
+}
+
+/// The inbox's UIDs from 1 to `count` that are not indexed.
+fn not_indexed(client: &Client, count: u32) -> Vec<u32> {
+    let state = client.state.lock().unwrap();
+    let known = &state.folders["INBOX"];
+    assert!(known.whole());
+    (1..=count)
+        .filter(|uid| !known.messages.contains_key(uid))
+        .collect()
+}
+
+/// The rows of a batch lost with the connection: the batch is asked for again, not passed
+/// over.
+#[test]
+fn a_batch_whose_rows_were_lost_is_indexed_all_the_same() {
+    let (dove, client, db) = answered(1800, 5);
+    let inbox = Folder::own("INBOX", Role::Inbox);
+    client
+        .with(true, |c| client.sync_folder(c, &inbox))
+        .unwrap();
+    let mut older = HashMap::new();
+    client.ahead_batch.store(UIDS_AT_ONCE, Ordering::Relaxed);
+    assert!(batch(&client, &mut older));
+    assert!(
+        older["INBOX"].uids.len() > UIDS_AT_ONCE,
+        "several batches known"
+    );
+    dove.rule(ROWS, 1, Does::DropAfter(700));
+    while batch(&client, &mut older) {}
+    assert_eq!(not_indexed(&client, 1800), Vec::<u32>::new());
+    remove(&db);
+}
+
+/// The index forgotten between two batches, and begun again from the newest.
+#[test]
+fn an_index_begun_again_between_two_batches_has_no_gap() {
+    let (_dove, client, db) = answered(1800, 5);
+    let inbox = Folder::own("INBOX", Role::Inbox);
+    let look = || {
+        client
+            .with(true, |c| client.sync_folder(c, &inbox))
+            .unwrap()
+    };
+    look();
+    let mut older = HashMap::new();
+    client.ahead_batch.store(UIDS_AT_ONCE, Ordering::Relaxed);
+    assert!(batch(&client, &mut older) && batch(&client, &mut older));
+    assert!(!older["INBOX"].uids.is_empty());
+    client.forget_rows();
+    look();
+    while batch(&client, &mut older) {}
+    assert_eq!(not_indexed(&client, 1800), Vec::<u32>::new());
+    remove(&db);
+}
+
+/// A folder numbered anew is told apart from mail that went, and is looked at with the next
+/// look for changes, though it is one of those looked at now and then: the threads can then
+/// be had.
+#[test]
+fn threads_of_a_renumbered_folder_are_said_so_and_come_after_the_next_look() {
+    let filed = |n: u32| letter(20 - n, &format!("m{n}"), n * 10 + 10, None);
+    let mail = vec![("Archive", (0..20).rev().map(filed).collect())];
+    let dove = Dove::start(Setup::default(), mail);
+    let client = dove.client();
+    page(&client, None);
+    let ids: Vec<String> = (0..20).map(id).collect();
+    let threads = || crate::quota::background(|| client.threads(&ids));
+    assert!(
+        threads()
+            .iter()
+            .all(|t| t.as_ref().is_ok_and(|m| m.len() == 1))
+    );
+    let since = client.state.lock().unwrap().point().to_string();
+    client.history(&since).unwrap();
+    let mail = dove.folders.lock().unwrap()["Archive"].clone();
+    dove.renumber("Archive", 900, mail);
+    let told = |e: &anyhow::Error| e.is::<crate::mail::Renumbered>() && crate::mail::is_gone(e);
+    assert!(threads().iter().all(|t| t.as_ref().is_err_and(told)));
+    let one = crate::quota::background(|| client.thread(&ids[0]));
+    assert!(one.is_err_and(|error| told(&error)), "read by itself");
+    client.history(&since).unwrap();
+    assert!(
+        threads()
+            .iter()
+            .all(|t| t.as_ref().is_ok_and(|m| m.len() == 1))
+    );
+}
+
+/// 40 conversations of one message each, of 500 kB, and what a step gives of them.
+fn heavy(sizes: Option<u32>) -> (DoveRunning, Client, Vec<String>) {
+    let inbox = (0..40).rev().zip(1..).map(|(n, uid)| {
+        let mut mail = letter(uid, &format!("m{n}"), n * 10 + 10, None);
+        mail.raw
+            .push_str(&format!("{}\r\n", "x".repeat(98)).repeat(5_000));
+        mail
+    });
+    let dove = Dove::start(Setup::default(), vec![("INBOX", inbox.collect())]);
+    dove.rule("RFC822.SIZE", usize::MAX, Does::Sizes(sizes));
+    let client = dove.client();
+    client.threads_page(View::Inbox, None, 50, None).unwrap();
+    (dove, client, (0..40).map(id).collect())
+}
+
+fn all_came(threads: &[Result<Vec<Message>>]) -> bool {
+    let one = |thread: &Result<Vec<Message>>| thread.as_ref().is_ok_and(|m| m.len() == 1);
+    !threads.is_empty() && threads.iter().all(one)
+}
+
+/// What came all the same is given; from then on a step goes by what comes.
+#[test]
+fn a_step_ends_by_what_came_when_the_sizes_said_are_too_small() {
+    let (dove, client, ids) = heavy(Some(1));
+    let all = crate::quota::background(|| client.threads(&ids));
+    assert!(all_came(&all) && all.len() == 40);
+    let from = dove.bodies_asked().len();
+    let all = crate::quota::background(|| client.threads(&ids));
+    let few = RAWS_A_STEP / 500_000 + 2;
+    assert!(all_came(&all) && all.len() <= few, "{}", all.len());
+    assert_eq!(dove.bodies_asked().len() - from, all.len());
+}
+
+#[test]
+fn messages_of_no_known_size_count_as_large_ones() {
+    let (dove, client, ids) = heavy(None);
+    let all = crate::quota::background(|| client.threads(&ids));
+    let few = RAWS_A_STEP / 500_000 + 2;
+    assert!(all_came(&all) && all.len() <= few, "{}", all.len());
+    assert_eq!(dove.bodies_asked().len(), all.len());
+    let unknown = Wanted {
+        folder: 0,
+        uid: 1,
+        size: None,
+        slim: None,
+    };
+    assert_eq!(unknown.bytes(), SLIM_FROM);
+}
+
+/// 250 inbox messages with an HTML version, every preview owed.
+fn owed() -> (DoveRunning, Client) {
+    let inbox = (0..250).rev().zip(1..).map(|(n, uid)| {
+        let mut mail = letter(uid, &format!("m{n}"), n * 10 + 10, None);
+        let (header, _) = mail.raw.split_once("\r\n\r\n").unwrap();
+        mail.raw = format!(
+            "{header}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; \
+             boundary=\"cut-here\"\r\n\r\n--cut-here\r\nContent-Type: text/html\r\n\r\n\
+             <p>The words of message {n}.</p>\r\n--cut-here--\r\n"
+        );
+        mail
+    });
+    let dove = Dove::start(Setup::default(), vec![("INBOX", inbox.collect())]);
+    let client = dove.client();
+    let inbox = Folder::own("INBOX", Role::Inbox);
+    client
+        .with(true, |c| client.sync_folder(c, &inbox))
+        .unwrap();
+    while client
+        .with(true, |c| client.extend_folder(c, &inbox))
+        .unwrap()
+    {}
+    let mut state = client.state.lock().unwrap();
+    let known = state.folders.get_mut("INBOX").unwrap();
+    assert_eq!(known.messages.len(), 250);
+    for entry in known.messages.values_mut() {
+        entry.snippet = String::new();
+        entry.preview_due = Some(PreviewDue {
+            alternative: false,
+            html: Some(HtmlPart {
+                section: "1".into(),
+                head: "Content-Type: text/html; charset=\"utf-8\"\r\n".into(),
+            }),
+        });
+    }
+    drop(state);
+    (dove, client)
+}
+
+const HTML: &str = "BODY.PEEK[1]";
+
+/// How many previews are still owed, and the newest message's.
+fn owes(client: &Client) -> (usize, String) {
+    let state = client.state.lock().unwrap();
+    let messages = &state.folders["INBOX"].messages;
+    let owed = messages
+        .values()
+        .filter(|e| e.preview_due.is_some())
+        .count();
+    (owed, messages[&250].snippet.clone())
+}
+
+/// While a download has the connection, a check waits its turn and makes the newest ones.
+#[test]
+fn owed_previews_are_made_between_a_downloads_requests() {
+    let (_dove, client) = owed();
+    std::thread::scope(|scope| {
+        let downloading = client.background.lock();
+        let check = scope.spawn(|| client.fill_previews());
+        wait_in_line(&client, 2);
+        drop(downloading);
+        check.join().unwrap();
+    });
+    assert_eq!(owes(&client), (0, "The words of message 0.".into()));
+}
+
+/// The newest first, so many at a time, and whoever waits for the connection goes between.
+#[test]
+fn owed_previews_are_made_in_turns_with_the_connection_let_go_between() {
+    let (dove, client) = owed();
+    let gate = dove.gate(HTML);
+    let from = dove.log().len();
+    std::thread::scope(|scope| {
+        let check = scope.spawn(|| client.fill_previews());
+        gate.wait_for(1);
+        let other = scope.spawn(|| {
+            crate::quota::background(|| client.with(true, |c| Ok(c.session.noop().map(|_| ())?)))
+        });
+        wait_in_line(&client, 2);
+        gate.open();
+        other.join().unwrap().unwrap();
+        check.join().unwrap();
+    });
+    let log = dove.log();
+    let asked: Vec<&str> = log[from..]
+        .iter()
+        .map(|asked| asked.command.as_str())
+        .filter(|command| command.contains(HTML) || *command == "NOOP")
+        .map(|command| command.split(' ').nth(2).unwrap_or(command))
+        .collect();
+    assert_eq!(asked, ["151:250", "NOOP", "51:150", "1:50"]);
+    assert_eq!(owes(&client).0, 0);
+}
+
+/// A connection lost for good in the middle of a turn: its previews stay owed, for the next
+/// check to make. What the server refuses is not asked for at every check.
+#[test]
+fn previews_of_a_turn_the_connection_was_lost_in_stay_owed() {
+    let (dove, client) = owed();
+    dove.rule(HTML, 2, super::dove::Does::DropBefore);
+    client.fill_previews();
+    assert_eq!(owes(&client), (250, String::new()));
+    client.fill_previews();
+    assert_eq!(owes(&client), (0, "The words of message 0.".into()));
+
+    let (dove, client) = owed();
+    dove.rule(HTML, usize::MAX, super::dove::Does::No("not that"));
+    client.fill_previews();
+    assert!(owes(&client).0 < 250);
+}
+
+/// Previews made after the download ended: the rows have them, and no text goes.
+#[test]
+fn previews_made_after_the_download_cost_no_messages() {
+    let (dove, client) = owed();
+    let client = Arc::new(client);
+    let each_due = |act: &mut dyn FnMut(u32, &mut Option<PreviewDue>)| {
+        let mut state = client.state.lock().unwrap();
+        let known = state.folders.get_mut("INBOX").unwrap();
+        for (uid, entry) in known.messages.iter_mut() {
+            act(*uid, &mut entry.preview_due);
+        }
+    };
+    let mut due = HashMap::new();
+    each_due(&mut |uid, owed| {
+        due.insert(uid, owed.take());
+    });
+    let db = MailStore::temp();
+    let pace = crate::mailstore::Pace::default();
+    let job = crate::mailstore::Backfill::start_eager(client.clone(), db.clone(), pace);
+    let started = Instant::now();
+    while job.progress().running {
+        assert!(started.elapsed() < Duration::from_secs(60), "it ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(db.counts().unwrap(), (250, 250));
+    let snippet = || db.thread(&id(0)).unwrap().unwrap().snippet;
+    assert_eq!(snippet(), "");
+    each_due(&mut |uid, owed| *owed = due.remove(&uid).unwrap());
+    let from = dove.log().len();
+    let synced = crate::mailstore::sync(&*client, &db, &[]).unwrap();
+    assert_eq!(synced.changed.len(), 250);
+    assert_eq!(snippet(), "The words of message 0.");
+    assert_eq!(db.counts().unwrap(), (250, 250));
+    assert_eq!(asked(&dove, from, "BODY.PEEK[]"), 0);
+    remove(&db);
 }

@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
-use super::backfill::{Budget, Did, SLOW_STEP, Shared, Teller, keep_fetched, settle, waits};
+use super::backfill::{
+    Budget, Did, Passed, SLOW_STEP, Shared, Teller, keep_fetched, settle, waits,
+};
 use super::{MailStore, locked, note_done};
 use crate::listing::Row;
 use crate::mail;
@@ -115,9 +117,11 @@ struct Plan {
     /// Asked for, and neither written nor passed over yet.
     under_way: HashSet<String>,
     /// Those whose messages cannot be had, until the next run.
-    passed: HashSet<String>,
+    passed: Passed,
     /// No more steps begin: those under way end.
     ending: bool,
+    /// The store was asked, and nothing was wanted.
+    none: bool,
 }
 
 struct Overlap<'a> {
@@ -140,12 +144,13 @@ impl Overlap<'_> {
         if plan.stale || plan.queue.is_empty() {
             let aside = plan.passed.len() + plan.under_way.len();
             let mut wanted = self.db.wanted(aside + WANTED_AT_ONCE)?;
-            wanted.retain(|id| !plan.passed.contains(id) && !plan.under_way.contains(id));
+            wanted.retain(|id| !plan.passed.contains_key(id) && !plan.under_way.contains(id));
             plan.queue = wanted.into();
             plan.stale = false;
         }
         let count = self.client.fill_threads().max(1).min(plan.queue.len());
         let ids: Vec<String> = plan.queue.drain(..count).collect();
+        plan.none = ids.is_empty();
         plan.under_way.extend(ids.iter().cloned());
         Ok((!ids.is_empty()).then_some(ids))
     }
@@ -222,7 +227,7 @@ pub(super) fn keep_all(
     client: &mail::Client,
     db: &MailStore,
     shared: &Shared,
-    passed: &mut HashSet<String>,
+    passed: &mut Passed,
     budget: &mut Budget,
     teller: &mut Teller,
 ) -> Result<Did> {
@@ -237,12 +242,15 @@ pub(super) fn keep_all(
             under_way: HashSet::new(),
             passed: std::mem::take(passed),
             ending: false,
+            none: false,
         }),
         downloaded: AtomicU64::new(client.downloaded()),
     };
     let mut steps = 0;
     let mut last = Did::kept();
     let mut failure: Option<anyhow::Error> = None;
+    #[cfg(test)]
+    between(db, Point::BeforeFetching);
     std::thread::scope(|scope| {
         let (keeper, fetched) = sync_channel::<Result<Fetched>>(0);
         for _ in 0..FETCHES {
@@ -313,19 +321,51 @@ pub(super) fn keep_all(
             }
         }
     });
-    *passed = overlap
+    #[cfg(test)]
+    between(db, Point::AfterFetching);
+    let plan = overlap
         .plan
         .into_inner()
-        .unwrap_or_else(PoisonError::into_inner)
-        .passed;
+        .unwrap_or_else(PoisonError::into_inner);
+    *passed = plan.passed;
     if let Some(error) = failure {
         return Err(error);
     }
     crate::quota::background_unless(&shared.hold, crate::quota::go_on)?;
     if steps == 0 {
+        // Paused before anything was asked for, and resumed since: what is wanted is not
+        // known, so it goes on as after any pause.
+        if !plan.none {
+            return Err(crate::quota::Held.into());
+        }
         return Ok(Did::of(settle(db)?));
     }
     Ok(last)
+}
+
+/// Where a test does something to a fill under way (`BETWEEN`), on the fill's own thread.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Point {
+    /// `run` found it not paused; nothing is asked for yet.
+    BeforeFetching,
+    /// Nothing more is asked for; whether it was paused is not looked at yet.
+    AfterFetching,
+}
+
+/// What a test does at each `Point` of its own store's fill, by the store's file.
+#[cfg(test)]
+pub(super) type Between = Box<dyn FnMut(Point) + Send>;
+#[cfg(test)]
+pub(super) static BETWEEN: Mutex<Vec<(std::path::PathBuf, Between)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn between(db: &MailStore, point: Point) {
+    for (path, act) in locked(&BETWEEN).iter_mut() {
+        if path.as_path() == db.path() {
+            act(point);
+        }
+    }
 }
 
 #[cfg(test)]

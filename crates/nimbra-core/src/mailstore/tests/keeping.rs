@@ -83,6 +83,73 @@ fn a_draft_saved_again_while_the_fill_had_it_is_left_for_a_later_step() {
     remove_db(&db);
 }
 
+/// Thread `t0` kept with its messages, then its row put again as `change` makes it, its date
+/// and count the same. `imap`: from an IMAP server, not Gmail's. Whether its messages are
+/// still kept, and what is found.
+fn put_again(imap: bool, change: impl Fn(&mut Summary)) -> (bool, [usize; 2], Option<String>) {
+    let db = MailStore::temp();
+    let fake = inbox(1);
+    fake.done_is_archive.store(imap, Ordering::SeqCst);
+    fake.threads.lock().unwrap()[0].message_ids = vec!["<t0@example.com>".into()];
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    note_done(&*fake, &db).unwrap();
+    db.keep_thread("t0", fake.thread("t0").unwrap()).unwrap();
+    assert!(db.thread("t0").unwrap().unwrap().loaded);
+    let mut again = fake.threads.lock().unwrap()[0].clone();
+    change(&mut again);
+    db.write(move |tx| {
+        tx.execute(
+            "UPDATE threads SET decrypted = '{\"subject\":\"Hidden\"}'",
+            [],
+        )?;
+        put_thread(tx, &again, None).map(|_| ())
+    })
+    .unwrap();
+    let row = db.thread("t0").unwrap().unwrap();
+    assert_eq!(db.wanted(10).unwrap().is_empty(), row.loaded);
+    let found = ["body", "wombat"].map(|word| db.typed(word, 10).unwrap().len());
+    let decrypted = db
+        .read(|db| Ok(db.query_row("SELECT decrypted FROM threads", [], |r| r.get(0))?))
+        .unwrap();
+    remove_db(&db);
+    (row.loaded, found, decrypted)
+}
+
+#[test]
+fn a_preview_made_again_costs_no_messages_and_is_found() {
+    let (loaded, found, decrypted) = put_again(true, |row| row.snippet = "A wombat".into());
+    assert!(loaded, "its text stays");
+    assert_eq!(found, [1, 1], "by its text, and by its new preview");
+    assert!(decrypted.is_some());
+}
+
+/// The date and the count stay the same in each: only the preview says it changed.
+#[test]
+fn a_conversation_that_changed_under_another_preview_lets_go_of_its_messages() {
+    let preview = |row: &mut Summary| row.snippet = "A wombat".into();
+    let let_go = |what: &str, imap: bool, change: &dyn Fn(&mut Summary)| {
+        let (loaded, found, decrypted) = put_again(imap, |row| {
+            preview(row);
+            change(row);
+        });
+        assert!(!loaded && decrypted.is_none(), "{what}");
+        assert_eq!(found, [0, 1], "{what}");
+    };
+    // Its date, count and Message-ID the same, as an editor may leave them.
+    let_go("a draft edited", true, &|row| {
+        row.labels = vec!["DRAFT".into()];
+        row.message_labels = vec![row.labels.clone()];
+    });
+    let_go("a draft by its own labels alone", true, &|row| {
+        row.message_labels = vec![vec!["DRAFT".into()]];
+    });
+    let_go("one message gone and another come", true, &|row| {
+        row.message_ids = vec!["<other@example.com>".into()];
+    });
+    let_go("a message with no id", true, &|row| row.message_ids.clear());
+    let_go("another provider's", false, &|_| {});
+}
+
 /// A write in the fill's lane that runs until the sender is told, once it has begun.
 fn held_fill(db: &MailStore) -> (std::sync::mpsc::Sender<()>, Asked<()>) {
     let (release, released) = std::sync::mpsc::channel::<()>();

@@ -526,6 +526,22 @@ fn a_folder_renumbered_during_a_download_is_kept_right_by_the_next_run() {
     remove(&db);
 }
 
+/// The faster fill has it all by itself, in the same run.
+#[test]
+fn a_folder_renumbered_during_the_faster_fill_is_asked_for_again() {
+    let (dove, client, db) = dove(60);
+    let gate = dove.gate(BODIES);
+    let job = Backfill::start_eager(client, db.clone(), FAST);
+    gate.wait_for(1);
+    let mut inbox = conversations(60).remove(0).1;
+    number_the_other_way(&mut inbox);
+    dove.renumber("INBOX", 900, inbox);
+    gate.open();
+    assert!(ended(&job).done);
+    all_kept(&db, 60);
+    remove(&db);
+}
+
 /// Each UID names another message.
 fn number_the_other_way(mail: &mut [Mail]) {
     let count = mail.len() as u32;
@@ -543,6 +559,36 @@ fn never_anothers(db: &MailStore, count: u32) {
         .filter(|(n, kept)| Some(kept) != whole(*n).as_ref())
         .collect();
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}
+
+/// A conversation's row is listed by its newest message before its oldest is found. The sync
+/// after the fill, which puts such a row right, leaves its text on the device: nothing would
+/// fetch it again.
+#[test]
+fn a_row_listed_before_its_oldest_message_keeps_its_text_after_the_first_sync() {
+    const OLDEST: u32 = 1_499;
+    let mut mail = conversations(OLDEST + 1);
+    let to = format!("m{OLDEST}");
+    mail[1].1 = vec![letter(1, "late", 1, Some(&to), "")];
+    let dove = Dove::start(Setup::default(), mail);
+    let (client, db) = (Arc::new(dove.client()), store());
+    let job = Backfill::start_eager(client.clone(), db.clone(), FAST);
+    let done = ended(&job);
+    assert!(done.done, "{done:?}");
+    let id = thread_id(&format!("<{to}@x>"));
+    let count = || db.thread(&id).unwrap().unwrap().message_count;
+    let before = count();
+    let synced = crate::mailstore::sync(&*client, &db, &[]).unwrap();
+    let names = [to.as_str(), "late"].map(|n| (format!("<{n}@x>"), n.to_string()));
+    let mut names = names.to_vec();
+    names.sort();
+    assert_eq!(kept(&db, OLDEST), Some(names));
+    assert_eq!((before, count()), (2, 2));
+    // The fill's own look at the feed took nothing from the app's.
+    assert!(synced.changed.contains(&id));
+    let every = u64::from(OLDEST) + 1;
+    assert_eq!(db.counts().unwrap(), (every, every));
+    remove(&db);
 }
 
 /// The app looks for changes, then fills again.
@@ -705,4 +751,163 @@ fn the_scripted_server_does_as_its_rules_say() {
             });
     assert_eq!(names, [("INBOX".into(), 1), ("Sent".into(), 1)].into());
     assert!(dove.body_bytes() > 0);
+}
+
+// ------------------------------------------------- a server that answers other than it should
+
+/// What asks for messages by their place in a folder (`newest_uids`, `uids_before`).
+const PLACES: &str = " UID";
+
+/// Asked for the messages before the oldest one known, it gives that one alone.
+#[test]
+fn a_folder_whose_older_messages_are_not_given_by_place_is_filled_all_the_same() {
+    let (dove, client, db) = dove(MANY);
+    dove.rule(PLACES, usize::MAX, Does::Last);
+    let job = Backfill::start_eager(client, db.clone(), FAST);
+    assert!(ended(&job).done);
+    all_kept(&db, MANY);
+    remove(&db);
+}
+
+/// The same batch by batch, each smaller than what is left: none is asked for on and on.
+#[test]
+fn each_batch_goes_further_back_when_older_messages_are_not_given_by_place() {
+    let (dove, client, db) = dove(MANY);
+    let folder = Folder::own("INBOX", Role::Inbox);
+    client
+        .with(true, |c| client.sync_folder(c, &folder))
+        .unwrap();
+    dove.rule(PLACES, usize::MAX, Does::Last);
+    let (folders, mut older) = ([folder], HashMap::new());
+    let mut batches = 0;
+    let mut next = || {
+        client.ahead_batch.store(AHEAD_LEAST, Ordering::Relaxed);
+        crate::quota::background(|| client.index_next(&folders, i64::MIN, &mut older)).unwrap()
+    };
+    while next() {
+        batches += 1;
+        assert!(batches < 50, "without end");
+    }
+    let state = client.state.lock().unwrap();
+    assert_eq!(state.folders["INBOX"].messages.len(), MANY as usize);
+    drop(state);
+    remove(&db);
+}
+
+/// Nor does it find any by UID: there is no more to ask for, and what is indexed is kept.
+#[test]
+fn a_fill_ends_when_older_messages_are_never_given() {
+    let (dove, client, db) = dove(MANY);
+    for (name, role) in [("INBOX", Role::Inbox), ("Sent", Role::Sent)] {
+        let folder = Folder::own(name, role);
+        client
+            .with(true, |c| client.sync_folder(c, &folder))
+            .unwrap();
+    }
+    dove.rule(PLACES, usize::MAX, Does::Last);
+    dove.rule("UID SEARCH UID 1:", usize::MAX, Does::Says("* SEARCH\r\n"));
+    let job = Backfill::start_eager(client, db.clone(), FAST);
+    assert!(ended(&job).done);
+    for n in 0..FIRST as u32 {
+        assert_eq!(kept(&db, n), whole(n), "conversation {n}");
+    }
+    let searched = |a: &Asked| a.command.starts_with("UID SEARCH UID 1:");
+    assert_eq!(dove.log().iter().filter(|a| searched(a)).count(), 2);
+    remove(&db);
+}
+
+/// Numbered anew each time it is opened: the fill waits between its tries.
+#[test]
+fn a_folder_numbered_anew_each_time_is_not_indexed_without_end() {
+    let (dove, client, _db) = dove(MANY);
+    let folder = Folder::own("INBOX", Role::Inbox);
+    client
+        .with(true, |c| client.sync_folder(c, &folder))
+        .unwrap();
+    let mail = dove.folders.lock().unwrap()["INBOX"].clone();
+    dove.renumber("INBOX", 900, mail);
+    client
+        .with(true, |c| c.session.noop().map_err(Into::into))
+        .unwrap();
+    let folders = [folder];
+    let next = || client.index_next(&folders, i64::MIN, &mut HashMap::new());
+    client.background.lock().take();
+    assert!(crate::quota::background(next).is_err());
+    assert!(
+        crate::quota::background(next).unwrap(),
+        "its numbers are known now"
+    );
+}
+
+/// `count` messages of about `size` bytes, a conversation each, in the inbox.
+fn heavy(count: u32, size: usize) -> Vec<Mail> {
+    let more = format!("{}\r\n", "x".repeat(76)).repeat(size / 78);
+    let inbox = (0..count).rev().zip(1..);
+    inbox
+        .map(|(n, uid)| letter(uid, &format!("m{n}"), i64::from(n) * 10 + 10, None, &more))
+        .collect()
+}
+
+fn kept_alone(db: &MailStore, n: u32) -> bool {
+    kept(db, n) == Some(vec![(format!("<m{n}@x>"), format!("m{n}"))])
+}
+
+/// More than a step has, and far larger than the server says: they are asked for together
+/// once, that answer is cut off, and each then comes by itself.
+#[test]
+fn messages_larger_than_the_server_says_are_not_asked_for_together_again() {
+    let dove = Dove::start(Setup::default(), vec![("INBOX", heavy(60, 200_000))]);
+    dove.rule("RFC822.SIZE", usize::MAX, Does::Sizes(Some(1)));
+    let (mut client, db) = (dove.client(), store());
+    client.answer_most = 1024 * 1024;
+    let job = Backfill::start(Arc::new(client), db.clone(), FAST);
+    assert!(ended(&job).done);
+    assert!((0..60).all(|n| kept_alone(&db, n)));
+    let asked = requests(&dove);
+    let together = asked.iter().filter(|a| a.bodies().len() > 1).count();
+    assert_eq!((together, asked.len()), (1, 61));
+    remove(&db);
+}
+
+/// One message larger than an answer may be: it is passed over, and no other.
+#[test]
+fn a_message_too_large_to_read_is_passed_over_alone() {
+    let mut inbox = heavy(20, 10_000);
+    let n = 5;
+    inbox[14] = heavy(n + 1, 3_000_000).swap_remove(0);
+    inbox[14].uid = 15;
+    let dove = Dove::start(Setup::default(), vec![("INBOX", inbox)]);
+    dove.rule("RFC822.SIZE", usize::MAX, Does::Sizes(Some(1)));
+    let (mut client, db) = (dove.client(), store());
+    client.answer_most = 1024 * 1024;
+    let job = Backfill::start(Arc::new(client), db.clone(), FAST);
+    let end = ended(&job);
+    assert_eq!(end.stalled, None, "not taken for offline");
+    for other in (0..20).filter(|other| *other != n) {
+        assert!(kept_alone(&db, other), "conversation {other}");
+    }
+    assert_eq!(kept(&db, n), None);
+    let times = dove
+        .bodies_asked()
+        .iter()
+        .filter(|(_, uid)| *uid == 15)
+        .count();
+    assert_eq!(times, 2, "with the others, and by itself");
+    remove(&db);
+}
+
+/// One large message, as its server says it is, still comes whole.
+#[test]
+fn a_very_large_message_still_arrives() {
+    let inbox = heavy(1, 30 * 1024 * 1024);
+    let size = inbox[0].raw.len();
+    let dove = Dove::start(Setup::default(), vec![("INBOX", inbox)]);
+    dove.rule("(UID BODYSTRUCTURE)", usize::MAX, Does::No("Not that one."));
+    let (client, db) = (Arc::new(dove.client()), store());
+    let job = Backfill::start(client.clone(), db.clone(), FAST);
+    assert!(ended(&job).done);
+    assert!(kept_alone(&db, 0));
+    assert!(client.downloaded() >= size as u64);
+    assert_eq!(dove.bodies_asked().len(), 1);
+    remove(&db);
 }

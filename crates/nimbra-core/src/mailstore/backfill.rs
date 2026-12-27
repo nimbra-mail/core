@@ -7,7 +7,7 @@
 //! user chose. The app decides when it runs (`Backfill::start`, or `backfill_step` step by
 //! step).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -16,7 +16,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::filling::Keeping;
-use super::network::{Extended, extend};
+use super::network::{Extended, extend, put_rows_right};
 use super::{
     MailStore, Read, WITH_CONTENTS, all_mail_of, locked, mailboxes, note_done, overlap, rows_of,
 };
@@ -293,6 +293,16 @@ const COUNT_EVERY: Duration = Duration::from_secs(2);
 const RETRY_FLOOR: Duration = Duration::from_secs(1);
 /// The longest wait between steps the server fails without a reason of the account's.
 const REFUSED_WAIT: Duration = Duration::from_secs(60);
+/// How often the fill tries to put its rows right (`all_right`) before it ends without.
+pub(super) const RIGHT_TRIES: usize = 5;
+/// How often in a run the threads of a folder numbered anew meanwhile are asked for again:
+/// a server that does so all the time never keeps the fill going.
+pub(super) const RENUMBERED_ROUNDS: usize = 2;
+
+/// The threads whose messages could not be had, passed over until the next run; true for
+/// those whose folder was numbered anew (`mail::Renumbered`), which may be asked for again
+/// before this one ends.
+pub(super) type Passed = HashMap<String, bool>;
 /// How long it goes at the usual pace, step by step, after the server slowed it down, went
 /// away or did not answer.
 const QUIET_FOR: Duration = Duration::from_secs(10 * 60);
@@ -314,7 +324,7 @@ const KEPT_AT_ONCE: usize = 1024 * 1024;
 /// Its requests go in the background (`quota::background`): they wait for what Gmail's
 /// rate limit leaves, and never before a request someone is waiting for.
 pub fn backfill_step(client: &mail::Client, db: &MailStore) -> Result<Step> {
-    let did = crate::quota::background(|| step(client, db, &mut HashSet::new()))?;
+    let did = crate::quota::background(|| step(client, db, &mut Passed::new()))?;
     if did.all_passed {
         // The next call would ask for the same again. What is kept is settled all the same.
         return settle(db);
@@ -361,7 +371,7 @@ impl Did {
 
 /// `backfill_step`, in the calling thread's context (`quota::background`). Threads in
 /// `passed` are passed over; one whose messages cannot be had joins them.
-fn step(client: &mail::Client, db: &MailStore, passed: &mut HashSet<String>) -> Result<Did> {
+fn step(client: &mail::Client, db: &MailStore, passed: &mut Passed) -> Result<Did> {
     let now = db.fill_listed()?;
     if now.listed && now.messages_listed {
         return keep_messages(client, db, passed);
@@ -402,14 +412,10 @@ pub(super) fn settle(db: &MailStore) -> Result<Step> {
 /// thread that changed while its messages were on their way is left for a later step; one
 /// whose messages cannot be had joins `passed`. Once none is left, what is kept is settled,
 /// then `Done`.
-fn keep_messages(
-    client: &mail::Client,
-    db: &MailStore,
-    passed: &mut HashSet<String>,
-) -> Result<Did> {
+fn keep_messages(client: &mail::Client, db: &MailStore, passed: &mut Passed) -> Result<Did> {
     let step = client.fill_threads().max(1);
     let mut wanted = db.wanted(passed.len() + step)?;
-    wanted.retain(|id| !passed.contains(id));
+    wanted.retain(|id| !passed.contains_key(id));
     wanted.truncate(step);
     if wanted.is_empty() {
         return Ok(Did::of(settle(db)?));
@@ -426,7 +432,7 @@ fn keep_messages(
         && db
             .wanted(passed.len() + 1)?
             .iter()
-            .all(|id| passed.contains(id))
+            .all(|id| passed.contains_key(id))
     {
         return Ok(Did::of(settle(db)?));
     }
@@ -444,8 +450,8 @@ fn keep_messages(
 pub(super) struct Kept {
     /// How many threads were kept with them.
     pub(super) count: usize,
-    /// The threads whose messages cannot be had.
-    pub(super) passed: Vec<String>,
+    /// The threads whose messages cannot be had, as `Passed` has them.
+    pub(super) passed: Vec<(String, bool)>,
     /// The server failed some of `passed`, rather than have them no more.
     pub(super) refused: bool,
     /// Why others were not read, when that is the account's or the connection's
@@ -484,8 +490,10 @@ pub(super) fn keep_fetched(
             // Gone from the server (IMAP answers it with no messages), or a message it
             // cannot read: passed over, never kept as a thread without messages.
             gone => {
-                kept.refused |= gone.is_err_and(|error| !mail::is_gone(&error));
-                kept.passed.push(id.clone());
+                let error = gone.err();
+                let renumbered = error.as_ref().is_some_and(|e| e.is::<mail::Renumbered>());
+                kept.refused |= error.is_some_and(|e| !renumbered && !mail::is_gone(&e));
+                kept.passed.push((id.clone(), renumbered));
             }
         }
     }
@@ -857,8 +865,13 @@ impl Teller<'_> {
 
 fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, manner: Manner) {
     let mut waits = Waits::new(manner, pace);
-    // Threads whose messages could not be had, passed over until the next run.
-    let mut passed = HashSet::new();
+    let mut passed = Passed::new();
+    // How often those of a folder numbered anew were asked for again.
+    let mut rounds = 0;
+    // How often more the rows may be put right (`all_right`): none, but once listed here, or
+    // in a run before that ended with messages still to come.
+    let unfinished = manner == Manner::Eager && db.wanted(1).is_ok_and(|wanted| !wanted.is_empty());
+    let mut looks = if unfinished { RIGHT_TRIES } else { 0 };
     let mut budget = Budget {
         limit: pace.daily_bytes,
         counted: client.downloaded(),
@@ -909,11 +922,41 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, manne
         teller.stepped();
         let listed = db.fill_listed().unwrap_or_default();
         let downloads = listed.listed && listed.messages_listed;
+        if !downloads && manner == Manner::Eager {
+            looks = RIGHT_TRIES;
+        }
         let overlaps = downloads && waits.eager(started);
         let step = if overlaps {
             overlap::keep_all(client, db, shared, &mut passed, &mut budget, &mut teller)
         } else {
             crate::quota::background_unless(&shared.hold, || step(client, db, &mut passed))
+        };
+        let renumbered = manner == Manner::Eager
+            && rounds < RENUMBERED_ROUNDS
+            && passed.values().any(|renumbered| *renumbered);
+        if renumbered && looks == 0 && matches!(&step, Ok(did) if did.step == Step::Done) {
+            looks = RIGHT_TRIES;
+        }
+        let step = match step {
+            Ok(did) if did.step == Step::Done && looks > 0 => {
+                let right = || all_right(client, db, &mut passed, renumbered);
+                match crate::quota::background_unless(&shared.hold, right) {
+                    // Once for each listing: what changes from here on is the app's to sync.
+                    Ok(right) => {
+                        looks = 0;
+                        rounds += usize::from(renumbered);
+                        Ok(if right { did } else { Did::kept() })
+                    }
+                    Err(error) if error.is::<crate::quota::Held>() => Err(error),
+                    // Tried again after a wait, as any step, but not for ever: every
+                    // message is here.
+                    Err(error) => {
+                        looks -= 1;
+                        if looks == 0 { Ok(did) } else { Err(error) }
+                    }
+                }
+            }
+            step => step,
         };
         budget.count(client, db);
         let took = started.elapsed();
@@ -991,6 +1034,30 @@ fn run(client: &mail::Client, db: &MailStore, pace: Pace, shared: &Shared, manne
         }
     }
     locked(&shared.control).progress.running = false;
+}
+
+/// Puts right the rows listed before all their conversation was found (`put_rows_right`),
+/// which takes their messages out of the store: left to the app's next sync, after the
+/// fill ended, those would stay away until opened. The threads of a folder numbered anew
+/// are wanted again when `renumbered`: that look at the feed reads the folder's new numbers.
+/// Whether no thread wants its messages after that, beyond those `passed` over. Blocking
+/// (network).
+fn all_right(
+    client: &mail::Client,
+    db: &MailStore,
+    passed: &mut Passed,
+    renumbered: bool,
+) -> Result<bool> {
+    match put_rows_right(client, db) {
+        // The app's next sync does it.
+        Err(error) if !waits(&error) => {}
+        done => done?,
+    }
+    if renumbered {
+        passed.retain(|_, renumbered| !*renumbered);
+    }
+    let wanted = db.wanted(passed.len() + 1)?;
+    Ok(wanted.iter().all(|id| passed.contains_key(id)))
 }
 
 /// Says in the log what the fill is at, and how far it has come: never what the mail says.

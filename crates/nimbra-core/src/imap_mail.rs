@@ -28,10 +28,10 @@
 //!   token is dropped and a new one asked for at the next try; a sign-in Microsoft has
 //!   ended stops it for good.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -39,7 +39,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::imap_compress::{Ask as CompressAsk, Wire};
+use crate::imap_compress::{ANSWER_MOST, Ask as CompressAsk, TooLarge, Wire};
 use crate::listing;
 use crate::mail::{
     Change, Changes, Draft, DraftGone, Errors, HistoryExpired, Label, MayHaveArrived, Message, Met,
@@ -238,6 +238,12 @@ const ROW_TEXT_BYTES: usize = 2048;
 const SHORT_PREVIEW: usize = 40;
 /// How much of an HTML version a short preview is made again from (`fill_previews`).
 const HTML_PREVIEW_BYTES: usize = 32 * 1024;
+/// How many of a folder's short previews are made again in one turn of the background
+/// connection (`fill_previews`).
+const PREVIEWS_A_TURN: usize = 100;
+/// How long after a check began on its short previews it still begins a turn of them, or
+/// waits for the connection, all folders together.
+const PREVIEWS_FOR: Duration = Duration::from_secs(3);
 /// What address suggestions need of a message: who it was from and to, and when.
 const PEOPLE_FETCH: &str = "(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO CC DATE)])";
 /// Messages a page of `people_page` fetches.
@@ -2410,10 +2416,19 @@ fn next_retry(retry: Duration) -> Duration {
 /// A lock taken in the order it was asked for. A `Mutex` may give it again and again to
 /// the one that lets it go and takes it at once, while another waits.
 struct Turns<T> {
-    /// The next turn to give out, and whose it is.
-    turns: Mutex<(u64, u64)>,
+    turns: Mutex<Order>,
     changed: Condvar,
     held: Mutex<T>,
+}
+
+#[derive(Default)]
+struct Order {
+    /// The next turn to give out.
+    next: u64,
+    /// Whose turn it is.
+    now: u64,
+    /// Turns given up before they came (`Turns::lock_within`): passed over.
+    given_up: BTreeSet<u64>,
 }
 
 /// `Turns` held. The lock is let go before the turn passes on (the fields' order).
@@ -2435,26 +2450,34 @@ impl<T> Turns<T> {
 
     fn lock(&self) -> Turn<'_, T> {
         let mut turns = self.turns.lock().unwrap();
-        let mine = turns.0;
-        turns.0 += 1;
+        let mine = turns.next;
+        turns.next += 1;
         let turns = self
             .changed
-            .wait_while(turns, |(_, now)| *now != mine)
+            .wait_while(turns, |turns| turns.now != mine)
             .unwrap();
         self.take(turns)
     }
 
-    /// `lock`, unless someone has it.
-    fn try_lock(&self) -> Option<Turn<'_, T>> {
+    /// `lock`, unless its turn has not come within `wait`: it is then given up, and those
+    /// who asked after it go on without it.
+    fn lock_within(&self, wait: Duration) -> Option<Turn<'_, T>> {
         let mut turns = self.turns.lock().unwrap();
-        if turns.0 != turns.1 {
+        let mine = turns.next;
+        turns.next += 1;
+        let (mut turns, _) = self
+            .changed
+            .wait_timeout_while(turns, wait, |turns| turns.now != mine)
+            .unwrap();
+        // Whatever the clock says, a turn that came is taken: nobody else would pass it on.
+        if turns.now != mine {
+            turns.given_up.insert(mine);
             return None;
         }
-        turns.0 += 1;
         Some(self.take(turns))
     }
 
-    fn take(&self, turns: std::sync::MutexGuard<'_, (u64, u64)>) -> Turn<'_, T> {
+    fn take(&self, turns: std::sync::MutexGuard<'_, Order>) -> Turn<'_, T> {
         drop(turns);
         let _passes = Passes(self);
         Turn {
@@ -2467,13 +2490,21 @@ impl<T> Turns<T> {
     #[cfg(test)]
     fn asked(&self) -> u64 {
         let turns = self.turns.lock().unwrap();
-        turns.0 - turns.1
+        turns.next - turns.now - turns.given_up.len() as u64
     }
 }
 
 impl<T> Drop for Passes<'_, T> {
     fn drop(&mut self) {
-        self.0.turns.lock().unwrap().1 += 1;
+        let mut turns = self.0.turns.lock().unwrap();
+        turns.now += 1;
+        while let Some(given_up) = turns.given_up.first().copied()
+            && given_up == turns.now
+        {
+            turns.given_up.pop_first();
+            turns.now += 1;
+        }
+        drop(turns);
         self.0.changed.notify_all();
     }
 }
@@ -2511,6 +2542,11 @@ impl std::error::Error for NotIndexed {}
 struct Older {
     /// The folder's UIDVALIDITY when they were read.
     validity: u32,
+    /// The oldest one indexed that they come right before. Moved down with each batch only
+    /// once that is in the index, so none is ever passed over: not one whose rows were lost
+    /// with the connection, nor those between when the folder was indexed again from its
+    /// newest meanwhile.
+    below: u32,
     /// Oldest first.
     uids: Vec<u32>,
     /// They reach the folder's first message.
@@ -2518,9 +2554,9 @@ struct Older {
 }
 
 impl Older {
-    /// Whether they are those next to be indexed, below `oldest`.
+    /// Whether they are those next to be indexed, right below `oldest`.
     fn stands(&self, validity: u32, oldest: u32) -> bool {
-        self.validity == validity && self.uids.last().is_some_and(|last| *last < oldest)
+        self.validity == validity && self.below == oldest && !self.uids.is_empty()
     }
 }
 
@@ -2629,8 +2665,8 @@ impl<S: Read + Write> Fetcher<'_, S> {
                 "nimbra: imap: a message's folder has another UIDVALIDITY now \
                  ({validity} when it was read, {current} on the server)"
             );
-            bail!(crate::mail::Answered::gone(
-                "That message is not here any more."
+            return Err(crate::mail::Renumbered::gone(
+                "That message is not here any more.",
             ));
         }
         let fetched = self.session.uid_fetch(uid.to_string(), BODIES)?;
@@ -2783,6 +2819,12 @@ pub struct Client {
     ahead_batch: AtomicUsize,
     /// How many bytes of messages the fill's next request asks for (`next_request`).
     request_bytes: AtomicUsize,
+    /// The sizes this server says its messages have are not to be gone by: an answer came to
+    /// far more than they add up to (`fetch_wanted`). Until the app restarts, the fill then
+    /// fetches its messages one by one, as those whose size is not known.
+    sizes_doubted: AtomicBool,
+    /// The most read of one answer: `ANSWER_MOST`, less in a test.
+    answer_most: u64,
     /// The last few searches' totals, for their counts without asking the server again.
     search_totals: Mutex<SearchTotals>,
     /// What the server makes of the words in a search, by what asked it (`Asked::probe`).
@@ -3143,6 +3185,8 @@ impl Client {
             kept_db: Mutex::default(),
             ahead_batch: AtomicUsize::new(AHEAD_LEAST),
             request_bytes: AtomicUsize::new(REQUEST_FIRST),
+            sizes_doubted: AtomicBool::new(false),
+            answer_most: ANSWER_MOST,
             search_totals: Mutex::default(),
             heeds: Mutex::default(),
             folders: Mutex::new(None),
@@ -3376,6 +3420,13 @@ impl Client {
                 Err(error) if broken(&error) => {
                     *slot = None;
                     *self.folders.lock().unwrap() = None;
+                    // Asked again, it would be as large. Not offline: only what was asked
+                    // for cannot be had.
+                    if too_large(&error) {
+                        let host = &self.servers.imap.host;
+                        return Err(error
+                            .context(format!("{host} sent more than Nimbra reads in one answer")));
+                    }
                     if attempt == 0 && again {
                         continue;
                     }
@@ -3457,11 +3508,12 @@ impl Client {
             let servers = self.servers.clone();
             let secret = secret.clone();
             let account = self.account.clone();
+            let most = self.answer_most;
             let before = known.as_ref().map(|k| k.before.clone());
             hedged(HEDGE_AFTER, move || {
                 let stream = secure_stream(&servers)?;
                 let socket = stream.sock.try_clone().ok();
-                let wire = Wire::new(stream);
+                let wire = Wire::new(stream, most);
                 let ask = wire.ask();
                 let (session, before) =
                     sign_in_knowing(&servers, &secret, &account, wire, before.as_deref())?;
@@ -4171,6 +4223,16 @@ impl Client {
         }
     }
 
+    /// The server numbered `name` anew, which the index still has as `validity`: the next
+    /// look for changes takes it in, though the folder was looked at a moment ago.
+    fn look_again(&self, name: &str, validity: u32) {
+        let mut state = self.state.lock().unwrap();
+        let known = state.folders.get_mut(name);
+        if let Some(known) = known.filter(|known| known.uid_validity == validity) {
+            known.synced = None;
+        }
+    }
+
     /// Whether LIST-STATUS's `status` of `folder` (`list_statuses`) shows nothing moved since
     /// its last look, so the look needs no SELECT: only with CONDSTORE, as `unchanged`.
     fn stands_by_status(&self, folder: &Folder, status: &::imap::types::Mailbox) -> bool {
@@ -4468,8 +4530,14 @@ impl Client {
     /// background connection: the server's own (PREVIEW), and where that is short too, from
     /// the start of the HTML version (`HTML_PREVIEW_BYTES`). The threads they made longer go
     /// in the feed. Each row is tried once: what fails or comes out no better is left.
+    ///
+    /// The inbox's first, the newest `PREVIEWS_A_TURN` of a folder at a time, the connection
+    /// let go in between. Read with the change feed, so a check waits for it: none begins,
+    /// nor waits for the connection, past `PREVIEWS_FOR`, and the rest is left due for the
+    /// next check.
     fn fill_previews(&self) {
-        let folders: Vec<String> = {
+        let until = Instant::now() + PREVIEWS_FOR;
+        let mut folders: Vec<String> = {
             let state = self.state.lock().unwrap();
             state
                 .folders
@@ -4478,106 +4546,130 @@ impl Client {
                 .map(|(name, _)| name.clone())
                 .collect()
         };
+        folders.sort_by_key(|name| !name.eq_ignore_ascii_case("INBOX"));
         for folder in folders {
-            // Read with the change feed, so a check waits for it: once the check was given
-            // up, the rest is left due for the next time.
-            if crate::quota::go_on().is_err() {
+            while self.fill_some_previews(&folder, until) {
+                if Instant::now() >= until {
+                    return;
+                }
+            }
+            // Out of time, or the check given up.
+            if Instant::now() >= until || crate::quota::go_on().is_err() {
                 return;
             }
-            let lock = self.folder_lock(&folder);
-            let (validity, due) = {
-                let _indexing = lock.lock().unwrap();
-                let mut state = self.state.lock().unwrap();
-                let Some(known) = state.folders.get_mut(&folder) else {
-                    continue;
-                };
-                let due: HashMap<u32, PreviewDue> = known
-                    .messages
-                    .iter_mut()
-                    .filter(|(_, entry)| entry.preview_due.is_some())
-                    .filter_map(|(uid, entry)| Some((*uid, entry.preview_due.take()?)))
-                    .collect();
-                (known.uid_validity, due)
-            };
-            let mut uids: Vec<u32> = due.keys().copied().collect();
-            uids.sort_unstable();
-            let found = crate::quota::background(|| {
-                let work = |connection: &mut Connection| {
-                    let mailbox = Self::select(connection, &folder)?;
-                    if mailbox.uid_validity.unwrap_or(0) != validity {
-                        return Ok(Vec::new());
-                    }
-                    let mut found = Vec::new();
-                    if connection.abilities.preview {
-                        for batch in uids.chunks(100) {
-                            let set = batch.iter().map(u32::to_string).collect::<Vec<_>>();
-                            let command = format!("UID FETCH {} (UID PREVIEW)", set.join(","));
-                            let (reply, done) = connection.session.run(command)?;
-                            for (uid, text) in previews(reply.get(..done).unwrap_or_default()) {
-                                let alternative = due.get(&uid).is_some_and(|d| d.alternative);
-                                found.push((uid, crate::mime::plain_snippet(&text, alternative)));
-                            }
-                        }
-                    }
-                    // Still short: from the start of the HTML versions.
-                    let made: HashSet<u32> = found
-                        .iter()
-                        .filter(|(_, preview)| preview.chars().count() >= SHORT_PREVIEW)
-                        .map(|(uid, _)| *uid)
-                        .collect();
-                    let html: Vec<(u32, &HtmlPart)> = uids
-                        .iter()
-                        .filter(|uid| !made.contains(uid))
-                        .filter_map(|uid| Some((*uid, due.get(uid)?.html.as_ref()?)))
-                        .collect();
-                    found.extend(self.html_previews(connection, &folder, &html)?);
-                    Ok(found)
-                };
-                // A shared mailbox has its one connection alone (`shared_mailbox`).
-                if self.delegate.is_some() {
-                    return Some(self.with(true, work));
-                }
-                // Never waited for: the fill can hold the background connection a minute
-                // at a time on a slow server, and a check would wait with it. (Taken only
-                // after the folder's lock is let go: the fill takes them the other way.)
-                let mut slot = self.background.try_lock()?;
-                Some(self.run_on(&mut slot, true, work))
-            });
-            let found = match found {
-                Some(Ok(found)) => found,
-                // Busy, or the check given up: due again, for the next time.
-                None => {
-                    self.previews_due_again(&folder, validity, due);
-                    return;
-                }
-                Some(Err(error)) if error.is::<crate::quota::Held>() => {
-                    self.previews_due_again(&folder, validity, due);
-                    return;
-                }
-                Some(Err(_)) => continue,
-            };
+        }
+    }
+
+    /// One turn of `fill_previews` in `folder`, which waits for the connection until `until`
+    /// at most. False when no other is to follow there now.
+    fn fill_some_previews(&self, folder: &str, until: Instant) -> bool {
+        if crate::quota::go_on().is_err() {
+            return false;
+        }
+        let lock = self.folder_lock(folder);
+        let (validity, due) = {
             let _indexing = lock.lock().unwrap();
             let mut state = self.state.lock().unwrap();
-            let Some(known) = state.folders.get_mut(&folder) else {
+            let Some(known) = state.folders.get_mut(folder) else {
+                return false;
+            };
+            let due: HashMap<u32, PreviewDue> = known
+                .messages
+                .iter_mut()
+                .rev()
+                .filter(|(_, entry)| entry.preview_due.is_some())
+                .take(PREVIEWS_A_TURN)
+                .filter_map(|(uid, entry)| Some((*uid, entry.preview_due.take()?)))
+                .collect();
+            (known.uid_validity, due)
+        };
+        if due.is_empty() {
+            return false;
+        }
+        let mut uids: Vec<u32> = due.keys().copied().collect();
+        uids.sort_unstable();
+        let found = crate::quota::background(|| {
+            let work = |connection: &mut Connection| {
+                let mailbox = Self::select(connection, folder)?;
+                if mailbox.uid_validity.unwrap_or(0) != validity {
+                    return Ok(Vec::new());
+                }
+                let mut found = Vec::new();
+                if connection.abilities.preview {
+                    for batch in uids.chunks(100) {
+                        let set = batch.iter().map(u32::to_string).collect::<Vec<_>>();
+                        let command = format!("UID FETCH {} (UID PREVIEW)", set.join(","));
+                        let (reply, done) = connection.session.run(command)?;
+                        for (uid, text) in previews(reply.get(..done).unwrap_or_default()) {
+                            let alternative = due.get(&uid).is_some_and(|d| d.alternative);
+                            found.push((uid, crate::mime::plain_snippet(&text, alternative)));
+                        }
+                    }
+                }
+                // Still short: from the start of the HTML versions.
+                let made: HashSet<u32> = found
+                    .iter()
+                    .filter(|(_, preview)| preview.chars().count() >= SHORT_PREVIEW)
+                    .map(|(uid, _)| *uid)
+                    .collect();
+                let html: Vec<(u32, &HtmlPart)> = uids
+                    .iter()
+                    .filter(|uid| !made.contains(uid))
+                    .filter_map(|uid| Some((*uid, due.get(uid)?.html.as_ref()?)))
+                    .collect();
+                found.extend(self.html_previews(connection, folder, &html)?);
+                Ok(found)
+            };
+            // A shared mailbox has its one connection alone (`shared_mailbox`).
+            if self.delegate.is_some() {
+                return Some(self.with(true, work));
+            }
+            // Not waited for long: a download asks for about a second of mail at a time
+            // and lets it go, but on a slow server one request can take a minute, and a
+            // check would wait with it. (Taken only after the folder's lock is let go:
+            // the fill takes them the other way.)
+            let wait = until.saturating_duration_since(Instant::now());
+            let mut slot = self.background.lock_within(wait)?;
+            Some(self.run_on(&mut slot, true, work))
+        });
+        let found = match found {
+            Some(Ok(found)) => found,
+            // Busy: due again, for the next time.
+            None => {
+                self.previews_due_again(folder, validity, due);
+                return false;
+            }
+            // As well when the check was given up, the connection lost or the account held
+            // back. What the server refused is not asked for again.
+            Some(Err(error)) => {
+                if fails_all(error).is_some() {
+                    self.previews_due_again(folder, validity, due);
+                }
+                return false;
+            }
+        };
+        let _indexing = lock.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        let Some(known) = state.folders.get_mut(folder) else {
+            return false;
+        };
+        if known.uid_validity != validity {
+            return false;
+        }
+        let mut touched = Vec::new();
+        for (uid, preview) in found {
+            let Some(entry) = known.messages.get_mut(&uid) else {
                 continue;
             };
-            if known.uid_validity != validity {
-                continue;
-            }
-            let mut touched = Vec::new();
-            for (uid, preview) in found {
-                let Some(entry) = known.messages.get_mut(&uid) else {
-                    continue;
-                };
-                if preview.chars().count() > entry.snippet.chars().count() {
-                    entry.snippet = preview;
-                    touched.push(entry.thread.clone());
-                }
-            }
-            for thread in touched {
-                state.note(&thread, Arrival::No);
+            if preview.chars().count() > entry.snippet.chars().count() {
+                entry.snippet = preview;
+                touched.push(entry.thread.clone());
             }
         }
+        for thread in touched {
+            state.note(&thread, Arrival::No);
+        }
+        true
     }
 
     /// Puts back the previews `fill_previews` took for a folder and could not fill now, when
@@ -4709,16 +4801,19 @@ impl Client {
             let (uids, whole) = uids_before(&mut connection.session, oldest, ask)?;
             *older = Older {
                 validity,
+                below: oldest,
                 uids,
                 whole,
             };
         }
-        let uids = older.uids.split_off(older.uids.len().saturating_sub(count));
-        let whole = older.whole && older.uids.is_empty();
+        // They stay in `older` until they are in the index: this may fail, and be run again.
+        let from = older.uids.len().saturating_sub(count);
+        let uids = &older.uids[from..];
+        let (first, whole) = (uids.first().copied(), older.whole && from == 0);
         let rows = self.fetch_rows_by(
             connection,
             folder,
-            &uids,
+            uids,
             if count > MORE { UIDS_AT_ONCE } else { MORE },
         )?;
         if connection.validity != validity {
@@ -4727,10 +4822,15 @@ impl Client {
         let taken = self.state.lock().unwrap().take_older(
             &folder.name,
             (validity, generation),
-            (uids.first().copied(), whole),
+            (first, whole),
             rows,
         );
-        Ok(taken.then_some(!uids.is_empty()))
+        if !taken {
+            return Ok(None);
+        }
+        older.uids.truncate(from);
+        older.below = first.unwrap_or(oldest);
+        Ok(Some(first.is_some()))
     }
 
     /// Where the fill's pages of All Mail index ahead of what they list: how far back the
@@ -4804,7 +4904,10 @@ impl Client {
     }
 
     /// Indexes one batch more of the folder indexed the least far back, the connection let
-    /// go after for whoever waits for it. False when all are, back to `cutoff`.
+    /// go after for whoever waits for it. False when all are, back to `cutoff`. Fails when
+    /// the server numbered the folder anew meanwhile, for the fill to try again after a wait:
+    /// one that does each time would otherwise keep this going for ever. (With the same
+    /// numbers it ends: `uids_before` always has older ones, or that there are none.)
     fn index_next(
         &self,
         folders: &[Folder],
@@ -4818,19 +4921,29 @@ impl Client {
                 .iter()
                 .filter_map(|folder| {
                     let known = state.folders.get(&folder.name).filter(|k| !k.whole())?;
-                    Some((known.edge_ms().unwrap_or(i64::MAX), folder))
+                    Some((
+                        known.edge_ms().unwrap_or(i64::MAX),
+                        folder,
+                        known.uid_validity,
+                    ))
                 })
-                .filter(|(edge, _)| *edge >= cutoff)
-                .max_by_key(|(edge, _)| *edge)
-                .map(|(_, folder)| folder)
+                .filter(|(edge, ..)| *edge >= cutoff)
+                .max_by_key(|(edge, ..)| *edge)
+                .map(|(_, folder, validity)| (folder, validity))
         };
-        let Some(folder) = next else {
+        let Some((folder, validity)) = next else {
             return Ok(false);
         };
         let older = older.entry(folder.name.clone()).or_default();
         self.with(true, |connection| {
             self.index_batch(connection, folder, older)
         })?;
+        let anew = |known: &Indexed| known.uid_validity != validity;
+        let state = self.state.lock().unwrap();
+        if state.folders.get(&folder.name).is_some_and(anew) {
+            bail!("a folder was numbered anew while it was indexed");
+        }
+        drop(state);
         // The folder's lock is not handed on in turn: a look at the inbox waiting for it
         // gets it now.
         std::thread::sleep(Duration::from_millis(1));
@@ -7927,6 +8040,9 @@ impl Client {
         wanted: &mut [Vec<Wanted>],
         open: &mut Option<usize>,
     ) -> Result<()> {
+        if self.sizes_doubted.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let mut theirs: Vec<&mut Wanted> = wanted
             .iter_mut()
             .flatten()
@@ -7992,14 +8108,19 @@ impl Client {
     /// request's as it comes: what came before a failure stays, and counts as downloaded.
     /// Those it leaves out are for `raw` to fetch one by one. False when the folder has
     /// another UIDVALIDITY now. Fails with what ends the step (`fails_all`).
+    ///
+    /// The sizes are what the server says: once more came than the step was to have (`step`),
+    /// or a request's answer had nothing to do with them, it asks for no more.
     fn fetch_wanted<'w, W: Iterator<Item = &'w Wanted>>(
         &self,
         folder: &Folder,
         validity: u32,
         wanted: impl Fn() -> W,
         fetched: &mut HashMap<String, Arc<Vec<u8>>>,
+        step: &mut Came,
     ) -> Result<bool> {
-        let mut keep = |uid: u32, raw: Vec<u8>| {
+        let mut keep = |uid: u32, raw: Vec<u8>, step: &mut Came| {
+            step.bytes += raw.len();
             self.downloaded
                 .fetch_add(raw.len() as u64, Ordering::Relaxed);
             fetched.insert(message_key(&folder.name, validity, uid), Arc::new(raw));
@@ -8011,30 +8132,42 @@ impl Client {
         // The newest first, as they are wanted.
         whole.sort_unstable_by(|a, b| b.cmp(a));
         while !whole.is_empty() {
+            if step.ends() {
+                return Ok(true);
+            }
+            let before = step.bytes;
             let most = self.request_bytes.load(Ordering::Relaxed);
             let part: Vec<(u32, usize)> = whole.drain(..one_request(&whole, most)).collect();
             let mut uids: Vec<u32> = part.iter().map(|(uid, _)| *uid).collect();
             uids.sort_unstable();
             let took = self.fetch_numbered(folder, validity, &uids, BODIES, &mut |fetch| {
                 if let (Some(uid), Some(body)) = (fetch.uid, fetch.body()) {
-                    keep(uid, body.to_vec());
+                    keep(uid, body.to_vec(), step);
                 }
             })?;
             let Some(took) = took else {
                 return Ok(false);
             };
+            // Cut off for its size (`fetch_numbered`), or let through all the same.
+            if part.len() > 1 && step.bytes - before > 2 * REQUEST_MOST {
+                self.doubt_sizes();
+            }
+            step.cut |= self.sizes_doubted.load(Ordering::Relaxed);
             let bytes = part.iter().map(|(_, size)| size).sum();
             self.request_bytes
                 .store(next_request(most, bytes, took), Ordering::Relaxed);
         }
         for (uid, slim) in wanted().filter_map(|w| Some((w.uid, w.slim.as_ref()?))) {
+            if step.ends() {
+                return Ok(true);
+            }
             let raw = self.with_free(|c| {
                 let before = c.wire.read();
                 let raw = c.fetcher().slim(&folder.name, validity, uid, slim);
                 raw.inspect_err(|_| self.count_lost(c, before))
             });
             match raw.map_err(fails_all) {
-                Ok(Some(raw)) => keep(uid, raw),
+                Ok(Some(raw)) => keep(uid, raw, step),
                 Ok(None) | Err(None) => {}
                 Err(Some(error)) => return Err(error),
             }
@@ -8042,12 +8175,23 @@ impl Client {
         Ok(true)
     }
 
+    /// From now on the fill goes by no size this server says (`sizes_doubted`).
+    fn doubt_sizes(&self) {
+        if !self.sizes_doubted.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "nimbra: the mail server sends far more than the sizes it says; older mail is \
+                 fetched one message at a time"
+            );
+        }
+    }
+
     /// Fetches `query` for these messages of `folder`, whose UIDVALIDITY was `validity` when
     /// their UIDs were read: none, and nothing given to `take`, when it is another now, and
     /// otherwise how long it took, once it had the connection. That is let go after, for
     /// whoever waits for it.
     /// Fails with what ends the fill's step (`fails_all`); anything else only leaves these
-    /// messages out.
+    /// messages out. An answer to several of them cut off for its size (`TooLarge`) is one
+    /// not to be asked for again: their sizes are doubted from then on.
     fn fetch_numbered(
         &self,
         folder: &Folder,
@@ -8076,6 +8220,9 @@ impl Client {
             took = began.elapsed();
             Ok(())
         });
+        if uids.len() > 1 && asked.as_ref().is_err_and(too_large) {
+            self.doubt_sizes();
+        }
         match asked.map_err(fails_all) {
             Ok(()) | Err(None) => Ok(stands.then_some(took)),
             Err(Some(error)) => Err(error),
@@ -8091,15 +8238,18 @@ impl Client {
         let raw = self.with_free(|connection| {
             let before = connection.wire.read();
             let raw = connection.fetcher().raw(&folder, validity, uid);
-            raw.inspect_err(|_| self.count_lost(connection, before))?
-                .ok_or_else(|| {
-                    eprintln!(
-                        "nimbra: imap: the server has no message with UID {uid} in its folder"
-                    );
-                    anyhow!(crate::mail::Answered::gone(
-                        "That message is not here any more."
-                    ))
-                })
+            raw.inspect_err(|error| {
+                self.count_lost(connection, before);
+                if error.is::<crate::mail::Renumbered>() {
+                    self.look_again(&folder, validity);
+                }
+            })?
+            .ok_or_else(|| {
+                eprintln!("nimbra: imap: the server has no message with UID {uid} in its folder");
+                anyhow!(crate::mail::Answered::gone(
+                    "That message is not here any more."
+                ))
+            })
         })?;
         self.downloaded
             .fetch_add(raw.len() as u64, Ordering::Relaxed);
@@ -9123,7 +9273,8 @@ impl Provider for Client {
     /// In the background (the fill), each thread's copies as `thread` finds them, then
     /// their messages a few requests for each folder rather than one or two for each
     /// message. Only as many threads as come within `step_bytes` (the first always): the
-    /// rest are for the next step. Cut short (paused, offline, the rate limit), the threads
+    /// rest are for the next step, as are those not come yet when what came passed that, the
+    /// first aside: its messages are then read one by one. Cut short (paused, offline, the rate limit), the threads
     /// whose messages had all come are given all the same, and each other fails with why.
     /// Otherwise one thread at a time, as `thread`.
     fn threads(&self, ids: &[String]) -> Vec<Result<Vec<Message>>> {
@@ -9171,6 +9322,7 @@ impl Provider for Client {
             },
         };
         // Each thread's messages, and the folders they are in.
+        let doubted = self.sizes_doubted.load(Ordering::Relaxed);
         let mut folders: Vec<Folder> = Vec::new();
         let mut copies: Vec<Option<Vec<(Folder, u32, Entry)>>> = Vec::new();
         let mut wanted: Vec<Vec<Wanted>> = Vec::new();
@@ -9190,7 +9342,7 @@ impl Provider for Client {
                                 folders.len() - 1
                             }),
                             uid,
-                            size: entry.size.map(|size| size as usize),
+                            size: entry.size.filter(|_| !doubted).map(|size| size as usize),
                             slim: None,
                         }
                     })
@@ -9213,56 +9365,73 @@ impl Provider for Client {
                 break;
             }
         }
+        let most = step_bytes(FILLING.load(Ordering::Relaxed));
+        let sizes = || {
+            let threads = wanted.iter();
+            threads.map(|thread| thread.iter().map(Wanted::bytes).sum::<usize>())
+        };
         let taken = match &ended {
             Some(_) => ids.len(),
-            None => within(
-                wanted
-                    .iter()
-                    .map(|thread| thread.iter().map(Wanted::bytes).sum()),
-                step_bytes(FILLING.load(Ordering::Relaxed)),
-            ),
+            None => within(sizes(), most),
+        };
+        // The first thread is taken whatever its size: it may be more than a step has.
+        let mut step = Came {
+            bytes: 0,
+            most: most.max(sizes().take(taken).sum()),
+            cut: false,
         };
         let mut fetched: HashMap<String, Arc<Vec<u8>>> = HashMap::new();
         let mut order: Vec<usize> = (0..folders.len()).collect();
         order.sort_by_key(|at| Some(*at) != open);
         for at in order {
-            if ended.is_some() {
+            if ended.is_some() || step.ends() {
                 break;
             }
             let theirs = || wanted[..taken].iter().flatten().filter(|w| w.folder == at);
-            match self.fetch_wanted(&folders[at], number(at), theirs, &mut fetched) {
+            match self.fetch_wanted(&folders[at], number(at), theirs, &mut fetched, &mut step) {
                 Ok(true) => {}
                 Ok(false) => {
+                    self.look_again(&folders[at].name, number(at));
                     renumbered.insert(at);
                 }
                 Err(error) => ended = Some(error),
             }
         }
-        copies
-            .into_iter()
-            .zip(&wanted)
-            .take(taken)
-            .map(|(copies, wanted)| {
+        let came = |wanted: &[Wanted], fetched: &HashMap<String, Arc<Vec<u8>>>| {
+            wanted.iter().all(|w| {
+                let folder = &folders[w.folder].name;
+                fetched.contains_key(&message_key(folder, number(w.folder), w.uid))
+            })
+        };
+        let before = self.downloaded();
+        let mut threads = Vec::new();
+        for (copies, wanted) in copies.into_iter().zip(&wanted).take(taken) {
+            let came = came(wanted, &fetched);
+            // Those read one by one count as well.
+            let alone = (self.downloaded() - before) as usize;
+            let ends = step.ends() || step.bytes + alone > step.most;
+            if ended.is_none() && ends && !came && !threads.is_empty() {
+                break;
+            }
+            let read = || {
                 let Some(copies) = copies else {
                     bail!("unexpected thread id");
                 };
                 if wanted.iter().any(|w| renumbered.contains(&w.folder)) {
-                    bail!(crate::mail::Answered::gone(
-                        "That conversation is not here any more."
+                    return Err(crate::mail::Renumbered::gone(
+                        "That conversation is not here any more.",
                     ));
                 }
-                if let Some(error) = &ended {
-                    let came = |w: &Wanted| {
-                        let folder = &folders[w.folder].name;
-                        fetched.contains_key(&message_key(folder, number(w.folder), w.uid))
-                    };
-                    if !wanted.iter().all(came) {
-                        return Err(again(error));
-                    }
+                if let Some(error) = &ended
+                    && !came
+                {
+                    return Err(again(error));
                 }
                 self.read_copies_from(copies, &numbers, &mut fetched)
-            })
-            .collect()
+            };
+            threads.push(read());
+        }
+        threads
     }
 
     fn fill_threads(&self) -> usize {
@@ -10649,6 +10818,19 @@ fn broken(error: &anyhow::Error) -> bool {
     })
 }
 
+/// The answer was cut off for its size (`TooLarge`): `broken` too, as the rest of it is
+/// still to come on that connection.
+fn too_large(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let io = match cause.downcast_ref::<::imap::Error>() {
+            Some(::imap::Error::Io(io)) => Some(io),
+            _ => cause.downcast_ref::<std::io::Error>(),
+        };
+        io.and_then(|io| io.get_ref())
+            .is_some_and(|inner| inner.is::<TooLarge>())
+    })
+}
+
 /// The connection's replies came out of step with its commands (`broken`).
 fn out_of_step(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
@@ -10943,11 +11125,28 @@ struct Wanted {
 }
 
 impl Wanted {
-    /// About what it takes to fetch it.
+    /// About what it takes to fetch it: a size not known counts as a large one.
     fn bytes(&self) -> usize {
         self.slim
             .as_ref()
-            .map_or(self.size.unwrap_or(0), |slim| slim.bytes)
+            .map_or(self.size.unwrap_or(SLIM_FROM), |slim| slim.bytes)
+    }
+}
+
+/// What came of the messages one step of the fill asked for, whatever their sizes were said
+/// to be.
+struct Came {
+    bytes: usize,
+    /// The most the step is to have (`step_bytes`).
+    most: usize,
+    /// An answer had nothing to do with the sizes said (`Client::sizes_doubted`).
+    cut: bool,
+}
+
+impl Came {
+    /// The step asks for no more messages together.
+    fn ends(&self) -> bool {
+        self.cut || self.bytes > self.most
     }
 }
 
@@ -11471,7 +11670,9 @@ fn newest_uids<S: Read + Write>(
 /// The UIDs of the `count` messages of the selected folder just older than the one with
 /// UID `uid`, oldest first, and whether they reach its first message. By position, as
 /// `newest_uids`: where `uid` is, then the messages before it. When it is gone, or moved
-/// between the two (a message before it went meanwhile), by UID SEARCH instead.
+/// between the two (a message before it went meanwhile), or the server gives none of those
+/// before it, though it has some by its own count, by UID SEARCH instead. So there is always
+/// one older, or it is said that there are none: whoever asks on and on ends.
 fn uids_before<S: Read + Write>(
     session: &mut ::imap::Session<S>,
     uid: u32,
@@ -11505,7 +11706,9 @@ fn uids_before<S: Read + Write>(
                 .collect();
             uids.sort_unstable();
             uids.dedup();
-            return Ok((uids, first == 1));
+            if !uids.is_empty() {
+                return Ok((uids, first == 1));
+            }
         }
     }
     let mut uids: Vec<u32> = session
@@ -14533,10 +14736,13 @@ mod tests {
         .collect();
         answers.extend(after.iter().map(|a| a.to_vec()));
         let sent = Arc::<Mutex<Vec<u8>>>::default();
-        let stream = Wire::new(Turns {
-            answers,
-            sent: sent.clone(),
-        });
+        let stream = Wire::new(
+            Turns {
+                answers,
+                sent: sent.clone(),
+            },
+            ANSWER_MOST,
+        );
         let ask = stream.ask();
         let session = sign_in(&servers, &Secret::Password("pw".into()), "acct", stream).unwrap();
         (session, ask, sent)
@@ -14726,6 +14932,19 @@ mod tests {
             uids_before(&mut session, 30, 100).unwrap(),
             (vec![10, 20], true)
         );
+
+        // A server that gives only the one known of those asked for, though it is not the
+        // first: searched, whether the range went back to the first message or not.
+        for (at, count) in [(400, 100), (3, 100)] {
+            let mut answers = uid_answers("a3", [(at, 5000)]);
+            answers.push_str(&uid_answers("a4", [(at, 5000)]));
+            answers.push_str("* SEARCH 10 20\r\na5 OK done\r\n");
+            let mut session = scripted_session(&answers);
+            assert_eq!(
+                uids_before(&mut session, 5000, count).unwrap(),
+                (vec![10, 20], true)
+            );
+        }
 
         // The first message: nothing older, one command.
         let mut session = scripted_session(&uid_answers("a3", [(1, 30)]));
@@ -17901,46 +18120,83 @@ mod tests {
         );
     }
 
-    /// Previews are made with the change feed, which a check waits for: never waiting for
-    /// the background connection (the fill holds it a minute at a time on a slow server),
-    /// nor once the check was given up; what is not made stays due.
+    /// Previews are made with the change feed, which a check waits for: it waits for a busy
+    /// background connection only so long (the fill holds it a minute at a time on a slow
+    /// server), however many folders have some due, and not at all once the check was given
+    /// up; what is not made stays due.
     #[test]
-    fn previews_never_wait_for_a_busy_connection_or_a_check_given_up() {
+    fn previews_wait_only_so_long_for_a_busy_connection_and_never_once_given_up() {
         let client = Arc::new(offline_client());
-        let mut due = entry("<a@x>", "t", 1, true);
-        due.preview_due = Some(PreviewDue {
-            alternative: false,
-            html: None,
-        });
-        client.state.lock().unwrap().folders.insert(
-            "INBOX".into(),
-            Indexed {
-                uid_validity: 9,
-                messages: BTreeMap::from([(5, due.into())]),
-                ..Indexed::default()
-            },
-        );
+        let names = ["Archive", "INBOX", "Sent", "Work"];
+        for name in names {
+            let mut due = entry("<a@x>", "t", 1, true);
+            due.preview_due = Some(PreviewDue {
+                alternative: false,
+                html: None,
+            });
+            client.state.lock().unwrap().folders.insert(
+                name.into(),
+                Indexed {
+                    uid_validity: 9,
+                    messages: BTreeMap::from([(5, due.into())]),
+                    ..Indexed::default()
+                },
+            );
+        }
         let still_due = || {
-            client.state.lock().unwrap().folders["INBOX"].messages[&5]
-                .preview_due
-                .is_some()
+            let state = client.state.lock().unwrap();
+            let due = |name: &str| state.folders[name].messages[&5].preview_due.is_some();
+            names.into_iter().all(due)
         };
         // The fill has the background connection.
         let held = client.background.lock();
         let (done, finished) = std::sync::mpsc::channel();
         let filling = client.clone();
+        let began = Instant::now();
         std::thread::spawn(move || {
             filling.fill_previews();
             done.send(()).ok();
         });
-        let waited = finished.recv_timeout(Duration::from_secs(5)).is_err();
+        let ended = finished.recv_timeout(PREVIEWS_FOR * 2);
+        let took = began.elapsed();
         drop(held);
-        assert!(!waited, "waited for the background connection");
+        assert!(ended.is_ok(), "waited {took:?}");
+        assert!(took >= PREVIEWS_FOR, "gave up after {took:?}");
         assert!(still_due());
+        assert_eq!(client.background.asked(), 0);
         // The check given up: not even tried.
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
         crate::quota::unless(&stop, || client.fill_previews());
         assert!(still_due());
+    }
+
+    /// Those who asked after a turn given up get theirs, in the order they asked.
+    #[test]
+    fn a_turn_given_up_never_holds_up_those_after_it() {
+        let turns = super::Turns::new(Vec::new());
+        let brief = Duration::from_millis(10);
+        let waiting = |count: u64| {
+            while turns.asked() < count {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        std::thread::scope(|scope| {
+            let held = turns.lock();
+            // Given up right behind the holder, twice, and again between two who wait.
+            assert!(turns.lock_within(brief).is_none());
+            assert!(turns.lock_within(brief).is_none());
+            scope.spawn(|| turns.lock().push(1));
+            waiting(2);
+            assert!(turns.lock_within(brief).is_none());
+            scope.spawn(|| turns.lock_within(Duration::from_secs(60)).unwrap().push(2));
+            waiting(3);
+            assert!(turns.lock_within(brief).is_none());
+            drop(held);
+        });
+        assert_eq!(turns.asked(), 0);
+        // Free again, with no wait at all.
+        assert_eq!(*turns.lock_within(Duration::ZERO).unwrap(), [1, 2]);
+        assert_eq!(*turns.lock(), [1, 2]);
     }
 
     pub(super) fn offline_client() -> Client {

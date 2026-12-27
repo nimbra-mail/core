@@ -79,6 +79,8 @@ pub enum Failure {
     SignedOut,
     /// The server has no such thread any more.
     Gone,
+    /// The thread's folder was numbered anew meanwhile.
+    Renumbered,
 }
 
 impl Failure {
@@ -92,6 +94,7 @@ impl Failure {
             }
             .into(),
             Failure::Gone => crate::mail::Answered::gone("no such thread").into(),
+            Failure::Renumbered => crate::mail::Renumbered::gone("no such thread"),
         }
     }
 }
@@ -125,6 +128,10 @@ pub struct Fake {
     pub requests: AtomicU64,
     /// Searches fail (`Busy`) while the rest is answered.
     pub searches_fail: AtomicBool,
+    /// When the change feed was read, each time, whether or not it was answered.
+    pub feed_read: Mutex<Vec<Instant>>,
+    /// Reading the change feed fails so while the rest is answered.
+    pub feed_fails: Mutex<Option<Failure>>,
     /// Reading a thread's row fails (`Busy`) while the rest is answered.
     pub summaries_fail: AtomicBool,
     /// Everything fails as the server saying to slow down (`RateLimited`).
@@ -229,6 +236,8 @@ impl Fake {
             offline: AtomicBool::new(false),
             requests: AtomicU64::new(0),
             searches_fail: AtomicBool::new(false),
+            feed_read: Mutex::new(Vec::new()),
+            feed_fails: Mutex::new(None),
             summaries_fail: AtomicBool::new(false),
             rate_limited: AtomicBool::new(false),
             downloaded: AtomicU64::new(0),
@@ -633,7 +642,11 @@ impl Provider for Fake {
     }
     fn keep_rows_in(&self, _: &Arc<Store>) {}
     fn history(&self, start: &str) -> Result<Changes> {
+        locked(&self.feed_read).push(Instant::now());
         self.online()?;
+        if let Some(failure) = *locked(&self.feed_fails) {
+            return Err(failure.error());
+        }
         if start == EXPIRED {
             return Err(HistoryExpired.into());
         }

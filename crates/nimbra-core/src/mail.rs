@@ -642,6 +642,27 @@ pub fn rows_of(client: &Client, ids: &[String], recipient: bool) -> Result<Vec<O
         .collect())
 }
 
+/// The folder of what was asked for was numbered anew by its server (another UIDVALIDITY),
+/// so where it is now is not known until the folder is looked at again. `is_gone` as well,
+/// for who does not ask again: this tells it apart from mail that went.
+#[derive(Debug)]
+pub struct Renumbered;
+
+impl Renumbered {
+    /// What was asked for is not where it was, in the words given.
+    pub(crate) fn gone(text: impl Into<String>) -> anyhow::Error {
+        anyhow::Error::new(Renumbered).context(Answered::gone(text))
+    }
+}
+
+impl std::fmt::Display for Renumbered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the server numbered the folder anew")
+    }
+}
+
+impl std::error::Error for Renumbered {}
+
 /// Whether what was asked for is not on the server (sent or deleted, say).
 pub fn is_gone(error: &anyhow::Error) -> bool {
     error.is::<DraftGone>()

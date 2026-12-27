@@ -2747,10 +2747,64 @@ fn kept_row(db: &Connection, id: &str, view: Option<View>) -> Result<Option<Row>
         .map(|(_, row)| row))
 }
 
+/// Whether `summary` differs from the thread as kept, with its messages, only by its
+/// preview, and those are the very messages it has now: over IMAP a short preview is made
+/// again later (`imap_mail`'s `fill_previews`), and a message never changes under its
+/// Message-ID, but for a draft. Elsewhere, or when any message's id is not known, another
+/// preview may be another text.
+fn previewed_again(tx: &Transaction, summary: &Summary) -> Result<bool> {
+    let ids = |ids: &mut dyn Iterator<Item = &str>| {
+        let mut ids: Vec<_> = ids.map(mail::normal_message_id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let count = summary.message_count;
+    let now = ids(&mut summary.message_ids.iter().map(String::as_str));
+    let mut labels = summary
+        .labels
+        .iter()
+        .chain(summary.message_labels.iter().flatten());
+    let draft = labels.any(|label| label == "DRAFT");
+    if draft || now.len() != count || now.contains(&None) {
+        return Ok(false);
+    }
+    let kept: Option<Vec<u8>> = tx
+        .prepare_cached(
+            "SELECT c.data FROM threads t JOIN contents c ON c.thread = t.rowid
+             WHERE t.id = ?1 AND t.timestamp_ms = ?2 AND c.message_count = ?3
+               AND c.snippet <> ?4",
+        )?
+        .query_row(
+            params![
+                summary.id,
+                summary.timestamp_ms,
+                count as i64,
+                summary.snippet
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(kept) = kept else {
+        return Ok(false);
+    };
+    // Its Done is the Archive folder: an IMAP server's, but Gmail's.
+    if !archive_done(tx)? {
+        return Ok(false);
+    }
+    let Ok(kept) = serde_json::from_slice::<Content>(&kept) else {
+        return Ok(false);
+    };
+    let headers = std::iter::once(&kept.header)
+        .chain(kept.earlier.iter().map(|m| &m.header))
+        .chain(kept.aside.iter().map(|m| &m.header));
+    Ok(ids(&mut headers.map(|h| h.message_id.as_str())) == now)
+}
+
 /// Keeps a thread's row (and, from Sent or Drafts, its recipient's name), and its search
 /// entry. A kept content made for another snippet or message count goes: the thread
 /// changed. So does one of a thread whose date moved with neither (a draft saved again,
-/// or sent). Its rowid.
+/// or sent). One of the same messages under a better preview stays (`previewed_again`).
+/// Its rowid.
 ///
 /// The search entry is made again only when what it is made of changed (`INDEXED`, or a
 /// kept content gone), or the thread has none: making it reads the thread's kept HTML,
@@ -2760,6 +2814,14 @@ fn kept_row(db: &Connection, id: &str, view: Option<View>) -> Result<Option<Row>
 /// `QUOTES_INDEXED` does.
 fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str)>) -> Result<i64> {
     let before = indexed_of(tx, &summary.id)?;
+    let previewed_again = previewed_again(tx, summary)?;
+    if previewed_again {
+        tx.prepare_cached(
+            "UPDATE contents SET snippet = ?2
+             WHERE thread = (SELECT rowid FROM threads WHERE id = ?1)",
+        )?
+        .execute(params![summary.id, summary.snippet])?;
+    }
     // Prepared once and kept, as `place`'s are: a page listed or a selection changed runs
     // them for each of its threads.
     let mut changed = tx
@@ -2814,7 +2876,8 @@ fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str
                OR excluded.message_count <> message_count THEN excluded.arrived_ms
              ELSE coalesce(excluded.arrived_ms, arrived_ms) END,
            decrypted = CASE
-             WHEN excluded.timestamp_ms <> timestamp_ms OR excluded.snippet <> snippet
+             WHEN excluded.timestamp_ms <> timestamp_ms
+               OR (excluded.snippet <> snippet AND NOT ?24)
                OR excluded.message_count <> message_count THEN NULL
              ELSE decrypted END
          RETURNING rowid",
@@ -2849,6 +2912,7 @@ fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str
                 .map(|cast| to_json(&cast)),
             summary.received_ms,
             summary.arrived_ms,
+            previewed_again,
         ],
         |row| row.get(0),
     )?;

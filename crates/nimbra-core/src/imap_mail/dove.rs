@@ -133,6 +133,19 @@ fn texts(reply: &str) -> Vec<(u32, usize, usize)> {
     found
 }
 
+/// `reply` with each of its RFC822.SIZE as `size`, or without.
+fn with_sizes(reply: &str, size: Option<u32>) -> String {
+    let mut parts = reply.split(" RFC822.SIZE ");
+    let mut out = parts.next().unwrap().to_string();
+    for part in parts {
+        if let Some(size) = size {
+            out.push_str(&format!(" RFC822.SIZE {size}"));
+        }
+        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    out
+}
+
 impl Asked {
     /// The UIDs of the messages asked for whole, none for any other command.
     pub(super) fn bodies(&self) -> Vec<u32> {
@@ -169,6 +182,12 @@ pub(super) enum Does {
     /// Answered with the first text written as the second, where it is: a server that
     /// describes its mail in a way of its own.
     Rewrite(&'static str, &'static str),
+    /// Every RFC822.SIZE in the answer says this, or is left out, whatever the sizes are.
+    Sizes(Option<u32>),
+    /// Of the messages in the answer, only the last is given.
+    Last,
+    /// Answered OK with these lines, and not carried out.
+    Says(&'static str),
     /// Answered NO with these words, and not carried out.
     No(&'static str),
     /// The server says BYE with these words, and ends the connection.
@@ -482,6 +501,7 @@ impl Dove {
             let (mut said, mut most, mut goes_on) = (None, usize::MAX, true);
             let mut inside = None;
             let mut rewrites = Vec::new();
+            let (mut sizes, mut last) = (None, false);
             for does in self.fate(shown) {
                 match does {
                     Does::Delay(wait) => std::thread::sleep(wait),
@@ -490,6 +510,9 @@ impl Dove {
                     Does::DropAfter(bytes) => (most, goes_on) = (bytes, false),
                     Does::DropInside(after) => (inside, goes_on) = (Some(after), false),
                     Does::Rewrite(from, to) => rewrites.push((from, to)),
+                    Does::Sizes(size) => sizes = Some(size),
+                    Does::Last => last = true,
+                    Does::Says(lines) => said = Some(format!("{lines}{tag} OK done.\r\n")),
                     Does::No(words) => said = Some(format!("{tag} NO {words}\r\n")),
                     Does::Bye(words) => {
                         (said, goes_on) = (Some(format!("* BYE {words}\r\n")), false);
@@ -524,6 +547,12 @@ impl Dove {
             }
             for (from, to) in rewrites {
                 reply = reply.replace(from, to);
+            }
+            if let Some(size) = sizes {
+                reply = with_sizes(&reply, size);
+            }
+            if last && let Some(at) = reply.rfind("* ") {
+                reply.drain(..at);
             }
             if let Some(after) = inside {
                 let texts = texts(&reply);

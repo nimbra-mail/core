@@ -26,6 +26,10 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, 
 const CHUNK: usize = 16 * 1024;
 /// As much of a line coming in as is kept, while an answer may come: its tag and status.
 const ANSWER_MAX: usize = 32;
+/// The most one command's answer may come to, once inflated (`TooLarge`). A message is read
+/// whole, in one answer, so it is far above the largest that servers take (Exchange Online
+/// can be set to 150 MB, about 200 MB as sent), and a listing's answers come nowhere near.
+pub(crate) const ANSWER_MOST: u64 = 256 * 1024 * 1024;
 /// The environment variable that turns compression off, set to `off`.
 const SWITCH: &str = "NIMBRA_IMAP_COMPRESS";
 
@@ -50,6 +54,20 @@ pub(crate) fn failed(host: &str) {
 fn wanted_by(setting: Option<&OsStr>, failed: bool) -> bool {
     !failed && setting.is_none_or(|setting| setting != "off")
 }
+
+/// The server's answer to one command went past what is read of one (`ANSWER_MOST`),
+/// whatever sizes it had said: the imap crate keeps an answer in memory until its end, and a
+/// few compressed bytes can become any number.
+#[derive(Debug)]
+pub(crate) struct TooLarge;
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the server's answer was too large")
+    }
+}
+
+impl std::error::Error for TooLarge {}
 
 /// Tells a `Wire` that `COMPRESS DEFLATE` goes out next, so it listens for the answer, and
 /// is told by it how much has come.
@@ -89,10 +107,15 @@ pub(crate) struct Wire<S> {
     /// Listening for the answer to `COMPRESS DEFLATE`: the start of the line coming in.
     listening: Option<Vec<u8>>,
     zlib: Option<Box<Zlib>>,
+    /// What came since the last command was sent, inflated, and the most that may: past it
+    /// the stream is of no more use, as the rest of the answer is still to come.
+    came: u64,
+    most: u64,
 }
 
 impl<S: Read + Write> Wire<S> {
-    pub(crate) fn new(inner: S) -> Self {
+    /// `most`: `ANSWER_MOST`, or less in a test.
+    pub(crate) fn new(inner: S, most: u64) -> Self {
         Self {
             inner,
             held: Vec::new(),
@@ -100,6 +123,8 @@ impl<S: Read + Write> Wire<S> {
             ask: Ask::default(),
             listening: None,
             zlib: None,
+            came: 0,
+            most,
         }
     }
 
@@ -180,9 +205,15 @@ impl<S: Read + Write> Wire<S> {
 
 impl<S: Read + Write> Read for Wire<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = self.give(buf)?;
-        self.ask.read.fetch_add(read as u64, Ordering::Relaxed);
-        Ok(read)
+        if self.came <= self.most {
+            let read = self.give(buf)?;
+            self.ask.read.fetch_add(read as u64, Ordering::Relaxed);
+            self.came += read as u64;
+            if self.came <= self.most {
+                return Ok(read);
+            }
+        }
+        Err(io::Error::other(TooLarge))
     }
 }
 
@@ -225,6 +256,10 @@ impl<S: Read + Write> Wire<S> {
 
 impl<S: Read + Write> Write for Wire<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // Another command, or more of one: nothing of its answer has come yet.
+        if self.came <= self.most {
+            self.came = 0;
+        }
         if let Some(zlib) = &mut self.zlib {
             zlib.deflate(buf, FlushCompress::None)?;
             return Ok(buf.len());
@@ -314,11 +349,87 @@ mod tests {
     }
 
     fn wire(answers: Vec<u8>) -> Wire<Server> {
-        Wire::new(Server {
-            answers: io::Cursor::new(answers),
-            piece: usize::MAX,
-            sent: Vec::new(),
-        })
+        Wire::new(
+            Server {
+                answers: io::Cursor::new(answers),
+                piece: usize::MAX,
+                sent: Vec::new(),
+            },
+            ANSWER_MOST,
+        )
+    }
+
+    /// What is read of `wire` until its end or an error, and that error.
+    fn read_until_cut(wire: &mut impl Read) -> (u64, Option<io::Error>) {
+        let mut buf = vec![0; 64 * 1024];
+        let mut came = 0;
+        loop {
+            match wire.read(&mut buf) {
+                Ok(0) => return (came, None),
+                Ok(read) => came += read as u64,
+                Err(error) => return (came, Some(error)),
+            }
+        }
+    }
+
+    fn too_large(error: &io::Error) -> bool {
+        error.get_ref().is_some_and(|inner| inner.is::<TooLarge>())
+    }
+
+    #[test]
+    fn a_small_compressed_answer_that_inflates_without_end_is_cut() {
+        const MOST: u64 = 1024 * 1024;
+        let mut sent = b"a7 OK DEFLATE active\r\n".to_vec();
+        let bomb = deflated(&vec![b'x'; 8 * MOST as usize]);
+        assert!(bomb.len() < 64 * 1024, "{}", bomb.len());
+        sent.extend(bomb);
+        let mut wire = wire(sent);
+        wire.most = MOST;
+        ask(&mut wire);
+        let (came, error) = read_until_cut(&mut wire);
+        assert!(came <= MOST, "{came}");
+        assert!(too_large(&error.unwrap()));
+        // The rest of that answer is never taken for the next command's.
+        wire.write_all(b"a8 NOOP\r\n").unwrap();
+        assert!(too_large(&wire.read(&mut [0; 16]).unwrap_err()));
+    }
+
+    #[test]
+    fn each_command_has_its_own_measure() {
+        let mut wire = wire(vec![b'x'; 300]);
+        wire.most = 100;
+        for _ in 0..3 {
+            wire.write_all(b"a8 NOOP\r\n").unwrap();
+            wire.read_exact(&mut [0; 100]).unwrap();
+        }
+        assert_eq!(wire.ask().read(), 300);
+    }
+
+    /// Larger than any server takes, in one answer.
+    #[test]
+    fn a_message_of_200_mb_is_read_whole() {
+        const SIZE: u64 = 200 * 1024 * 1024;
+        struct Endless;
+        impl Read for Endless {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+        }
+        impl Write for Endless {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut wire = Wire::new(Endless, ANSWER_MOST);
+        let (came, error) = read_until_cut(&mut (&mut wire).take(SIZE));
+        assert_eq!(came, SIZE);
+        assert!(error.is_none());
+        let (more, error) = read_until_cut(&mut wire);
+        assert!(came + more <= ANSWER_MOST);
+        assert!(too_large(&error.unwrap()));
     }
 
     /// `COMPRESS DEFLATE` sent on `wire`, armed first as `signed_in` does.

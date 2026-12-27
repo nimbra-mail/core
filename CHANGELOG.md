@@ -26,6 +26,12 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 - After the first download, the files of all kept mail are no longer read a second time.
 - Mail kept after "clear kept mail" is no longer dropped and downloaded again the next time the app opens.
 - A draft saved again while the background fill was downloading it is no longer kept with its old text.
+- A conversation listed before its oldest message was found no longer loses its downloaded text at the next sync (`start_eager`).
+- A preview made longer after the download no longer makes an IMAP conversation lose its downloaded text.
+- Conversations in a folder the server renumbers during the background download are asked for again in the same run (`start_eager`).
+- Short or empty previews are filled in while older mail is still downloading, and those a lost connection interrupted are tried again.
+- A server that never gives older messages by their position no longer stops an IMAP folder's older mail from being found.
+- A mail server that sends far more than it announced can no longer fill the memory: one answer is read up to 256 MiB.
 
 ## [0.1.132] - 2026-12-26
 
