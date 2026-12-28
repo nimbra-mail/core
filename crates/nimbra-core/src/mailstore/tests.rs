@@ -4449,7 +4449,10 @@ fn subscriptions_are_grouped_by_sender_with_what_was_opened() {
     keep("offer", "offers@shop.example");
     keep("binned", "binned@shop.example");
     std::thread::sleep(std::time::Duration::from_millis(20));
-    db.note_opened_soon("opened");
+    // Opened under another key, before it was moved.
+    let mut opened = from_a_list(&fake, "opened", "offers@city.example", true);
+    opened.key = "elsewhere".into();
+    db.note_opened_soon("opened", [&Header::from_message(&opened)]);
 
     let found = db.subscriptions(0).unwrap();
     let senders: Vec<_> = found.iter().map(|s| s.address.as_str()).collect();
@@ -4501,6 +4504,17 @@ fn a_conversation_with_others_or_partly_binned_is_not_put_away_nor_left() {
     let mut reply = fake.thread("mixed").unwrap().remove(0);
     reply.key = "reply".into();
     assert!(db.keep_thread("mixed", vec![first, reply]).unwrap());
+    // Opening a conversation opens the messages shown, not the others in it.
+    let mut second = from_a_list(&fake, "news", list, true);
+    (second.key, second.message_id) = ("second".into(), "<second@list.example>".into());
+    let shown = Header::from_message(&second);
+    let news = from_a_list(&fake, "news", list, true);
+    assert!(db.keep_thread("news", vec![second, news]).unwrap());
+    db.note_opened_soon("news", [&shown]);
+    let found = db.subscriptions(0).unwrap().remove(0);
+    assert_eq!((found.emails, found.opened), (3, 1));
+    let news = from_a_list(&fake, "news", list, true);
+    assert!(db.keep_thread("news", vec![news]).unwrap());
     db.write(|tx| {
         tx.execute(
             "UPDATE threads SET message_count = 2 WHERE id = 'mixed'",

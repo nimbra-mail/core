@@ -1,6 +1,6 @@
 //! The mailing lists the kept mail comes from, for a page of the user's subscriptions: an
-//! index of the messages that say how to leave their list, and of the conversations the
-//! user opened. Filled as messages are kept (`put_lists`), and from what was kept before
+//! index of the messages that say how to leave their list, and of the messages the user
+//! opened. Filled as messages are kept (`put_lists`), and from what was kept before
 //! it, once (`MailStore::settle_lists`), as the files' index is.
 //!
 //! Read is not opened: a newsletter marked read from the list, or by a filter, was not.
@@ -27,8 +27,8 @@ const OPENS_KEPT_MS: i64 = 400 * 24 * 3_600_000;
 const OPENS_SINCE: &str = "opens_since";
 
 /// Adds the `lists` and `opens` tables, which older versions do not name: the database
-/// still opens in them. `opens` goes by the provider's thread id, as a conversation can be
-/// opened before its messages are kept.
+/// still opens in them. `opens` goes by the provider's thread id, as a message can be opened
+/// before it is kept, and by `opened_id`, `lists.opened` too.
 pub(super) fn keep_lists(connection: &mut Connection) -> Result<()> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS lists (
@@ -40,12 +40,15 @@ pub(super) fn keep_lists(connection: &mut Connection) -> Result<()> {
            one_click INTEGER NOT NULL,
            reply INTEGER NOT NULL,
            timestamp_ms INTEGER NOT NULL,
+           opened TEXT NOT NULL,
            PRIMARY KEY (thread, message)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS lists_time ON lists (timestamp_ms);
          CREATE TABLE IF NOT EXISTS opens (
-           thread TEXT PRIMARY KEY,
-           at_ms INTEGER NOT NULL
+           thread TEXT NOT NULL,
+           message TEXT NOT NULL,
+           at_ms INTEGER NOT NULL,
+           PRIMARY KEY (thread, message)
          ) WITHOUT ROWID;",
     )?;
     if get_value::<i64>(connection, OPENS_SINCE)?.is_none() {
@@ -97,6 +100,15 @@ fn messages(content: &Content) -> impl Iterator<Item = (String, &Header, &[Block
         })
 }
 
+/// What an opened message is known by: its Message-ID, as its key can change when it is
+/// moved (IMAP's names its folder), or its key when it has none.
+fn opened_id(header: &Header) -> &str {
+    match header.message_id.trim() {
+        "" => &header.key,
+        id => id,
+    }
+}
+
 /// Marks a store with nothing kept from before the index as all in it, as
 /// `files::mark_settled` does.
 pub(super) fn mark_settled(tx: &Transaction) -> Result<()> {
@@ -111,8 +123,8 @@ pub(super) fn put_lists(tx: &Transaction, rowid: i64, content: &Content) -> Resu
         .execute([rowid])?;
     let mut insert = tx.prepare_cached(
         "INSERT OR IGNORE INTO lists (thread, message, sender, address, unsubscribe,
-           one_click, reply, timestamp_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+           one_click, reply, timestamp_ms, opened)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
     for (key, header, ..) in messages(content) {
         let address = header.from.address.trim().to_lowercase();
@@ -136,6 +148,7 @@ pub(super) fn put_lists(tx: &Transaction, rowid: i64, content: &Content) -> Resu
             header.one_click,
             !header.references.is_empty(),
             header.date_ms,
+            opened_id(header),
         ])?;
     }
     Ok(())
@@ -170,7 +183,7 @@ struct Listed {
     reply: bool,
     alone: bool,
     unread: bool,
-    opened_ms: Option<i64>,
+    opened: bool,
     labels: String,
 }
 
@@ -195,11 +208,11 @@ impl MailStore {
             let since = get_value::<i64>(db, OPENS_SINCE)?.unwrap_or(i64::MAX);
             let mut statement = db.prepare_cached(
                 "SELECT t.id, l.sender, l.address, l.unsubscribe, l.one_click, l.reply,
-                   l.timestamp_ms, t.unread, t.labels, o.at_ms, l.message,
+                   l.timestamp_ms, t.unread, t.labels, o.at_ms IS NOT NULL, l.message,
                    t.message_count = (SELECT count(*) FROM lists s
                      WHERE s.thread = l.thread AND s.address = l.address)
                  FROM lists l JOIN threads t ON t.rowid = l.thread
-                 LEFT JOIN opens o ON o.thread = t.id
+                 LEFT JOIN opens o ON o.thread = t.id AND o.message = l.opened
                  WHERE l.timestamp_ms >= ?1
                    AND t.labels NOT LIKE '%\"TRASH\"%' AND t.labels NOT LIKE '%\"SPAM\"%'
                  ORDER BY l.timestamp_ms DESC, l.thread DESC, l.message",
@@ -220,7 +233,7 @@ impl MailStore {
                     reply: r.get(5)?,
                     unread: r.get(7)?,
                     labels: r.get(8)?,
-                    opened_ms: r.get(9)?,
+                    opened: r.get(9)?,
                     alone: r.get(11)?,
                 })
             })?;
@@ -232,8 +245,7 @@ impl MailStore {
                 let sent = row.subscription.latest_ms;
                 // Its thread is unread for its latest message.
                 let latest = threads.insert(row.thread.clone());
-                let opened = row.opened_ms.is_some_and(|at| at >= sent);
-                let known = opened || sent >= since || (latest && row.unread);
+                let known = row.opened || sent >= since || (latest && row.unread);
                 let sender = senders
                     .entry(row.subscription.address.clone())
                     .or_insert_with(|| Sender {
@@ -246,7 +258,7 @@ impl MailStore {
                 let all = &mut sender.subscription;
                 all.emails += 1;
                 all.counted += usize::from(known);
-                all.opened += usize::from(opened);
+                all.opened += usize::from(row.opened);
                 if row.alone && is("INBOX") && !all.in_inbox.contains(&row.thread) {
                     all.in_inbox.push(row.thread);
                 }
@@ -308,15 +320,25 @@ impl MailStore {
         Ok(verdict.is_some_and(|v| v.level == scam::Level::Strong))
     }
 
-    /// Notes that the user opened a conversation (a row's id, `mail::thread_of_row`), now.
-    pub fn note_opened_soon(&self, row: &str) {
+    /// Notes that the user opened `shown`, messages of a conversation (a row's id,
+    /// `mail::thread_of_row`), now: those shown in full, not the ones folded to a line.
+    pub fn note_opened_soon<'a>(&self, row: &str, shown: impl IntoIterator<Item = &'a Header>) {
         let (thread, at) = (mail::thread_of_row(row).to_string(), now_ms());
+        let shown: Vec<String> = (shown.into_iter().map(opened_id))
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .collect();
+        if shown.is_empty() {
+            return;
+        }
         self.write_soon(move |tx| {
-            tx.prepare_cached(
-                "INSERT INTO opens (thread, at_ms) VALUES (?1, ?2)
-                 ON CONFLICT (thread) DO UPDATE SET at_ms = excluded.at_ms",
-            )?
-            .execute(params![thread, at])?;
+            let mut note = tx.prepare_cached(
+                "INSERT INTO opens (thread, message, at_ms) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (thread, message) DO UPDATE SET at_ms = excluded.at_ms",
+            )?;
+            for message in &shown {
+                note.execute(params![thread, message, at])?;
+            }
             Ok(())
         });
     }
