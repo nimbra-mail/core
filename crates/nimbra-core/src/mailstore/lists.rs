@@ -122,8 +122,17 @@ pub(super) fn mark_settled(tx: &Transaction) -> Result<()> {
 /// what it had for it. Never a draft, the account's own, one in Trash or Spam (unless all
 /// of them are, as for `files::put_files`: `subscriptions` hides those until the thread is
 /// taken out), or one whose sender is known to be forged: its link would tell them the
-/// address is read. One dated ahead counts as sent now, not to stay the latest.
+/// address is read. One dated ahead counts as sent when it was first put in, not to stay
+/// the latest, nor to look sent again each time its thread is kept.
 pub(super) fn put_lists(tx: &Transaction, rowid: i64, content: &Content) -> Result<()> {
+    let now = now_ms();
+    let mut first_put: HashMap<String, i64> = HashMap::new();
+    if messages(content).any(|(_, header, ..)| header.date_ms > now) {
+        first_put = tx
+            .prepare_cached("SELECT message, timestamp_ms FROM lists WHERE thread = ?1")?
+            .query_map([rowid], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+    }
     tx.prepare_cached("DELETE FROM lists WHERE thread = ?1")?
         .execute([rowid])?;
     let listed = |h: &Header| h.unsubscribe.is_some() && !h.draft && !h.own_copy;
@@ -135,7 +144,6 @@ pub(super) fn put_lists(tx: &Transaction, rowid: i64, content: &Content) -> Resu
         .query_row([rowid], |r| r.get(0))?;
     let receipt = sorting::about_own(&subject);
     let some_out = messages(content).any(|(_, h, ..)| !h.draft && h.bin.is_none());
-    let now = now_ms();
     let mut insert = tx.prepare_cached(
         "INSERT OR IGNORE INTO lists (thread, message, sender, address, unsubscribe,
            one_click, reply, timestamp_ms, opened, vouched, receipt)
@@ -153,6 +161,11 @@ pub(super) fn put_lists(tx: &Transaction, rowid: i64, content: &Content) -> Resu
         {
             continue;
         }
+        let sent = if header.date_ms > now {
+            first_put.get(&key).copied().unwrap_or(now)
+        } else {
+            header.date_ms
+        };
         insert.execute(params![
             rowid,
             key,
@@ -161,7 +174,7 @@ pub(super) fn put_lists(tx: &Transaction, rowid: i64, content: &Content) -> Resu
             link,
             header.one_click,
             !header.references.is_empty(),
-            header.date_ms.min(now),
+            sent,
             opened_id(header),
             header.authenticity == Authenticity::Pass,
             receipt,

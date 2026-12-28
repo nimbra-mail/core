@@ -4668,6 +4668,10 @@ fn the_way_out_is_a_vouched_messages_when_there_is_one() {
     let found = db.subscriptions(0).unwrap().remove(0);
     assert_eq!(found.unsubscribe, "https://list.example/forged");
     assert!(found.latest_ms <= now_ms());
+    // Kept again, it was not sent again.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    keep("forged", Authenticity::Unknown, 1_000 * DAY);
+    assert_eq!(db.subscriptions(0).unwrap()[0].latest_ms, found.latest_ms);
 
     keep("older", Authenticity::Pass, 0);
     keep("real", Authenticity::Pass, 0);
