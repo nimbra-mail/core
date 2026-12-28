@@ -25,6 +25,7 @@ mod files;
 mod filling;
 mod import;
 mod lanes;
+mod lists;
 mod network;
 mod overlap;
 
@@ -54,6 +55,7 @@ pub use backfill::{
     Backfill, Pace, Progress, Stalled, Step, Window, backfill_step, progress as backfill_progress,
 };
 pub use files::{FileFilter, FileFrom, FileSender, KeptFile};
+pub use lists::Subscription;
 pub use network::{
     Page, Synced, attachment_flags, initial_page, messages_page, page, recheck, relist_kept, sync,
 };
@@ -531,8 +533,10 @@ impl MailStore {
                        WHERE key NOT IN ('imported', 'window', 'fill_bytes', {});",
                     marks.join(", ")
                 ))?;
-                // Nothing is kept from before the index of files.
-                files::mark_settled(tx)
+                // Nothing is kept from before the indexes of files and lists.
+                files::mark_settled(tx)?;
+                lists::mark_settled(tx)?;
+                lists::forget_opens(tx)
             });
             if let Err(error) = cleared {
                 eprintln!(
@@ -1475,6 +1479,7 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     )?;
     // Every file is put in the index as its messages are kept: none is from before it.
     files::mark_settled(&tx)?;
+    lists::mark_settled(&tx)?;
     tx.pragma_update(None, "user_version", SCHEMA)?;
     tx.commit()?;
     Ok(())
@@ -1492,6 +1497,7 @@ fn tidy(connection: &mut Connection) -> Result<()> {
     keep_listed(connection)?;
     keep_message_ids(connection)?;
     files::keep_files(connection)?;
+    lists::keep_lists(connection)?;
     forget_misnamed(connection)?;
     if get_value::<bool>(connection, LEFT_SPAM_AND_TRASH)?.is_some() {
         return Ok(());
@@ -2844,6 +2850,7 @@ fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str
            (SELECT rowid FROM threads WHERE id = ?1 AND message_count > ?2)",
     )?
     .execute(params![summary.id, summary.message_count as i64])?;
+    lists::message_gone(tx, &summary.id, summary.message_count)?;
     let mut put = tx.prepare_cached(
         "INSERT INTO threads (id, sender, sender_address, brand_domain, recipient,
            recipient_address, subject, snippet, timestamp_ms, message_count, unread, starred,
@@ -3209,6 +3216,7 @@ fn put_data(
     // A message on its own is in its thread too, whose files are listed.
     if !mail::is_message_row(id) {
         files::put_files(tx, rowid, content)?;
+        lists::put_lists(tx, rowid, content)?;
     }
     let (files, invite) = content.attached();
     let decrypted = content.decrypted().map(|d| to_json(&d));

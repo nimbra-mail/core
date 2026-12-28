@@ -523,7 +523,8 @@ fn everything(db: &MailStore) -> Vec<String> {
             "mailboxes",
             "files",
             "message_ids",
-            "state",
+            // Not when each began to count openings.
+            "state WHERE key <> 'opens_since'",
             "listed",
             "temp.words",
         ] {

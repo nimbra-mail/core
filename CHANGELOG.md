@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+
+- `MailStore::subscriptions`: the senders of the newsletters and offers kept, with how many of their messages were opened (`note_opened_soon`, counted from `opens_since`), how to leave them, and what is still in the inbox. `is_list_suspect` says whether the message that tells how is one the reader warns about. Mail kept before is put in its index with `settle_lists`.
+
 ## [0.1.135] - 2026-12-28
 
 ### Breaking

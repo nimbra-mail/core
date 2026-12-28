@@ -17,7 +17,7 @@ const FILES_SETTLED: &str = "files_settled";
 const FILES_SETTLED_TO: &str = "files_settled_to";
 /// The kept messages `settle_files` reads in one write, in bytes, once past it: more would
 /// hold up what waits for the database.
-const SETTLED_AT_ONCE: usize = 8 * 1024 * 1024;
+pub(super) const SETTLED_AT_ONCE: usize = 8 * 1024 * 1024;
 
 /// Adds the `files` table. A table older versions do not name, so the database still opens
 /// in them; its rows go with their thread's.
