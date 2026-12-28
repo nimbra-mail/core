@@ -93,6 +93,12 @@ pub fn shape<'a>(header: impl Fn(&str) -> Option<&'a str>, from: &str, subject: 
     }
 }
 
+/// Whether `subject` says a message is about something of the account's own
+/// (`hints::about_own`), as `shape` tells a shop's receipts from its offers.
+pub(crate) fn about_own(subject: &str) -> bool {
+    hints::about_own(subject)
+}
+
 /// The headers `shape` reads, for a provider that asks for headers by name (Gmail's
 /// metadata, JMAP's `header:` properties).
 pub const SHAPE_HEADERS: &[&str] = &[

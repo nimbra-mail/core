@@ -18,6 +18,7 @@ use crate::listing::Header;
 use crate::mail::{self, Authenticity};
 use crate::rich::Block;
 use crate::scam;
+use crate::sorting;
 
 const LISTS_SETTLED: &str = "lists_settled";
 const LISTS_SETTLED_TO: &str = "lists_settled_to";
@@ -41,6 +42,8 @@ pub(super) fn keep_lists(connection: &mut Connection) -> Result<()> {
            reply INTEGER NOT NULL,
            timestamp_ms INTEGER NOT NULL,
            opened TEXT NOT NULL,
+           vouched INTEGER NOT NULL,
+           receipt INTEGER NOT NULL,
            PRIMARY KEY (thread, message)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS lists_time ON lists (timestamp_ms);
@@ -116,24 +119,35 @@ pub(super) fn mark_settled(tx: &Transaction) -> Result<()> {
 }
 
 /// Puts thread `rowid`'s messages that can be unsubscribed from in the index, in place of
-/// what it had for it. Never a draft, the account's own, one in Trash or Spam, or one whose
-/// sender is known to be forged: its link would tell them the address is read.
+/// what it had for it. Never a draft, the account's own, one in Trash or Spam (unless all
+/// of them are, as for `files::put_files`: `subscriptions` hides those until the thread is
+/// taken out), or one whose sender is known to be forged: its link would tell them the
+/// address is read. One dated ahead counts as sent now, not to stay the latest.
 pub(super) fn put_lists(tx: &Transaction, rowid: i64, content: &Content) -> Result<()> {
     tx.prepare_cached("DELETE FROM lists WHERE thread = ?1")?
         .execute([rowid])?;
+    let listed = |h: &Header| h.unsubscribe.is_some() && !h.draft && !h.own_copy;
+    if !messages(content).any(|(_, header, ..)| listed(header)) {
+        return Ok(());
+    }
+    let subject: String = tx
+        .prepare_cached("SELECT subject FROM threads WHERE rowid = ?1")?
+        .query_row([rowid], |r| r.get(0))?;
+    let receipt = sorting::about_own(&subject);
+    let some_out = messages(content).any(|(_, h, ..)| !h.draft && h.bin.is_none());
+    let now = now_ms();
     let mut insert = tx.prepare_cached(
         "INSERT OR IGNORE INTO lists (thread, message, sender, address, unsubscribe,
-           one_click, reply, timestamp_ms, opened)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+           one_click, reply, timestamp_ms, opened, vouched, receipt)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
     for (key, header, ..) in messages(content) {
         let address = header.from.address.trim().to_lowercase();
         let Some(link) = &header.unsubscribe else {
             continue;
         };
-        if header.draft
-            || header.own_copy
-            || header.bin.is_some()
+        if !listed(header)
+            || (some_out && header.bin.is_some())
             || header.authenticity == Authenticity::Fail
             || address.is_empty()
         {
@@ -147,8 +161,10 @@ pub(super) fn put_lists(tx: &Transaction, rowid: i64, content: &Content) -> Resu
             link,
             header.one_click,
             !header.references.is_empty(),
-            header.date_ms,
+            header.date_ms.min(now),
             opened_id(header),
+            header.authenticity == Authenticity::Pass,
+            receipt,
         ])?;
     }
     Ok(())
@@ -157,16 +173,19 @@ pub(super) fn put_lists(tx: &Transaction, rowid: i64, content: &Content) -> Resu
 /// A sender whose newsletters or offers the account gets (`MailStore::subscriptions`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Subscription {
-    /// Its address, in lower case, and the name its latest message came with.
+    /// Its address, in lower case, and the name `message` came with.
     pub address: String,
     pub name: String,
     /// How many messages it sent in the time asked for.
     pub emails: usize,
-    /// Those known to have been opened or not, and those opened.
+    /// Those known to have been opened here or not, and those opened. One read on another
+    /// device counts as not opened.
     pub counted: usize,
     pub opened: usize,
     pub latest_ms: i64,
-    /// Its latest message's way out (`mail::Message::unsubscribe`, `one_click`).
+    /// The way out (`mail::Message::unsubscribe`, `one_click`) of its latest message whose
+    /// sender is vouched for, or of its latest when none is: anyone can write to the user
+    /// in its name, with a link of their own.
     pub unsubscribe: String,
     pub one_click: bool,
     /// That message, and the conversation it is in (`MailStore::is_list_suspect`).
@@ -180,6 +199,8 @@ pub struct Subscription {
 struct Listed {
     thread: String,
     subscription: Subscription,
+    vouched: bool,
+    receipt: bool,
     reply: bool,
     alone: bool,
     unread: bool,
@@ -191,6 +212,10 @@ struct Listed {
 #[derive(Default)]
 struct Sender {
     subscription: Subscription,
+    /// Whether its way out is a vouched message's.
+    vouched: bool,
+    /// Whether any of its messages can be left in one click.
+    one_click: bool,
     replies: usize,
     offers: bool,
     discussion: bool,
@@ -200,9 +225,13 @@ impl MailStore {
     /// The senders of the newsletters and offers kept since `from_ms`, those with the most
     /// messages first. An unsubscribe link alone is not enough, as receipts and alerts
     /// carry one: the mail is in the newsletters' category, or can be left in one click as
-    /// mail sent in bulk must. Notifications that answer one another (an issue's, a
-    /// discussion's) are not. A conversation with any message in Trash or Spam is left out:
-    /// which one it is, the thread's row does not say for sure. Blocking (disk).
+    /// mail sent in bulk must. What the same sender writes about an order, a payment or a
+    /// code is neither counted nor to be put away. Notifications that answer one another
+    /// (an issue's, a discussion's) are not newsletters, nor is what is filed as a
+    /// discussion, unless its sender offers one click: a `List-Id` alone files newsletters
+    /// there too (`sorting::shape`). Mail kept before `Header::one_click` was read has none
+    /// until its thread is read again. A conversation with any message in Trash or Spam is
+    /// left out: which one it is, the thread's row does not say for sure. Blocking (disk).
     pub fn subscriptions(&self, from_ms: i64) -> Result<Vec<Subscription>> {
         self.read(move |db| {
             let since = get_value::<i64>(db, OPENS_SINCE)?.unwrap_or(i64::MAX);
@@ -211,6 +240,8 @@ impl MailStore {
                    l.timestamp_ms, t.unread, t.labels, o.at_ms IS NOT NULL, l.message,
                    t.message_count = (SELECT count(*) FROM lists s
                      WHERE s.thread = l.thread AND s.address = l.address)
+                   AND EXISTS (SELECT 1 FROM contents c WHERE c.thread = l.thread),
+                   l.vouched, l.receipt
                  FROM lists l JOIN threads t ON t.rowid = l.thread
                  LEFT JOIN opens o ON o.thread = t.id AND o.message = l.opened
                  WHERE l.timestamp_ms >= ?1
@@ -235,6 +266,8 @@ impl MailStore {
                     labels: r.get(8)?,
                     opened: r.get(9)?,
                     alone: r.get(11)?,
+                    vouched: r.get(12)?,
+                    receipt: r.get(13)?,
                 })
             })?;
             let mut senders: HashMap<String, Sender> = HashMap::new();
@@ -246,13 +279,28 @@ impl MailStore {
                 // Its thread is unread for its latest message.
                 let latest = threads.insert(row.thread.clone());
                 let known = row.opened || sent >= since || (latest && row.unread);
+                let one_click = row.subscription.one_click;
+                if row.receipt || (is("CATEGORY_UPDATES") && !one_click) {
+                    continue;
+                }
                 let sender = senders
                     .entry(row.subscription.address.clone())
                     .or_insert_with(|| Sender {
                         subscription: row.subscription.clone(),
+                        vouched: row.vouched,
                         ..Default::default()
                     });
-                sender.offers |= row.subscription.one_click || is("CATEGORY_PROMOTIONS");
+                if row.vouched && !sender.vouched {
+                    sender.vouched = true;
+                    let all = &mut sender.subscription;
+                    all.name = row.subscription.name;
+                    all.unsubscribe = row.subscription.unsubscribe;
+                    all.one_click = one_click;
+                    all.message = row.subscription.message;
+                    all.thread = row.subscription.thread;
+                }
+                sender.one_click |= one_click;
+                sender.offers |= one_click || is("CATEGORY_PROMOTIONS");
                 sender.discussion |= is("CATEGORY_FORUMS");
                 sender.replies += usize::from(row.reply);
                 let all = &mut sender.subscription;
@@ -265,7 +313,8 @@ impl MailStore {
             }
             let mut found: Vec<_> = senders
                 .into_values()
-                .filter(|s| s.offers && !s.discussion && s.replies * 2 <= s.subscription.emails)
+                .filter(|s| s.offers && (s.one_click || !s.discussion))
+                .filter(|s| s.replies * 2 <= s.subscription.emails)
                 .map(|s| s.subscription)
                 .collect();
             found.sort_by(|a, b| (b.emails.cmp(&a.emails)).then_with(|| a.address.cmp(&b.address)));
@@ -297,8 +346,9 @@ impl MailStore {
         let Ok(content) = serde_json::from_slice::<Content>(&data) else {
             return Ok(true);
         };
-        let mine = messages(&content)
-            .map(|(_, header, ..)| header)
+        // As the reader has it: an answer since put in Trash is none.
+        let mine = std::iter::once(&content.header)
+            .chain(content.earlier.iter().map(|m| &m.header))
             .filter(|h| h.own_copy || h.draft);
         let mut all = messages(&content).enumerate();
         let Some((place, (_, header, blocks, html))) = all.find(|(_, (key, ..))| key == message)

@@ -398,9 +398,12 @@ fn step(client: &mail::Client, db: &MailStore, passed: &mut Passed) -> Result<Di
 }
 
 /// The fill's last part, from what is kept: whether each thread has files
-/// (`settle_attachments`), and the index of their files (`settle_files`). Blocking (disk).
+/// (`settle_attachments`), and the indexes of their files (`settle_files`) and of the lists
+/// they come from (`settle_lists`). Blocking (disk).
 pub(super) fn settle(db: &MailStore) -> Result<Step> {
-    let settled = db.settle_attachments(SETTLE_A_STEP)? + db.settle_files(SETTLE_A_STEP)?;
+    let settled = db.settle_attachments(SETTLE_A_STEP)?
+        + db.settle_files(SETTLE_A_STEP)?
+        + db.settle_lists(SETTLE_A_STEP)?;
     Ok(match settled {
         0 => Step::Done,
         _ => Step::More,

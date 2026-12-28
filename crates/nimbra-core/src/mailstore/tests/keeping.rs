@@ -464,6 +464,7 @@ mod before {
         put_decrypted(tx, kept.rowid, content)?;
         if !mail::is_message_row(id) {
             files::put_files(tx, kept.rowid, content)?;
+            lists::put_lists(tx, kept.rowid, content)?;
         }
         let (files, invite) = content.attached();
         tx.execute(
@@ -522,6 +523,7 @@ fn everything(db: &MailStore) -> Vec<String> {
             "members",
             "mailboxes",
             "files",
+            "lists",
             "message_ids",
             // Not when each began to count openings.
             "state WHERE key <> 'opens_since'",
@@ -600,6 +602,9 @@ fn shaped(fake: &Fake, n: usize) -> Vec<mail::Message> {
             }];
             message.blocks[0].text = format!("Text {word} straße \u{0} 你好 \u{feff}\t😀\n{n}");
             message.bin = binned(m).then_some(Bin::Trash);
+            message.unsubscribe = n
+                .is_multiple_of(2)
+                .then(|| format!("https://list.example/{word}"));
             message.html = match n % 3 {
                 0 => None,
                 1 => Some(format!("<p>Shown {word}</p>")),
