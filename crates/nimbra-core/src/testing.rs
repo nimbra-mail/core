@@ -81,6 +81,8 @@ pub enum Failure {
     Gone,
     /// The thread's folder was numbered anew meanwhile.
     Renumbered,
+    /// It is more than the engine reads (`mail::TooLarge`).
+    TooLarge,
 }
 
 impl Failure {
@@ -95,6 +97,7 @@ impl Failure {
             .into(),
             Failure::Gone => crate::mail::Answered::gone("no such thread").into(),
             Failure::Renumbered => crate::mail::Renumbered::gone("no such thread"),
+            Failure::TooLarge => crate::mail::TooLarge.into(),
         }
     }
 }

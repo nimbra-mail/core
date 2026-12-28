@@ -47,7 +47,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Idle connections kept per host: the list fetches a few things side by side.
 const IDLE_PER_HOST: usize = 8;
 /// The most an answer read whole as text (`Response::into_string`) may be.
-const MAX_TEXT: u64 = 10 * 1024 * 1024;
+pub(crate) const MAX_TEXT: u64 = 10 * 1024 * 1024;
 
 /// How long the kept connections may go unused before they are dropped: well under the
 /// minutes servers wait before closing an idle connection.
@@ -335,6 +335,21 @@ impl Response {
             .limit(MAX_TEXT)
             .read_to_string()
             .map_err(ureq::Error::into_io)
+    }
+
+    /// The body as text, or `None` when it is longer than `most` bytes: it did arrive, so
+    /// that is no failed connection.
+    pub(crate) fn into_string_up_to(self, most: u64) -> std::io::Result<Option<String>> {
+        let mut bytes = Vec::new();
+        self.into_reader()
+            .take(most.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > most {
+            return Ok(None);
+        }
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
     }
 
     /// The body as JSON, however long.
