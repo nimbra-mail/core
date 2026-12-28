@@ -1,0 +1,170 @@
+//! Where the user's own messages are once their conversation was filed and brought back
+//! over IMAP: in Sent, as before. Against the scripted server (`dove`).
+
+use std::collections::BTreeMap;
+
+use super::dove::{Dove, DoveRunning, Setup};
+use super::exchange_tests::Mail;
+use super::*;
+
+/// A conversation in the inbox: Bea's mail and the account's reply to it, which is in Sent.
+/// Budget is in Work already, and News stays in the inbox.
+fn answered(reply_to: &str) -> (DoveRunning, Client, String, String) {
+    let asked = Mail::new(
+        3,
+        true,
+        "Bea <bea@example.org>",
+        "ana@example.com",
+        "Trip",
+        "?",
+    );
+    let mut reply = Mail::new(7, true, "ana@example.com", reply_to, "Re: Trip", "Yes.");
+    let answers = "In-Reply-To: <3.ana@example.com@fabrikam.com>\r\n\
+                   References: <3.ana@example.com@fabrikam.com>\r\nMIME-Version";
+    reply.raw = reply.raw.replacen("MIME-Version", answers, 1);
+    let budget = Mail::new(
+        5,
+        true,
+        "Bea <bea@example.org>",
+        "ana@example.com",
+        "Budget",
+        ".",
+    );
+    let news = Mail::new(
+        9,
+        true,
+        "Bea <bea@example.org>",
+        "ana@example.com",
+        "News",
+        ".",
+    );
+    let mail = vec![
+        ("INBOX", vec![asked, news]),
+        ("Sent", vec![reply]),
+        ("Work", vec![budget]),
+    ];
+    let dove = Dove::start(Setup::default(), mail);
+    let client = dove.client();
+    let labels = client.labels().unwrap();
+    let work = labels.into_iter().find(|l| l.name == "Work").unwrap().id;
+    client.threads_page(View::Sent, None, 50, None).unwrap();
+    client
+        .threads_page(View::Label(0), Some(&work), 50, None)
+        .unwrap();
+    let (rows, _) = client.threads_page(View::Inbox, None, 50, None).unwrap();
+    let trip = rows.into_iter().find(|r| r.subject == "Trip").unwrap();
+    assert_eq!(trip.message_count, 2, "the reply is of the conversation");
+    (dove, client, trip.id, work)
+}
+
+/// The subjects in each folder that has mail, sorted.
+fn held(dove: &Dove) -> BTreeMap<String, Vec<String>> {
+    let subject = |mail: &Mail| {
+        let line = mail.raw.lines().find(|l| l.starts_with("Subject: "));
+        line.unwrap()["Subject: ".len()..].to_string()
+    };
+    let folders = dove.folders.lock().unwrap();
+    (folders.iter())
+        .filter(|(_, mail)| !mail.is_empty())
+        .map(|(name, mail)| {
+            let mut subjects: Vec<String> = mail.iter().map(subject).collect();
+            subjects.sort();
+            (name.clone(), subjects)
+        })
+        .collect()
+}
+
+fn at(folders: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+    (folders.iter())
+        .map(|(name, mail)| {
+            let mut subjects: Vec<String> = mail.iter().map(|s| s.to_string()).collect();
+            subjects.sort();
+            (name.to_string(), subjects)
+        })
+        .collect()
+}
+
+const START: &[(&str, &[&str])] = &[
+    ("INBOX", &["Trip", "News"]),
+    ("Sent", &["Re: Trip"]),
+    ("Work", &["Budget"]),
+];
+
+#[test]
+fn a_reply_stays_in_sent_when_its_conversation_is_moved_and_brought_back() {
+    let (dove, client, trip, work) = answered("bea@example.org");
+    assert_eq!(held(&dove), at(START));
+    // Move to Work, as the app sends it: the label, then out of the inbox.
+    client.relabel(&trip, &[&work], &[]).unwrap();
+    client.change(&trip, Change::Archive).unwrap();
+    let moved: &[(&str, &[&str])] = &[
+        ("INBOX", &["News"]),
+        ("Sent", &["Re: Trip"]),
+        ("Work", &["Budget", "Trip", "Re: Trip"]),
+    ];
+    assert_eq!(held(&dove), at(moved));
+    // Undo: back to the inbox and out of Work.
+    client.relabel(&trip, &["INBOX"], &[&work]).unwrap();
+    assert_eq!(held(&dove), at(START), "the reply was put in the inbox");
+}
+
+#[test]
+fn a_reply_stays_in_sent_when_its_labelled_conversation_comes_back_from_done() {
+    let (dove, client, trip, work) = answered("bea@example.org");
+    client.relabel(&trip, &[&work], &[]).unwrap();
+    client.change(&trip, Change::Archive).unwrap();
+    client.change(&trip, Change::Unarchive).unwrap();
+    let back: &[(&str, &[&str])] = &[
+        ("INBOX", &["News", "Trip"]),
+        ("Sent", &["Re: Trip"]),
+        ("Work", &["Budget", "Trip", "Re: Trip"]),
+    ];
+    assert_eq!(held(&dove), at(back), "the reply was put in the inbox");
+    client.relabel(&trip, &[], &[&work]).unwrap();
+    assert_eq!(held(&dove), at(START));
+}
+
+/// Archive asked for by name beside a label (a move there from a folder): the reply is not
+/// copied into it, and so is not taken for mail that arrived when it all comes back.
+#[test]
+fn a_reply_is_not_put_in_archive_with_its_conversation() {
+    let (dove, client, trip, work) = answered("bea@example.org");
+    client.relabel(&trip, &[&work, "ARCHIVE"], &[]).unwrap();
+    client.change(&trip, Change::Archive).unwrap();
+    let filed: &[(&str, &[&str])] = &[
+        ("Archive", &["Trip"]),
+        ("INBOX", &["News"]),
+        ("Sent", &["Re: Trip"]),
+        ("Work", &["Budget", "Trip", "Re: Trip"]),
+    ];
+    assert_eq!(held(&dove), at(filed));
+    client.change(&trip, Change::Unarchive).unwrap();
+    client.relabel(&trip, &[], &[&work]).unwrap();
+    assert_eq!(held(&dove), at(START));
+}
+
+/// A message the account sent to itself arrived too: it comes back to the inbox with the
+/// rest, though its copy there was the one that left.
+#[test]
+fn mail_to_oneself_comes_back_to_the_inbox_with_its_conversation() {
+    let (dove, client, trip, work) = answered("ana@example.com");
+    // As it arrived: in the inbox as well.
+    let mut note = dove.folders.lock().unwrap()["Sent"][0].clone();
+    note.uid = 11;
+    dove.folders
+        .lock()
+        .unwrap()
+        .get_mut("INBOX")
+        .unwrap()
+        .push(note);
+    client.threads_page(View::Inbox, None, 50, None).unwrap();
+    client.relabel(&trip, &[&work], &[]).unwrap();
+    client.change(&trip, Change::Archive).unwrap();
+    client.relabel(&trip, &["INBOX"], &[&work]).unwrap();
+    let back: &[(&str, &[&str])] = &[
+        ("INBOX", &["News", "Trip", "Re: Trip"]),
+        ("Sent", &["Re: Trip"]),
+        ("Work", &["Budget"]),
+    ];
+    assert_eq!(held(&dove), at(back));
+}

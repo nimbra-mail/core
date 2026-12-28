@@ -8158,11 +8158,19 @@ impl Client {
                 }
                 // Into the inbox (back from Done or from a snooze), as Gmail does: what was
                 // archived moves back, and the user's own messages stay in Sent rather than
-                // being copied in, unless they are all the thread has.
+                // being copied in, unless they are all the thread has. One of them is in Sent
+                // or Drafts, wherever else a label put a copy of it; one that arrived as well
+                // (sent to oneself) is in the inbox or Archive, or is addressed to the account.
                 let own = |copies: &[&(Folder, u32, Entry)]| {
-                    copies
-                        .iter()
-                        .all(|c| matches!(c.0.role, Role::Sent | Role::Drafts))
+                    let among = |roles: &[Role]| copies.iter().any(|c| roles.contains(&c.0.role));
+                    let to_me = copies.iter().any(|c| {
+                        let to = c.2.to.iter().chain(&c.2.cc);
+                        to.into_iter()
+                            .any(|person| person.address.eq_ignore_ascii_case(&self.email))
+                    });
+                    among(&[Role::Sent, Role::Drafts])
+                        && !among(&[Role::Inbox, Role::Archive])
+                        && !to_me
                 };
                 let others = by_message.values().any(|copies| !own(copies));
                 let binned = |copies: &[&(Folder, u32, Entry)]| copies.iter().all(|c| in_bin(&c.0));
@@ -8201,7 +8209,9 @@ impl Client {
                         .iter()
                         .filter(|f| !in_folder(f))
                         .filter(|f| {
-                            has_own_way || !(f.role == Role::Inbox && others && own(copies))
+                            // Nor into Archive: there it would count as one that arrived.
+                            let received = matches!(f.role, Role::Inbox | Role::Archive);
+                            has_own_way || !(received && others && own(copies))
                         })
                         .collect();
                     let leaving: Vec<&(Folder, u32, Entry)> = copies
@@ -14919,6 +14929,9 @@ mod keyword_tests;
 
 #[cfg(test)]
 mod step_tests;
+
+#[cfg(test)]
+mod own_tests;
 
 #[cfg(test)]
 mod mail_safety;
