@@ -429,6 +429,20 @@ impl std::fmt::Display for MayHaveArrived {
     }
 }
 
+/// The server's answer came, and is more than the engine reads at once: asking again gives
+/// the same. A conversation is read message by message before it comes to this
+/// (`gmail::Client::thread`), so one of its messages alone is too large.
+#[derive(Debug)]
+pub struct TooLarge;
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This conversation is too large to open.")
+    }
+}
+
+impl std::error::Error for TooLarge {}
+
 /// The server said to slow down (Gmail's rate limit), still after the retries it was
 /// given. Worth trying again a little later; nothing was changed.
 #[derive(Debug)]

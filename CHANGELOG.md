@@ -7,9 +7,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Added
 
 - **Notes follow their conversations.** `notes::follow` moves the private notes on conversations that have another id now (`Provider::threads_now`, over IMAP) to it, so they stay on their rows. The Swift and Kotlin engines do it at each mailbox refresh; a Rust app calls it after a check.
+- `mail::TooLarge` says that a message is larger than the engine reads, where it was `MayHaveArrived` ("check your connection"). Asking again gives the same.
 
 ### Fixed
 
+- **Gmail conversations over 10 MB open.** They failed as if the connection had, each time. A conversation is now read in one answer up to 32 MB, and past that one message at a time. The background download keeps them too.
 - **Inbox mail kept before 0.1.134 is checked for scams in full.** It was kept without the checks on where it came from (`Header::proof` and `on_list`), so `scam::check` could weigh it only by half. Once everything else is kept, the fill reads those inbox conversations again, once, newest first. What is kept stays until its new copy is here, so nothing is missing offline meanwhile. Other mailboxes are left as they are. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **Gmail over IMAP groups conversations as Gmail does**, by its own conversation number (`X-GM-THRID`). They were grouped by the messages' headers, so mail Gmail keeps together, such as notifications with the same subject, was listed as separate conversations, and some it keeps apart as one. Mail indexed before is grouped again once, at the next check. A conversation made of several opens by any id they had, and a change still waiting under one of those ids is made only to the messages it had. Thanks, [quer3q](https://github.com/quer3q).
 - **A look at an IMAP account that changes more than its feed holds** (5000) now expires the feed (`HistoryExpired`), so the lists are read afresh. Its first changes were left out without a word.
