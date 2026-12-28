@@ -119,6 +119,8 @@ impl Base {
                 shared_ids: index.shared_ids.clone(),
                 sent_at: None,
                 gmail_ids: None,
+                moved: index.moved.clone(),
+                numbered: index.numbered.clone(),
                 joined: index.joined.clone(),
                 told: Told::default(),
                 ..*index

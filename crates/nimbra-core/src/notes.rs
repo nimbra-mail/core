@@ -151,6 +151,47 @@ impl Notes {
         changed
     }
 
+    /// Moves the account's notes on conversations that have another id `now`
+    /// (`Provider::threads_now`) to it. Of two that meet on one, both texts are kept, the
+    /// newer first. Whether any moved.
+    fn moved(&mut self, account: &str, now: &HashMap<String, String>) -> bool {
+        let Some(threads) = self.0.get_mut(account) else {
+            return false;
+        };
+        let mut moving: Vec<(String, Note)> = Vec::new();
+        for id in threads.keys().cloned().collect::<Vec<_>>() {
+            let to = match crate::mail::message_row(&id) {
+                Some((thread, message)) => now
+                    .get(thread)
+                    .map(|to| crate::mail::message_row_id(to, message)),
+                None => now.get(&id).cloned(),
+            };
+            if let Some(to) = to
+                && let Some(note) = threads.remove(&id)
+            {
+                moving.push((to, note));
+            }
+        }
+        // The same whichever order the notes come in.
+        moving.sort_by(|a, b| (&a.0, a.1.at_ms, &a.1.text).cmp(&(&b.0, b.1.at_ms, &b.1.text)));
+        let changed = !moving.is_empty();
+        for (to, mut note) in moving {
+            if let Some(there) = threads.remove(&to) {
+                let (mut newer, older) = if there.at_ms > note.at_ms {
+                    (there, note)
+                } else {
+                    (note, there)
+                };
+                if newer.text != older.text {
+                    newer.text = format!("{}\n\n{}", newer.text, older.text);
+                }
+                note = newer;
+            }
+            threads.insert(to, note);
+        }
+        changed
+    }
+
     /// The account's notes whose text or subject has every word of `query` (any case),
     /// newest first. All of them for a blank query.
     pub fn search(&self, account: &str, query: &str) -> Vec<(String, Note)> {
@@ -313,6 +354,24 @@ pub fn set(account: &str, thread: &str, text: &str, subject: &str) -> bool {
     change(|notes| notes.set(account, thread, text, subject, at_ms))
 }
 
+/// Moves the notes on conversations of `account` that `client` knows by another id now to
+/// it, so they stay on their rows. After each look at the account. Whether any moved; never
+/// before the notes are read. Not the network.
+pub fn follow(client: &crate::mail::Client, account: &str) -> bool {
+    let ids: Vec<String> = read(|notes| {
+        let threads = notes.0.get(account).into_iter().flat_map(HashMap::keys);
+        threads
+            .map(|id| crate::mail::thread_of_row(id).to_string())
+            .collect()
+    })
+    .unwrap_or_default();
+    if ids.is_empty() {
+        return false;
+    }
+    let now = client.threads_now(&ids);
+    !now.is_empty() && change(|notes| notes.moved(account, &now))
+}
+
 /// A backup's notes, added to these (`Notes::merge`). Whether any changed.
 pub fn restore(from: Notes) -> bool {
     change(|notes| notes.merge(from))
@@ -451,6 +510,26 @@ mod tests {
             notes: Notes::default(),
         };
         (store, kept)
+    }
+
+    #[test]
+    fn notes_follow_their_conversations_and_two_that_meet_are_both_kept() {
+        let mut notes = Notes::default();
+        let row = crate::mail::message_row_id("b", "m");
+        notes.set("one", "a", "First", "A", 1);
+        notes.set("one", "b", "Second", "B", 2);
+        notes.set("one", &row, "On a message", "B", 3);
+        notes.set("one", "z", "Elsewhere", "Z", 4);
+        notes.set("two", "b", "Another account's", "B", 5);
+        let now = HashMap::from(["a", "b"].map(|id| (id.to_string(), "g".to_string())));
+        assert!(notes.moved("one", &now));
+        assert_eq!(notes.get("one", "g").unwrap().text, "Second\n\nFirst");
+        let row = crate::mail::message_row_id("g", "m");
+        assert_eq!(notes.get("one", &row).unwrap().text, "On a message");
+        assert!(notes.get("one", "a").is_none() && notes.get("one", "b").is_none());
+        assert_eq!(notes.get("one", "z").unwrap().text, "Elsewhere");
+        assert_eq!(notes.get("two", "b").unwrap().text, "Another account's");
+        assert!(!notes.moved("one", &now), "once");
     }
 
     fn on_disk(store: &Arc<Store>) -> Notes {

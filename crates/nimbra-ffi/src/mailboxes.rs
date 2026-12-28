@@ -170,6 +170,10 @@ impl Engine {
             listing::show_again(&open.store, &[])?;
             refreshed = list()?;
         }
+        // A note stays on its conversation when that has another id now.
+        if self.load_notes().is_ok() {
+            nimbra_core::notes::follow(&*open.client, &account_id);
+        }
         let mut list = refreshed.rows;
         let kept = snooze::list(&open.store);
         // As the Mac lists them: Snoozed has Gmail's own and the ones kept here; Reminders,

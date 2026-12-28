@@ -6,7 +6,8 @@
 //!   is one message with two labels, as Gmail is over IMAP. Taking the last label off a
 //!   message moves it to Archive, which is what Done is.
 //! - \Seen and \Flagged are UNREAD and STARRED.
-//! - Threads are built here, from Message-ID, In-Reply-To and References.
+//! - Threads are built here, from Message-ID, In-Reply-To and References; on Gmail's
+//!   servers they are Gmail's own (X-GM-THRID).
 //! - A local index (the newest few hundred messages of each folder, more as the list is
 //!   scrolled) is kept in the account's encrypted store, and comparing it with the server
 //!   is the change feed: each difference found moves its position on by one.
@@ -885,7 +886,16 @@ struct State {
     /// The thread id each Gmail conversation has. `None` until first needed.
     #[serde(skip)]
     gmail_ids: Option<GmailIds>,
-    /// Conversations joined into another (`join_replies`), by the id each had, with the one
+    /// Where the messages `regroup` took out of a conversation went, by the id it had: each
+    /// one's hash (`message_hash`) with its thread's id. A change asked by the old id is made
+    /// to these alone (`asked_of`), never to the rest of the conversation they are in now.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    moved: HashMap<String, BTreeSet<(String, String)>>,
+    /// Gmail's conversations whose id is made from their number (`number_id`): they have it
+    /// again when they are indexed afresh, as snoozes and notes go by it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    numbered: BTreeSet<u64>,
+    /// Conversations joined into another (`join_replies`, `regroup`), by the id each had, with the one
     /// it is in now and when it was joined (`seq`). What was kept by the old id still finds
     /// it (`now`): a snooze, a change made offline, a row on the screen. Up to
     /// `JOINED_KEEP`, the oldest dropped first.
@@ -904,8 +914,11 @@ struct State {
 struct GmailIds {
     ids: HashMap<u64, String>,
     numbers: HashMap<String, u64>,
-    /// Where the messages of an old id went (`State::regroup`), over all the folders.
-    went: HashMap<String, HashSet<String>>,
+    /// The conversations with messages whose number was not read yet (`thread_key`).
+    waiting: Option<HashSet<u64, ByThread>>,
+    /// The numbers whose conversation got another id in this run (`State::regroup`): rows
+    /// read before are put right as they are kept (`State::renumbered`).
+    renamed: HashSet<u64>,
 }
 
 /// What an IMAP server said it can do (its CAPABILITY), upper case: `before` signing in
@@ -974,6 +987,8 @@ impl Default for State {
             shared_ids: HashMap::new(),
             sent_at: None,
             gmail_ids: None,
+            moved: HashMap::new(),
+            numbered: BTreeSet::new(),
             joined: HashMap::new(),
             split_joined: true,
             told: Told {
@@ -1038,6 +1053,11 @@ impl State {
             rejoin(&mut known, |thread| {
                 self.joined.get(thread).map(|(to, _)| to)
             });
+        }
+        for entry in known.messages.values_mut() {
+            if let Some(id) = self.renumbered(entry) {
+                entry.thread = id;
+            }
         }
         if gmail && folder.role == Role::Inbox && !removed.is_empty() {
             let mut gone: HashSet<(&str, &str)> = removed
@@ -1108,6 +1128,8 @@ impl State {
             namespaces: saved.namespaces,
             shared_ids: saved.shared_ids,
             joined: saved.joined,
+            moved: saved.moved,
+            numbered: saved.numbered,
             // The lists kept with it were given their rows.
             told: Told::default(),
             ..State::default()
@@ -1326,6 +1348,9 @@ impl State {
         for (_, entry) in &mut rows {
             if self.joined.contains_key(&entry.thread) {
                 entry.thread = self.now(&entry.thread).to_string();
+            }
+            if let Some(id) = self.renumbered(entry) {
+                entry.thread = id;
             }
         }
         let Some(known) = self.folder_for_read(folder, validity, generation) else {
@@ -1581,7 +1606,14 @@ impl State {
             at.sort_unstable();
             // Some more than need to, so as not to do this at each join after.
             let from = at[at.len() - JOINED_KEEP * 3 / 4];
-            self.joined.retain(|_, (_, at)| *at >= from);
+            let moved = &mut self.moved;
+            self.joined.retain(|id, (_, at)| {
+                let kept = *at >= from;
+                if !kept {
+                    moved.remove(id);
+                }
+                kept
+            });
         }
     }
 
@@ -1600,27 +1632,81 @@ impl State {
         })
     }
 
-    /// The thread id of Gmail's conversation `number`. A new one takes `thread`, the id the
-    /// message's headers give, unless another conversation has it.
-    fn gmail_id(&mut self, group: Option<&str>, number: u64, thread: &str) -> String {
-        let own = self.now(thread).to_string();
-        let gmail = self.gmail_ids();
-        if let Some(id) = gmail.ids.get(&number) {
+    /// The id this row has now, when its Gmail conversation got another since it was read.
+    fn renumbered(&self, entry: &Entry) -> Option<String> {
+        let gmail = self.gmail_ids.as_ref().filter(|g| !g.renamed.is_empty())?;
+        let number = entry.gmail_thread.filter(|n| gmail.renamed.contains(n))?;
+        gmail
+            .ids
+            .get(&number)
+            .filter(|id| **id != entry.thread)
+            .cloned()
+    }
+
+    /// Whether messages of the conversation `thread` still wait for their number.
+    fn waits(&mut self, thread: &str) -> bool {
+        self.gmail_ids();
+        let folders = &self.folders;
+        let Some(gmail) = &mut self.gmail_ids else {
+            return false;
+        };
+        let waiting = gmail.waiting.get_or_insert_with(|| {
+            let entries = folders.values().flat_map(|k| k.messages.values());
+            entries
+                .filter(|entry| entry.gmail_thread.is_none())
+                .map(|entry| thread_key(&entry.thread))
+                .collect()
+        });
+        waiting.contains(&thread_key(thread))
+    }
+
+    /// The thread id of Gmail's conversation `number`, for a message of it just found. A new
+    /// one takes `thread`, the id the message's headers give, unless that is another
+    /// conversation's, or may be: messages of it wait for their number, and this one only
+    /// names it.
+    fn gmail_id(
+        &mut self,
+        group: Option<&str>,
+        number: u64,
+        thread: &str,
+        message_id: &str,
+    ) -> String {
+        if let Some(id) = self.gmail_ids().ids.get(&number) {
             return id.clone();
         }
-        let id = if gmail.numbers.contains_key(&own) {
-            thread_in(group, &format!("X-GM-THRID {number}"))
+        let own = self.now(thread).to_string();
+        let taken = self.numbered.contains(&number)
+            || self.gmail_ids().numbers.contains_key(&own)
+            || (own != thread_in(group, message_id) && self.waits(&own));
+        let id = if taken {
+            self.numbered.insert(number);
+            number_id(group, number)
         } else {
             own
         };
-        gmail.ids.insert(number, id.clone());
-        gmail.numbers.insert(id.clone(), number);
+        self.give_gmail_id(number, &id);
         id
     }
 
+    /// Gmail's conversation `number` has this thread id from now on.
+    fn give_gmail_id(&mut self, number: u64, id: &str) {
+        let gmail = self.gmail_ids();
+        if let Some(had) = gmail.ids.insert(number, id.to_string())
+            && had != id
+        {
+            gmail.numbers.remove(&had);
+            gmail.renamed.insert(number);
+        }
+        gmail.numbers.insert(id.to_string(), number);
+    }
+
     /// Groups `folder`, kept before Gmail's `numbers` were read (by UID), `known` being its
-    /// index, with the copies of its messages in the other folders. A conversation left with
-    /// no message is joined to the one they went to (`joined`). Whether any message moved.
+    /// index, with the copies of its messages in the other folders. Conversations Gmail has
+    /// as one get an id of their own (`number_id`): each id they had then names only the
+    /// messages it had (`moved`), so a change still to be made by it, one of them trashed
+    /// say, never reaches the others. Of one Gmail has as several, the newest message's
+    /// keeps the id. A conversation left with no message is joined to the one they went to
+    /// (`joined`). Whether any message moved.
     fn regroup(
         &mut self,
         folder: &str,
@@ -1628,32 +1714,80 @@ impl State {
         known: &mut Indexed,
         numbers: &HashMap<u32, u64>,
     ) -> bool {
+        // The ids the messages of each number have, the newest message's first.
+        let mut order: Vec<u64> = Vec::new();
+        let mut had: HashMap<u64, HashSet<String>> = HashMap::new();
+        for (uid, entry) in known.messages.iter().rev() {
+            if let Some(&number) = numbers.get(uid) {
+                let ids = had.entry(number).or_insert_with(|| {
+                    order.push(number);
+                    HashSet::new()
+                });
+                if !ids.contains(&entry.thread) {
+                    ids.insert(entry.thread.clone());
+                }
+            }
+        }
+        // The ids of conversations that get another, with it; and the ids made here.
+        let mut renamed: HashMap<String, String> = HashMap::new();
+        let mut fresh: HashSet<String> = HashSet::new();
+        for number in order {
+            let had = &had[&number];
+            let only = had.iter().next().filter(|_| had.len() == 1);
+            let gmail = self.gmail_ids();
+            let id = match (gmail.ids.get(&number), only) {
+                (Some(id), Some(only)) if id == only => continue,
+                (None, Some(only)) if !gmail.numbers.contains_key(only) => only.clone(),
+                (has, _) => {
+                    let id = number_id(group, number);
+                    if has.is_none_or(|has| *has != id) {
+                        if let Some(has) = has {
+                            renamed.insert(has.clone(), id.clone());
+                        }
+                        fresh.insert(id.clone());
+                    }
+                    self.numbered.insert(number);
+                    id
+                }
+            };
+            self.give_gmail_id(number, &id);
+        }
         // By the id they had, where each message (by Message-ID) goes: None for two ways.
         let mut moves: HashMap<String, HashMap<String, Option<String>>> = HashMap::new();
         for (uid, entry) in &mut known.messages {
             let Some(&number) = numbers.get(uid) else {
                 continue;
             };
-            let id = self.gmail_id(group, number, &entry.thread);
+            let id = self.gmail_ids().ids[&number].clone();
             if entry.thread != id {
-                let went = &mut self.gmail_ids().went;
-                let went = went.entry(entry.thread.clone()).or_default();
-                went.insert(id.clone());
-                let moved = moves.entry(entry.thread.clone()).or_default();
-                moved
-                    .entry(entry.message_id.clone())
-                    .and_modify(|to| *to = to.take().filter(|to| *to == id))
-                    .or_insert(Some(id.clone()));
+                self.goes(&mut moves, entry, &id);
                 entry.thread = id;
             }
             entry.gmail_thread = Some(number);
+        }
+        if !renamed.is_empty() {
+            let mut folders = std::mem::take(&mut self.folders);
+            for entry in folders.values_mut().flat_map(|k| k.messages.values_mut()) {
+                if renamed.contains_key(&entry.thread)
+                    && let Some(id) = self.renumbered(entry)
+                {
+                    self.goes(&mut moves, entry, &id);
+                    entry.thread = id;
+                }
+            }
+            self.folders = folders;
         }
         self.reshaped += 1;
         if moves.is_empty() {
             return false;
         }
         // The rest of a conversation waits for its own numbers: Gmail may have it elsewhere.
-        let mut left: HashSet<String> = HashSet::new();
+        let mut left: HashSet<String> = known
+            .messages
+            .values()
+            .filter(|entry| entry.gmail_thread.is_none() && moves.contains_key(&entry.thread))
+            .map(|entry| entry.thread.clone())
+            .collect();
         for (name, other) in &mut self.folders {
             if other.group.as_deref() != group {
                 continue;
@@ -1671,13 +1805,22 @@ impl State {
                 }
             }
         }
+        // A conversation that got another id: what went to it by the one before follows.
+        for went in self.moved.values_mut() {
+            if went.iter().any(|(_, to)| renamed.contains_key(to)) {
+                *went = std::mem::take(went)
+                    .into_iter()
+                    .map(|(message, to)| (message, renamed.get(&to).cloned().unwrap_or(to)))
+                    .collect();
+            }
+        }
         let mut told: HashSet<String> = HashSet::new();
         let mut merged: HashMap<&String, String> = HashMap::new();
         for (from, moved) in &moves {
-            let ends = self.gmail_ids().went.get(from).cloned();
-            let ends = ends.unwrap_or_default();
-            for to in &ends {
-                if self.given(from) || self.given(to) {
+            let went = self.moved.get(from).into_iter().flatten();
+            let went: HashSet<String> = went.map(|(_, to)| to.clone()).collect();
+            for to in &went {
+                if self.given(from) || (!fresh.contains(to) && self.given(to)) {
                     told.extend([from.clone(), to.clone()]);
                 }
                 // Where they were before Trash or Spam, as a whole (kept so before).
@@ -1696,12 +1839,12 @@ impl State {
                 }
             }
             let empty = !left.contains(from) && !self.gmail_ids().numbers.contains_key(from);
-            if let (true, 1, Some(to)) = (empty, ends.len(), ends.iter().next()) {
+            if let (true, 1, Some(to)) = (empty, went.len(), went.iter().next()) {
                 merged.insert(from, to.clone());
             }
         }
         for (to, _) in self.joined.values_mut() {
-            if let Some(end) = merged.get(to) {
+            if let Some(end) = merged.get(to).or_else(|| renamed.get(to)) {
                 *to = end.clone();
             }
         }
@@ -1713,10 +1856,116 @@ impl State {
             self.joined.insert(from.clone(), (to, self.seq));
         }
         self.trim_joined();
+        for id in fresh.difference(&told) {
+            self.told.ungiven.insert(thread_key(id));
+        }
         for id in told {
             self.note(&id, Arrival::No);
         }
         true
+    }
+
+    /// Notes in `moves` and `moved` that a message goes from its thread to `to` (`regroup`).
+    fn goes(
+        &mut self,
+        moves: &mut HashMap<String, HashMap<String, Option<String>>>,
+        entry: &Entry,
+        to: &str,
+    ) {
+        let went = self.moved.entry(entry.thread.clone()).or_default();
+        went.insert((message_hash(&entry.message_id), to.to_string()));
+        moves
+            .entry(entry.thread.clone())
+            .or_default()
+            .entry(entry.message_id.clone())
+            .and_modify(|had| *had = had.take().filter(|had| had == to))
+            .or_insert_with(|| Some(to.to_string()));
+    }
+
+    /// The rows a change asked of each of `ids` (threads' or message rows') is made to, on
+    /// Gmail's servers: the messages an old id had (`moved`), each as a row of its own, and
+    /// for the rest the row itself.
+    fn asked_of(&mut self, ids: &[String]) -> Vec<Vec<String>> {
+        use crate::mail::message_row_id;
+        let mut missing: HashSet<&str> = HashSet::new();
+        self.gmail_ids();
+        let numbers = self.gmail_ids.as_ref().map(|gmail| &gmail.numbers);
+        let owned = |id: &str| numbers.is_some_and(|numbers| numbers.contains_key(id));
+        let mut asked: Vec<Vec<String>> = ids
+            .iter()
+            .map(|id| {
+                let Ok((thread, message)) = row_parts(id) else {
+                    return vec![id.clone()];
+                };
+                let went = self.moved.get(thread).into_iter().flatten();
+                let row = |(m, to): &(String, String)| message_row_id(self.now(to), m);
+                if let Some(message) = message {
+                    let mut went = went.filter(|(m, _)| m == message);
+                    return vec![went.next().map_or_else(|| id.clone(), row)];
+                }
+                if owned(thread) {
+                    return vec![id.clone()];
+                }
+                let mut rows: Vec<String> = went.map(row).collect();
+                if !self.joined.contains_key(thread) {
+                    // Some of its messages may still be there.
+                    rows.push(id.clone());
+                    if rows.len() == 1 {
+                        missing.insert(thread);
+                    }
+                } else if rows.is_empty() {
+                    // Joined by a reply (`join_replies`): the whole conversation.
+                    rows.push(id.clone());
+                }
+                rows
+            })
+            .collect();
+        let found = self.by_message(missing);
+        for (id, rows) in ids.iter().zip(&mut asked) {
+            if let Some(to) = found.get(id) {
+                *rows = vec![message_row_id(to, id)];
+            }
+        }
+        asked
+    }
+
+    /// The conversation Gmail has the message in that each of `missing` was named after, for
+    /// those no message is under: indexed afresh, a conversation may be named after another
+    /// of its messages.
+    fn by_message(&self, mut missing: HashSet<&str>) -> HashMap<String, String> {
+        let entries = || self.folders.values().flat_map(|k| k.messages.values());
+        if !missing.is_empty() {
+            for entry in entries() {
+                missing.remove(entry.thread.as_str());
+            }
+        }
+        let mut found = HashMap::new();
+        if missing.is_empty() {
+            return found;
+        }
+        for entry in entries().filter(|entry| entry.gmail_thread.is_some()) {
+            let own = message_hash(&entry.message_id);
+            if missing.contains(own.as_str()) {
+                found.insert(own, entry.thread.clone());
+            }
+        }
+        found
+    }
+
+    /// The ids of `threads` that are another now, with it: joined to one (`joined`), or
+    /// named after another message since (`by_message`).
+    fn now_of<'a>(&mut self, threads: impl Iterator<Item = &'a str>) -> HashMap<String, String> {
+        let mut now = HashMap::new();
+        let mut missing = HashSet::new();
+        for thread in threads {
+            if let Some((to, _)) = self.joined.get(thread) {
+                now.insert(thread.to_string(), to.clone());
+            } else if !self.gmail_ids().numbers.contains_key(thread) {
+                missing.insert(thread);
+            }
+        }
+        now.extend(self.by_message(missing));
+        now
     }
 
     /// Where the index is: its feed's position and `reshaped`, which a save that is due
@@ -4577,10 +4826,13 @@ impl Client {
                 if connection.validity != validity {
                     return Ok(None);
                 }
+                // Without a single number it is asked again at the next look.
+                known.gmail_threads_read = !numbers.is_empty();
                 let mut state = self.state.lock().unwrap();
                 regrouped = state.regroup(&folder.name, folder.group(), &mut known, &numbers);
+            } else {
+                known.gmail_threads_read = true;
             }
-            known.gmail_threads_read = true;
             if next > known.uid_next || (next == 0 && now.exists > 0) {
                 let uids: Vec<u32> = connection
                     .session
@@ -5335,7 +5587,7 @@ impl Client {
         // Gmail says which conversation these are in: its headers do not join them.
         for (uid, entry) in &mut rows {
             if let Some(&number) = numbers.get(uid) {
-                entry.thread = state.gmail_id(group, number, &entry.thread);
+                entry.thread = state.gmail_id(group, number, &entry.thread, &entry.message_id);
                 entry.gmail_thread = Some(number);
                 roots.remove(uid);
             }
@@ -7142,12 +7394,137 @@ impl Client {
 
     // ---------------------------------------------------------------- changes
 
+    /// `change_many`, for the rows it is made to (`each_asked`).
+    fn change_rows(&self, ids: &[String], change: Change) -> Vec<Result<()>> {
+        let parts: Vec<Result<(&str, Option<&str>)>> = ids.iter().map(|id| row_parts(id)).collect();
+        let threads: Vec<&str> = parts.iter().flatten().map(|(thread, _)| *thread).collect();
+        // Done with a label to add: whether each thread has it already (`gmail_archive`).
+        let labelled = change == Change::Archive && self.gmail_archive().is_some();
+        let copies = if matches!(change, Change::Trash | Change::Spam) || labelled {
+            let looked = self.with(true, |connection| {
+                let folders = self.folders(connection)?;
+                Ok(self.copies_of(&folders, threads.iter().copied()))
+            });
+            match looked {
+                Ok(copies) => copies,
+                Err(error) => {
+                    let mut errors = Errors::new(error);
+                    return ids.iter().map(|_| Err(errors.next())).collect();
+                }
+            }
+        } else {
+            HashMap::new()
+        };
+        let items: Vec<Relabel> = ids
+            .iter()
+            .zip(&parts)
+            .map(|(id, parts)| match parts {
+                Ok((thread, message)) => {
+                    let copies = copies.get(*thread).map_or(&[][..], Vec::as_slice);
+                    let copies = copies_in_place(of_message(copies, *message));
+                    self.relabel_for(thread, *message, change, &copies)
+                }
+                // Refused as it is (`plan_relabel`).
+                Err(_) => Relabel::of(id, &[], &[]),
+            })
+            .collect();
+        self.relabel_all(&items)
+    }
+
+    /// `delete_thread`, for a row it is made to (`each_asked`).
+    fn delete_row(&self, id: &str) -> Result<()> {
+        let (id, message) = row_parts(id)?;
+        let mut touched = HashSet::new();
+        self.with(false, |connection| {
+            let folders = self.folders(connection)?;
+            // As indexed; then, with none in a bin or a bin numbered anew, as the server has
+            // them now.
+            for looked in [false, true] {
+                if looked {
+                    for folder in folders.iter().filter(|f| in_bin(f)) {
+                        self.sync_folder(connection, folder)?;
+                        // Older than the index reaches, as in `reach_back`.
+                        let mut reached = 0;
+                        while reached < REACH_BACK
+                            && binned(&of_message(&self.copies_in(&folders, id), message))
+                                .next()
+                                .is_none()
+                            && self.extend_folder(connection, folder)?
+                        {
+                            reached += MORE;
+                        }
+                    }
+                }
+                let mut held = Held {
+                    numbered: self.numbered(),
+                    ..Default::default()
+                };
+                let copies = of_message(&self.copies_in(&folders, id), message);
+                for copy in binned(&copies) {
+                    held.delete(copy);
+                }
+                if held.deletes.is_empty() {
+                    continue;
+                }
+                match held.send(connection) {
+                    Err(error) if !looked && error.is::<Stale>() => continue,
+                    sent => sent?,
+                }
+                // Every folder it had a copy in: a label's copy goes with it (Bridge).
+                touched.extend(copies.into_iter().map(|c| c.0.name));
+                return Ok(());
+            }
+            bail!(crate::mail::Answered::gone(match message {
+                Some(_) => "That message is not here any more.",
+                None => "That conversation is not here any more.",
+            }))
+        })?;
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.after_change(id, &touched)
+    }
+
     /// Applies label changes to every message of a thread, as Gmail does: adding a folder
     /// label copies (or moves) the message there, taking one off removes that copy, and a
     /// message left in no folder goes to Archive. UNREAD and STARRED are flags.
     /// A message row's id (`mail::message_row_id`) relabels that message's copies alone.
     fn relabel_thread(&self, thread: &str, add: &[&str], remove: &[&str]) -> Result<()> {
-        self.relabel_back(thread, add, remove, None)
+        self.each_asked(&[thread.to_string()], |rows| {
+            rows.iter()
+                .map(|row| self.relabel_back(row, add, remove, None))
+                .collect()
+        })
+        .pop()
+        .expect("one result for one thread")
+    }
+
+    /// Makes a change to `ids` with `change`, which gives one result for each row it is
+    /// given: on Gmail's servers an id from before its conversations were grouped as Gmail
+    /// has them stands for the messages it had (`State::asked_of`), with one result for all.
+    fn each_asked(
+        &self,
+        ids: &[String],
+        change: impl FnOnce(&[String]) -> Vec<Result<()>>,
+    ) -> Vec<Result<()>> {
+        if !self.servers.is_gmail() {
+            return change(ids);
+        }
+        let asked = self.state.lock().unwrap().asked_of(ids);
+        let mut results = change(&asked.concat()).into_iter();
+        asked
+            .iter()
+            .map(|rows| one_result(results.by_ref().take(rows.len())))
+            .collect()
+    }
+
+    /// The id to read a thread by: the one it has now, where that is another.
+    fn read_as(&self, thread: &str) -> String {
+        let mut state = self.state.lock().unwrap();
+        let now = if self.servers.is_gmail() {
+            state.now_of(std::iter::once(thread)).remove(thread)
+        } else {
+            None
+        };
+        now.unwrap_or_else(|| state.now(thread).to_string())
     }
 
     /// `relabel_thread`, with where each message goes back to (Restore, Not spam): a
@@ -9030,6 +9407,8 @@ impl Provider for Client {
             *state = State {
                 reshaped,
                 told: Told::default(),
+                // Snoozes and notes stay, and go by these conversations' ids.
+                numbered: std::mem::take(&mut state.numbered),
                 ..State::default()
             };
         }
@@ -9130,6 +9509,10 @@ impl Provider for Client {
         self.fill_previews();
         self.save_due();
         let mut state = self.state.lock().unwrap();
+        // More changed in this look than the feed holds (`LOG_KEEP`): its first were dropped.
+        if start < state.floor() {
+            return Err(HistoryExpired.into());
+        }
         let mut changes = Changes {
             latest: state.point().to_string(),
             ..Default::default()
@@ -9438,7 +9821,7 @@ impl Provider for Client {
         // Before they are read: what is found after is told in the feed.
         let given = thread_key(id);
         self.state.lock().unwrap().told.ungiven.remove(&given);
-        let copies = self.copies_in(&folders, id);
+        let copies = self.copies_in(&folders, &self.read_as(id));
         if copies.is_empty() {
             bail!(crate::mail::Answered::gone(
                 "That conversation is not here any more."
@@ -9485,6 +9868,7 @@ impl Provider for Client {
         if !is_thread_id(id) {
             bail!("unexpected thread id");
         }
+        let id = &*self.read_as(id);
         let ((copies, numbers), found) = self.with_free(|connection| {
             // A thread's replies are in Sent and Drafts, which the first page did not wait
             // for: indexed now when the feed has not yet.
@@ -9700,39 +10084,20 @@ impl Provider for Client {
 
     /// A message row's id (`mail::message_row_id`) changes that message's copies alone.
     fn change_many(&self, ids: &[String], change: Change) -> Vec<Result<()>> {
-        let parts: Vec<Result<(&str, Option<&str>)>> = ids.iter().map(|id| row_parts(id)).collect();
-        let threads: Vec<&str> = parts.iter().flatten().map(|(thread, _)| *thread).collect();
-        // Done with a label to add: whether each thread has it already (`gmail_archive`).
-        let labelled = change == Change::Archive && self.gmail_archive().is_some();
-        let copies = if matches!(change, Change::Trash | Change::Spam) || labelled {
-            let looked = self.with(true, |connection| {
-                let folders = self.folders(connection)?;
-                Ok(self.copies_of(&folders, threads.iter().copied()))
-            });
-            match looked {
-                Ok(copies) => copies,
-                Err(error) => {
-                    let mut errors = Errors::new(error);
-                    return ids.iter().map(|_| Err(errors.next())).collect();
-                }
-            }
-        } else {
-            HashMap::new()
-        };
-        let items: Vec<Relabel> = ids
-            .iter()
-            .zip(&parts)
-            .map(|(id, parts)| match parts {
-                Ok((thread, message)) => {
-                    let copies = copies.get(*thread).map_or(&[][..], Vec::as_slice);
-                    let copies = copies_in_place(of_message(copies, *message));
-                    self.relabel_for(thread, *message, change, &copies)
-                }
-                // Refused as it is (`plan_relabel`).
-                Err(_) => Relabel::of(id, &[], &[]),
-            })
-            .collect();
-        self.relabel_all(&items)
+        self.each_asked(ids, |rows| self.change_rows(rows, change))
+    }
+
+    fn threads_now(&self, ids: &[String]) -> HashMap<String, String> {
+        if !self.servers.is_gmail() {
+            let state = self.state.lock().unwrap();
+            let now = ids.iter().map(|id| (id, state.now(id)));
+            return now
+                .filter(|(id, now)| id != now)
+                .map(|(id, now)| (id.clone(), now.to_string()))
+                .collect();
+        }
+        let mut state = self.state.lock().unwrap();
+        state.now_of(ids.iter().map(String::as_str))
     }
 
     fn draft_for_thread(&self, thread_id: &str) -> Result<Draft> {
@@ -9943,54 +10308,11 @@ impl Provider for Client {
 
     /// A message row's id (`mail::message_row_id`) deletes that message's copies alone.
     fn delete_thread(&self, id: &str) -> Result<()> {
-        let (id, message) = row_parts(id)?;
-        let mut touched = HashSet::new();
-        self.with(false, |connection| {
-            let folders = self.folders(connection)?;
-            // As indexed; then, with none in a bin or a bin numbered anew, as the server has
-            // them now.
-            for looked in [false, true] {
-                if looked {
-                    for folder in folders.iter().filter(|f| in_bin(f)) {
-                        self.sync_folder(connection, folder)?;
-                        // Older than the index reaches, as in `reach_back`.
-                        let mut reached = 0;
-                        while reached < REACH_BACK
-                            && binned(&of_message(&self.copies_in(&folders, id), message))
-                                .next()
-                                .is_none()
-                            && self.extend_folder(connection, folder)?
-                        {
-                            reached += MORE;
-                        }
-                    }
-                }
-                let mut held = Held {
-                    numbered: self.numbered(),
-                    ..Default::default()
-                };
-                let copies = of_message(&self.copies_in(&folders, id), message);
-                for copy in binned(&copies) {
-                    held.delete(copy);
-                }
-                if held.deletes.is_empty() {
-                    continue;
-                }
-                match held.send(connection) {
-                    Err(error) if !looked && error.is::<Stale>() => continue,
-                    sent => sent?,
-                }
-                // Every folder it had a copy in: a label's copy goes with it (Bridge).
-                touched.extend(copies.into_iter().map(|c| c.0.name));
-                return Ok(());
-            }
-            bail!(crate::mail::Answered::gone(match message {
-                Some(_) => "That message is not here any more.",
-                None => "That conversation is not here any more.",
-            }))
-        })?;
-        self.writes.fetch_add(1, Ordering::Relaxed);
-        self.after_change(id, &touched)
+        self.each_asked(&[id.to_string()], |rows| {
+            rows.iter().map(|row| self.delete_row(row)).collect()
+        })
+        .pop()
+        .expect("one result for one thread")
     }
 
     /// From the folders as listed, for `FOLDERS_FRESH`: a folder made, renamed or deleted
@@ -10244,18 +10566,20 @@ impl Provider for Client {
     }
 
     fn relabel_many(&self, ids: &[String], add: &[&str], remove: &[&str]) -> Vec<Result<()>> {
-        let items: Vec<Relabel> = ids
-            .iter()
-            .map(|id| match row_parts(id) {
-                Ok((thread, message)) => Relabel {
-                    message: message.map(str::to_string),
-                    ..Relabel::of(&self.thread_now(thread), add, remove)
-                },
-                // Refused as it is (`plan_relabel`).
-                Err(_) => Relabel::of(id, add, remove),
-            })
-            .collect();
-        self.relabel_all(&items)
+        self.each_asked(ids, |rows| {
+            let items: Vec<Relabel> = rows
+                .iter()
+                .map(|id| match row_parts(id) {
+                    Ok((thread, message)) => Relabel {
+                        message: message.map(str::to_string),
+                        ..Relabel::of(&self.thread_now(thread), add, remove)
+                    },
+                    // Refused as it is (`plan_relabel`).
+                    Err(_) => Relabel::of(id, add, remove),
+                })
+                .collect();
+            self.relabel_all(&items)
+        })
     }
 
     /// Each folder's STATUS (MESSAGES UNSEEN) (`folder_by_folder`).
@@ -12268,6 +12592,23 @@ fn uid_set(uids: &[u32]) -> String {
     parts.join(",")
 }
 
+/// One result for the rows a change to one id was made to (`Client::each_asked`): what went
+/// wrong, if anything did; that it is gone, only when all of them are.
+fn one_result(results: impl Iterator<Item = Result<()>>) -> Result<()> {
+    let (mut done, mut gone) = (false, None);
+    for result in results {
+        match result {
+            Ok(()) => done = true,
+            Err(error) if crate::mail::is_gone(&error) => gone = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    match gone {
+        Some(error) if !done => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Whether `folder` is its mailbox's Trash or Spam.
 fn in_bin(folder: &Folder) -> bool {
     matches!(folder.role_in_place(), Role::Trash | Role::Junk)
@@ -12595,6 +12936,12 @@ fn thread_in(group: Option<&str>, root: &str) -> String {
         .take(12)
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The id of Gmail's conversation `number` when no message gives it one (`State::gmail_id`):
+/// no Message-ID reads like it.
+fn number_id(group: Option<&str>, number: u64) -> String {
+    thread_in(group, &format!("X-GM-THRID {number}"))
 }
 
 fn is_thread_id(id: &str) -> bool {

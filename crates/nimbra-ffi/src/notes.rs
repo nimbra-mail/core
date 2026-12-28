@@ -117,6 +117,7 @@ pub(crate) fn found(
     }
     let find = || -> Result<Vec<Summary>> {
         engine.load_notes()?;
+        notes::follow(&*open.client, account_id);
         Ok(notes::find(&*open.client, account_id, &asks)?)
     };
     if only {

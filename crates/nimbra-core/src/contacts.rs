@@ -900,6 +900,9 @@ impl<P: Provider> Provider for Learning<P> {
         self.inner.forget_rows();
         self.contacts.forget();
     }
+    fn threads_now(&self, ids: &[String]) -> HashMap<String, String> {
+        self.inner.threads_now(ids)
+    }
     fn keep_rows_in(&self, store: &Arc<Store>) {
         self.inner.keep_rows_in(store);
         self.contacts.attach(store);

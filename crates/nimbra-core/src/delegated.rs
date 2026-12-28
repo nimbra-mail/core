@@ -581,6 +581,10 @@ impl Provider for Delegated {
         self.own.downloaded()
     }
 
+    fn threads_now(&self, ids: &[String]) -> HashMap<String, String> {
+        self.own.threads_now(ids)
+    }
+
     fn messages_page(
         &self,
         view: View,

@@ -3095,6 +3095,12 @@ pub trait Provider: Send + Sync {
     fn downloaded(&self) -> u64 {
         0
     }
+    /// Those of `ids` (threads') whose conversation has another id now, with it: over IMAP
+    /// one is joined to another when they turn out to be the same. For what is kept by a
+    /// thread's id and shown on its row (`notes::follow`). Memory only.
+    fn threads_now(&self, _ids: &[String]) -> std::collections::HashMap<String, String> {
+        std::collections::HashMap::new()
+    }
     /// Forgets the list rows kept in memory.
     fn forget_rows(&self);
     /// Sorts the inbox into the Split Inbox with what the account knows of people
