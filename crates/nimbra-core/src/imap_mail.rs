@@ -446,6 +446,9 @@ struct Entry {
     /// one indexed before it was kept, until the fill asks for it (`Client::threads`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     size: Option<u32>,
+    /// Gmail's conversation (X-GM-THRID), on its servers, once read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gmail_thread: Option<u64>,
 }
 
 /// What `fill_previews` needs of a row it asks the server's preview of.
@@ -545,6 +548,10 @@ struct Indexed {
     /// would otherwise ask only for what changed since).
     #[serde(default)]
     keywords_read: bool,
+    /// Gmail's conversation numbers were read for its messages: false in an index kept before
+    /// they were, whose next look reads them all and groups again (`State::regroup`).
+    #[serde(default)]
+    gmail_threads_read: bool,
 }
 
 impl Indexed {
@@ -875,6 +882,9 @@ struct State {
     /// `tell_apart` goes by. `None` until it is first needed.
     #[serde(skip)]
     sent_at: Option<HashMap<u64, u32>>,
+    /// The thread id each Gmail conversation has. `None` until first needed.
+    #[serde(skip)]
+    gmail_ids: Option<GmailIds>,
     /// Conversations joined into another (`join_replies`), by the id each had, with the one
     /// it is in now and when it was joined (`seq`). What was kept by the old id still finds
     /// it (`now`): a snooze, a change made offline, a row on the screen. Up to
@@ -887,6 +897,15 @@ struct State {
     /// What the lists were given of it (`Told`).
     #[serde(skip)]
     told: Told,
+}
+
+/// Which thread id each X-GM-THRID has, and back: one each.
+#[derive(Clone, Default)]
+struct GmailIds {
+    ids: HashMap<u64, String>,
+    numbers: HashMap<String, u64>,
+    /// Where the messages of an old id went (`State::regroup`), over all the folders.
+    went: HashMap<String, HashSet<String>>,
 }
 
 /// What an IMAP server said it can do (its CAPABILITY), upper case: `before` signing in
@@ -954,6 +973,7 @@ impl Default for State {
             keywords_ok: None,
             shared_ids: HashMap::new(),
             sent_at: None,
+            gmail_ids: None,
             joined: HashMap::new(),
             split_joined: true,
             told: Told {
@@ -1365,7 +1385,7 @@ impl State {
     /// one is indexed in another; and a conversation named after one of them in its own. A
     /// reply that names only the message it answers (In-Reply-To alone, or References that
     /// do not go back to the first message), or that came before it, is then not a
-    /// conversation of its own.
+    /// conversation of its own. Rows Gmail numbered are left as they are (`State::gmail_id`).
     fn join_replies(
         &mut self,
         group: Option<&str>,
@@ -1373,7 +1393,7 @@ impl State {
         roots: &HashMap<u32, String>,
     ) {
         for (_, entry) in rows.iter_mut() {
-            if !self.joined.contains_key(&entry.thread) {
+            if entry.gmail_thread.is_some() || !self.joined.contains_key(&entry.thread) {
                 continue;
             }
             if thread_in(group, &entry.message_id) == entry.thread {
@@ -1389,6 +1409,7 @@ impl State {
         let wanted: HashSet<&str> = roots.values().map(String::as_str).collect();
         let named: HashMap<String, &str> = rows
             .iter()
+            .filter(|(_, entry)| entry.gmail_thread.is_none())
             .map(|(_, entry)| (thread_in(group, &entry.message_id), entry.thread.as_str()))
             .filter(|(own, thread)| own != thread)
             .collect();
@@ -1496,6 +1517,9 @@ impl State {
             .map(|entry| entry.thread.clone())
             .collect();
         renames.retain(|from, _| !firsts.contains(from));
+        // Gmail's conversations stay as it has them.
+        let gmail = self.gmail_ids();
+        renames.retain(|from, _| !gmail.numbers.contains_key(from));
         // Joined to one that is joined in turn: to where that one went. None in a loop.
         let ends: HashMap<String, String> = renames
             .keys()
@@ -1547,6 +1571,11 @@ impl State {
             self.joined.remove(&to);
             self.joined.insert(from, (to, self.seq));
         }
+        self.trim_joined();
+    }
+
+    /// Keeps at most `JOINED_KEEP` of `joined`.
+    fn trim_joined(&mut self) {
         if self.joined.len() > JOINED_KEEP {
             let mut at: Vec<u64> = self.joined.values().map(|(_, at)| *at).collect();
             at.sort_unstable();
@@ -1554,6 +1583,140 @@ impl State {
             let from = at[at.len() - JOINED_KEEP * 3 / 4];
             self.joined.retain(|_, (_, at)| *at >= from);
         }
+    }
+
+    /// `gmail_ids`, built from the entries the first time.
+    fn gmail_ids(&mut self) -> &mut GmailIds {
+        let folders = &self.folders;
+        self.gmail_ids.get_or_insert_with(|| {
+            let mut gmail = GmailIds::default();
+            for entry in folders.values().flat_map(|k| k.messages.values()) {
+                if let Some(number) = entry.gmail_thread {
+                    gmail.ids.insert(number, entry.thread.clone());
+                    gmail.numbers.insert(entry.thread.clone(), number);
+                }
+            }
+            gmail
+        })
+    }
+
+    /// The thread id of Gmail's conversation `number`. A new one takes `thread`, the id the
+    /// message's headers give, unless another conversation has it.
+    fn gmail_id(&mut self, group: Option<&str>, number: u64, thread: &str) -> String {
+        let own = self.now(thread).to_string();
+        let gmail = self.gmail_ids();
+        if let Some(id) = gmail.ids.get(&number) {
+            return id.clone();
+        }
+        let id = if gmail.numbers.contains_key(&own) {
+            thread_in(group, &format!("X-GM-THRID {number}"))
+        } else {
+            own
+        };
+        gmail.ids.insert(number, id.clone());
+        gmail.numbers.insert(id.clone(), number);
+        id
+    }
+
+    /// Groups `folder`, kept before Gmail's `numbers` were read (by UID), `known` being its
+    /// index, with the copies of its messages in the other folders. A conversation left with
+    /// no message is joined to the one they went to (`joined`). Whether any message moved.
+    fn regroup(
+        &mut self,
+        folder: &str,
+        group: Option<&str>,
+        known: &mut Indexed,
+        numbers: &HashMap<u32, u64>,
+    ) -> bool {
+        // By the id they had, where each message (by Message-ID) goes: None for two ways.
+        let mut moves: HashMap<String, HashMap<String, Option<String>>> = HashMap::new();
+        for (uid, entry) in &mut known.messages {
+            let Some(&number) = numbers.get(uid) else {
+                continue;
+            };
+            let id = self.gmail_id(group, number, &entry.thread);
+            if entry.thread != id {
+                let went = &mut self.gmail_ids().went;
+                let went = went.entry(entry.thread.clone()).or_default();
+                went.insert(id.clone());
+                let moved = moves.entry(entry.thread.clone()).or_default();
+                moved
+                    .entry(entry.message_id.clone())
+                    .and_modify(|to| *to = to.take().filter(|to| *to == id))
+                    .or_insert(Some(id.clone()));
+                entry.thread = id;
+            }
+            entry.gmail_thread = Some(number);
+        }
+        self.reshaped += 1;
+        if moves.is_empty() {
+            return false;
+        }
+        // The rest of a conversation waits for its own numbers: Gmail may have it elsewhere.
+        let mut left: HashSet<String> = HashSet::new();
+        for (name, other) in &mut self.folders {
+            if other.group.as_deref() != group {
+                continue;
+            }
+            for entry in other.messages.values_mut() {
+                let Some(moved) = moves.get(&entry.thread) else {
+                    continue;
+                };
+                match moved.get(&entry.message_id) {
+                    Some(Some(to)) if entry.gmail_thread.is_none() => entry.thread = to.clone(),
+                    _ if name != folder => {
+                        left.insert(entry.thread.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut told: HashSet<String> = HashSet::new();
+        let mut merged: HashMap<&String, String> = HashMap::new();
+        for (from, moved) in &moves {
+            let ends = self.gmail_ids().went.get(from).cloned();
+            let ends = ends.unwrap_or_default();
+            for to in &ends {
+                if self.given(from) || self.given(to) {
+                    told.extend([from.clone(), to.clone()]);
+                }
+                // Where they were before Trash or Spam, as a whole (kept so before).
+                if let Some(before) = self.origins.get(from).cloned() {
+                    self.origins.entry(to.clone()).or_insert(before);
+                }
+            }
+            if let Some(kept) = self.kept_from.remove(from) {
+                for (message, before) in kept {
+                    let to = moved.get(&message).and_then(Option::as_ref);
+                    let to = to.unwrap_or(from).clone();
+                    self.kept_from
+                        .entry(to)
+                        .or_default()
+                        .insert(message, before);
+                }
+            }
+            let empty = !left.contains(from) && !self.gmail_ids().numbers.contains_key(from);
+            if let (true, 1, Some(to)) = (empty, ends.len(), ends.iter().next()) {
+                merged.insert(from, to.clone());
+            }
+        }
+        for (to, _) in self.joined.values_mut() {
+            if let Some(end) = merged.get(to) {
+                *to = end.clone();
+            }
+        }
+        for (from, to) in merged {
+            self.origins.remove(from);
+            if let Some(kept) = self.kept_from.remove(from) {
+                self.kept_from.entry(to.clone()).or_default().extend(kept);
+            }
+            self.joined.insert(from.clone(), (to, self.seq));
+        }
+        self.trim_joined();
+        for id in told {
+            self.note(&id, Arrival::No);
+        }
+        true
     }
 
     /// Where the index is: its feed's position and `reshaped`, which a save that is due
@@ -1986,6 +2149,45 @@ fn previews(reply: &[u8]) -> Vec<(u32, String)> {
         }
     }
     found
+}
+
+/// The conversations (X-GM-THRID) in a reply to `UID FETCH … (UID X-GM-THRID)`, by UID.
+fn gmail_thread_ids(reply: &[u8]) -> HashMap<u32, u64> {
+    use imap_proto::{AttributeValue, Response};
+    let mut found = HashMap::new();
+    let mut rest = reply;
+    while !rest.is_empty() {
+        let Ok((next, response)) = imap_proto::parser::parse_response(rest) else {
+            // Past a line that can't be read: the others still count.
+            let end = rest.iter().position(|b| *b == b'\n');
+            rest = end.map_or(&[], |end| &rest[end + 1..]);
+            continue;
+        };
+        rest = next;
+        let Response::Fetch(_, attributes) = response else {
+            continue;
+        };
+        let uid = attributes.iter().find_map(|a| match a {
+            AttributeValue::Uid(uid) => Some(*uid),
+            _ => None,
+        });
+        let number = attributes.iter().find_map(|a| match a {
+            AttributeValue::GmailThrId(number) => Some(*number),
+            _ => None,
+        });
+        if let (Some(uid), Some(number)) = (uid, number) {
+            found.insert(uid, number);
+        }
+    }
+    found
+}
+
+/// Gmail's conversation of each of these messages of the folder open (the `imap` crate's
+/// `Fetch` does not give it). One the server leaves out is not in the map.
+fn gmail_threads(connection: &mut Connection, set: &str) -> Result<HashMap<u32, u64>> {
+    let command = format!("UID FETCH {set} (UID X-GM-THRID)");
+    let (reply, done) = connection.session.run(command)?;
+    Ok(gmail_thread_ids(reply.get(..done).unwrap_or_default()))
 }
 
 /// Whether a message has versions of its text side by side (multipart/alternative).
@@ -3268,6 +3470,11 @@ impl Client {
         }
     }
 
+    /// Whether the folder was kept before Gmail's conversation numbers were read.
+    fn to_number(&self, known: &Indexed) -> bool {
+        self.servers.is_gmail() && !known.gmail_threads_read
+    }
+
     /// Whether the folder is an inbox to read the shapes of (`unshaped`), its categories on.
     fn to_shape(&self, folder: &Folder, known: &Indexed) -> bool {
         self.split.load(Ordering::Relaxed) && unshaped(folder, known)
@@ -4250,7 +4457,11 @@ impl Client {
             .unwrap()
             .folders
             .get(&folder.name)
-            .is_some_and(|known| stands(known, validity, now) && !self.to_shape(folder, known));
+            .is_some_and(|known| {
+                stands(known, validity, now)
+                    && !self.to_shape(folder, known)
+                    && !self.to_number(known)
+            });
         if still {
             self.looked_at(&folder.name);
         }
@@ -4306,7 +4517,8 @@ impl Client {
         };
         let sweep = sweep && now.mod_seq.is_some();
         let unshaped = self.to_shape(folder, &known);
-        if !sweep && !unshaped && stands(&known, validity, now) {
+        let unnumbered = self.to_number(&known);
+        if !sweep && !unshaped && !unnumbered && stands(&known, validity, now) {
             self.looked_at(&folder.name);
             return Ok(Some(false));
         }
@@ -4321,6 +4533,7 @@ impl Client {
         let first_look = known.uid_next == 0 && known.messages.is_empty();
         let mut max_found: Option<u32> = None;
         let mut came = 0;
+        let mut regrouped = false;
         if fresh {
             // First look, or the server numbered the folder anew: index its newest.
             for entry in known.messages.values() {
@@ -4330,6 +4543,7 @@ impl Client {
                 uid_validity: validity,
                 group: folder.group().map(str::to_string),
                 keywords_read: true,
+                gmail_threads_read: true,
                 ..Default::default()
             };
             let (uids, whole) = newest_uids(&mut connection.session, mailbox.exists, next, FIRST)?;
@@ -4357,6 +4571,16 @@ impl Client {
                 .max(1);
             known.exists = Some(now.exists);
         } else {
+            // Before anything new is placed among them.
+            if unnumbered && known.oldest > 0 && !known.messages.is_empty() {
+                let numbers = gmail_threads(connection, &known.looked_at())?;
+                if connection.validity != validity {
+                    return Ok(None);
+                }
+                let mut state = self.state.lock().unwrap();
+                regrouped = state.regroup(&folder.name, folder.group(), &mut known, &numbers);
+            }
+            known.gmail_threads_read = true;
             if next > known.uid_next || (next == 0 && now.exists > 0) {
                 let uids: Vec<u32> = connection
                     .session
@@ -4488,7 +4712,7 @@ impl Client {
         }
         known.mod_seq = now.mod_seq;
         known.synced = Some(now_secs());
-        let changed = fresh || came > 0 || !touched.is_empty();
+        let changed = fresh || came > 0 || regrouped || !touched.is_empty();
         if self.servers.is_gmail() && folder.role == Role::Inbox && !removed.is_empty() {
             // A failed search counts as a match (`confirmed_inbox_removals`), so it never
             // stops the Inbox's sync.
@@ -4999,6 +5223,7 @@ impl Client {
         if connection.selected.as_deref() != Some(name) {
             Self::select(connection, name)?;
         }
+        let validity = connection.validity;
         let mut rows = Vec::new();
         // Shown at when they came in, which not every copy has the same.
         let mut undated = HashSet::new();
@@ -5077,6 +5302,7 @@ impl Client {
                         },
                         shape: Some(headers.shape),
                         size: fetch.size,
+                        gmail_thread: None,
                     },
                 ));
             }
@@ -5093,9 +5319,27 @@ impl Client {
         for batch in uids.chunks(at_once) {
             self.fetch_part(connection, name, batch, query, Some(plain), alone, take)?;
         }
+        let mut numbers = HashMap::new();
+        if self.servers.is_gmail() {
+            for batch in uids.chunks(at_once) {
+                numbers.extend(gmail_threads(connection, &uid_set(batch))?);
+            }
+        }
+        // Numbered anew on the way: the caller drops these rows, so they name no conversation.
+        if connection.validity != validity {
+            numbers.clear();
+        }
         let dated = rows.iter_mut().filter(|(uid, _)| !undated.contains(uid));
         let mut state = self.state.lock().unwrap();
         state.tell_apart(folder.role_in_place(), dated.map(|(_, entry)| entry));
+        // Gmail says which conversation these are in: its headers do not join them.
+        for (uid, entry) in &mut rows {
+            if let Some(&number) = numbers.get(uid) {
+                entry.thread = state.gmail_id(group, number, &entry.thread);
+                entry.gmail_thread = Some(number);
+                roots.remove(uid);
+            }
+        }
         state.join_replies(group, &mut rows, &roots);
         Ok(rows)
     }
@@ -12312,7 +12556,8 @@ fn real_message_id(message_id: &str) -> Option<String> {
 /// The id of the thread a message is in, as the listing names it: its first References,
 /// else its In-Reply-To, else its own Message-ID (each as `mime::headers` reads them) is the
 /// thread's root (`thread_id`). For a message read elsewhere than over IMAP (Microsoft
-/// Graph, for push) to name the same thread. Memory only.
+/// Graph, for push) to name the same thread. Memory only. (On Gmail's servers the index
+/// groups by X-GM-THRID instead: `State::gmail_id`.)
 pub fn thread_id_for(references: &[String], in_reply_to: Option<&str>, message_id: &str) -> String {
     thread_id(thread_root_of(references, in_reply_to, message_id))
 }
@@ -14320,6 +14565,9 @@ mod exchange_tests;
 mod fill_tests;
 
 #[cfg(test)]
+mod gmail_thread_tests;
+
+#[cfg(test)]
 mod keyword_tests;
 
 #[cfg(test)]
@@ -15726,6 +15974,7 @@ mod tests {
     #[test]
     fn unread_messages_count_as_their_threads() {
         let entry = |thread: &str| Entry {
+            gmail_thread: None,
             size: None,
             message_id: format!("<{thread}@x>"),
             thread: thread.into(),
@@ -15837,6 +16086,7 @@ mod tests {
     fn what_vanished_leaves_the_index_and_is_in_the_feed() {
         use ::imap::types::UnsolicitedResponse as U;
         let entry = |thread: &str| Entry {
+            gmail_thread: None,
             size: None,
             message_id: format!("<{thread}@x>"),
             thread: thread.into(),
@@ -18318,6 +18568,7 @@ mod tests {
     pub(super) fn entry(id: &str, thread: &str, at: i64, seen: bool) -> Entry {
         Entry {
             size: None,
+            gmail_thread: None,
             message_id: id.into(),
             thread: thread.into(),
             from: Person {

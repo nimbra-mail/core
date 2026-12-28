@@ -7,6 +7,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Fixed
 
 - **Inbox mail kept before 0.1.134 is checked for scams in full.** It was kept without the checks on where it came from (`Header::proof` and `on_list`), so `scam::check` could weigh it only by half. Once everything else is kept, the fill reads those inbox conversations again, once, newest first. What is kept stays until its new copy is here, so nothing is missing offline meanwhile. Other mailboxes are left as they are. Thanks, [kwinchester531](https://github.com/kwinchester531).
+- **Gmail over IMAP groups conversations as Gmail does**, by its own conversation number (`X-GM-THRID`). They were grouped by the messages' headers, so mail Gmail keeps together, such as notifications with the same subject, was listed as separate conversations. Mail indexed before is grouped again once, at the next check. Conversations keep the id they had where they can, and a merged one still opens by its old id.
 
 ## [0.1.136] - 2026-12-28
 
