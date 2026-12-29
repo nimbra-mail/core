@@ -126,13 +126,18 @@ fn history(lines: &[Line]) -> Option<usize> {
 }
 
 /// "On Fri, 4 Dec 2026 at 09:04, Ana <ana@example.com> wrote:" and its translations: a
-/// line that ends in a colon, says "wrote" and has a date or an address in it.
-fn is_attribution(text: &str) -> bool {
+/// line that ends in a colon, says "wrote" and has a date or an address in it. Zoho writes it
+/// between dashes, with no colon ("---- On Fri, 4 Dec 2026 … wrote ----").
+pub(crate) fn is_attribution(text: &str) -> bool {
     const WROTE: &str = "\
         wrote|schrieb|a écrit|escribió|ha scritto|schreef|escreveu|skrev|kirjoitti|napisał|\
         napsal|написал|írta|yazdı|写道|寫道|が書きました";
     let text = text.trim_end();
-    let Some(said) = text.strip_suffix([':', '：']) else {
+    let dashed = || {
+        let inside = text.trim_start().strip_prefix("---")?;
+        inside.strip_suffix("---")
+    };
+    let Some(said) = text.strip_suffix([':', '：']).or_else(dashed) else {
         return false;
     };
     let said = said.to_lowercase();

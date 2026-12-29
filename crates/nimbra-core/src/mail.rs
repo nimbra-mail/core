@@ -830,6 +830,8 @@ pub(crate) fn split_quote(text: &str) -> (String, Option<String>) {
         let line = line.trim();
         line.starts_with('>')
             || (line.starts_with("On ") && line.ends_with("wrote:"))
+            // Zoho's.
+            || (line.starts_with("---") && crate::quoted::is_attribution(line))
             || line.contains("Forwarded message")
             || line.starts_with("-----Original Message")
     });
@@ -4064,6 +4066,15 @@ mod references_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_s_text_is_split_at_zoho_s_attribution() {
+        let text = "Hello\n\n---- On Tue, 29 Dec 2026 09:27:14 +0100 Ana <ana@example.com> wrote ----\n\nWhy?";
+        let (own, quoted) = split_quote(text);
+        assert_eq!(own, "Hello");
+        assert!(quoted.expect("a quote").ends_with("Why?"));
+        assert_eq!(split_quote("One\n--------\nTwo").1, None);
+    }
 
     #[test]
     fn a_kept_file_whose_message_is_gone_is_read_from_the_draft_saved_over() {

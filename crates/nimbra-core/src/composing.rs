@@ -85,11 +85,35 @@ pub fn own_html(html: &str) -> Option<String> {
 /// editor loads it, and the quote block itself, kept as it was. What was written loses the
 /// trailing line breaks and the one `<div dir="ltr">` that `message_html` (and Gmail) put
 /// around it, so saving it again with `message_html_quoting` adds them once, not once more
-/// each time. `None` when the HTML has no quote block.
+/// each time. A draft another app wrote, whose quote has no such block, is split where the
+/// reader folds it (`quoted::split`), its quote put in one. `None` when the HTML has no
+/// quote.
 pub fn draft_parts(html: &str) -> Option<(String, String)> {
-    let own = own_html(html)?;
+    let Some(own) = own_html(html) else {
+        return foreign_parts(html);
+    };
     let quote = html[own.len()..].to_string();
     Some((unwrapped(&own), quote))
+}
+
+/// `draft_parts` of a draft another app wrote. A signature under its quote, where it was put
+/// while that was taken for what was written, goes back over it.
+fn foreign_parts(html: &str) -> Option<(String, String)> {
+    let (html, signature) = split_signature(html);
+    let (own, quote) = crate::quoted::split(&html)?;
+    let body = |page: &str| {
+        let page = scraper::Html::parse_document(page);
+        let body = scraper::Selector::parse("body").expect("a valid selector");
+        page.select(&body).next().map(|body| body.inner_html())
+    };
+    let mut own = unwrapped(&body(&own)?);
+    if let Some(signature) = signature {
+        own.push_str(&format!(
+            "<br><div class=\"{SIGNATURE_CLASS}\">{signature}</div>"
+        ));
+    }
+    let quote = format!("<div class=\"nimbra-quote\">{}</div>", body(&quote)?);
+    Some((own, quote))
 }
 
 /// What was written, without the line breaks at its end and the one `<div dir="ltr">`
@@ -527,6 +551,30 @@ mod tests {
         );
         assert_eq!(saved.matches("gmail_quote_container").count(), 1);
         assert_eq!(saved, format!("<div dir=\"ltr\">{own}</div><br>{quote}"));
+    }
+
+    #[test]
+    fn a_draft_from_zoho_has_its_signature_over_its_quote() {
+        let quote = "<div class=\"zmail_extra\"><div>---- On mar., 29 déc. 2026 09:27:14 +0100 \
+                     <b>Ana &lt;<a href=\"mailto:ana@example.com\">ana@example.com</a>&gt;</b> \
+                     wrote ----</div><br><blockquote style=\"margin: 0px;\"><h3>Ana</h3>\
+                     <p>Why did it go up?</p></blockquote></div>";
+        let zoho = format!("<div><p>Hello Ana,</p><p>Best,</p></div><br>{quote}");
+        // As it came, then with the signature that went under the quote before.
+        let below = message_html(&zoho, Some("<b>Luan</b>"), None);
+        for (html, signed) in [(zoho, None), (below, Some("<b>Luan</b>".to_string()))] {
+            let (own, kept) = draft_parts(&html).expect("a quote");
+            let (written, signature) = split_signature(&own);
+            assert!(written.contains("Best,"), "{written}");
+            assert!(!written.contains("wrote") && !written.contains("go up"));
+            assert!(kept.contains("wrote ----") && kept.contains("go up"));
+            assert_eq!(signature, signed);
+            // Saved, the signature is between the two, and it is split the same way again.
+            let saved = message_html_quoting(&written, Some("<b>Luan</b>"), &kept);
+            let at = |text: &str| saved.find(text).expect(text);
+            assert!(at("Best,") < at("Luan") && at("Luan") < at("wrote ----"));
+            assert_eq!(draft_parts(&saved).expect("a quote").1, kept);
+        }
     }
 
     #[test]
