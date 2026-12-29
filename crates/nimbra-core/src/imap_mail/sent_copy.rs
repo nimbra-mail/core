@@ -166,8 +166,14 @@ impl Client {
     }
 
     fn append_sent(&self, id: &str, raw: &[u8]) -> Result<()> {
-        self.append(Role::Sent, raw, id, &[::imap::types::Flag::Seen])
-            .map(|_| ())
+        self.append(
+            Role::Sent,
+            raw,
+            id,
+            &[::imap::types::Flag::Seen],
+            &std::cell::Cell::new(Instant::now()),
+        )
+        .map(|_| ())
     }
 
     pub(super) fn retry_copies(&self) -> Option<SentCopy> {

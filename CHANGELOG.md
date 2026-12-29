@@ -4,6 +4,14 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+
+- **`mail::when_stored`** calls back as soon as the server has a draft being saved, before an IMAP account takes the earlier save out and reads Drafts again, so an app can say it is saved. Thanks, [corentinclichy](https://github.com/corentinclichy).
+
+### Fixed
+
+- **A draft on an IMAP account saves while the account is being checked.** It waited for the check to end, which can take tens of seconds on a slow server; it now goes on a spare connection. A save of 3 seconds or more says in the log where the time went. Thanks, [corentinclichy](https://github.com/corentinclichy).
+
 ## [0.1.140] - 2026-12-29
 
 ### Breaking

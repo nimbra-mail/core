@@ -568,9 +568,42 @@ impl std::fmt::Display for Answered {
 
 impl std::error::Error for Answered {}
 
+type Hook = std::cell::RefCell<Option<Box<dyn FnMut()>>>;
+
 std::thread_local! {
-    static DELIVERED: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
-        const { std::cell::RefCell::new(None) };
+    static DELIVERED: Hook = const { std::cell::RefCell::new(None) };
+    static STORED: Hook = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `work` with `hook` in `place`, called once on this thread: when the provider says so
+/// (`call`), else when `work` returns `Ok`. Never when it fails before.
+fn hooked<T, E>(
+    place: &'static std::thread::LocalKey<Hook>,
+    hook: impl FnMut() + 'static,
+    work: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    /// Takes the hook back however `work` ends (a panic too), so later work on this thread
+    /// never calls it.
+    struct Clear(&'static std::thread::LocalKey<Hook>);
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            self.0.with(|d| d.borrow_mut().take());
+        }
+    }
+    place.with(|d| *d.borrow_mut() = Some(Box::new(hook)));
+    let _clear = Clear(place);
+    let result = work();
+    if result.is_ok() {
+        // Still here when the provider did not say so itself.
+        call(place);
+    }
+    result
+}
+
+fn call(place: &'static std::thread::LocalKey<Hook>) {
+    if let Some(mut hook) = place.with(|d| d.borrow_mut().take()) {
+        hook();
+    }
 }
 
 /// Runs `send` with `hook` called (once, on this thread) as soon as the server has taken
@@ -581,29 +614,29 @@ pub fn when_delivered<T, E>(
     hook: impl FnMut() + 'static,
     send: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
-    /// Takes the hook back however `send` ends (a panic too), so a later send on this
-    /// thread never calls it.
-    struct Clear;
-    impl Drop for Clear {
-        fn drop(&mut self) {
-            DELIVERED.with(|d| d.borrow_mut().take());
-        }
-    }
-    DELIVERED.with(|d| *d.borrow_mut() = Some(Box::new(hook)));
-    let _clear = Clear;
-    let result = send();
-    if result.is_ok() {
-        // Still here when the provider did not say so itself (it was taken with the reply).
-        delivered();
-    }
-    result
+    hooked(&DELIVERED, hook, send)
 }
 
 /// The server took the message being sent (see [`when_delivered`]).
 pub(crate) fn delivered() {
-    if let Some(mut hook) = DELIVERED.with(|d| d.borrow_mut().take()) {
-        hook();
-    }
+    call(&DELIVERED);
+}
+
+/// Runs `save` (a [`Provider::save_draft`]) with `hook` called (once, on this thread) as soon
+/// as the server has the draft: on IMAP before what follows it (taking the earlier save out,
+/// reading Drafts again), so the app can say it is saved while that still runs; on the others,
+/// when `save` returns `Ok`. Never when the draft was not saved. The draft's new id comes only
+/// with what `save` returns: until then, it is not to be saved over again.
+pub fn when_stored<T, E>(
+    hook: impl FnMut() + 'static,
+    save: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    hooked(&STORED, hook, save)
+}
+
+/// The server has the draft being saved (see [`when_stored`]).
+pub(crate) fn stored() {
+    call(&STORED);
 }
 
 /// A row, fresh, for either kind of id: a thread's (`Provider::summary`), or for a message
