@@ -8,12 +8,20 @@
 //! - or in the sentence that names it, with no other number between ("Your code is
 //!   123456", "123456 is your login code", "認証コードは123456です").
 //!
+//! Or it is 6 to 8 capital letters and digits, some of each ("4F7A92C1"), in the same places.
+//! Discounts, bookings and orders have codes that look like it, so its name must say more:
+//! that it is for signing in ("login code", "código de acesso"), or, for a bare "your code",
+//! nothing of a booking or a shop, with letters and digits well mixed (not "SAVE20").
+//! Digits come first: such a code is looked for only in a message with none.
+//!
 //! A number that is part of something else is never one: a price, a date or time, a phone
 //! number, an address, a link or an order "#". Nor is a promo, gift, postal or tracking
 //! code. When a message names two different codes, it shows none.
 //!
 //! Mail is untrusted: only its first `READ` bytes are read, with no regular expressions,
 //! and nothing of it is logged.
+
+use std::ops::Range;
 
 use crate::mail::{Authenticity, Bin};
 use crate::rich::{Block, Kind};
@@ -126,6 +134,209 @@ const COMPANY_NUMBERS: &[&str] = &[
     "dič", "cvr", "kvk", "uid",
 ];
 
+/// What a code for signing in is called, lowercase, as the starts of words: near the word
+/// for a code, one of these makes letters and digits a code.
+const SIGN_IN: &[&str] = &[
+    // English, and the Romance languages where they share a stem.
+    "sign in",
+    "sign-in",
+    "signin",
+    "log in",
+    "log-in",
+    "login",
+    "access",
+    "verif",
+    "secur",
+    "authent",
+    "one-time",
+    "otp",
+    "passcode",
+    "2fa",
+    "two-factor",
+    // French, Spanish, Portuguese, Italian, Romanian.
+    "accès",
+    "vérif",
+    "sécur",
+    "connexion",
+    "acceso",
+    "acesso",
+    "segur",
+    "autent",
+    "sesión",
+    "sicurezza",
+    "conectare",
+    // German, Dutch.
+    "anmeld",
+    "einmal",
+    "zugang",
+    "sicherheit",
+    "inlog",
+    "toegang",
+    "beveilig",
+    "eenmalig",
+    // Swedish, Danish, Norwegian, Finnish.
+    "engång",
+    "engang",
+    "säkerhet",
+    "sikkerhed",
+    "sikkerhet",
+    "adgang",
+    "tilgang",
+    "kirjaut",
+    // Polish, Czech, Hungarian.
+    "weryfik",
+    "logow",
+    "dostęp",
+    "bezpiecz",
+    "jednoraz",
+    "jednoráz",
+    "ověř",
+    "přihl",
+    "bejelent",
+    "belép",
+    "biztons",
+    "ellenőrz",
+    "egyszer",
+    // Turkish, Albanian.
+    "doğrula",
+    "giriş",
+    "güvenlik",
+    "hyrje",
+    "siguri",
+    // Russian and Ukrainian, Greek.
+    "вход",
+    "вхід",
+    "доступ",
+    "безопас",
+    "безпек",
+    "однораз",
+    "проверк",
+    "перевір",
+    "σύνδεσ",
+    "επαλήθευσ",
+    "ασφαλ",
+    "πρόσβασ",
+    // Japanese, Chinese, Korean.
+    "認証",
+    "ログイン",
+    "セキュリティ",
+    "验证",
+    "驗證",
+    "登录",
+    "登入",
+    "安全",
+    "校验",
+    "动态",
+    "인증",
+    "로그인",
+    "보안",
+];
+
+/// What the code of a booking, an order, a parcel or a discount is called, as `SIGN_IN` is
+/// read: near the word for a code, or in the subject, letters and digits are none.
+const TRADE: &[&str] = &[
+    // Bookings and tickets.
+    "book",
+    "reserv",
+    "réserv",
+    "buchung",
+    "boeking",
+    "rezerw",
+    "rezerv",
+    "prenot",
+    "bokning",
+    "varaus",
+    "foglal",
+    "брон",
+    "κράτησ",
+    "予約",
+    "预订",
+    "預訂",
+    "예약",
+    "ticket",
+    "flight",
+    "check-in",
+    "itinerar",
+    "pnr",
+    // Orders and parcels.
+    "order",
+    "pedido",
+    "commande",
+    "bestell",
+    "ordine",
+    "zamów",
+    "objedn",
+    "заказ",
+    "замовл",
+    "注文",
+    "订单",
+    "訂單",
+    "주문",
+    "tracking",
+    "rastre",
+    "seguim",
+    "suivi",
+    "sendung",
+    "parcel",
+    "shipment",
+    "deliver",
+    "entrega",
+    "livraison",
+    "liefer",
+    // Discounts and gifts.
+    "promo",
+    "discount",
+    "coupon",
+    "voucher",
+    "gift",
+    "sale",
+    "offer",
+    "cupom",
+    "cupón",
+    "descuento",
+    "desconto",
+    "sconto",
+    "réduc",
+    "rabat",
+    "gutschein",
+    "korting",
+    "zniżk",
+    "slev",
+    "kedvezm",
+    "alennus",
+    "indirim",
+    "скид",
+    "промо",
+    "έκπτωσ",
+    "クーポン",
+    "割引",
+    "优惠",
+    "優惠",
+    "쿠폰",
+    "할인",
+];
+
+/// "Confirmation code", an airline's as often as a sign-in's: letters and digits so named
+/// are a code only when the subject says it is for signing in.
+const CONFIRMATION: &[&str] = &[
+    "confirm",
+    "conferm",
+    "bestätig",
+    "bevestig",
+    "bekräft",
+    "bekræft",
+    "bekreft",
+    "potwierdz",
+    "potvrz",
+    "onay",
+    "подтвер",
+    "підтвер",
+    "επιβεβ",
+    "確認",
+    "确认",
+    "확인",
+];
+
 /// The code to offer on a message (`code`), when it may be offered at all: never one in Spam
 /// (`bin`; the app also leaves it out while it shows Spam), one that failed its sender
 /// check, or the account's own copy (`own_copy`: sent or a draft).
@@ -167,6 +378,7 @@ pub fn code(subject: &str, blocks: &[Block]) -> Option<String> {
     // when the subject names one, or a line just before or after it does (not a number
     // alone far below "Code of conduct").
     let (mut alone, mut inline) = (Vec::new(), Vec::new());
+    let (mut mixed_alone, mut mixed_inline) = (Vec::new(), Vec::new());
     for (i, line) in lines.iter().enumerate() {
         if let Some(code) = whole_line(line) {
             if naming[0] || (named_near(&lines, &naming, i) && !labelled(&lines, &naming, i)) {
@@ -174,14 +386,25 @@ pub fn code(subject: &str, blocks: &[Block]) -> Option<String> {
             }
             continue;
         }
+        if let Some(code) = whole_mixed(line) {
+            if mixed_named(&lines, &naming, i, &code) {
+                mixed_alone.push(code);
+            }
+            continue;
+        }
         inline.extend(in_sentence(line));
+        mixed_inline.extend(mixed_in_sentence(&lines[0], line));
     }
     let pick = |found: Vec<String>| match found.split_first() {
         Some((first, rest)) if rest.iter().all(|c| c == first) => Some(Some(first.clone())),
         Some(_) => Some(None),
         None => None,
     };
-    pick(alone).or_else(|| pick(inline)).flatten()
+    pick(alone)
+        .or_else(|| pick(inline))
+        .or_else(|| pick(mixed_alone))
+        .or_else(|| pick(mixed_inline))
+        .flatten()
 }
 
 /// How many lines with words on them, before a code's own line, may name it.
@@ -190,10 +413,22 @@ const LINES_BEFORE: usize = 3;
 /// Whether one of the few lines before line `i`, or the one after it, names a code (blank
 /// lines are passed over).
 fn named_near(lines: &[String], naming: &[bool], i: usize) -> bool {
+    naming_near(lines, naming, i).next().is_some()
+}
+
+/// Those of the lines around line `i` that name a code (`named_near`), nearest before first.
+fn naming_near<'a>(
+    lines: &'a [String],
+    naming: &'a [bool],
+    i: usize,
+) -> impl Iterator<Item = &'a String> {
     let filled = |&j: &usize| !lines[j].trim().is_empty();
-    let mut before = (1..i).rev().filter(filled).take(LINES_BEFORE);
-    let mut after = (i + 1..lines.len()).filter(filled).take(1);
-    before.any(|j| naming[j]) || after.any(|j| naming[j])
+    let before = (1..i).rev().filter(filled).take(LINES_BEFORE);
+    let after = (i + 1..lines.len()).filter(filled).take(1);
+    before
+        .chain(after)
+        .filter(|&j| naming[j])
+        .map(|j| &lines[j])
 }
 
 /// Whether the line before line `i` is a label that is not a code's, so the number under
@@ -263,7 +498,7 @@ fn whole_line(line: &str) -> Option<String> {
 }
 
 /// Where the line names a code: the byte range of each such word.
-fn names(line: &str) -> Vec<std::ops::Range<usize>> {
+fn names(line: &str) -> Vec<Range<usize>> {
     let lower = line.to_lowercase();
     // Lowercasing can change byte lengths; such a line is read as it is.
     let text = if lower.len() == line.len() {
@@ -351,20 +586,7 @@ fn in_sentence(line: &str) -> Option<String> {
     let [m] = &standing[..] else {
         return None;
     };
-    let near = names.iter().any(|name| {
-        let between = if name.end <= m.start {
-            line.get(name.end..m.start)
-        } else {
-            line.get(m.end..name.start)
-        };
-        between.is_some_and(|between| {
-            between.chars().count() <= NEAR
-                && !between
-                    .chars()
-                    .any(|c| c.is_ascii_digit() || matches!(c, '.' | '!' | '?' | '。' | '\n'))
-        })
-    });
-    near.then(|| {
+    names.iter().any(|name| near(line, name, m)).then(|| {
         line[m.clone()]
             .chars()
             .filter(char::is_ascii_digit)
@@ -372,8 +594,158 @@ fn in_sentence(line: &str) -> Option<String> {
     })
 }
 
+/// Whether the code at `code` is near the word that names one, in the same sentence and
+/// with no other number between.
+fn near(line: &str, name: &Range<usize>, code: &Range<usize>) -> bool {
+    let between = if name.end <= code.start {
+        line.get(name.end..code.start)
+    } else {
+        line.get(code.end..name.start)
+    };
+    between.is_some_and(|between| {
+        between.chars().count() <= NEAR
+            && !between
+                .chars()
+                .any(|c| c.is_ascii_digit() || matches!(c, '.' | '!' | '?' | '。' | '\n'))
+    })
+}
+
+/// Whether `word` is made as a code of letters and digits is: 6 to 8 capitals and digits,
+/// with some of each.
+fn mixed(word: &str) -> bool {
+    (6..=8).contains(&word.len())
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && word.bytes().any(|b| b.is_ascii_uppercase())
+        && word.bytes().any(|b| b.is_ascii_digit())
+}
+
+/// Whether its letters and digits take turns, as in a code made at random ("X7K2P9"), not
+/// in one made to be read ("SAVE20", "GET20OFF").
+fn scrambled(code: &str) -> bool {
+    let turns = code
+        .as_bytes()
+        .windows(2)
+        .filter(|w| w[0].is_ascii_digit() != w[1].is_ascii_digit());
+    turns.count() >= 3
+}
+
+/// The code of letters and digits that is all there is on a line.
+fn whole_mixed(line: &str) -> Option<String> {
+    let line = line.trim().trim_end_matches('.');
+    mixed(line).then(|| line.to_string())
+}
+
+/// Whether `code`, alone on line `i`, is named as one by the lines around it, or else by
+/// the subject.
+fn mixed_named(lines: &[String], naming: &[bool], i: usize, code: &str) -> bool {
+    let subject = &lines[0];
+    let means = |line: &str| {
+        names(line)
+            .iter()
+            .any(|name| means_sign_in(subject, line, name, code))
+    };
+    if signs_in(subject) {
+        // The line over it may be a greeting or a logo's name, but not another code's.
+        return naming_near(lines, naming, i).next().is_none()
+            || naming_near(lines, naming, i).any(|line| means(line));
+    }
+    !labelled(lines, naming, i)
+        && if named_near(lines, naming, i) {
+            naming_near(lines, naming, i).any(|line| means(line))
+        } else {
+            means(subject)
+        }
+}
+
+/// The code of letters and digits a sentence names, if it has exactly one.
+fn mixed_in_sentence(subject: &str, line: &str) -> Option<String> {
+    let names = names(line);
+    if names.is_empty() {
+        return None;
+    }
+    let standing: Vec<_> = mixed_words(line)
+        .into_iter()
+        .filter(|m| stands_alone(line, m.start, m.end))
+        .collect();
+    let [m] = &standing[..] else {
+        return None;
+    };
+    let code = &line[m.clone()];
+    names
+        .iter()
+        .any(|name| near(line, name, m) && means_sign_in(subject, line, name, code))
+        .then(|| code.to_string())
+}
+
+/// Where the line has a word made as `mixed` asks.
+fn mixed_words(line: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    for word in line.split(|c: char| !c.is_ascii_alphanumeric()) {
+        // What splits them may be more than a byte long, so each is placed by its address.
+        start += line[start..].find(word).unwrap_or_default();
+        if mixed(word) {
+            found.push(start..start + word.len());
+        }
+        start += word.len();
+    }
+    found
+}
+
+/// Whether the word for a code at `name` in `line` means one to sign in with, for a `code`
+/// of letters and digits.
+fn means_sign_in(subject: &str, line: &str, name: &Range<usize>, code: &str) -> bool {
+    let phrase = phrase(line, name);
+    if says(&phrase, SIGN_IN) {
+        return true;
+    }
+    if says(&phrase, TRADE) || says(&subject.to_lowercase(), TRADE) {
+        return false;
+    }
+    signs_in(subject) || (scrambled(code) && !says(&phrase, CONFIRMATION))
+}
+
+/// Whether the line names a code as one to sign in with ("Your login code").
+fn signs_in(line: &str) -> bool {
+    names(line)
+        .iter()
+        .any(|name| says(&phrase(line, name), SIGN_IN))
+}
+
+/// The word for a code with what says its kind, lowercase: the two words before it and the
+/// three after, in the same part of the sentence and up to a number.
+fn phrase(line: &str, name: &Range<usize>) -> String {
+    let stop = |c: char| matches!(c, '.' | ',' | ':' | '!' | '?' | '。' | '，' | '：' | '\n');
+    let before = line.get(..name.start).unwrap_or_default();
+    let before = before.rsplit(stop).next().unwrap_or_default();
+    // The last piece is the start of the name's own word ("Anmelde|code"), or empty.
+    let from = before
+        .rmatch_indices(' ')
+        .nth(2)
+        .map_or(0, |(space, _)| space + 1);
+    let after = line.get(name.end..).unwrap_or_default();
+    let after = after.split(stop).next().unwrap_or_default();
+    let after: Vec<&str> = after
+        .split(' ')
+        .take(4)
+        .take_while(|word| !word.contains(|c: char| c.is_ascii_digit()))
+        .collect();
+    let word = line.get(name.clone()).unwrap_or_default();
+    format!("{}{word}{}", &before[from..], after.join(" ")).to_lowercase()
+}
+
+/// Whether a word of `text` (lowercase) starts with one of `stems`.
+fn says(text: &str, stems: &[&str]) -> bool {
+    stems.iter().any(|stem| {
+        text.match_indices(stem)
+            .any(|(at, _)| !text[..at].chars().next_back().is_some_and(joined))
+    })
+}
+
 /// Where the line has 4 to 8 digits, or two even groups ("123 456", "1234-5678").
-fn numbers(line: &str) -> Vec<std::ops::Range<usize>> {
+fn numbers(line: &str) -> Vec<Range<usize>> {
     let bytes = line.as_bytes();
     let run = |from: usize| {
         from + bytes[from..]
@@ -537,6 +909,77 @@ mod tests {
             ("Your code", &["Your backup codes: 482913, 551234"]),
             ("Two codes", &["123456", "Your code", "654321"]),
             ("Barcode", &["barcode 482913"]),
+        ];
+        for (subject, lines) in cases {
+            assert_eq!(found(subject, lines), None, "{subject} {lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_code_of_letters_and_digits_is_found() {
+        let cases: [(&str, &[&str], &str); 14] = [
+            ("", &["Código de acesso ao _example_: 4F7A92C1"], "4F7A92C1"),
+            ("", &["Your code is 4F7A92C1."], "4F7A92C1"),
+            ("X7K2P9 is your login code", &[], "X7K2P9"),
+            // Named as a sign-in's, it need not be well mixed.
+            ("", &["Your verification code: ABCD12"], "ABCD12"),
+            ("", &["Use this code to sign in: ABCD12"], "ABCD12"),
+            ("", &["Ihr Anmeldecode lautet ABCD12"], "ABCD12"),
+            ("", &["Votre code de vérification est ABCD12."], "ABCD12"),
+            ("", &["您的验证码是ABCD12，请勿泄露。"], "ABCD12"),
+            // On a line of its own.
+            ("Sign in", &["Your code:", "4F7A92C1"], "4F7A92C1"),
+            ("Your login code", &["Hi Mira", "ABCD12"], "ABCD12"),
+            (
+                "Your login code",
+                &["Confirmation code:", "X7K2P9"],
+                "X7K2P9",
+            ),
+            (
+                "",
+                &["Your security code:\nABCD12\nIt expires soon."],
+                "ABCD12",
+            ),
+            // The same one twice, and digits before it.
+            ("X7K2P9 is your code", &["Your code:", "X7K2P9"], "X7K2P9"),
+            (
+                "",
+                &["Your code is 482913.", "Your code is X7K2P9."],
+                "482913",
+            ),
+        ];
+        for (subject, lines, want) in cases {
+            let code = found(subject, lines);
+            assert_eq!(code.as_deref(), Some(want), "{subject} {lines:?}");
+        }
+    }
+
+    #[test]
+    fn letters_and_digits_that_are_not_a_sign_in_code_are_left() {
+        let cases: [(&str, &[&str]); 19] = [
+            // Discounts.
+            ("Save today", &["Use code SAVE20 at checkout."]),
+            ("Save today", &["Your code: GET20OFF"]),
+            ("Save today", &["Sign in and use code SAVE20"]),
+            ("Save today", &["Use promo code X7K2P9"]),
+            ("Summer sale", &["Your code: X7K2P9"]),
+            // Bookings, orders and parcels.
+            ("Your trip", &["Confirmation code: X7K2P9"]),
+            ("Your trip", &["Confirmation code", "X7K2P9"]),
+            ("A sua viagem", &["Código de reserva: X7K2P9"]),
+            ("Your reservation", &["Your code is X7K2P9"]),
+            ("Ihre Reise", &["Ihr Buchungscode lautet X7K2P9"]),
+            ("Encomenda", &["Código de rastreio: X7K2P9"]),
+            ("Your code", &["Order reference:", "X7K2P9"]),
+            // Not made as a code is.
+            ("", &["Your login code is ABCDEF"]),
+            ("", &["Your login code is 4f7a92c1"]),
+            ("", &["Your login code is X7K2"]),
+            ("", &["Your login code is X7K2P9Q4M"]),
+            ("", &["Your login code is X7K2P9-Q4"]),
+            // Nothing names it, or two do.
+            ("Hello", &["X7K2P9"]),
+            ("", &["Your login codes: X7K2P9, M4N8Q1"]),
         ];
         for (subject, lines) in cases {
             assert_eq!(found(subject, lines), None, "{subject} {lines:?}");

@@ -24355,7 +24355,8 @@ public func mentionsAttachment(written: String, language: String) -> String?  {
 /**
  * The sign-in or verification code a message gives, for a card with Copy code under the
  * subject, as the Mac shows it for a conversation's latest message (`subject` is the
- * conversation's): 4 to 8 digits it names as a code, in any language Nimbra speaks. `None`
+ * conversation's): 4 to 8 digits, or 6 to 8 capital letters
+ * and digits ("4F7A92C1"), it names as a code, in any language Nimbra speaks. `None`
  * when it gives none or two different ones, and always for a message in Spam, one that
  * failed its sender check (`Authenticity::Fail`) and the account's own. Copy it only when
  * the user taps. Leave the card out while Spam or Drafts is shown. Read here: nothing is
@@ -24605,7 +24606,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_func_mentions_attachment() != 59349) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_func_sign_in_code() != 36421) {
+    if (uniffi_nimbra_ffi_checksum_func_sign_in_code() != 7274) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_func_split_quoted_html() != 20268) {

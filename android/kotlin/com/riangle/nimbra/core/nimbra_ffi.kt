@@ -2327,7 +2327,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_func_mentions_attachment() and 0xFFFF) != 59349) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_func_sign_in_code() and 0xFFFF) != 36421) {
+    if ((lib.uniffi_nimbra_ffi_checksum_func_sign_in_code() and 0xFFFF) != 7274) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_func_split_quoted_html() and 0xFFFF) != 20268) {
@@ -27285,7 +27285,8 @@ public object FfiConverterSequenceOptionalTypeThreadRow: FfiConverterRustBuffer<
         /**
          * The sign-in or verification code a message gives, for a card with Copy code under the
          * subject, as the Mac shows it for a conversation's latest message (`subject` is the
-         * conversation's): 4 to 8 digits it names as a code, in any language Nimbra speaks. `None`
+         * conversation's): 4 to 8 digits, or 6 to 8 capital letters
+         * and digits ("4F7A92C1"), it names as a code, in any language Nimbra speaks. `None`
          * when it gives none or two different ones, and always for a message in Spam, one that
          * failed its sender check (`Authenticity::Fail`) and the account's own. Copy it only when
          * the user taps. Leave the card out while Spam or Drafts is shown. Read here: nothing is

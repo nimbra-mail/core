@@ -21,6 +21,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 - **Done on Gmail over IMAP takes mail out of the inbox when All Mail is hidden from IMAP**, where a label is chosen for Archive. Gmail ignored the change and only added the label; the message is now moved into the label's folder, and Undo moves it back. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **A draft on an IMAP account saves while the account is being checked.** It waited for the check to end, which can take tens of seconds on a slow server; it now goes on a spare connection. A save of 3 seconds or more says in the log where the time went. Thanks, [corentinclichy](https://github.com/corentinclichy).
+- **Sign-in codes with letters are found.** `codes` (`sign_in_code` in the Swift and Kotlin APIs) took only digits, so a message with "Código de acesso: 4F7A92C1" gave no code. It now also takes 6 to 8 capital letters and digits, some of each, in a sentence or on a line of their own, when they are named as a code to sign in with. Discount, booking, order and parcel codes are left out ([desktop#1602](https://github.com/nimbra-mail/desktop/issues/1602)). Thanks, [alexandrmartins](https://github.com/alexandrmartins), for the report.
 
 ## [0.1.140] - 2026-12-29
 
