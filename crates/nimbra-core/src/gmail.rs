@@ -2272,11 +2272,7 @@ impl Client {
             else {
                 continue;
             };
-            let mime = part.mime_type.to_ascii_lowercase();
-            if !matches!(
-                mime.as_str(),
-                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-            ) {
+            if !crate::mail::may_be_picture(&part.mime_type) {
                 continue;
             }
             if !html.contains(&format!("cid:{cid}")) {
@@ -2291,8 +2287,11 @@ impl Client {
                     .and_then(|att| self.download(message_id, att).ok()),
             };
             let Some(bytes) = bytes else { continue };
+            let Some(mime) = crate::mail::picture_type(&part.mime_type, &bytes) else {
+                continue;
+            };
             // One image too large for what is left skips it, not the smaller ones after it.
-            let _ = crate::mail::inline_image(html, &cid, &mime, &bytes, &mut budget);
+            let _ = crate::mail::inline_image(html, &cid, mime, &bytes, &mut budget);
         }
     }
 
@@ -7664,7 +7663,9 @@ mod tests {
         );
         let png = b"\x89PNG\r\n\x1a\npicture";
         let html_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(b"<p>Look</p><img src=\"cid:img1@nimbra\">");
+            .encode(b"<p>Look</p><img src=\"cid:img1@nimbra\"><img src=\"cid:header\">");
+        let gif_b64 =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"GIF89a, labelled a file");
         let img_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(png);
         let draft_reply = serde_json::json!({
             "id": "r1234",
@@ -7686,6 +7687,15 @@ mod tests {
                                 {"name": "Content-Disposition", "value": "inline"}
                             ],
                             "body": {"data": img_b64}
+                        },
+                        {
+                            "mimeType": "application/octet-stream",
+                            "filename": "header.gif",
+                            "headers": [
+                                {"name": "Content-ID", "value": "<header>"},
+                                {"name": "Content-Disposition", "value": "inline; filename=\"header.gif\""}
+                            ],
+                            "body": {"data": gif_b64}
                         }
                     ]
                 }
@@ -7702,6 +7712,7 @@ mod tests {
         let html = draft.html.expect("draft html");
         let expected = base64::engine::general_purpose::STANDARD.encode(png);
         assert!(html.contains(&format!("data:image/png;base64,{expected}")));
+        assert!(html.contains("data:image/gif;base64,R0lGODlh"));
         assert!(!html.contains("cid:"));
         assert!(draft.attachments.is_empty());
     }

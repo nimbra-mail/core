@@ -977,6 +977,39 @@ fn messages_kept_under_the_old_html_limits_are_fetched_again_once() {
 }
 
 #[test]
+fn mail_kept_with_a_picture_left_out_is_fetched_again_once() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("plain", &["INBOX"], 1_000), ("cid", &["INBOX"], 2_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    keep_with(&db, &fake, "plain", None);
+    keep_with(&db, &fake, "cid", Some("<img src=\"cid:header\">"));
+    // Kept before the mark, as by an earlier version.
+    db.write(|tx| {
+        tx.execute(
+            "DELETE FROM state WHERE key = ?1",
+            params![PICTURES_BY_BYTES],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let path = db.path().to_path_buf();
+    db.close();
+    drop(db);
+    let reopen = || MailStore::open_at(&path, DbKey::from_bytes([3; 32])).unwrap();
+    let loaded = |db: &MailStore, id: &str| db.thread(id).unwrap().unwrap().loaded;
+    let db = reopen();
+    assert!(loaded(&db, "plain"));
+    assert!(!loaded(&db, "cid"));
+    // Once only: one whose picture can't be shown stays kept.
+    keep_with(&db, &fake, "cid", Some("<img src=\"cid:header\">"));
+    db.close();
+    drop(db);
+    let db = reopen();
+    assert!(loaded(&db, "cid"));
+    remove_db(&db);
+}
+
+#[test]
 fn pgp_mail_kept_before_it_was_told_from_s_mime_is_fetched_again_once() {
     let db = MailStore::temp();
     let fake = fake_with(&[

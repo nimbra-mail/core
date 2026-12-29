@@ -11709,8 +11709,16 @@ impl SlimPart {
             Some(common) => {
                 let kind = format!("{}/{}", common.ty.ty, common.ty.subtype).to_ascii_lowercase();
                 // A picture the message shows (`cid:`), while it fits what the reader
-                // inlines.
-                let picture = kind.starts_with("image/") && other.id.is_some() && size <= *pictures;
+                // inlines. One labelled as a file of no type may be one too, unless it is
+                // attached: Outlook gives its files a Content-ID as well.
+                let attached = common
+                    .disposition
+                    .as_ref()
+                    .is_some_and(|d| d.ty.eq_ignore_ascii_case("attachment"));
+                let picture = crate::mail::may_be_picture(&kind)
+                    && (kind.starts_with("image/") || !attached)
+                    && other.id.is_some()
+                    && size <= *pictures;
                 if picture {
                     *pictures -= size;
                 }

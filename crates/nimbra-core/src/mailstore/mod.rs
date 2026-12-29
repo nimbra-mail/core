@@ -281,6 +281,7 @@ impl MailStore {
         refetch_smime(&mut connection)?;
         refetch_openpgp_misread(&mut connection)?;
         refetch_signed_sender(&mut connection)?;
+        refetch_mislabelled_pictures(&mut connection)?;
         tidy(&mut connection)?;
         set_automerge(&connection)?;
         for file in files_of(path) {
@@ -1044,13 +1045,14 @@ impl MailStore {
 
 /// The state keys set once what an earlier version kept is put right (`tidy`, `once`): true
 /// of an empty store too.
-const ONCE: [&str; 9] = [
+const ONCE: [&str; 10] = [
     LEFT_SPAM_AND_TRASH,
     MESSAGE_IDS_FILLED,
     HTML_LIMITS_RAISED,
     SMIME_READ,
     OPENPGP_MISREAD,
     SIGNED_SENDER,
+    PICTURES_BY_BYTES,
     INBOX_PROOF_READ,
     DECRYPTED_KEPT,
     QUOTES_INDEXED,
@@ -1769,6 +1771,20 @@ fn refetch_signed_sender(connection: &mut Connection) -> Result<()> {
         "DELETE FROM contents
          WHERE CAST(data AS TEXT) LIKE '%\"verdict\":%'
             OR CAST(data AS TEXT) LIKE '%\"encryption\":%'",
+    )
+}
+
+/// Set once the threads kept with an embedded picture left out for its label
+/// (`application/octet-stream`, `image/jpg`) are let go: their `cid:` link is still in the
+/// HTML. They are read again, the picture told by its bytes (`mail::picture_type`).
+const PICTURES_BY_BYTES: &str = "refetch_mislabelled_pictures";
+
+fn refetch_mislabelled_pictures(connection: &mut Connection) -> Result<()> {
+    once(
+        connection,
+        PICTURES_BY_BYTES,
+        "DELETE FROM contents
+         WHERE html LIKE '%cid:%' OR CAST(data AS TEXT) LIKE '%cid:%'",
     )
 }
 

@@ -2048,6 +2048,29 @@ pub fn shown_by_cid<'a>(mut html: impl Iterator<Item = &'a str>, content_id: &st
     html.any(|html| html.contains(&link))
 }
 
+/// The type an embedded image is shown as: what its bytes are, as senders label pictures
+/// `application/octet-stream` or `image/jpg`, else its label when that is a type the reader
+/// shows. `None` for anything else: an SVG may hold scripts, and a file is no picture.
+pub(crate) fn picture_type(label: &str, bytes: &[u8]) -> Option<&'static str> {
+    if let Some(kind) = crate::rich::sniff(bytes) {
+        return Some(crate::signature_pictures::mime(kind));
+    }
+    ["image/png", "image/jpeg", "image/gif", "image/webp"]
+        .into_iter()
+        .find(|shown| label.eq_ignore_ascii_case(shown))
+}
+
+/// Whether a part with this label may be a picture, before its bytes are here to tell
+/// (`picture_type`): an image of any type, or a file of no type.
+pub(crate) fn may_be_picture(label: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    label.starts_with("image/")
+        || matches!(
+            label.as_str(),
+            "application/octet-stream" | "binary/octet-stream"
+        )
+}
+
 /// Replaces every `cid:` link to one embedded image with its data, when what that adds fits
 /// in `budget`, which it then takes from. Counted per link: one image linked a thousand
 /// times would otherwise grow the HTML a thousandfold.
@@ -5065,6 +5088,18 @@ mod tests {
     #[test]
     fn safe_file_name_keeps_joiners_that_spell_words() {
         assert_eq!(safe_file_name("می\u{200C}خواهم.pdf"), "می\u{200C}خواهم.pdf");
+    }
+
+    #[test]
+    fn a_picture_is_told_by_its_bytes_before_its_label() {
+        for label in ["application/octet-stream", "image/jpg", "image/png"] {
+            assert_eq!(picture_type(label, b"GIF89a.."), Some("image/gif"));
+        }
+        assert_eq!(picture_type("image/PNG", b"png"), Some("image/png"));
+        assert_eq!(picture_type("image/svg+xml", b"<svg onload=x>"), None);
+        assert_eq!(picture_type("application/octet-stream", b"%PDF-1.4"), None);
+        assert!(may_be_picture("image/pjpeg") && may_be_picture("Application/Octet-Stream"));
+        assert!(!may_be_picture("application/pdf") && !may_be_picture("text/html"));
     }
 
     #[test]

@@ -13,6 +13,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 - **Brackets in searches and filters.** `( )` keeps words together and `{ }` finds any of them, and a key or a `-` before either goes to each word in it: `subject:(a b)`, `-{a b}`. A search that comes to more than 64 groups is an error. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **`list:`, `deliveredto:`, `larger:` (or `size:`), `smaller:` and `+word` on every account**, not only Gmail, and in filters. `+word` is that word whole in kept mail and filters; IMAP and JMAP servers also find words that start with it. Thanks, [kwinchester531](https://github.com/kwinchester531).
 
+### Fixed
+
+- **Pictures embedded in an email show when their sender labels them wrongly.** A picture inside the message (`cid:`) showed only when it was labelled PNG, JPEG, GIF or WebP, so a biller's logo sent as `application/octet-stream`, or a photo as `image/jpg`, was missing. It is now told by its bytes. Kept mail with a picture left out is fetched again once. Thanks, El_Duderito (Discord), for the report.
+
 ## [0.1.139] - 2026-12-29
 
 ### Breaking
