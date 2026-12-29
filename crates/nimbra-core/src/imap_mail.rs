@@ -8161,7 +8161,14 @@ impl Client {
                 // being copied in, unless they are all the thread has. One of them is in Sent
                 // or Drafts, wherever else a label put a copy of it; one that arrived as well
                 // (sent to oneself) is in the inbox or Archive, or is addressed to the account.
+                // Where each message is in one folder, filing copies nothing out of Sent: a
+                // copy anywhere else is one that arrived (from a mailing list, say).
+                let apart = one_folder;
                 let own = |copies: &[&(Folder, u32, Entry)]| {
+                    if apart {
+                        return (copies.iter())
+                            .all(|c| matches!(c.0.role, Role::Sent | Role::Drafts));
+                    }
                     let among = |roles: &[Role]| copies.iter().any(|c| roles.contains(&c.0.role));
                     let to_me = copies.iter().any(|c| {
                         let to = c.2.to.iter().chain(&c.2.cc);

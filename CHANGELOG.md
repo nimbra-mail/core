@@ -6,7 +6,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Fixed
 
-- **Your own replies stay in Sent when a conversation comes back to the inbox (IMAP).** Once a conversation had been moved to a folder or given a label, undoing the move, or bringing it back from Done or a snooze, also put a copy of each reply you had sent in it into the inbox. A message counted as your own only while all its copies were in Sent or Drafts, and the copy in the folder ended that. It now counts as yours with a copy in Sent or Drafts, unless it also arrived: it is in the inbox or Archive, or is addressed to the account. Your own replies are no longer copied into Archive either when a change names it.
+- **Your own replies stay in Sent when a conversation comes back to the inbox (IMAP).** Once a conversation had been moved to a folder or given a label, undoing the move, or bringing it back from Done or a snooze, also put a copy of each reply you had sent in it into the inbox. A message counted as your own only while all its copies were in Sent or Drafts, and the copy in the folder ended that. It now counts as yours with a copy in Sent or Drafts, unless it also arrived: it is in the inbox or Archive, or is addressed to the account. Your own replies are no longer copied into Archive either when a change names it. Thanks, [kurrat](https://github.com/kurrat).
 
 ## [0.1.138] - 2026-12-29
 

@@ -168,3 +168,31 @@ fn mail_to_oneself_comes_back_to_the_inbox_with_its_conversation() {
     ];
     assert_eq!(held(&dove), at(back));
 }
+
+/// The user's own post to a mailing list comes back from it, so it is in Sent and in the
+/// inbox. Where each message is in one folder, a move files the inbox's copy, and Undo
+/// brings it back rather than leaving it in the folder.
+#[test]
+fn on_a_one_folder_server_a_post_a_list_sent_back_returns_to_the_inbox() {
+    let (dove, client, trip, work) = answered("friends@lists.example.org");
+    let mut post = dove.folders.lock().unwrap()["Sent"][0].clone();
+    post.uid = 11;
+    dove.folders
+        .lock()
+        .unwrap()
+        .get_mut("INBOX")
+        .unwrap()
+        .push(post);
+    client.state.lock().unwrap().one_folder = true;
+    client.threads_page(View::Inbox, None, 50, None).unwrap();
+    let start = held(&dove);
+    client.relabel(&trip, &[&work], &[]).unwrap();
+    let moved: &[(&str, &[&str])] = &[
+        ("INBOX", &["News"]),
+        ("Sent", &["Re: Trip"]),
+        ("Work", &["Budget", "Trip", "Re: Trip"]),
+    ];
+    assert_eq!(held(&dove), at(moved));
+    client.relabel(&trip, &["INBOX"], &[&work]).unwrap();
+    assert_eq!(held(&dove), start, "the post was left in the folder");
+}
