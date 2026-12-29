@@ -7,7 +7,8 @@
 //! What decides is what mail says of itself in its headers, in any language (a list's
 //! headers, an automated sender's), and what the account knows: the people it has written
 //! to (`contacts`), and a sender the user put in a category themselves. Words are read in
-//! one case alone: the subject of mail sent in bulk, for a receipt or an order (`hints`).
+//! one case alone: the subject of mail sent in bulk, for a receipt or an order, and its
+//! sender's address, for a service's notices (`hints`).
 //! The text never is.
 
 mod hints;
@@ -18,7 +19,7 @@ use crate::mail::Summary;
 
 /// Bumped when the same mail can be sorted otherwise, for kept lists to take the
 /// categories afresh (`imap_mail::Client::resort`).
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// What a message's headers say it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -85,10 +86,13 @@ impl Category {
 /// (RFC 8058), which mail sent in bulk must offer, is. Mail sent in bulk whose subject
 /// says it is about something of the account's own (`hints::about_own`: an order, a
 /// payment, a code) is a system's to the account alone, as some shops send their receipts
-/// as they send their offers.
+/// as they send their offers. Other mail sent in bulk from a mailbox of notices
+/// (`hints::notice`: `notifications@`, `alerts@`) is filed with a list's, a service's
+/// notifications, not with what is sent to the account alone: most can wait.
 pub fn shape<'a>(header: impl Fn(&str) -> Option<&'a str>, from: &str, subject: &str) -> Shape {
     match headers_shape(header, from) {
         Shape::Bulk | Shape::Listed if hints::about_own(subject) => Shape::Automated,
+        Shape::Bulk if hints::notice(from, subject) => Shape::Listed,
         shape => shape,
     }
 }
@@ -484,6 +488,28 @@ mod tests {
         assert_eq!(shaped(&[], "order-updates@shop.example"), Shape::Automated);
         // A word inside a name is not a role.
         assert_eq!(shaped(&[], "jordan@example.com"), Shape::Plain);
+    }
+
+    #[test]
+    fn notices_sent_in_bulk_are_not_newsletters() {
+        let bulk = |from: &str, subject: &str| {
+            shape(
+                |name| (name == "List-Unsubscribe-Post").then_some("List-Unsubscribe=One-Click"),
+                from,
+                subject,
+            )
+        };
+        let social = "notifications-noreply@social.example";
+        assert_eq!(bulk(social, "You have 3 invitations"), Shape::Listed);
+        // About the account's own, whoever sends it.
+        assert_eq!(bulk(social, "Verify your email"), Shape::Automated);
+        assert_eq!(
+            bulk("noreply@bank.example", "Transfer sent"),
+            Shape::Automated
+        );
+        // An offer stays one, from there too.
+        assert_eq!(bulk(social, "Premium: 50% off"), Shape::Bulk);
+        assert_eq!(bulk("noreply@shop.example", "New in store"), Shape::Bulk);
     }
 
     #[test]

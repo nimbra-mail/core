@@ -1,7 +1,8 @@
 //! Whether a subject says the mail is about something the account did: an order, a
-//! payment, a delivery, a sign-in, a booking, a message someone sent. Read only to take
-//! mail sent in bulk (`Shape::Bulk`, `Shape::Listed`) out of the newsletters, as some
-//! shops send their receipts as they send their offers; never to put mail in them.
+//! payment, a delivery, a sign-in, a booking, a contract signed, a message someone sent; or
+//! its sender's address, that it is a service's notice (`notice`). Read only to take mail
+//! sent in bulk (`Shape::Bulk`, `Shape::Listed`) out of the newsletters, as some shops send
+//! their receipts as they send their offers; never to put mail in them.
 //!
 //! A phrase says it only as a statement about the account's own ("your order", "has
 //! shipped"), never a bare word ("order", which "Order now" has), and only when nothing
@@ -67,6 +68,17 @@ const SAYS: &[&str] = &[
     "new message from",
     "your appointment",
     "appointment confirmed",
+    "transfer sent",
+    "transfer received",
+    "verify your email",
+    "confirm your email",
+    "login link",
+    "sign in link",
+    "your security deposit",
+    "has been signed",
+    "invited to sign",
+    "our privacy policy",
+    "our terms of service",
     // Spanish
     "tu pedido",
     "su pedido",
@@ -92,6 +104,14 @@ const SAYS: &[&str] = &[
     "te ha enviado un mensaje",
     "tu cita",
     "estado de cuenta",
+    "transferencia enviada",
+    "transferencia recibida",
+    "verifica tu correo",
+    "confirma tu correo",
+    "verifica tu email",
+    "confirma tu email",
+    "ha sido firmado",
+    "nuestra política de privacidad",
     // French
     "votre commande",
     "commande confirmée",
@@ -117,6 +137,32 @@ const SAYS: &[&str] = &[
     "vous a envoyé un message",
     "votre rendez vous",
     "votre relevé",
+    "transfert envoyé",
+    "transfert reçu",
+    "virement envoyé",
+    "virement reçu",
+    "vérifiez votre email",
+    "vérifiez votre e-mail",
+    "vérifiez votre adresse",
+    "confirmez votre email",
+    "confirmez votre e-mail",
+    "confirmez votre adresse",
+    "confirmer votre email",
+    "confirmer votre e-mail",
+    "confirmer votre adresse",
+    "lien de connexion",
+    "depuis un nouvel appareil",
+    "créer votre mot de passe",
+    "réinitialiser votre mot de passe",
+    "votre caution",
+    "appel de fonds",
+    "est maintenant signé",
+    "vient de signer",
+    "invité à signer",
+    "invitée à signer",
+    "invité(e) à signer",
+    "notre politique de confidentialité",
+    "nos conditions générales",
     // German
     "ihre bestellung",
     "deine bestellung",
@@ -145,6 +191,12 @@ const SAYS: &[&str] = &[
     "hat dir eine nachricht gesendet",
     "ihr termin",
     "kontoauszug",
+    "überweisung gesendet",
+    "überweisung erhalten",
+    "bestätige deine e-mail",
+    "bestätigen sie ihre e-mail",
+    "wurde unterschrieben",
+    "unsere datenschutzerklärung",
     // Italian
     "il tuo ordine",
     "ordine confermato",
@@ -166,6 +218,12 @@ const SAYS: &[&str] = &[
     "il tuo rimborso",
     "ti ha inviato un messaggio",
     "estratto conto",
+    "bonifico inviato",
+    "bonifico ricevuto",
+    "verifica la tua email",
+    "conferma la tua email",
+    "è stato firmato",
+    "nostra informativa sulla privacy",
     // Portuguese
     "seu pedido",
     "pedido confirmado",
@@ -187,6 +245,14 @@ const SAYS: &[&str] = &[
     "seu reembolso",
     "enviou uma mensagem",
     "extrato",
+    "transferência enviada",
+    "transferência recebida",
+    "verifique seu e-mail",
+    "confirme seu e-mail",
+    "verifique o seu e-mail",
+    "confirme o seu e-mail",
+    "foi assinado",
+    "nossa política de privacidade",
     // Dutch
     "je bestelling",
     "uw bestelling",
@@ -211,6 +277,13 @@ const SAYS: &[&str] = &[
     "je terugbetaling",
     "heeft je een bericht gestuurd",
     "rekeningoverzicht",
+    "overboeking verzonden",
+    "overboeking ontvangen",
+    "bevestig je e-mail",
+    "bevestig uw e-mail",
+    "verifieer je e-mail",
+    "is ondertekend",
+    "ons privacybeleid",
     // Swedish
     "din beställning",
     "din order",
@@ -232,6 +305,11 @@ const SAYS: &[&str] = &[
     "din återbetalning",
     "har skickat ett meddelande",
     "kontoutdrag",
+    "överföring skickad",
+    "överföring mottagen",
+    "verifiera din e-post",
+    "bekräfta din e-post",
+    "vår integritetspolicy",
     // Danish and Norwegian
     "din ordre",
     "din bestilling",
@@ -261,6 +339,14 @@ const SAYS: &[&str] = &[
     "har sendt deg en melding",
     "kontoudtog",
     "kontoutskrift",
+    "overførsel sendt",
+    "overførsel modtaget",
+    "overføring sendt",
+    "overføring mottatt",
+    "bekræft din e-mail",
+    "bekreft e-posten din",
+    "bekreft din e-post",
+    "vores privatlivspolitik",
     // Finnish
     "tilauksesi",
     "tilausvahvistus",
@@ -281,6 +367,9 @@ const SAYS: &[&str] = &[
     "hyvityksesi",
     "lähetti sinulle viestin",
     "tiliote",
+    "tilisiirto lähetetty",
+    "vahvista sähköpostiosoitteesi",
+    "vahvista sähköpostisi",
     // Polish
     "twoje zamówienie",
     "potwierdzenie zamówienia",
@@ -302,6 +391,11 @@ const SAYS: &[&str] = &[
     "zwrot środków",
     "wysłał ci wiadomość",
     "wyciąg",
+    "przelew wysłany",
+    "przelew otrzymany",
+    "potwierdź swój adres e-mail",
+    "zweryfikuj swój adres e-mail",
+    "nasza polityka prywatności",
     // Czech
     "vaše objednávka",
     "tvoje objednávka",
@@ -322,6 +416,9 @@ const SAYS: &[&str] = &[
     "vrácení peněz",
     "vám poslal zprávu",
     "výpis",
+    "platba odeslána",
+    "ověřte svůj e-mail",
+    "potvrďte svůj e-mail",
     // Russian
     "ваш заказ",
     "заказ подтвержден",
@@ -346,6 +443,11 @@ const SAYS: &[&str] = &[
     "возврат средств",
     "отправил вам сообщение",
     "выписка",
+    "перевод отправлен",
+    "перевод получен",
+    "подтвердите свой адрес",
+    "подтвердите ваш адрес",
+    "подтвердите адрес электронной почты",
     // Ukrainian
     "ваше замовлення",
     "замовлення підтверджено",
@@ -363,6 +465,10 @@ const SAYS: &[&str] = &[
     "повернення коштів",
     "надіслав вам повідомлення",
     "виписка",
+    "переказ надіслано",
+    "переказ отримано",
+    "підтвердьте свою електронну адресу",
+    "підтвердьте адресу електронної пошти",
     // Turkish
     "siparişiniz",
     "sipariş onayı",
@@ -382,6 +488,9 @@ const SAYS: &[&str] = &[
     "iadeniz",
     "size bir mesaj gönderdi",
     "hesap özeti",
+    "e-postanızı doğrulayın",
+    "e-posta adresinizi doğrulayın",
+    "e-posta adresinizi onaylayın",
     // Romanian
     "comanda ta",
     "comanda dvs",
@@ -403,6 +512,11 @@ const SAYS: &[&str] = &[
     "rambursare",
     "ți a trimis un mesaj",
     "extras de cont",
+    "transfer trimis",
+    "transfer primit",
+    "verifică adresa de email",
+    "confirmă adresa de email",
+    "confirmă-ți adresa de email",
     // Hungarian
     "rendelésed",
     "rendelése",
@@ -423,6 +537,8 @@ const SAYS: &[&str] = &[
     "visszatérítés",
     "üzenetet küldött",
     "számlakivonat",
+    "erősítsd meg az e-mail",
+    "erősítse meg az e-mail",
     // Greek
     "η παραγγελία σας",
     "επιβεβαίωση παραγγελίας",
@@ -441,6 +557,8 @@ const SAYS: &[&str] = &[
     "το εισιτήριό σας",
     "επιστροφή χρημάτων",
     "σας έστειλε μήνυμα",
+    "επιβεβαιώστε το email σας",
+    "επαληθεύστε το email σας",
     // Albanian
     "porosia juaj",
     "porosia u konfirmua",
@@ -456,6 +574,8 @@ const SAYS: &[&str] = &[
     "bileta juaj",
     "rimbursim",
     "ju dërgoi një mesazh",
+    "verifikoni emailin tuaj",
+    "konfirmoni emailin tuaj",
     // Japanese
     "ご注文",
     "注文確認",
@@ -477,6 +597,9 @@ const SAYS: &[&str] = &[
     "返金",
     "メッセージが届きました",
     "ご利用明細",
+    "メールアドレスの確認",
+    "メールアドレスを確認",
+    "送金が完了",
     // Chinese
     "您的订单",
     "你的订单",
@@ -511,6 +634,13 @@ const SAYS: &[&str] = &[
     "預訂確認",
     "傳送了訊息",
     "帳單",
+    "验证您的邮箱",
+    "验证您的电子邮件",
+    "确认您的电子邮件",
+    "转账成功",
+    "驗證您的電子郵件",
+    "確認您的電子郵件",
+    "轉帳成功",
     // Korean
     "주문하신",
     "주문 확인",
@@ -531,6 +661,10 @@ const SAYS: &[&str] = &[
     "환불",
     "메시지를 보냈습니다",
     "명세서",
+    "이메일 인증",
+    "이메일 주소 확인",
+    "송금 완료",
+    "송금이 완료",
 ];
 
 /// What says the mail sells, which no lift outweighs: a discount, a sale, something free,
@@ -707,6 +841,43 @@ const SELLS: &[&str] = &[
     "장바구니",
 ];
 
+/// The mailboxes services send their notices from, by the words of the address before its
+/// `@`. Not "updates" nor "noreply", which offers are sent from as well.
+const NOTICES: &[&str] = &[
+    "notification",
+    "notifications",
+    "notify",
+    "alert",
+    "alerts",
+    "alerte",
+    "alertes",
+    "alerta",
+    "alertas",
+    "billing",
+    "receipt",
+    "receipts",
+    "invoice",
+    "invoices",
+    "security",
+    "verify",
+    "verification",
+];
+
+/// Whether mail sent in bulk is a service's notice by the address it comes `from`
+/// (`NOTICES`), when nothing in its `subject` sells (`SELLS`).
+pub(super) fn notice(from: &str, subject: &str) -> bool {
+    let local = from.split('@').next().unwrap_or("").to_lowercase();
+    local
+        .split(['-', '_', '.', '+'])
+        .any(|word| NOTICES.contains(&word))
+        && !sells(&words(subject))
+}
+
+/// Whether anything in `text` (`words`) sells (`SELLS`).
+fn sells(text: &str) -> bool {
+    SELLS.iter().any(|phrase| holds(text, phrase))
+}
+
 /// Whether `subject` says the mail is about something of the account's own (`SAYS`) and
 /// nothing in it sells (`SELLS`), and it is no reply or forward.
 pub(super) fn about_own(subject: &str) -> bool {
@@ -714,8 +885,7 @@ pub(super) fn about_own(subject: &str) -> bool {
         return false;
     }
     let text = words(subject);
-    let has = |phrase: &&str| holds(&text, phrase);
-    SAYS.iter().any(has) && !SELLS.iter().any(has)
+    SAYS.iter().any(|phrase| holds(&text, phrase)) && !sells(&text)
 }
 
 /// `text` in lower case, with every mark between words (but `%` and `#`) a space, and a
@@ -752,7 +922,7 @@ fn holds(text: &str, phrase: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::about_own;
+    use super::{about_own, notice};
 
     #[test]
     fn receipts_orders_and_codes_say_so_in_any_language() {
@@ -770,6 +940,18 @@ mod tests {
             "您的订单已发货",
             "주문하신 상품이 발송되었습니다",
             "Ваш заказ отправлен",
+            "Transfert envoyé (#1234567890)",
+            "Votre caution a été débloquée",
+            "Verify your email to create your account",
+            "Merci de confirmer votre adresse email",
+            "Appel de fonds 1TR2027",
+            "1 Main Street - Le contrat est maintenant signé",
+            "Vous êtes invité(e) à signer des documents",
+            "Connexion depuis un nouvel appareil",
+            "Votre lien de connexion",
+            "Changes to calls and our privacy policy",
+            "Bestätigen Sie Ihre E-Mail-Adresse",
+            "メールアドレスの確認をお願いします",
         ] {
             assert!(about_own(subject), "{subject}");
         }
@@ -794,8 +976,32 @@ mod tests {
             "Your weekly update",
             "Your Daily Digest for Sat, 12/19 is ready to view",
             "Enter to win: your ticket to the finals",
+            "Verify your email and get 20% off",
+            "Faster, more accurate search at the same price",
+            "Créez un dossier pour reprendre le contrôle",
+            "Why every startup needs a privacy policy",
         ] {
             assert!(!about_own(subject), "{subject}");
+        }
+    }
+
+    #[test]
+    fn a_notice_is_told_by_its_senders_address_unless_it_sells() {
+        for from in [
+            "notifications-noreply@social.example",
+            "alertes@homes.example",
+            "Security@mail.photos.example",
+        ] {
+            assert!(notice(from, "You have 3 invitations"), "{from}");
+            assert!(!notice(from, "Premium: 50% off this week"), "{from}");
+        }
+        for from in [
+            "no-reply@shop.example",
+            "updates@shop.example",
+            "news@alerts.example",
+            "securityweekly@paper.example",
+        ] {
+            assert!(!notice(from, "You have 3 invitations"), "{from}");
         }
     }
 
