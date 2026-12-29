@@ -541,6 +541,8 @@ mod tests {
 
     #[test]
     fn account_settings_are_kept_and_listed() {
+        // A signature another test shares is every account's meanwhile.
+        let _held = crate::engine::locked(&crate::engine::tests::PREFERENCES);
         let engine = engine();
         let (id, _fake) = fake_account(&engine, "parity@example.com");
         let kept = engine
@@ -773,6 +775,7 @@ mod tests {
 
     #[test]
     fn names_the_default_from_and_shared_signatures_are_kept() {
+        let _held = crate::engine::locked(&crate::engine::tests::PREFERENCES);
         let engine = engine();
         let (id, _) = fake_account(&engine, "own@example.com");
         let (other, _) = fake_account(&engine, "other@example.com");

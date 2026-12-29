@@ -221,6 +221,8 @@ mod tests {
     // One test: the engine and its Apple Contacts are shared by every test.
     #[test]
     fn apple_contacts_feed_suggestions_search_and_pictures_until_cleared() {
+        // The screener's test has contacts of its own there.
+        let _held = crate::engine::locked(&crate::engine::tests::PREFERENCES);
         let engine = engine();
         let (id, _) = fake_account(&engine, "me@orchard-self.example");
         let kept = engine

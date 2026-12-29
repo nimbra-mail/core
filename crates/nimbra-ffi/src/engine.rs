@@ -4641,15 +4641,14 @@ pub(crate) mod tests {
         engine.refresh_mailbox(id.clone(), Mailbox::Inbox).unwrap();
         assert_eq!(inbox(&engine), Some((3, 3)));
 
-        let asked = fake.counts_asked.load(Ordering::SeqCst);
+        // Told by the count kept, which only this account's own changes write: how often the
+        // server is asked also goes up with another test's `all_inboxes`, on the same engine.
+        fake.add(Fake::thread("r4", &["INBOX", "UNREAD"], 4));
         engine
             .apply(id.clone(), "r1".into(), ThreadAction::Star)
             .unwrap();
-        assert_eq!(
-            fake.counts_asked.load(Ordering::SeqCst),
-            asked,
-            "a star counts nothing"
-        );
+        assert_eq!(inbox(&engine), Some((3, 3)), "a star counts nothing");
+        locked(&fake.threads).retain(|t| t.id != "r4");
         engine
             .apply(id.clone(), "r1".into(), ThreadAction::MarkRead)
             .unwrap();
