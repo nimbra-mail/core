@@ -97,10 +97,17 @@ pub fn draft_parts(html: &str) -> Option<(String, String)> {
 }
 
 /// `draft_parts` of a draft another app wrote. A signature under its quote, where it was put
-/// while that was taken for what was written, goes back over it.
+/// while that was taken for what was written, goes back over it. One in the quote is its
+/// sender's, and stays there.
 fn foreign_parts(html: &str) -> Option<(String, String)> {
-    let (html, signature) = split_signature(html);
-    let (own, quote) = crate::quoted::split(&html)?;
+    let ((own, quote), signature) = match crate::quoted::split(html) {
+        Some(parts) => (parts, None),
+        // Under the quote, it is what keeps that from being the message's end.
+        None => {
+            let (html, signature) = split_signature(html);
+            (crate::quoted::split(&html)?, Some(signature?))
+        }
+    };
     let body = |page: &str| {
         let page = scraper::Html::parse_document(page);
         let body = scraper::Selector::parse("body").expect("a valid selector");
@@ -575,6 +582,27 @@ mod tests {
             assert!(at("Best,") < at("Luan") && at("Luan") < at("wrote ----"));
             assert_eq!(draft_parts(&saved).expect("a quote").1, kept);
         }
+    }
+
+    #[test]
+    fn a_signature_in_a_quote_of_another_app_stays_the_senders() {
+        let theirs = message_html("<p>Why did it go up?</p>", Some("<b>Ana</b>"), None);
+        let html = format!(
+            "<p>Hello Ana,</p><div class=\"zmail_extra\"><div>---- On Tue, 29 Dec 2026 09:27:14 \
+             +0100 ana@example.com wrote ----</div><blockquote>{theirs}</blockquote></div>"
+        );
+        let (own, quote) = draft_parts(&html).expect("a quote");
+        assert_eq!(split_signature(&own), ("<p>Hello Ana,</p>".into(), None));
+        assert!(quote.contains("<b>Ana</b>"), "{quote}");
+        // One's own over the quote is still told apart.
+        let mine = html.replacen(
+            "<div class=\"zmail_extra\">",
+            "<br><div class=\"nimbra-signature\"><b>Luan</b></div><div class=\"zmail_extra\">",
+            1,
+        );
+        let (own, quote) = draft_parts(&mine).expect("a quote");
+        assert_eq!(split_signature(&own).1.as_deref(), Some("<b>Luan</b>"));
+        assert!(quote.contains("<b>Ana</b>"), "{quote}");
     }
 
     #[test]
