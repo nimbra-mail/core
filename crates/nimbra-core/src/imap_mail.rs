@@ -7588,7 +7588,8 @@ impl Client {
 
     /// Applies label changes to every message of a thread, as Gmail does: adding a folder
     /// label copies (or moves) the message there, taking one off removes that copy, and a
-    /// message left in no folder goes to Archive. UNREAD and STARRED are flags.
+    /// message left in no folder goes to Archive. UNREAD and STARRED are flags. The user's
+    /// own messages stay in Sent and Drafts, beside other people's (`plan_relabel`).
     /// A message row's id (`mail::message_row_id`) relabels that message's copies alone.
     fn relabel_thread(&self, thread: &str, add: &[&str], remove: &[&str]) -> Result<()> {
         self.each_asked(&[thread.to_string()], |rows| {
@@ -8261,9 +8262,12 @@ impl Client {
                 }
                 // Into the inbox (back from Done or from a snooze), as Gmail does: what was
                 // archived moves back, and the user's own messages stay in Sent rather than
-                // being copied in, unless they are all the thread has. One of them is in Sent
-                // or Drafts, wherever else a label put a copy of it; one that arrived as well
-                // (sent to oneself) is in the inbox or Archive, or is addressed to the account.
+                // being copied in, unless they are all the thread has. Nor are they copied into
+                // a label's folder: the thread is listed there by its other messages, with
+                // these from Sent. One of them is in Sent or Drafts, wherever else there is a
+                // copy of it (earlier versions put one in the label's folder); one that arrived
+                // as well (sent to oneself) is in the inbox or Archive, or is addressed to the
+                // account.
                 // Where each message is in one folder, filing copies nothing out of Sent: a
                 // copy anywhere else is one that arrived (from a mailing list, say).
                 let apart = one_folder;
@@ -8285,20 +8289,27 @@ impl Client {
                 let others = by_message.values().any(|copies| !own(copies));
                 let binned = |copies: &[&(Folder, u32, Entry)]| copies.iter().all(|c| in_bin(&c.0));
                 let some_kept = by_message.values().any(|copies| !binned(copies));
+                let leaves = |copies: &[&(Folder, u32, Entry)], folders: &[Folder]| {
+                    copies
+                        .iter()
+                        .any(|c| folders.iter().any(|f| f.name == c.0.name))
+                };
+                // Deleted before the rest of its conversation is changed: it stays deleted,
+                // rather than being copied to where the rest goes.
+                let stays_deleted = |copies: &[&(Folder, u32, Entry)]| {
+                    some_kept && binned(copies) && !leaves(copies, &remove_folders)
+                };
+                // Whether a label's folder gets a message that is not the user's own: without
+                // one the thread would not be there at all.
+                let others_filed =
+                    (by_message.values()).any(|copies| !own(copies) && !stays_deleted(copies));
                 for ((message_id, _), copies) in &by_message {
                     let in_folder = |f: &Folder| copies.iter().any(|c| c.0.name == f.name);
-                    let leaves = |folders: &[Folder]| {
-                        copies
-                            .iter()
-                            .any(|c| folders.iter().any(|f| f.name == c.0.name))
-                    };
-                    if back.is_some() && !leaves(&remove_folders) {
+                    if back.is_some() && !leaves(copies, &remove_folders) {
                         // Not in the bin it comes back from: it stays where it is.
                         continue;
                     }
-                    if some_kept && binned(copies) && !leaves(&remove_folders) {
-                        // Deleted before the rest of its conversation is changed: it stays
-                        // deleted, rather than being copied to where the rest goes.
+                    if stays_deleted(copies) {
                         continue;
                     }
                     // Where it was, or what the thread is given.
@@ -8319,9 +8330,16 @@ impl Client {
                         .iter()
                         .filter(|f| !in_folder(f))
                         .filter(|f| {
-                            // Nor into Archive: there it would count as one that arrived.
-                            let received = matches!(f.role, Role::Inbox | Role::Archive);
-                            has_own_way || !(received && others && own(copies))
+                            let stays = match f.role {
+                                // Nor into Archive: there it would count as one that arrived.
+                                Role::Inbox | Role::Archive => others && own(copies),
+                                // A copy that leaves its folder still moves to the next one.
+                                Role::Label => {
+                                    others_filed && own(copies) && !leaves(copies, &remove_here)
+                                }
+                                _ => false,
+                            };
+                            has_own_way || !stays
                         })
                         .collect();
                     let leaving: Vec<&(Folder, u32, Entry)> = copies

@@ -426,7 +426,8 @@ impl Dove {
             500 + DOVE_FOLDERS
                 .iter()
                 .position(|(_, name)| *name == folder)
-                .unwrap() as u32
+                // One a test made (CREATE).
+                .unwrap_or(DOVE_FOLDERS.len()) as u32
         })
     }
 
