@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+
+- **Your own replies stay in Sent when a conversation comes back to the inbox (IMAP).** Once a conversation had been moved to a folder or given a label, undoing the move, or bringing it back from Done or a snooze, also put a copy of each reply you had sent in it into the inbox. A message counted as your own only while all its copies were in Sent or Drafts, and the copy in the folder ended that. It now counts as yours with a copy in Sent or Drafts, unless it also arrived: it is in the inbox or Archive, or is addressed to the account. Your own replies are no longer copied into Archive either when a change names it.
+
 ## [0.1.138] - 2026-12-29
 
 ### Fixed
@@ -19,7 +23,6 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Fixed
 
-- **Your own replies stay in Sent when a conversation comes back to the inbox (IMAP).** Once a conversation had been moved to a folder or given a label, undoing the move, or bringing it back from Done or a snooze, also put a copy of each reply you had sent in it into the inbox. A message counted as your own only while all its copies were in Sent or Drafts, and the copy in the folder ended that. It now counts as yours with a copy in Sent or Drafts, unless it also arrived: it is in the inbox or Archive, or is addressed to the account. Your own replies are no longer copied into Archive either when a change names it.
 - **Gmail conversations over 10 MB open.** They failed as if the connection had, each time. A conversation is now read in one answer up to 32 MB, and past that one message at a time. The background download keeps them too.
 - **Inbox mail kept before 0.1.134 is checked for scams in full.** It was kept without the checks on where it came from (`Header::proof` and `on_list`), so `scam::check` could weigh it only by half. Once everything else is kept, the fill reads those inbox conversations again, once, newest first. What is kept stays until its new copy is here, so nothing is missing offline meanwhile. Other mailboxes are left as they are. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **Gmail over IMAP groups conversations as Gmail does**, by its own conversation number (`X-GM-THRID`). They were grouped by the messages' headers, so mail Gmail keeps together, such as notifications with the same subject, was listed as separate conversations, and some it keeps apart as one. Mail indexed before is grouped again once, at the next check. A conversation made of several opens by any id they had, and a change still waiting under one of those ids is made only to the messages it had. Thanks, [quer3q](https://github.com/quer3q).
