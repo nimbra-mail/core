@@ -3930,10 +3930,10 @@ impl Client {
         }
     }
 
-    /// `with`, for filing a message (a draft, a copy in Sent): while the connection is busy (a look at every folder can
-    /// hold it for tens of seconds), on a spare one instead. Not on the reader connection: a
-    /// draft with large files would keep a message from opening for as long as it uploads.
-    /// Without a spare to be had, it waits as `with` does.
+    /// `with`, for filing a message (a draft, a copy in Sent): while the connection is busy
+    /// (a look at every folder can hold it for tens of seconds), on a spare one instead. Not
+    /// on the reader connection: a draft with large files would keep a message from opening
+    /// for as long as it uploads. Without a spare to be had, it waits as `with` does.
     fn with_beside<R>(
         &self,
         again: bool,
