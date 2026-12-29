@@ -334,6 +334,90 @@ fn a_change_reaches_every_kept_mailbox() {
     remove_db(&db);
 }
 
+/// More changed than one check has the time for: each goes on where the one before stopped,
+/// reading again only what changed since.
+#[test]
+fn a_sync_cut_short_goes_on_where_it_stopped() {
+    let db = MailStore::temp();
+    let fake = inbox(25);
+    page(&*fake, &db, View::Inbox, None, None, 50).unwrap();
+    let all: Vec<String> = (0..25).map(|n| format!("t{n}")).collect();
+    let say = |text: &str| {
+        for thread in fake.threads.lock().unwrap().iter_mut() {
+            thread.snippet = text.into();
+        }
+    };
+    let feed = |latest: &str| {
+        *fake.changes.lock().unwrap() = Changes {
+            latest: latest.into(),
+            threads: all.clone(),
+            new_unread_inbox: vec!["t0".into()],
+            ..Default::default()
+        };
+        fake.summaries_read.lock().unwrap().clear();
+    };
+    let kept = |id: &str| db.thread(id).unwrap().unwrap().preview().to_string();
+    let due = || db.value::<network::SyncDue>(SYNC_DUE).unwrap();
+    say("second");
+    feed("2");
+    fake.summaries_left
+        .store(network::SYNC_STEP + 3, Ordering::SeqCst);
+    assert!(sync(&*fake, &db, &[]).is_err());
+    // The first step is kept, and the feed's point is not moved.
+    assert_eq!(kept("t3"), "second");
+    assert_ne!(kept("t12"), "second");
+    assert_eq!(db.history().unwrap().as_deref(), Some("1"));
+    let left = due().unwrap();
+    assert_eq!((left.read_to.as_str(), left.read.len()), ("2", 10));
+
+    // t3 changed again since, and t4 is gone.
+    say("third");
+    fake.threads.lock().unwrap().retain(|t| t.id != "t4");
+    feed("3");
+    let since = Changes {
+        latest: "4".into(),
+        threads: vec!["t3".into(), "t4".into()],
+        ..Default::default()
+    };
+    fake.changes_since.lock().unwrap().insert("2".into(), since);
+    fake.summaries_left.store(usize::MAX, Ordering::SeqCst);
+    let synced = sync(&*fake, &db, &[]).unwrap();
+    let read = fake.summaries_read.lock().unwrap().clone();
+    let mut again = vec!["t3".to_string(), "t4".to_string()];
+    again.extend(all[10..].iter().cloned());
+    assert_eq!(read, again);
+    assert_eq!((kept("t3"), kept("t24")), ("third".into(), "third".into()));
+    assert_eq!(kept("t0"), "second", "not said to have changed since");
+    assert!(db.thread("t4").unwrap().is_none());
+    // The app is told of all of it, once.
+    assert_eq!((synced.changed.len(), synced.gone), (24, vec!["t4".into()]));
+    assert_eq!(synced.new_unread_inbox, ["t0"]);
+    assert_eq!(db.history().unwrap().as_deref(), Some("4"));
+    assert!(due().is_none());
+    remove_db(&db);
+}
+
+/// The feed cannot say what changed since the cut: all of it is read again.
+#[test]
+fn a_sync_cut_short_reads_all_again_when_its_point_expired() {
+    let db = MailStore::temp();
+    let fake = inbox(12);
+    page(&*fake, &db, View::Inbox, None, None, 50).unwrap();
+    let due = network::SyncDue {
+        point: "1".into(),
+        read_to: EXPIRED.into(),
+        read: [("t0".to_string(), false)].into(),
+    };
+    db.write(move |tx| set_value(tx, SYNC_DUE, &due)).unwrap();
+    changed(&fake, &["t0", "t1"]);
+    let synced = sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(synced.changed, ["t0", "t1"]);
+    assert_eq!(*fake.summaries_read.lock().unwrap(), ["t0", "t1"]);
+    assert!(!synced.relisted);
+    assert_eq!(db.history().unwrap().as_deref(), Some("2"));
+    remove_db(&db);
+}
+
 #[test]
 fn the_sidebar_is_counted_once_a_session_when_the_feed_brings_nothing() {
     let db = MailStore::temp();

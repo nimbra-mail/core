@@ -3,14 +3,14 @@
 //! than the window (`Window`) is kept: past it, pages come from the server alone. Blocking
 //! (network): call it from a background thread.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context as _, Result};
 use rusqlite::{Transaction, params};
 
 use super::{
-    Cursor, HISTORY, MESSAGES_DUE, MailStore, Mailbox, PAST_WINDOW, RELIST_DUE, add_mailbox,
-    all_mail_of, cutoff_of, delete_messages_of, delete_thread, get_value, in_window,
+    Cursor, HISTORY, MESSAGES_DUE, MailStore, Mailbox, PAST_WINDOW, RELIST_DUE, SYNC_DUE,
+    add_mailbox, all_mail_of, cutoff_of, delete_messages_of, delete_thread, get_value, in_window,
     lists_messages, mailbox, mailboxes, names_recipient, note_done, past_window_in, place,
     put_thread, set_edge, set_value, shown_down_to, stored_name, stored_name_of, stored_thread,
 };
@@ -639,22 +639,161 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
         }
         return relist(client, db, kept, count_ids);
     };
-    let changes = match client.history(&point) {
+    let mut changes = match client.history(&point) {
         Ok(changes) => changes,
         Err(error) if error.is::<HistoryExpired>() => return relist(client, db, kept, count_ids),
         Err(error) => return Err(error),
     };
+    // What a sync cut short had read already, but for what changed again since.
+    let mut read = go_on_from(client, db, &point, &mut changes)?;
     // A thread's id is never a message row's: one that is, is no thread's.
-    let threads: Vec<String> = changes
+    changes.threads.retain(|id| !mail::is_message_row(id));
+    let left: Vec<String> = changes
         .threads
         .iter()
-        .filter(|id| !mail::is_message_row(id))
+        .filter(|id| !read.contains_key(*id))
         .cloned()
         .collect();
+    // In steps, each kept as it lands: all at once, a feed with more changes than one check
+    // has the time for (a rate limit, a slow server) would start over each time, and never
+    // end. The feed's point moves with the last, which comes also when nothing changed.
+    let mut steps: Vec<&[String]> = left.chunks(SYNC_STEP).collect();
+    let last = steps.pop().unwrap_or_default();
+    let mut messages_read = true;
+    for step in steps {
+        crate::quota::go_on()?;
+        let rows = changed_rows(client, &kept, step)?;
+        read.extend(rows.gone());
+        let due = SyncDue {
+            point: point.clone(),
+            read_to: changes.latest.clone(),
+            read: read.clone(),
+        };
+        let asked = rows.rows.clone();
+        messages_read = keep_changed(client, db, &kept, rows, asked, messages_read, move |tx| {
+            // Another sync moved the point meanwhile: this one's is no longer gone on from.
+            if get_value::<String>(tx, HISTORY)?.as_ref() == Some(&due.point) {
+                set_value(tx, SYNC_DUE, &due)?;
+            }
+            Ok(())
+        })?;
+    }
+    let rows = changed_rows(client, &kept, last)?;
+    read.extend(rows.gone());
+    let changed: HashSet<&str> = changes.threads.iter().map(String::as_str).collect();
+    let mut asked = rows.rows.clone();
+    asked.extend(messages_due(db, &changed)?);
+    let latest = changes.latest.clone();
+    messages_read = keep_changed(client, db, &kept, rows, asked, messages_read, move |tx| {
+        tx.execute("DELETE FROM state WHERE key = ?1", params![SYNC_DUE])?;
+        move_point(tx, &latest)
+    })?;
+    // The message rows still due, a step at a time. The point has moved: whatever stops
+    // this, what changed is told of.
+    while messages_read && !crate::quota::held() {
+        let asked = messages_due(db, &HashSet::new())?;
+        if asked.is_empty() {
+            break;
+        }
+        let none = ChangedRows::default();
+        messages_read = keep_changed(client, db, &kept, none, asked, true, |_| Ok(()))?;
+    }
+    let mut synced = Synced {
+        new_unread_inbox: changes.new_unread_inbox.clone(),
+        ..Default::default()
+    };
+    for id in &changes.threads {
+        match read.get(id) {
+            Some(true) => synced.gone.push(id.clone()),
+            _ => synced.changed.push(id.clone()),
+        }
+    }
+    // When something changed, and once a session (and every `COUNT_EVERY`) when not.
+    if !count_ids.is_empty()
+        && (!changes.threads.is_empty() || crate::listing::counts_due(client, count_ids))
+    {
+        synced.counts = Some(client.counts(count_ids));
+    }
+    Ok(synced)
+}
+
+/// How many changed threads a sync reads and keeps at a time: few enough that one check gets
+/// some kept even at Gmail's slowest rate (`quota::SLOWEST_RATE`).
+pub(super) const SYNC_STEP: usize = 10;
+
+/// A sync under way (`SYNC_DUE`), with more changes than one step.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct SyncDue {
+    /// The feed's point it started from: with another now, it is no longer gone on from.
+    pub(super) point: String,
+    /// The feed's point its rows are read to, or later: one that changed since is read again.
+    pub(super) read_to: String,
+    /// The threads read and kept so far, and whether the server no longer has each.
+    pub(super) read: BTreeMap<String, bool>,
+}
+
+/// What the sync cut short before this one had read (`SYNC_DUE`), without the threads that
+/// changed since: they are read again. What changed since is added to `changes`, which then
+/// go up to that second look. Nothing when there was none. Blocking (network).
+fn go_on_from(
+    client: &mail::Client,
+    db: &MailStore,
+    point: &str,
+    changes: &mut mail::Changes,
+) -> Result<BTreeMap<String, bool>> {
+    let Some(due) = db.value::<SyncDue>(SYNC_DUE)?.filter(|d| d.point == point) else {
+        return Ok(BTreeMap::new());
+    };
+    let since = match client.history(&due.read_to) {
+        Ok(since) => since,
+        // Not known what changed since: all of it is read again.
+        Err(error) if error.is::<HistoryExpired>() => return Ok(BTreeMap::new()),
+        Err(error) => return Err(error),
+    };
+    let mut read = due.read;
+    for id in &since.threads {
+        read.remove(id);
+    }
+    let add = |all: &mut Vec<String>, more: Vec<String>| {
+        let known: HashSet<String> = all.iter().cloned().collect();
+        all.extend(more.into_iter().filter(|id| !known.contains(id)));
+    };
+    add(&mut changes.threads, since.threads);
+    add(&mut changes.new_unread_inbox, since.new_unread_inbox);
+    if !since.latest.is_empty() {
+        changes.latest = since.latest;
+    }
+    Ok(read)
+}
+
+/// Changed threads as the server has them now.
+#[derive(Default)]
+struct ChangedRows {
+    /// Each thread's row, `None` when the server no longer has it.
+    rows: Vec<(String, Option<Summary>)>,
+    /// The recipient's name and address of those in Sent or Drafts, when kept.
+    recipients: HashMap<String, (String, String)>,
+}
+
+impl ChangedRows {
+    /// Each thread, and whether it is gone.
+    fn gone(&self) -> impl Iterator<Item = (String, bool)> {
+        self.rows
+            .iter()
+            .map(|(id, row)| (id.clone(), row.is_none()))
+    }
+}
+
+/// The rows of `threads` now. Blocking (network).
+fn changed_rows(
+    client: &mail::Client,
+    kept: &[Mailbox],
+    threads: &[String],
+) -> Result<ChangedRows> {
     let rows: Vec<(String, Option<Summary>)> = threads
         .iter()
         .cloned()
-        .zip(summaries(client, &threads, false)?)
+        .zip(summaries(client, threads, false)?)
         .collect();
     // Sent and Drafts name the recipient: their threads' rows that way too, when kept.
     let named: Vec<String> = if kept.iter().any(|m| names_recipient(m.view)) {
@@ -670,45 +809,46 @@ fn changes(client: &mail::Client, db: &MailStore, count_ids: &[String]) -> Resul
     } else {
         Vec::new()
     };
-    let recipients: HashMap<String, (String, String)> = named
+    let recipients = named
         .iter()
         .cloned()
         .zip(summaries(client, &named, true)?)
         .filter_map(|(id, row)| row.map(|r| (id, (r.sender, r.sender_address))))
         .collect();
-    let mut synced = Synced {
-        new_unread_inbox: changes.new_unread_inbox.clone(),
-        ..Default::default()
-    };
-    for (id, row) in &rows {
-        match row {
-            Some(_) => synced.changed.push(id.clone()),
-            None => synced.gone.push(id.clone()),
-        }
-    }
-    // Never in the way of the conversations: when the messages cannot be read, the lists of
-    // them keep what they have, and are brought up to date with the next changes.
-    let asked = with_messages_due(db, &rows)?;
-    let messages = message_rows(client, &kept, &asked).ok();
+    Ok(ChangedRows { rows, recipients })
+}
+
+/// Keeps `changed`, and the message rows of the threads `asked`, with what `then` writes,
+/// all at once. Whether the message rows were read. Never in the way of the conversations:
+/// when they cannot be (or were not a step before, `read_messages` false), the lists of
+/// them keep what they have, and are brought up to date later (`MESSAGES_DUE`). Blocking
+/// (network).
+fn keep_changed(
+    client: &mail::Client,
+    db: &MailStore,
+    kept: &[Mailbox],
+    changed: ChangedRows,
+    asked: Vec<(String, Option<Summary>)>,
+    read_messages: bool,
+    then: impl FnOnce(&Transaction) -> Result<()> + Send + 'static,
+) -> Result<bool> {
+    let messages = read_messages
+        .then(|| message_rows(client, kept, &asked).ok())
+        .flatten();
+    let read = messages.is_some();
     let asked: Vec<String> = asked.into_iter().map(|(id, _)| id).collect();
-    let latest = changes.latest.clone();
     db.write(move |tx| {
         let all = mailboxes(tx)?;
         let cutoff = cutoff_of(tx)?;
-        for (id, row) in rows {
-            let named = recipients.get(&id).map(|(n, a)| (n.as_str(), a.as_str()));
+        for (id, row) in changed.rows {
+            let named = changed.recipients.get(&id);
+            let named = named.map(|(n, a)| (n.as_str(), a.as_str()));
             apply(tx, &id, row.as_ref(), named, &all, cutoff)?;
         }
         keep_message_rows(tx, &asked, messages, &all, cutoff)?;
-        move_point(tx, &latest)
+        then(tx)
     })?;
-    // When something changed, and once a session (and every `COUNT_EVERY`) when not.
-    if !count_ids.is_empty()
-        && (!changes.threads.is_empty() || crate::listing::counts_due(client, count_ids))
-    {
-        synced.counts = Some(client.counts(count_ids));
-    }
-    Ok(synced)
+    Ok(read)
 }
 
 /// Brings the kept rows of the threads the feed names up to date, where their date, preview
@@ -825,29 +965,25 @@ fn message_rows_of(
     Ok(rows)
 }
 
-/// The changed threads (`rows`), and those whose message rows a sync before could not read
-/// (`MESSAGES_DUE`), each as the store has it now (`None` when it no longer does): the
-/// threads whose message rows are read now. Blocking (disk).
-fn with_messages_due(
-    db: &MailStore,
-    rows: &[(String, Option<Summary>)],
-) -> Result<Vec<(String, Option<Summary>)>> {
-    let changed: HashSet<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+/// A step of the threads whose message rows a sync before could not read (`MESSAGES_DUE`),
+/// but for those `changed` now, each as the store has it (`None` when it no longer does):
+/// their message rows are read with this sync's. Blocking (disk).
+fn messages_due(db: &MailStore, changed: &HashSet<&str>) -> Result<Vec<(String, Option<Summary>)>> {
     let due: Vec<String> = db
         .value::<BTreeSet<String>>(MESSAGES_DUE)?
         .unwrap_or_default()
         .into_iter()
         .filter(|id| !changed.contains(id.as_str()))
+        .take(SYNC_STEP)
         .collect();
-    let mut asked = rows.to_vec();
-    if !due.is_empty() {
-        asked.extend(db.read(move |db| {
-            due.into_iter()
-                .map(|id| Ok((id.clone(), stored_thread(db, &id)?.map(|kept| kept.summary))))
-                .collect::<Result<Vec<_>>>()
-        })?);
+    if due.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(asked)
+    db.read(move |db| {
+        due.into_iter()
+            .map(|id| Ok((id.clone(), stored_thread(db, &id)?.map(|kept| kept.summary))))
+            .collect()
+    })
 }
 
 /// The most threads due (`MESSAGES_DUE`): a provider that keeps failing never makes every

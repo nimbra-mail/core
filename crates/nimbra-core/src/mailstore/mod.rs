@@ -1934,6 +1934,10 @@ const MESSAGES_DUE: &str = "messages_due";
 /// done, and the kept mailboxes still to list. A relist cut short goes on from it.
 const RELIST_DUE: &str = "relist_due";
 
+/// The state key of a sync under way (`network::SyncDue`): the changed threads it has read
+/// so far. One cut short goes on from it.
+const SYNC_DUE: &str = "sync_due";
+
 /// The mailbox a view's messages are kept under when listed one by one
 /// (`Provider::messages_page`), beside its conversations' (`stored_name`): both lists are
 /// kept, each its own rows. `None` where the view is not kept.

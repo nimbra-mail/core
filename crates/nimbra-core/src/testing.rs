@@ -135,8 +135,14 @@ pub struct Fake {
     pub feed_read: Mutex<Vec<Instant>>,
     /// Reading the change feed fails so while the rest is answered.
     pub feed_fails: Mutex<Option<Failure>>,
+    /// What the change feed says from a point, once, in place of `changes`.
+    pub changes_since: Mutex<HashMap<String, Changes>>,
     /// Reading a thread's row fails (`Busy`) while the rest is answered.
     pub summaries_fail: AtomicBool,
+    /// Reading a thread's row fails (`Busy`) once this many more were read.
+    pub summaries_left: AtomicUsize,
+    /// Every thread whose row was read, in order.
+    pub summaries_read: Mutex<Vec<String>>,
     /// Everything fails as the server saying to slow down (`RateLimited`).
     pub rate_limited: AtomicBool,
     /// Bytes "downloaded" (`Provider::downloaded`): a thousand for each thread read.
@@ -241,7 +247,10 @@ impl Fake {
             searches_fail: AtomicBool::new(false),
             feed_read: Mutex::new(Vec::new()),
             feed_fails: Mutex::new(None),
+            changes_since: Mutex::new(HashMap::new()),
             summaries_fail: AtomicBool::new(false),
+            summaries_left: AtomicUsize::new(usize::MAX),
+            summaries_read: Mutex::new(Vec::new()),
             rate_limited: AtomicBool::new(false),
             downloaded: AtomicU64::new(0),
             refuses_sending: AtomicBool::new(false),
@@ -657,7 +666,8 @@ impl Provider for Fake {
         if start == EXPIRED {
             return Err(HistoryExpired.into());
         }
-        let changes = std::mem::take(&mut *locked(&self.changes));
+        let since = locked(&self.changes_since).remove(start);
+        let changes = since.unwrap_or_else(|| std::mem::take(&mut *locked(&self.changes)));
         let latest = if changes.latest.is_empty() {
             locked(&self.latest).clone()
         } else {
@@ -791,6 +801,12 @@ impl Provider for Fake {
         if self.summaries_fail.load(Ordering::SeqCst) {
             return Err(Busy.into());
         }
+        let left = self.summaries_left.load(Ordering::SeqCst);
+        if left == 0 {
+            return Err(Busy.into());
+        }
+        self.summaries_left.store(left - 1, Ordering::SeqCst);
+        locked(&self.summaries_read).push(id.to_string());
         locked(&self.threads)
             .iter()
             .find(|t| t.id == id)
