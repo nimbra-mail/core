@@ -689,6 +689,14 @@ impl Client {
         }
     }
 
+    /// A mailbox's `Scope`: with an archive label chosen, Done is that label's.
+    fn scope(&self, view: View, label_id: Option<&str>) -> Result<Option<Scope>> {
+        match (view.base(), self.archive_label.as_deref()) {
+            (View::Done, Some(label)) => Scope::of(View::Label(0), Some(label)),
+            _ => Scope::of(view, label_id),
+        }
+    }
+
     /// Before Done with an archive label goes out: the threads (by row id, a message's
     /// row standing for its thread) whose listed rows do not have the label yet, for Undo
     /// to take it off them alone. One not listed is taken as without it.
@@ -1787,7 +1795,7 @@ impl Client {
             request = request.query("pageToken", page);
         }
         // Kept on this Mac only.
-        let Some(scope) = Scope::of(view, label_id)? else {
+        let Some(scope) = self.scope(view, label_id)? else {
             return Ok(Listing::default());
         };
         self.send(scope.apply(request, None), None)
@@ -1890,7 +1898,7 @@ impl Client {
         {
             bail!("unexpected thread id");
         }
-        let Some(scope) = Scope::of(view, label_id)? else {
+        let Some(scope) = self.scope(view, label_id)? else {
             return Ok(vec![None; page.len()]);
         };
         let (list, fields) = if messages {
@@ -2049,7 +2057,7 @@ impl Client {
             }
             request = request.query("pageToken", page);
         }
-        let Some(scope) = Scope::of(view, label_id)? else {
+        let Some(scope) = self.scope(view, label_id)? else {
             return Ok((Vec::new(), None));
         };
         let listing: Ids = self.send(scope.apply(request, None), None)?;
@@ -3389,6 +3397,9 @@ fn send_as_aliases(listing: SendAsListing) -> Vec<Alias> {
 
 /// The app reaches Gmail through the provider interface; each call is the method above.
 impl Provider for Client {
+    fn done_label(&self) -> Option<String> {
+        self.archive_label.clone()
+    }
     fn profile(&self) -> Result<(String, String)> {
         Client::profile(self)
     }
@@ -6186,6 +6197,22 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn with_an_archive_label_chosen_done_lists_that_label_alone() {
+        let labels = |client: &Client| {
+            let scope = client.scope(View::Done, None).unwrap().unwrap();
+            (scope.labels, scope.words)
+        };
+        let plain = Client::new(Config::new("id", None).unwrap(), "r".into(), "a".into());
+        assert_eq!(labels(&plain).0, Vec::<String>::new());
+        assert!(plain.done_label().is_none());
+        let mut chosen = crate::settings::Mailboxes::default();
+        chosen.set(crate::mail::Role::Archive, Some("Label_7"));
+        let client = plain.with_mailboxes(&chosen);
+        assert_eq!(labels(&client), (vec!["Label_7".to_string()], None));
+        assert_eq!(client.done_label().as_deref(), Some("Label_7"));
     }
 
     #[test]

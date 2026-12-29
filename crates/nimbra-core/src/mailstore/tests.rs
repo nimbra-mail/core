@@ -4086,6 +4086,58 @@ fn mail_filed_in_a_folder_never_joins_a_done_that_is_the_archive_folder() {
 }
 
 #[test]
+fn a_done_that_is_a_chosen_label_takes_only_mail_with_that_label() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("filed", &["Label_7"], 3_000),
+        ("archived", &[], 2_000),
+        ("both", &["Label_1", "Label_7"], 1_000),
+    ]);
+    page(&*fake, &db, View::Done, None, None, 10).unwrap();
+    *fake.done_label.lock().unwrap() = Some("Label_7".into());
+    sync(&*fake, &db, &[]).unwrap();
+    let done = |db: &MailStore| ids(&db.page(View::Done, None, None, 10).unwrap().rows);
+    assert_eq!(done(&db), ["filed", "both"]);
+    // Elsewhere, the label comes off one: it leaves Done.
+    fake.relabel("both", &[], &["Label_7"]).unwrap();
+    changed(&fake, &["both"]);
+    sync(&*fake, &db, &[]).unwrap();
+    assert_eq!(done(&db), ["filed"]);
+    remove_db(&db);
+}
+
+#[test]
+fn a_done_that_was_a_chosen_label_lists_all_archived_mail_once_none_is_chosen() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("filed", &["Label_7"], 3_000),
+        ("other", &["Label_1"], 2_000),
+        ("archived", &[], 1_000),
+    ]);
+    let choose = |label: Option<&str>| {
+        *fake.done_label.lock().unwrap() = label.map(String::from);
+        sync(&*fake, &db, &[]).unwrap();
+        ids(&page(&*fake, &db, View::Done, None, None, 10).unwrap().rows)
+    };
+    // The whole of it is kept, and it is one conversation: the others were never listed.
+    assert_eq!(choose(Some("Label_7")), ["filed"]);
+    assert_eq!(choose(Some("Label_1")), ["other"]);
+    assert_eq!(choose(None), ["filed", "other", "archived"]);
+    remove_db(&db);
+}
+
+#[test]
+fn a_store_from_an_older_version_knows_its_done_was_the_archive_folder() {
+    let db = MailStore::temp();
+    let label = |db: &MailStore| db.read(super::done_label).unwrap();
+    assert_eq!(label(&db), None);
+    db.write(|tx| super::set_value(tx, super::DONE_IS_ARCHIVE, &true))
+        .unwrap();
+    assert_eq!(label(&db).as_deref(), Some("ARCHIVE"));
+    remove_db(&db);
+}
+
+#[test]
 fn a_done_kept_with_filed_mail_lets_it_go_once_done_is_the_archive_folder() {
     let db = MailStore::temp();
     let fake = fake_with(&[

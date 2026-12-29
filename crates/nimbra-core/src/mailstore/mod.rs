@@ -2083,16 +2083,16 @@ struct Mailbox {
     /// It lists messages one by one (`stored_messages_name`): only message rows go in it,
     /// and only conversations' in the others.
     messages: bool,
-    /// Done is the account's Archive folder alone (`DONE_IS_ARCHIVE`).
-    archive_done: bool,
+    /// The one label Done is, where it is one (`DONE_LABEL`).
+    done_label: Option<String>,
 }
 
 impl Mailbox {
     /// A mailbox not kept yet: nothing of it known.
-    fn new(name: &str, view: View, label_id: Option<&str>, archive_done: bool) -> Self {
+    fn new(name: &str, view: View, label_id: Option<&str>, done_label: Option<String>) -> Self {
         Mailbox {
             messages: lists_messages(name),
-            archive_done,
+            done_label,
             name: name.to_string(),
             view,
             label_id: label_id.map(String::from),
@@ -2106,32 +2106,56 @@ impl Mailbox {
 
     fn takes(&self, summary: &Summary) -> bool {
         mail::is_message_row(&summary.id) == self.messages
-            && self
-                .view
-                .takes_on(summary, self.label_id.as_deref(), self.archive_done)
+            && self.view.takes_on(
+                summary,
+                self.label_id.as_deref(),
+                self.done_label.as_deref(),
+            )
     }
 }
 
-/// Set while the account's Done is its Archive folder alone (`Provider::done_is_archive`),
-/// as the connection last said (`note_done`): its kept Done takes no mail filed elsewhere.
+/// The one label the account's Done is, where it is one (`Provider::done_label`), as the
+/// connection last said (`note_done`): its kept Done takes no mail filed elsewhere.
+const DONE_LABEL: &str = "done_label";
+/// What an older version kept instead: whether Done was the Archive folder alone.
 const DONE_IS_ARCHIVE: &str = "done_is_archive";
 
-fn archive_done(db: &Connection) -> Result<bool> {
-    Ok(get_value(db, DONE_IS_ARCHIVE)?.unwrap_or(false))
+fn done_label(db: &Connection) -> Result<Option<String>> {
+    if let Some(label) = get_value::<Option<String>>(db, DONE_LABEL)? {
+        return Ok(label);
+    }
+    let archive = get_value(db, DONE_IS_ARCHIVE)?.unwrap_or(false);
+    Ok(archive.then(|| "ARCHIVE".to_string()))
 }
 
-/// Keeps what the account's Done is (`Provider::done_is_archive`), before anything is
+/// Keeps what the account's Done is (`Provider::done_label`), before anything is
 /// listed in it. When that is new, the kept Done is listed again from the threads kept: a
-/// store kept before took mail filed in any folder. Blocking (disk, only when new).
+/// store kept before took mail filed in any folder. How far down it goes, and the server's
+/// next page, were the other list's: the next `sync` lists it afresh (`RELIST_DUE`).
+/// Blocking (disk, only when new).
 pub(crate) fn note_done(client: &mail::Client, db: &MailStore) -> Result<()> {
-    let now = client.done_is_archive();
-    if db.read(archive_done)? == now {
+    let now = client.done_label();
+    if db.read(done_label)? == now {
         return Ok(());
     }
     db.write(move |tx| {
-        set_value(tx, DONE_IS_ARCHIVE, &now)?;
+        set_value(tx, DONE_LABEL, &now)?;
+        let mut names = std::collections::BTreeSet::new();
         for kept in mailboxes(tx)?.iter().filter(|m| m.view == View::Done) {
             place_in(tx, kept, &kept_for(tx, kept, None)?)?;
+            set_edge(tx, &kept.name, kept.edge, None, false, false)?;
+            names.insert(kept.name.clone());
+        }
+        // Without a point in the feed, the next sync lists every mailbox again anyway.
+        if let (false, Some(point)) = (names.is_empty(), get_value(tx, HISTORY)?) {
+            let mut due = get_value::<network::RelistDue>(tx, RELIST_DUE)?.unwrap_or_else(|| {
+                network::RelistDue {
+                    point,
+                    names: Default::default(),
+                }
+            });
+            due.names.append(&mut names);
+            set_value(tx, RELIST_DUE, &due)?;
         }
         Ok(())
     })
@@ -2142,7 +2166,7 @@ fn mailboxes(db: &Connection) -> Result<Vec<Mailbox>> {
         "SELECT name, view, label_id, edge_ms, edge_id, next_page, complete, stale, at_window
          FROM mailboxes",
     )?;
-    let archive_done = archive_done(db)?;
+    let done_label = done_label(db)?;
     let all = statement
         .query_map([], |row| {
             let edge = match (row.get::<_, Option<i64>>(3)?, row.get::<_, Option<i64>>(4)?) {
@@ -2163,7 +2187,7 @@ fn mailboxes(db: &Connection) -> Result<Vec<Mailbox>> {
                 complete: row.get(6)?,
                 stale: row.get(7)?,
                 at_window: row.get(8)?,
-                archive_done,
+                done_label: done_label.clone(),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2204,7 +2228,7 @@ fn insert_mailbox(
         "INSERT OR IGNORE INTO mailboxes (name, view, label_id, listed_ms) VALUES (?1, ?2, ?3, ?4)",
         params![name, view.number() as i64, label_id, now_ms()],
     )?;
-    Ok(Mailbox::new(name, view, label_id, archive_done(tx)?))
+    Ok(Mailbox::new(name, view, label_id, done_label(tx)?))
 }
 
 /// The kept threads a mailbox may take (each still to be asked, `Mailbox::takes`): of its
@@ -2283,7 +2307,7 @@ fn adoption(
     }
     let seen_ms: Option<i64> =
         db.query_row("SELECT max(fetched_ms) FROM threads", [], |r| r.get(0))?;
-    let wanted = Mailbox::new(name, view, label_id, archive_done(db)?);
+    let wanted = Mailbox::new(name, view, label_id, done_label(db)?);
     let members = kept_for(db, &wanted, None)?
         .into_iter()
         .filter(|kept| wanted.takes(&kept.summary))
@@ -2858,7 +2882,7 @@ fn previewed_again(tx: &Transaction, summary: &Summary) -> Result<bool> {
         return Ok(false);
     };
     // Its Done is the Archive folder: an IMAP server's, but Gmail's.
-    if !archive_done(tx)? {
+    if done_label(tx)?.as_deref() != Some("ARCHIVE") {
         return Ok(false);
     }
     let Ok(kept) = serde_json::from_slice::<Content>(&kept) else {

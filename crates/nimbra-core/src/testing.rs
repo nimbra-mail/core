@@ -168,8 +168,11 @@ pub struct Fake {
     /// server answers the rest.
     pub busy: AtomicBool,
     /// Done is the Archive folder alone, as on an IMAP server that keeps mail in folders
-    /// (`Provider::done_is_archive`).
+    /// (`Provider::done_label`).
     pub done_is_archive: AtomicBool,
+    /// Done is this label alone, as on Gmail with one chosen for Archive
+    /// (`Provider::done_label`).
+    pub done_label: Mutex<Option<String>>,
     /// The server refuses every message sent (`550`) while it answers the rest.
     pub refuses_sending: AtomicBool,
     /// The server refuses every save of a draft while it answers the rest.
@@ -267,6 +270,7 @@ impl Fake {
             send_answer_lost: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             done_is_archive: AtomicBool::new(false),
+            done_label: Mutex::new(None),
             changed: AtomicBool::new(false),
             counts_asked: AtomicU64::new(0),
             keeps_tags: AtomicBool::new(false),
@@ -556,7 +560,7 @@ impl Fake {
             .filter(|t| match view {
                 View::Search => label_id.is_some_and(|q| self.finds(t, q)),
                 View::Snoozed | View::Reminders | View::Scheduled | View::Screener => false,
-                view => view.takes_on(t, label_id, self.done_is_archive()),
+                view => view.takes_on(t, label_id, self.done_label().as_deref()),
             })
             .cloned()
             .collect();
@@ -632,8 +636,11 @@ fn relabelled(row: &mut Summary, add: &[&str], remove: &[&str]) {
 }
 
 impl Provider for Fake {
-    fn done_is_archive(&self) -> bool {
-        self.done_is_archive.load(Ordering::SeqCst)
+    fn done_label(&self) -> Option<String> {
+        let archive = self.done_is_archive.load(Ordering::SeqCst);
+        locked(&self.done_label)
+            .clone()
+            .or_else(|| archive.then(|| "ARCHIVE".to_string()))
     }
     fn profile(&self) -> Result<(String, String)> {
         self.online()?;

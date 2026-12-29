@@ -4,12 +4,22 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Breaking
+
+- `mail::Provider::done_is_archive` is now `done_label`, the one label Done is, where it is one, and `mail::View::takes_on` takes that label instead of a `bool`. The Swift and Kotlin APIs are unchanged.
+
 ### Added
 
+- **`mail::AllMailHidden`** is the error for a change Gmail over IMAP can't make while All Mail is hidden from IMAP and no label is chosen to move the mail into. Done looked like it worked, and the mail stayed in the inbox. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **`mail::when_stored`** calls back as soon as the server has a draft being saved, before an IMAP account takes the earlier save out and reads Drafts again, so an app can say it is saved. Thanks, [corentinclichy](https://github.com/corentinclichy).
+
+### Changed
+
+- **With a label chosen for Archive on Gmail, Done lists that label's mail alone**, as it does with a folder chosen on other servers, instead of every archived conversation. Mail archived without the label is still in All Mail. Thanks, [kwinchester531](https://github.com/kwinchester531).
 
 ### Fixed
 
+- **Done on Gmail over IMAP takes mail out of the inbox when All Mail is hidden from IMAP**, where a label is chosen for Archive. Gmail ignored the change and only added the label; the message is now moved into the label's folder, and Undo moves it back. Thanks, [kwinchester531](https://github.com/kwinchester531).
 - **A draft on an IMAP account saves while the account is being checked.** It waited for the check to end, which can take tens of seconds on a slow server; it now goes on a spare connection. A save of 3 seconds or more says in the log where the time went. Thanks, [corentinclichy](https://github.com/corentinclichy).
 
 ## [0.1.140] - 2026-12-29

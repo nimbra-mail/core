@@ -1130,8 +1130,8 @@ impl<P: Provider> Provider for Learning<P> {
     fn folders_only(&self) -> bool {
         self.inner.folders_only()
     }
-    fn done_is_archive(&self) -> bool {
-        self.inner.done_is_archive()
+    fn done_label(&self) -> Option<String> {
+        self.inner.done_label()
     }
     fn keeps_tags(&self) -> bool {
         self.inner.keeps_tags()

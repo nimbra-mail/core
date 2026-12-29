@@ -1301,7 +1301,7 @@ pub struct Synced {
     /// The next sync point.
     pub latest: String,
     /// Each changed thread with its row now; `None` when it is gone, or, in a Done that is
-    /// the Archive folder alone (`Provider::done_is_archive`), when it is not in it.
+    /// one label alone (`Provider::done_label`), when it is not in it.
     pub updates: Vec<(String, Option<Summary>)>,
     /// The sidebar counts, when asked for and something changed or they were due
     /// (`counts_due`).
@@ -1333,15 +1333,19 @@ pub fn sync(
     let recipient = matches!(view, View::Sent | View::Drafts);
     // Every changed thread's row in one go (Gmail: one batch request); `None` when gone.
     let rows = client.summaries(&changes.threads, recipient)?;
-    // `apply_updates` takes Done as Gmail's: one outside the Archive folder leaves it.
-    let archive_done = view.base() == View::Done && client.done_is_archive();
+    // `apply_updates` takes Done as Gmail's: one outside Done's own label leaves it.
+    let done_label = (view.base() == View::Done)
+        .then(|| client.done_label())
+        .flatten();
     let updates: Vec<(String, Option<Summary>)> = changes
         .threads
         .iter()
         .cloned()
         .zip(rows)
         .map(|(id, row)| {
-            let row = row.filter(|row| !archive_done || View::Done.takes_on(row, None, true));
+            let row = row.filter(|row| {
+                done_label.is_none() || View::Done.takes_on(row, None, done_label.as_deref())
+            });
             (id, row)
         })
         .collect();

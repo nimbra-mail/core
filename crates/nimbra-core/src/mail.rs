@@ -223,19 +223,24 @@ impl View {
 
     /// Whether a changed thread is in this mailbox. A shared mailbox's (`SHARED`) is in its
     /// own folders' alone. Done is Gmail's: see `takes_on` for an account whose Done is
-    /// its Archive folder.
+    /// one folder or label.
     pub fn takes(&self, thread: &Summary, label_id: Option<&str>) -> bool {
-        self.takes_on(thread, label_id, false)
+        self.takes_on(thread, label_id, None)
     }
 
-    /// `takes`, on an account whose Done is its Archive folder alone when `archive_done`
-    /// (`Provider::done_is_archive`): mail filed in another folder is not in it.
-    pub fn takes_on(&self, thread: &Summary, label_id: Option<&str>, archive_done: bool) -> bool {
+    /// `takes`, on an account whose Done is one label alone when `done_label` names it
+    /// (`Provider::done_label`): mail filed elsewhere is not in it.
+    pub fn takes_on(
+        &self,
+        thread: &Summary,
+        label_id: Option<&str>,
+        done_label: Option<&str>,
+    ) -> bool {
         if !matches!(self, View::Label(_)) && thread.labels.iter().any(|l| l == SHARED) {
             return false;
         }
-        if archive_done && *self == View::Done {
-            return thread.labels.iter().any(|l| l == "ARCHIVE");
+        if let (Some(done), View::Done) = (done_label, self) {
+            return thread.labels.iter().any(|l| l == done);
         }
         // Gmail searches message by message: one that qualifies brings its thread.
         let none_of = |out: &[&str]| {
@@ -484,6 +489,23 @@ impl std::fmt::Display for OtherMailbox {
 }
 
 impl std::error::Error for OtherMailbox {}
+
+/// On Gmail over IMAP with All Mail hidden from IMAP: a label can't come off mail whose
+/// only copy is in that label's own folder (the inbox's, for Done), as Gmail ignores that,
+/// and there is no folder to move it into. Not made; nothing was changed.
+#[derive(Debug)]
+pub struct AllMailHidden;
+
+impl std::fmt::Display for AllMailHidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Gmail can't take mail out of a mailbox while All Mail is hidden from IMAP. In \
+             Gmail's settings, under Labels, turn on Show in IMAP for All Mail.",
+        )
+    }
+}
+
+impl std::error::Error for AllMailHidden {}
 
 /// Not made, and worth making again later by itself: the server could not be reached
 /// (`Offline`), said to slow down (`RateLimited`) or had no room for the request (`Busy`).
@@ -3548,12 +3570,12 @@ pub trait Provider: Send + Sync {
     fn folders_only(&self) -> bool {
         false
     }
-    /// Whether Done is the account's Archive folder alone (an IMAP server that keeps mail in
-    /// folders), rather than all mail outside Inbox, Sent, Drafts, Spam and Trash (Gmail,
-    /// JMAP): mail filed in another folder is then not in Done (`View::takes_on`). Not
-    /// blocking.
-    fn done_is_archive(&self) -> bool {
-        false
+    /// The one label Done is, where it is one: ARCHIVE on an IMAP server that keeps mail in
+    /// folders, or on Gmail the label chosen for Archive in Settings. `None`: all mail
+    /// outside Inbox, Sent, Drafts, Spam and Trash (Gmail, JMAP). Mail filed elsewhere is
+    /// then not in Done (`View::takes_on`). Not blocking.
+    fn done_label(&self) -> Option<String> {
+        None
     }
     /// The folder doing each job that Settings can give another one (`settings::Mailboxes`),
     /// named as it would be as one of the user's labels: its label id then, which is what
