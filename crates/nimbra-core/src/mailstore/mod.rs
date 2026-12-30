@@ -3584,7 +3584,8 @@ impl Content {
 
 /// Whether the kept mail can answer a search (`MailStore::search`): it has words to look up
 /// in the index (a word, a phrase, `with:`, `from:`, `to:`, `cc:` or `subject:`), and none
-/// it could only guess at (a word in an `OR` with other kinds of words).
+/// it could only guess at (a word in an `OR` with other kinds of words). People and subjects
+/// may be in an `OR` with each other.
 pub fn can_search(query: &Query) -> bool {
     kept_query(query).is_some()
 }
@@ -3614,11 +3615,8 @@ pub fn answers_whole(query: &Query) -> bool {
         | What::Attachment => true,
         _ => false,
     };
-    kept_query(query).is_some_and(|(_, rest)| {
-        rest.groups
-            .iter()
-            .all(|group| matches!(group.0.as_slice(), [term] if settled(term)))
-    })
+    kept_query(query)
+        .is_some_and(|(_, rest)| rest.groups.iter().all(|group| group.0.iter().all(settled)))
 }
 
 /// What the kept mail is asked for a search: its words as `fts_query` has them, and the
@@ -3664,8 +3662,9 @@ enum Found {
 /// An FTS5 query for a search's words, and the rest of the search, for each row found: each
 /// word a quoted string (quotes doubled), any word starting so, all of them (`OR` between
 /// words as typed, `NOT` before those left out); the people and subject words as words in
-/// those columns, to narrow it. Never the words as syntax. `None` when nothing narrows it
-/// (it would read every row) or a word sits in an `OR` with other kinds.
+/// those columns, to narrow it (any of several in an `OR`). Never the words as syntax. `None`
+/// when nothing narrows it (it would read every row) or a word sits in an `OR` with other
+/// kinds.
 fn fts_query(query: &Query) -> Option<(String, Query)> {
     let quoted = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
     let word = |term: &Term| match &term.what {
@@ -3674,6 +3673,15 @@ fn fts_query(query: &Query) -> Option<(String, Query)> {
         What::Word(text) if !term.not => Some(quoted(text)),
         What::With(address) if !term.not => Some(format!("people : {}", quoted(address))),
         _ => None,
+    };
+    let narrowed = |term: &Term| {
+        let (column, v) = match &term.what {
+            _ if term.not => return None,
+            What::From(v) | What::To(v) | What::Cc(v) => ("people", v),
+            What::Subject(v) => ("subject", v),
+            _ => return None,
+        };
+        Some(format!("{column} : {}*", quoted(v)))
     };
     let mut all = Vec::new();
     let mut left_out = Vec::new();
@@ -3709,13 +3717,20 @@ fn fts_query(query: &Query) -> Option<(String, Query)> {
                 left_out.push(quoted(text));
                 continue;
             }
-            [Term { not: false, what }] => match what {
-                What::From(v) | What::To(v) | What::Cc(v) => {
-                    all.push(format!("people : {}*", quoted(v)));
+            // Several of them: the rows any one finds.
+            terms if terms.iter().all(|t| narrowed(t).is_some()) => {
+                let mut columns: Vec<String> = Vec::new();
+                for column in terms.iter().filter_map(narrowed) {
+                    // To or Cc of the same person look in the same place.
+                    if !columns.contains(&column) {
+                        columns.push(column);
+                    }
                 }
-                What::Subject(v) => all.push(format!("subject : {}*", quoted(v))),
-                _ => {}
-            },
+                all.push(match columns.as_slice() {
+                    [one] => one.clone(),
+                    _ => format!("({})", columns.join(" OR ")),
+                });
+            }
             terms
                 if terms
                     .iter()
@@ -3730,7 +3745,8 @@ fn fts_query(query: &Query) -> Option<(String, Query)> {
     if all.is_empty() {
         return None;
     }
-    let mut matching = all.join(" ");
+    // Written out: words side by side mean it too, but not beside a parenthesis.
+    let mut matching = all.join(" AND ");
     for word in left_out {
         matching = format!("{matching} NOT {word}");
     }

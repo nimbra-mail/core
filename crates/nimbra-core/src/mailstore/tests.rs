@@ -1270,6 +1270,66 @@ fn search_finds_words_in_the_subject_people_and_text() {
     remove_db(&db);
 }
 
+#[test]
+fn a_search_for_people_or_subjects_is_answered_from_the_kept_mail() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("to", &["INBOX"], 4_000),
+        ("cc", &["INBOX"], 3_000),
+        ("from", &["INBOX"], 2_000),
+        ("none", &["INBOX"], 1_000),
+    ]);
+    let news = || mail::Person {
+        name: String::new(),
+        address: "news@list.example".into(),
+    };
+    fake.threads.lock().unwrap()[3].subject = "Tickets".into();
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    for id in ["to", "cc", "from", "none"] {
+        let mut messages = fake.thread(id).unwrap();
+        for message in &mut messages {
+            (message.to, message.cc) = (Vec::new(), Vec::new());
+        }
+        match id {
+            "to" => messages[0].to = vec![news()],
+            "cc" => messages[0].cc = vec![news()],
+            "from" => messages[0].from = news(),
+            _ => {}
+        }
+        db.keep_thread(id, messages).unwrap();
+    }
+    let either = "{to:news@list.example cc:news@list.example}";
+    for (typed, found) in [
+        (either.to_string(), &["to", "cc"][..]),
+        (
+            "to:news@list.example OR subject:tickets".into(),
+            &["to", "none"],
+        ),
+        (format!("{either} -cc:news@list.example"), &["to"]),
+        (format!("{either} is:starred"), &[]),
+    ] {
+        let query = Query::parse(&typed).unwrap();
+        assert!(can_search(&query) && answers_whole(&query), "{typed}");
+        assert_eq!(ids(&db.typed(&typed, 10).unwrap()), found, "{typed}");
+    }
+    // One the index cannot look up is still not guessed at.
+    for typed in [
+        "to:news@list.example OR is:unread",
+        "to:news@list.example OR -cc:news@list.example",
+    ] {
+        assert!(!can_search(&Query::parse(typed).unwrap()), "{typed}");
+    }
+    remove_db(&db);
+}
+
+#[test]
+fn a_word_beside_an_or_is_searched_in_the_kept_mail() {
+    let db = with_subjects(&["Quote Lyon", "Quote Paris", "Quote Rome", "Lunch in Paris"]);
+    let found = ids(&db.typed("quote lyon OR paris", 10).unwrap());
+    assert_eq!(found, ["0", "1"]);
+    remove_db(&db);
+}
+
 /// A store with a thread for each subject, named by its place from "0", newest first.
 fn with_subjects(subjects: &[&str]) -> Arc<MailStore> {
     let db = MailStore::temp();

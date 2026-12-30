@@ -10,6 +10,8 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 - **An Undo made offline counts at once.** When it reverses the last change the server took, `apply` puts the inbox's kept count and its categories' back as they were, so `badge_count` no longer stays one too low until the connection returns. Thanks, [corentinclichy](https://github.com/corentinclichy).
 - **A search in a large mailbox no longer reads every email it finds.** Counting the results, or a search with `is:unread` and the like, read each one whole with its HTML: gigabytes for a common word. What a conversation's row says is now enough, 4 s down to 0.07 s for 20,000 conversations of 60 KB. Thanks, [sb4m](https://github.com/sb4m).
 - **A search hardly waits while mail is being kept.** It waited up to 10 seconds an account for the writes under way; it now finds what is there after 150 ms. Thanks, [sb4m](https://github.com/sb4m).
+- **A search with a word beside an `OR` is answered from the kept mail** ("quote lyon OR paris"). The index took it for a mistake in the query and found nothing.
+- **A search for people or subjects with an `OR` is answered from the kept mail** ("to:ann OR cc:ann"). Only the servers were asked, so it was slower to answer and found nothing offline.
 
 ## [0.1.144] - 2026-12-30
 
