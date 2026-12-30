@@ -103,6 +103,19 @@ impl Failure {
 }
 
 /// A provider in memory.
+/// A message put into a `Fake` from elsewhere (`Provider::import_message`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Imported {
+    /// Its row id here, as `import_message` answered.
+    pub row: String,
+    /// The label it was put under.
+    pub label: String,
+    /// The whole message.
+    pub raw: Vec<u8>,
+    /// What it kept of where it was.
+    pub state: crate::mail::Carried,
+}
+
 pub struct Fake {
     pub email: String,
     /// Every thread, as rows.
@@ -118,6 +131,12 @@ pub struct Fake {
     pub labels: Mutex<Vec<Label>>,
     /// Every change asked for, in order.
     pub asked: Mutex<Vec<(String, String)>>,
+    /// What `download` gives for a message's key; `b"file"` for the others.
+    pub originals: Mutex<HashMap<String, Vec<u8>>>,
+    /// Every message put here from elsewhere (`import_message`), in order.
+    pub imported: Mutex<Vec<Imported>>,
+    /// `import_message` fails as the server refusing it.
+    pub refuses_import: AtomicBool,
     /// Messages sent.
     pub sent: Mutex<Vec<Outgoing>>,
     /// Drafts by id.
@@ -244,6 +263,9 @@ impl Fake {
             latest: Mutex::new("1".into()),
             labels: Mutex::new(Vec::new()),
             asked: Mutex::new(Vec::new()),
+            originals: Mutex::new(HashMap::new()),
+            imported: Mutex::new(Vec::new()),
+            refuses_import: AtomicBool::new(false),
             sent: Mutex::new(Vec::new()),
             drafts: Mutex::new(HashMap::new()),
             draft_threads: Mutex::new(HashMap::new()),
@@ -886,9 +908,46 @@ impl Provider for Fake {
         }
         Ok(messages.iter().map(|m| self.message_of(&m.id, m)).collect())
     }
-    fn download(&self, _: &str, _: &str) -> Result<Vec<u8>> {
+    fn download(&self, key: &str, _: &str) -> Result<Vec<u8>> {
         self.online()?;
-        Ok(b"file".to_vec())
+        let kept = locked(&self.originals).get(key).cloned();
+        Ok(kept.unwrap_or_else(|| b"file".to_vec()))
+    }
+    /// As a server does: one with the same Message-ID already under the label is named
+    /// again, not kept twice.
+    fn import_message(
+        &self,
+        raw: &[u8],
+        label: &str,
+        state: &crate::mail::Carried,
+    ) -> Result<String> {
+        self.online()?;
+        if self.refuses_import.load(Ordering::SeqCst) {
+            return Err(anyhow!("the server refused the message"));
+        }
+        let id = crate::mime::headers(raw)
+            .and_then(|head| crate::mail::normal_message_id(&head.message_id))
+            .ok_or_else(|| anyhow!("no Message-ID"))?;
+        let mut imported = locked(&self.imported);
+        let same = |kept: &&Imported| {
+            kept.label == label
+                && crate::mime::headers(&kept.raw)
+                    .and_then(|head| crate::mail::normal_message_id(&head.message_id))
+                    .as_deref()
+                    == Some(id.as_str())
+        };
+        if let Some(kept) = imported.iter().find(same) {
+            return Ok(kept.row.clone());
+        }
+        let name = format!("imported{}", imported.len() + 1);
+        let row = crate::mail::message_row_id(&name, &name);
+        imported.push(Imported {
+            row: row.clone(),
+            label: label.to_string(),
+            raw: raw.to_vec(),
+            state: state.clone(),
+        });
+        Ok(row)
     }
     fn change(&self, id: &str, change: Change) -> Result<()> {
         self.online()?;
@@ -1184,5 +1243,43 @@ impl Provider for Fake {
             .filter(|t| !t.labels.iter().any(|l| away.contains(&l.as_str())))
             .count();
         Ok(count as u32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mail::{Carried, Provider};
+
+    const RAW: &[u8] = b"Message-ID: <one@example.com>\r\nSubject: Hello\r\n\r\nText\r\n";
+
+    /// Asked again (an answer was lost), the same message is not kept twice in a folder;
+    /// another folder takes its own.
+    #[test]
+    fn a_message_imported_twice_is_there_once() {
+        let fake = Fake::new("me@example.com");
+        let state = Carried {
+            unread: true,
+            ..Carried::default()
+        };
+        let first = fake.import_message(RAW, "L1", &state).unwrap();
+        let again = fake.import_message(RAW, "L1", &state).unwrap();
+        assert_eq!(first, again);
+        assert!(crate::mail::is_message_row(&first));
+        let other = fake.import_message(RAW, "L2", &state).unwrap();
+        assert_ne!(first, other);
+        let kept = fake.imported.lock().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!((kept[0].label.as_str(), &kept[0].state), ("L1", &state));
+    }
+
+    /// A message that could not be found again is not taken, and nothing is kept.
+    #[test]
+    fn a_message_without_a_message_id_is_not_imported() {
+        let fake = Fake::new("me@example.com");
+        let refused =
+            fake.import_message(b"Subject: Hello\r\n\r\nText\r\n", "L1", &Carried::default());
+        assert!(refused.is_err());
+        assert!(fake.imported.lock().unwrap().is_empty());
     }
 }

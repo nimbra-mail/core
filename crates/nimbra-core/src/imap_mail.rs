@@ -43,9 +43,9 @@ use sha2::{Digest, Sha256};
 use crate::imap_compress::{ANSWER_MOST, Ask as CompressAsk, TooLarge, Wire};
 use crate::listing;
 use crate::mail::{
-    Change, Changes, Draft, DraftGone, Errors, HistoryExpired, Label, MayHaveArrived, Message, Met,
-    NoAnswer, Offline, OtherMailbox, Outgoing, OutgoingFile, Person, Proton, Provider, RateLimited,
-    SavedDraft, SearchCount, SentCopy, Shared, SignedOut, Summary, View,
+    Carried, Change, Changes, Draft, DraftGone, Errors, HistoryExpired, Label, MayHaveArrived,
+    Message, Met, NoAnswer, Offline, OtherMailbox, Outgoing, OutgoingFile, Person, Proton,
+    Provider, RateLimited, SavedDraft, SearchCount, SentCopy, Shared, SignedOut, Summary, View,
 };
 use crate::query::{Flag, Place, Query, Term, What};
 use crate::servers::{Secret, Security, Server, Servers};
@@ -9288,6 +9288,61 @@ impl Client {
         })
     }
 
+    /// `Provider::import_message`.
+    fn import(&self, raw: &[u8], label: &str, state: &Carried) -> Result<String> {
+        // Without a Message-ID it could not be found again, here or after a lost answer.
+        let head = crate::mime::headers(raw).context("This message could not be read.")?;
+        let Some(id) = crate::mail::normal_message_id(&head.message_id) else {
+            bail!("This message has no Message-ID, so it can't be put in another account.");
+        };
+        let mut flags = Vec::new();
+        if !state.unread {
+            flags.push(::imap::types::Flag::Seen);
+        }
+        if state.starred {
+            flags.push(::imap::types::Flag::Flagged);
+        }
+        let received = state
+            .received_ms
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|date| date.fixed_offset());
+        // Not asked again by itself: an upload sent twice would be there twice.
+        let folder = self.with_beside(false, |connection| {
+            let folders = self.folders(connection)?;
+            let Some(folder) = labelled(&folders, label).cloned() else {
+                bail!("That folder is no longer there.");
+            };
+            if folder.shared.is_some() {
+                bail!(OtherMailbox);
+            }
+            // The library puts the name in quotes without escaping what is in it.
+            if folder.name.contains(['"', '\\']) {
+                bail!("Nimbra cannot save into a folder whose name has quotes in it.");
+            }
+            Self::select(connection, &folder.name)?;
+            if find_by_message_id(&mut connection.session, &id)?.is_some() {
+                return Ok(folder);
+            }
+            let mut append = connection.session.append(&folder.name, raw);
+            append.flags(flags.iter().cloned());
+            if let Some(received) = received {
+                append.internal_date(received);
+            }
+            append.finish()?;
+            Ok(folder)
+        })?;
+        let thread = thread_id_for(&head.references, head.in_reply_to.as_deref(), &id);
+        // The index may know better (Gmail's own threads); without it the row is still
+        // named, and found at the next look at the folder.
+        let touched = HashSet::from([folder.name.clone()]);
+        let looked = self.after_change(&thread, &touched);
+        let thread = self.indexed_thread(&id).unwrap_or(thread);
+        if let Err(error) = looked {
+            eprintln!("imap: a message put in a folder is not listed yet: {error:#}");
+        }
+        Ok(crate::mail::message_row_id(&thread, &message_hash(&id)))
+    }
+
     /// Whether Sent already has a message (servers that file what they send themselves).
     fn in_sent(&self, message_id: &str) -> Result<bool> {
         self.with(true, |connection| {
@@ -10295,6 +10350,22 @@ impl Provider for Client {
 
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
         self.part(&self.raw(message_id)?, attachment_id)
+    }
+
+    fn import_message(&self, raw: &[u8], label: &str, state: &Carried) -> Result<String> {
+        self.import(raw, label, state)
+    }
+
+    fn carried(&self, key: &str) -> Option<Carried> {
+        let (folder, validity, uid) = parse_key(key).ok()?;
+        let state = self.state.lock().unwrap();
+        let known = state.folders.get(&folder)?;
+        let entry = known.messages.get(&uid)?;
+        (known.uid_validity == validity).then(|| Carried {
+            unread: !entry.seen,
+            starred: entry.flagged,
+            received_ms: entry.arrived_ms,
+        })
     }
 
     fn change(&self, id: &str, change: Change) -> Result<()> {
@@ -15251,6 +15322,9 @@ mod keyword_tests;
 
 #[cfg(test)]
 mod step_tests;
+
+#[cfg(test)]
+mod import_tests;
 
 #[cfg(test)]
 mod own_tests;
@@ -22365,6 +22439,103 @@ mod live {
             servers,
             Credential::Password(password.into()),
         )
+    }
+
+    /// A message of one account put into a folder of another (`import_message`): it is
+    /// there once however often it is asked for, with its flags, and reads back as it was.
+    #[test]
+    #[ignore]
+    fn live_a_message_is_imported_from_another_account_once() {
+        let tag = format!("{}x{}", std::process::id(), line!());
+        let id = format!("<import-{tag}@example.org>");
+        let raw = format!(
+            "From: Shop <shop@example.org>\r\nTo: me@example.org\r\nSubject: Offers\r\n\
+             Date: Mon, 14 Sep 2020 10:00:00 +0000\r\nMessage-ID: {id}\r\n\r\nThis week.\r\n"
+        );
+        // Where it was: put there as read and starred, a while ago.
+        let from = client(&format!("a{tag}@example.org"));
+        let was = Carried {
+            unread: false,
+            starred: true,
+            received_ms: Some(1_600_077_600_000),
+        };
+        let row = from.import_message(raw.as_bytes(), "INBOX", &was).unwrap();
+        assert_eq!(
+            from.import_message(raw.as_bytes(), "INBOX", &was).unwrap(),
+            row
+        );
+        let thread = crate::mail::thread_of_row(&row).to_string();
+        let there = from.thread(&thread).unwrap();
+        assert_eq!(there.len(), 1, "asked twice, there once");
+        assert_eq!(there[0].message_id, id);
+        assert!(!there[0].unread);
+        let whole = from.download(&there[0].key, crate::mail::ORIGINAL).unwrap();
+        assert_eq!(whole, raw.as_bytes());
+        // Into a folder of another account, unread there.
+        let to = client(&format!("b{tag}@example.org"));
+        let folder = to.create_label("Shop").unwrap();
+        let unread = Carried {
+            unread: true,
+            ..was.clone()
+        };
+        let row = to.import_message(&whole, &folder.id, &unread).unwrap();
+        assert_eq!(to.import_message(&whole, &folder.id, &unread).unwrap(), row);
+        let got = to.thread(crate::mail::thread_of_row(&row)).unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(got[0].unread);
+        assert_eq!(
+            to.download(&got[0].key, crate::mail::ORIGINAL).unwrap(),
+            raw.as_bytes()
+        );
+        let listed = to
+            .threads_page(View::Label(0), Some(&folder.id), 10, None)
+            .unwrap()
+            .0;
+        assert_eq!(listed.len(), 1, "listed in its folder");
+        assert!(listed[0].starred && listed[0].unread);
+        // The server keeps the date it was received where it was, and says it again.
+        assert_eq!(listed[0].arrived_ms, Some(1_600_077_600_000));
+        let kept = to.carried(&got[0].key).expect("indexed");
+        assert_eq!(kept, unread);
+        // Trashed by its row, as a move's Undo would take it away again.
+        to.change(&row, Change::Trash).unwrap();
+        let listed = to
+            .threads_page(View::Label(0), Some(&folder.id), 10, None)
+            .unwrap()
+            .0;
+        assert!(listed.is_empty(), "trashed, so no longer in its folder");
+        // A folder that is not there is refused, and nothing is put anywhere.
+        assert!(to.import_message(&whole, "f6e6f6e65", &unread).is_err());
+        // Letters beyond ASCII, in a folder named with them: encoded words in the headers,
+        // UTF-8 as it is in the text, and bytes that are no UTF-8 at all (raw Latin-1, as
+        // some old mail has them) arrive byte for byte.
+        let named = to
+            .create_label("Auftr\u{e4}ge/L'\u{e9}t\u{e9}, \u{e7}a va")
+            .unwrap();
+        let mut odd = format!(
+            "From: =?UTF-8?Q?J=C3=BCrg_M=C3=BCller?= <juerg@example.org>\r\n\
+             To: me@example.org\r\nSubject: =?UTF-8?B?R3LDvHNzZSBhdXMgWsO8cmljaA==?=\r\n\
+             Date: Mon, 14 Sep 2020 10:00:00 +0000\r\nMessage-ID: <odd-{tag}@example.org>\r\n\
+             MIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"utf-8\"\r\n\
+             Content-Transfer-Encoding: 8bit\r\n\r\n\
+             Gr\u{fc}sse: \u{e7}a va, c'est l'\u{e9}t\u{e9}! "
+        )
+        .into_bytes();
+        odd.extend_from_slice(b"Latin-1: Z\xfcrich, gar\xe7on.\r\n");
+        let row = to.import_message(&odd, &named.id, &was).unwrap();
+        let got = to.thread(crate::mail::thread_of_row(&row)).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            to.download(&got[0].key, crate::mail::ORIGINAL).unwrap(),
+            odd
+        );
+        let listed = to
+            .threads_page(View::Label(0), Some(&named.id), 10, None)
+            .unwrap()
+            .0;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].subject, "Gr\u{fc}sse aus Z\u{fc}rich");
+        assert_eq!(listed[0].sender, "J\u{fc}rg M\u{fc}ller");
     }
 
     #[test]

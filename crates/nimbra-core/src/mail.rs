@@ -490,6 +490,30 @@ impl std::fmt::Display for OtherMailbox {
 
 impl std::error::Error for OtherMailbox {}
 
+/// An account that can't take a message from elsewhere (`Provider::import_message`).
+/// Nothing was changed.
+#[derive(Debug)]
+pub struct NoImport;
+
+impl std::fmt::Display for NoImport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This account can't take mail from another account yet.")
+    }
+}
+
+impl std::error::Error for NoImport {}
+
+/// What a message keeps of where it was when it is put into another account's mailbox
+/// (`Provider::import_message`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Carried {
+    pub unread: bool,
+    pub starred: bool,
+    /// When it was received where it was (milliseconds since 1970), for the server to keep
+    /// as its own; `None` for the moment it is put there.
+    pub received_ms: Option<i64>,
+}
+
 /// On Gmail over IMAP with All Mail hidden from IMAP: a label can't come off mail whose
 /// only copy is in that label's own folder (the inbox's, for Done), as Gmail ignores that,
 /// and there is no folder to move it into. Not made; nothing was changed.
@@ -3475,6 +3499,27 @@ pub trait Provider: Send + Sync {
     }
     /// An attachment's content; with `ORIGINAL`, the whole message as it arrived.
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>>;
+    /// Puts a whole message, as `download` gives it with `ORIGINAL` (from any account),
+    /// into the mailbox of `label` (an id `labels` gave, or `INBOX`), with what it keeps of
+    /// where it was: for mail moved or copied from another account. A message with the
+    /// same Message-ID that is already in that mailbox is left as it is and named instead,
+    /// so asking again after an answer was lost makes no second copy. Its row id here
+    /// (`message_row_id`), as `change` takes it. Blocking (network).
+    /// - IMAP: a UID SEARCH for the Message-ID in the folder, then APPEND with the flags
+    ///   and the date received, and a look at the folder so the index has it.
+    /// - Others: `NoImport`.
+    fn import_message(&self, _raw: &[u8], _label: &str, _state: &Carried) -> Result<String> {
+        Err(anyhow::anyhow!(NoImport))
+    }
+    /// What the message with this key (as `thread` gave it) would keep when it is put into
+    /// another account (`import_message`): its own read and starred state, not its
+    /// conversation's, and when the server received it. `None` where that is not known,
+    /// for the app to go by what the message and its row say. Memory only.
+    /// - IMAP: this copy's flags and INTERNALDATE, from the index.
+    /// - Others: `None`.
+    fn carried(&self, _key: &str) -> Option<Carried> {
+        None
+    }
     /// Archives, trashes, stars, marks read… a thread; given a message row's id
     /// (`message_row_id`), only that message.
     fn change(&self, id: &str, change: Change) -> Result<()>;

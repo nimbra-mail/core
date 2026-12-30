@@ -1064,6 +1064,17 @@ impl<P: Provider> Provider for Learning<P> {
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
         self.inner.download(message_id, attachment_id)
     }
+    fn import_message(
+        &self,
+        raw: &[u8],
+        label: &str,
+        state: &crate::mail::Carried,
+    ) -> Result<String> {
+        self.inner.import_message(raw, label, state)
+    }
+    fn carried(&self, key: &str) -> Option<crate::mail::Carried> {
+        self.inner.carried(key)
+    }
     fn change(&self, id: &str, change: Change) -> Result<()> {
         self.inner.change(id, change)
     }

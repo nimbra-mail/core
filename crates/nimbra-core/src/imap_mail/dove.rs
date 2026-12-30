@@ -322,6 +322,11 @@ impl Dove {
         std::mem::take(&mut *self.commands.lock().unwrap())
     }
 
+    /// A folder's messages now.
+    pub(super) fn mail(&self, folder: &str) -> Vec<Mail> {
+        self.folders.lock().unwrap()[folder].clone()
+    }
+
     /// A message's keywords now.
     pub(super) fn keywords(&self, folder: &str, uid: u32) -> Vec<String> {
         self.folders.lock().unwrap()[folder]
@@ -630,6 +635,7 @@ impl Dove {
                 }
                 out + &format!("{tag} OK done.\r\n")
             }
+            "APPEND" => self.append(tag, args),
             "CREATE" => {
                 let (folder, _) = mailbox_arg(args);
                 self.folders.lock().unwrap().insert(folder, Vec::new());
@@ -817,6 +823,39 @@ impl Dove {
             target.push(copy);
         }
         format!("{tag} OK Copy completed.\r\n")
+    }
+
+    /// APPEND `folder` `(flags)` `"date"` and the message (`read_line` put it on a line of
+    /// its own after them): kept with a UID of its own there, which APPENDUID says.
+    fn append(&self, tag: &str, args: &str) -> String {
+        let (head, raw) = args.split_once("\r\n").unwrap_or((args, ""));
+        let (folder, rest) = mailbox_arg(head);
+        let flags: Vec<String> = rest
+            .split_once('(')
+            .and_then(|(_, flags)| flags.split_once(')'))
+            .map(|(flags, _)| flags.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default();
+        let date = rest
+            .split('"')
+            .nth(1)
+            .unwrap_or("14-Dec-2026 09:30:00 +0000");
+        let validity = self.validity(&folder);
+        let mut folders = self.folders.lock().unwrap();
+        let Some(target) = folders.get_mut(&folder) else {
+            return format!("{tag} NO [TRYCREATE] Mailbox doesn't exist.\r\n");
+        };
+        let mut mod_seq = self.mod_seq.lock().unwrap();
+        *mod_seq += 1;
+        let uid = uid_next(target);
+        target.push(Mail {
+            uid,
+            seen: flags.iter().any(|flag| flag == "\\Seen"),
+            internal_date: date.to_string(),
+            raw: raw.to_string(),
+            keywords: flags.into_iter().filter(|flag| flag != "\\Seen").collect(),
+            mod_seq: *mod_seq,
+        });
+        format!("{tag} OK [APPENDUID {validity} {uid}] Append completed.\r\n")
     }
 
     /// EXPUNGE: the messages marked \Deleted (kept among their keywords here) go.

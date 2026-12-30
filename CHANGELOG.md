@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+
+- **A message from one account can be put into a folder of another.** `Provider::import_message` takes a whole message (as `download` gives it with `ORIGINAL`), a label and what the message keeps of where it was (`mail::Carried`: unread, starred, the date received), and answers with its row id there. For apps that move or copy mail between two accounts: nothing on a server does that. Over IMAP (Microsoft accounts too) it looks for the Message-ID in the folder first, so asking again after a lost answer makes no second copy, then sends an APPEND with the flags and the date. A shared mailbox's folder is refused (`OtherMailbox`), as is a message without a Message-ID. Gmail and JMAP accounts answer `NoImport` for now. `Provider::carried` says what a message would keep, by its key: over IMAP its own flags and the date the server received it, from the index; `None` elsewhere.
+
 ## [0.1.143] - 2026-12-30
 
 ### Fixed

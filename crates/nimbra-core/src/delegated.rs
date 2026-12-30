@@ -745,6 +745,23 @@ impl Provider for Delegated {
         .map(|bytes| bytes.0)
     }
 
+    /// Into the account's own mailbox: a shared mailbox's folder is refused there
+    /// (`OtherMailbox`).
+    fn import_message(
+        &self,
+        raw: &[u8],
+        label: &str,
+        state: &crate::mail::Carried,
+    ) -> Result<String> {
+        self.own.import_message(raw, label, state)
+    }
+
+    fn carried(&self, key: &str) -> Option<crate::mail::Carried> {
+        self.routed(key, |client, key| Ok(Unscoped(client.carried(key))))
+            .ok()
+            .and_then(|kept| kept.0)
+    }
+
     fn change(&self, id: &str, change: Change) -> Result<()> {
         self.routed(id, |client, id| client.change(id, change))
     }

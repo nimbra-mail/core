@@ -728,6 +728,13 @@ pub(super) fn search<'a>(mail: &'a [Mail], criteria: &str) -> Vec<(usize, &'a Ma
             ["UNSEEN", ..] => !m.seen,
             ["KEYWORD", keyword, ..] => m.keywords.iter().any(|k| k.eq_ignore_ascii_case(keyword)),
             ["SEEN", ..] => m.seen,
+            // HEADER Message-ID "<id>": its own header's, not one it answers.
+            ["HEADER", name, value, ..] if name.eq_ignore_ascii_case("Message-ID") => m
+                .raw
+                .lines()
+                .take_while(|line| !line.is_empty())
+                .filter(|line| line.to_ascii_lowercase().starts_with("message-id:"))
+                .any(|line| line.contains(value.trim_matches('"'))),
             _ => true,
         })
         .collect()
