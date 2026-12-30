@@ -4,6 +4,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+
+- **A search in a large mailbox no longer reads every email it finds.** Counting the results, or a search with `is:unread` and the like, read each one whole with its HTML: gigabytes for a common word. What a conversation's row says is now enough, 4 s down to 0.07 s for 20,000 conversations of 60 KB.
+- **A search hardly waits while mail is being kept.** It waited up to 10 seconds an account for the writes under way; it now finds what is there after 150 ms.
+
 ## [0.1.144] - 2026-12-30
 
 ### Added

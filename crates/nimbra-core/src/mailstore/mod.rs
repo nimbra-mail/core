@@ -70,6 +70,8 @@ const READERS: usize = 4;
 const QUIET: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// How long a read waits for the writes handed over before it.
 const READ_WAIT: Duration = Duration::from_secs(10);
+/// And a search, asked at each key while mail is being kept: it finds what is there.
+const SEARCH_WAIT: Duration = Duration::from_millis(150);
 
 /// How often a write waiting its turn looks whether its caller was given up on (`write`).
 const GIVE_UP_EVERY: Duration = Duration::from_millis(250);
@@ -441,6 +443,16 @@ impl MailStore {
         self.read_after_writes(true, look)
     }
 
+    /// `read` for a search, which hardly waits for the writes (`SEARCH_WAIT`): an account
+    /// whose older mail comes in has some going on all along, a few seconds each. Blocking.
+    fn read_to_search<R>(&self, look: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
+        if !ON_WRITER.get() {
+            let asked = self.lanes.handed(Lane::Main);
+            self.lanes.wait_for(Lane::Main, asked, SEARCH_WAIT);
+        }
+        self.read_after_writes(false, look)
+    }
+
     /// `read`, but `after_writes` false reads what the database has now, without waiting
     /// for the writes handed over before: for a shortcut, which must never wait behind the
     /// fill's writes. Blocking.
@@ -800,14 +812,21 @@ impl MailStore {
         let Some((matching, rest)) = kept_query(query) else {
             return Ok(0);
         };
-        if rest.is_empty() {
-            let first = (i64::MAX, i64::MAX);
-            return self
-                .read(|db| Ok(newest_found(db, &matching, false, usize::MAX, first)?.len()));
-        }
-        let mut count = 0;
-        self.search_each(query, usize::MAX, label, false, None, |_| count += 1)?;
-        Ok(count)
+        let first = (i64::MAX, i64::MAX);
+        let today = crate::query::today();
+        self.read_to_search(|db| {
+            let db = db.unchecked_transaction()?;
+            let found = newest_found(&db, &matching, false, usize::MAX, first)?;
+            if rest.is_empty() {
+                return Ok(found.len());
+            }
+            let mut count = 0;
+            for rowid in found {
+                crate::quota::go_on()?;
+                count += usize::from(settled(&db, rowid, &rest, today, &label)?);
+            }
+            Ok(count)
+        })
     }
 
     /// `search` of the messages kept one by one (`mail::message_row_id`), for a list of
@@ -854,7 +873,7 @@ impl MailStore {
         // other, newest first, until enough are found or the index has no more.
         let most = if rest.is_empty() { count } else { usize::MAX };
         let today = crate::query::today();
-        self.read(|db| {
+        self.read_to_search(|db| {
             // One look at the database, so the rows are the ones the index found.
             let db = db.unchecked_transaction()?;
             let mut read = db.prepare_cached(&format!(
@@ -882,11 +901,8 @@ impl MailStore {
                 }
                 // Given up on: something else is typed by now (`quota::unless`).
                 crate::quota::go_on()?;
-                let (_, row) = read.query_row([rowid], |row| read_row(row, false, None))?;
-                if rest.is_empty()
-                    || rest.matches(&row, &crate::query::haystack(&row), today, &label)
-                        == Some(true)
-                {
+                if rest.is_empty() || settled(&db, rowid, &rest, today, &label)? {
+                    let (_, row) = read.query_row([rowid], |row| read_row(row, false, None))?;
                     found += 1;
                     each(row);
                 }
@@ -2692,6 +2708,34 @@ fn newest_found(
         }
     }
     Ok(newest)
+}
+
+/// Whether the thread surely matches what a search asks beside its words (`kept_query`).
+/// Told by its row alone where that says it (its flags, its date, its labels), else with its
+/// messages read too, never their HTML: a word found in most of the mail would have
+/// gigabytes read to count it.
+fn settled(
+    db: &Connection,
+    rowid: i64,
+    rest: &Query,
+    today: chrono::NaiveDate,
+    label: impl Fn(&str) -> Option<String>,
+) -> Result<bool> {
+    let alone = format!("SELECT {COLUMNS} FROM threads t {NO_CONTENTS} WHERE t.rowid = ?1");
+    let messages = format!(
+        "SELECT {} FROM threads t LEFT JOIN contents c ON c.thread = t.rowid WHERE t.rowid = ?1",
+        COLUMNS.replace("c.html", "NULL")
+    );
+    for sql in [alone, messages] {
+        let (_, row) = db
+            .prepare_cached(&sql)?
+            .query_row([rowid], |row| read_row(row, false, None))?;
+        let text = crate::query::haystack(&row);
+        if let Some(matches) = rest.matches(&row, &text, today, &label) {
+            return Ok(matches);
+        }
+    }
+    Ok(false)
 }
 
 /// Every kept row that is `listed`, newest first, from the index that has all it takes

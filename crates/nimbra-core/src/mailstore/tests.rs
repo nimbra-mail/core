@@ -1270,6 +1270,265 @@ fn search_finds_words_in_the_subject_people_and_text() {
     remove_db(&db);
 }
 
+/// A store with a thread for each subject, named by its place from "0", newest first.
+fn with_subjects(subjects: &[&str]) -> Arc<MailStore> {
+    let db = MailStore::temp();
+    let threads: Vec<Summary> = (subjects.iter().enumerate())
+        .map(|(n, subject)| {
+            let mut thread = Fake::thread(&n.to_string(), &["INBOX"], now_ms() - n as i64);
+            thread.subject = subject.to_string();
+            thread
+        })
+        .collect();
+    db.write(move |tx| {
+        for thread in &threads {
+            put_thread(tx, thread, None)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    db
+}
+
+/// What typing in the search costs in a mailbox of 94,000 conversations of ordinary length:
+/// `cargo test --release -p nimbra-core --lib typing_in_a_large -- --ignored --nocapture`
+#[test]
+#[ignore = "a measure"]
+fn typing_in_a_large_mailbox() {
+    // What `ps` says this process holds, looked at all along: the most, in MB.
+    let most = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let seen = most.clone();
+    std::thread::spawn(move || {
+        loop {
+            let ps = std::process::Command::new("ps")
+                .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                .output()
+                .unwrap();
+            let held: u64 = String::from_utf8_lossy(&ps.stdout)
+                .trim()
+                .parse()
+                .unwrap_or(0);
+            seen.fetch_max(held / 1_000, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let peak = || most.swap(0, std::sync::atomic::Ordering::SeqCst);
+    let db = MailStore::temp();
+    db.write(move |tx| {
+        let mut seed = 7_u64;
+        let mut random = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as f64 / (1_u64 << 31) as f64
+        };
+        // Few words are most of a text: the nth is about as rare as n is large.
+        let word = |n: usize| {
+            let (mut n, mut word) = (n * 7 + 3, String::new());
+            while n > 0 {
+                word.push(char::from(b"esaintrulodcpmvqfbghjxyzwk"[n % 26]));
+                n /= 26;
+            }
+            word
+        };
+        let data = vec![b'x'; 6_000];
+        for n in 0..94_000_i64 {
+            tx.execute(
+                "INSERT INTO threads (rowid, id, sender, sender_address, subject, snippet,
+                   timestamp_ms, message_count, unread, starred, labels, message_labels,
+                   senders, fetched_ms)
+                 VALUES (?1, 't' || ?1, 'S', 's@example.com', 'Subject', '', ?1, 1, 0, 0,
+                   '[\"INBOX\"]', '[]', '[]', 0)",
+                params![n],
+            )?;
+            tx.execute(
+                "INSERT INTO contents (thread, snippet, message_count, data, bytes, opened_ms)
+                 VALUES (?1, '', 1, ?2, 6000, 0)",
+                params![n, data],
+            )?;
+            let text: Vec<String> = (0..350)
+                .map(|_| word((200_000_f64.powf(random())) as usize))
+                .collect();
+            tx.execute(
+                "INSERT INTO search (rowid, subject, people, body) VALUES (?1, ?2, ?3, ?4)",
+                params![n, "Subject", "s@example.com superstar", text.join(" ")],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let size = std::fs::metadata(db.path()).unwrap().len() / 1_000_000;
+    eprintln!("{size} MB, peak {} MB", peak());
+    for typed in ["zzz", "sup", "su", "s", "e"] {
+        let began = Instant::now();
+        let found = db.typed(typed, 10).map(|rows| rows.len());
+        eprintln!(
+            "{typed}: {:?}, {found:?}, peak {} MB",
+            began.elapsed(),
+            peak()
+        );
+    }
+    // Given up on after 20 ms, as when the next letter is typed.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (flag, other) = (stop.clone(), db.clone());
+    let search = std::thread::spawn(move || {
+        crate::quota::unless(&flag, || other.typed("e", 10).is_ok());
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let began = Instant::now();
+    search.join().unwrap();
+    eprintln!("given up on, it goes on for {:?}", began.elapsed());
+    // Letters typed and erased, 80 ms apart, each giving up on the one before.
+    let (mut searches, mut last) = (Vec::new(), None);
+    let began = Instant::now();
+    for typed in [
+        "e", "es", "e", "s", "su", "s", "a", "ai", "a", "i", "in", "i",
+    ] {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (flag, other) = (stop.clone(), db.clone());
+        if let Some(last) = last.replace(stop) {
+            std::sync::atomic::AtomicBool::store(&last, true, std::sync::atomic::Ordering::SeqCst);
+        }
+        searches.push(std::thread::spawn(move || {
+            crate::quota::unless(&flag, || other.typed(typed, 10).is_ok());
+        }));
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let typed = began.elapsed();
+    searches.into_iter().for_each(|s| s.join().unwrap());
+    let all = began.elapsed();
+    eprintln!(
+        "12 keys: {typed:?} typing, {all:?} in all, peak {} MB",
+        peak()
+    );
+    remove_db(&db);
+}
+
+/// What counting a search's results costs with mail of an ordinary size, and a search while
+/// the mail is being written:
+/// `cargo test --release -p nimbra-core --lib counting_in_a_large -- --ignored --nocapture`
+#[test]
+#[ignore = "a measure"]
+fn counting_in_a_large_mailbox() {
+    const THREADS: i64 = 20_000;
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
+    let mut row = Row::from_summary(Fake::thread("a", &["INBOX"], 1_000));
+    row.fill(fake.thread("a").unwrap());
+    row.snippet = String::new();
+    let data = serde_json::to_vec(&Content::of(&row)).unwrap();
+    // 60 KB, as many a newsletter.
+    let html = "<p>Superstar, a line of a letter</p>".repeat(1_700);
+    db.write(move |tx| {
+        for n in 0..THREADS {
+            tx.execute(
+                "INSERT INTO threads (rowid, id, sender, sender_address, subject, snippet,
+                   timestamp_ms, message_count, unread, starred, labels, message_labels,
+                   senders, fetched_ms)
+                 VALUES (?1, 't' || ?1, 'S', 's@example.com', 'Subject', '', ?1, 1, 0, 0,
+                   '[\"INBOX\"]', '[]', '[]', 0)",
+                params![n],
+            )?;
+            tx.execute(
+                "INSERT INTO contents (thread, snippet, message_count, data, html, bytes, opened_ms)
+                 VALUES (?1, '', 1, ?2, ?3, 1, 0)",
+                params![n, data, html],
+            )?;
+            tx.execute(
+                "INSERT INTO search (rowid, subject, people, body) VALUES (?1, 'Subject', '', 'superstar')",
+                params![n],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let size = std::fs::metadata(db.path()).unwrap().len() / 1_000_000;
+    eprintln!("{THREADS} conversations, {size} MB");
+    // As the app asks.
+    for typed in [
+        "superstar -in:trash -in:spam",
+        "superstar is:unread",
+        "superstar from:zoe",
+    ] {
+        let query = Query::parse(typed).unwrap();
+        let began = Instant::now();
+        let found = db.search(&query, 12, |_| None).unwrap().len();
+        let listed = began.elapsed();
+        let began = Instant::now();
+        let count = db.search_count(&query, |_| None).unwrap();
+        eprintln!(
+            "{typed}: {found} in {listed:?}, {count} counted in {:?}",
+            began.elapsed()
+        );
+    }
+    db.write_soon(|_| {
+        std::thread::sleep(Duration::from_secs(4));
+        Ok(())
+    });
+    let began = Instant::now();
+    db.typed("superstar", 12).unwrap();
+    eprintln!("beside a write of 4 s: {:?}", began.elapsed());
+    remove_db(&db);
+}
+
+#[test]
+fn a_search_does_not_wait_for_a_long_write() {
+    let db = with_subjects(&["Invoice"]);
+    db.write_soon(|_| {
+        std::thread::sleep(Duration::from_secs(2));
+        Ok(())
+    });
+    let began = Instant::now();
+    assert_eq!(db.typed("invoice", 10).unwrap().len(), 1);
+    let query = Query::parse("invoice").unwrap();
+    assert_eq!(db.search_count(&query, |_| None).unwrap(), 1);
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
+    remove_db(&db);
+}
+
+#[test]
+fn a_count_given_up_on_stops() {
+    let db = with_subjects(&["Invoice", "Invoice again"]);
+    let query = Query::parse("invoice is:unread").unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let count = crate::quota::unless(&stop, || db.search_count(&query, |_| None));
+    assert!(count.is_err());
+    remove_db(&db);
+}
+
+#[test]
+fn results_are_counted_as_they_are_listed() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX", "UNREAD"], 3_000), ("b", &["INBOX"], 2_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    // Someone only its messages name.
+    let mut messages = fake.thread("b").unwrap();
+    messages[0].cc = vec![mail::Person {
+        name: "Zoe".into(),
+        address: "zoe@example.com".into(),
+    }];
+    db.keep_thread("b", messages).unwrap();
+    let subject = db.thread("a").unwrap().unwrap().subject;
+    let word = subject.split(' ').next().unwrap();
+    for (asked, expected) in [
+        ("is:unread", vec!["a"]),
+        ("-is:unread", vec!["b"]),
+        ("-in:trash -in:spam", vec!["a", "b"]),
+        ("cc:zoe", vec!["b"]),
+        ("in:trash", vec![]),
+    ] {
+        let typed = format!("{word} {asked}");
+        assert_eq!(ids(&db.typed(&typed, 10).unwrap()), expected, "{asked}");
+        let query = Query::parse(&typed).unwrap();
+        let count = db.search_count(&query, |_| None).unwrap();
+        assert_eq!(count, expected.len(), "{asked}");
+    }
+    remove_db(&db);
+}
+
 #[test]
 fn a_thread_listed_again_unchanged_keeps_its_search_entry() {
     let db = MailStore::temp();
