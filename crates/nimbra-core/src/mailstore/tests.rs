@@ -1413,6 +1413,282 @@ fn an_address_is_found_as_it_is_typed() {
     remove_db(&db);
 }
 
+#[test]
+fn a_search_finds_words_near_those_typed() {
+    let db = with_subjects(&[
+        "Facture de décembre",
+        "Bienvenue sur supernova",
+        "Le programme Super-Nova de Lyon",
+        "Compte rendu Superstar",
+        "Référence FA0012345",
+        "Parité des changes",
+    ]);
+    let found = |typed: &str| ids(&db.typed(typed, 10).unwrap());
+    // A plural, and an accent or not.
+    assert_eq!(found("factures"), ["0"]);
+    assert_eq!(found("programmes"), ["2"]);
+    // One word written as two, and two as one.
+    assert_eq!(found("super nova"), ["1", "2"]);
+    assert_eq!(found("supernova"), ["1", "2"]);
+    assert_eq!(found("super-nova"), ["1", "2"]);
+    // Inside a word, in the subject alone too.
+    assert_eq!(found("star"), ["3"]);
+    assert_eq!(found("12345"), ["4"]);
+    assert_eq!(found("subject:star"), ["3"]);
+    // A slip.
+    assert_eq!(found("facutre"), ["0"]);
+    assert_eq!(found("progamme lyon"), ["2"]);
+    // Not another word altogether, nor what is in quotes or left out.
+    assert!(found("paris").is_empty());
+    assert!(found("\"super nova lyon\"").is_empty());
+    assert_eq!(found("super nova -lyon"), ["1"]);
+    let count = |typed: &str| {
+        let query = Query::parse(typed).unwrap();
+        db.search_count(&query, |_| None).unwrap()
+    };
+    assert_eq!(count("super nova"), 2, "counted as listed");
+    // A word beside an `OR`.
+    assert_eq!(found("compte superstar OR supernova"), ["3"]);
+    remove_db(&db);
+}
+
+/// How long the slowest searches take in a large mailbox:
+/// `cargo test --release -p nimbra-core --lib a_large_mailbox -- --ignored --nocapture`
+#[test]
+#[ignore = "a measure"]
+fn near_words_in_a_large_mailbox() {
+    let db = MailStore::temp();
+    let letters = |mut n: usize| {
+        let mut word = String::new();
+        for _ in 0..7 {
+            word.push(char::from(b'a' + (n % 26) as u8));
+            n = n / 26 + n * 7;
+        }
+        word
+    };
+    db.write(move |tx| {
+        for n in 0..100_000_usize {
+            tx.execute(
+                "INSERT INTO threads (rowid, id, sender, sender_address, subject, snippet,
+                   timestamp_ms, message_count, unread, starred, labels, message_labels,
+                   senders, fetched_ms)
+                 VALUES (?1, 't' || ?1, 'S', 's@example.com', 'Subject', '', ?1, 1, 0, 0,
+                   '[\"INBOX\"]', '[]', '[]', 0)",
+                params![n as i64],
+            )?;
+            tx.execute(
+                "INSERT INTO files (thread, message, attachment, name, name_folded, mime, kind,
+                   size, sender, sender_address, own, message_id, timestamp_ms)
+                 VALUES (?1, 'm' || ?1, 'a', ?2, ?2, 'application/pdf', 0, 1, 'S',
+                   's@example.com', 0, 'm', ?1)",
+                params![n as i64, format!("{} {n}.pdf", letters(n))],
+            )?;
+            tx.execute(
+                "INSERT INTO search (rowid, subject, people, body) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    n as i64,
+                    format!("Subject {}", letters(n)),
+                    format!("someone{}@example.com", n % 5_000),
+                    (0..60)
+                        .map(|k| if k % 6 == 0 {
+                            letters(n * 13 + k)
+                        } else {
+                            letters(k * n % 4_000)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let words: i64 = db
+        .read(|c| Ok(c.query_row("SELECT count(*) FROM temp.search_words", [], |r| r.get(0))?))
+        .unwrap();
+    eprintln!("{words} different words");
+    // The words are read for the first that needs them, then are there.
+    for typed in [
+        "subject",
+        "facutre",
+        "facutr",
+        "facutre",
+        "facutre immobilier programme",
+        "subject is:unread",
+    ] {
+        let began = Instant::now();
+        let found = db.typed(typed, 10).unwrap().len();
+        eprintln!("{typed}: {:?}, {found} found", began.elapsed());
+    }
+    remove_db(&db);
+}
+
+/// What a search for an address costs in large mailboxes, one with mail to it and one with
+/// none, where words starting as its end does ("com") are in every email:
+/// `cargo test --release -p nimbra-core --lib an_address_in_a_large -- --ignored --nocapture`
+#[test]
+#[ignore = "a measure"]
+fn an_address_in_a_large_mailbox() {
+    const ROWS: usize = 15_000;
+    let fill = |has: bool| {
+        let db = MailStore::temp();
+        db.write(move |tx| {
+            for n in 0..ROWS {
+                let to = match has && n % 20 == 0 {
+                    true => "news@shop.example.com",
+                    false => "me@shop.example.com",
+                };
+                tx.execute(
+                    "INSERT INTO threads (rowid, id, sender, sender_address, subject, snippet,
+                       timestamp_ms, message_count, unread, starred, labels, message_labels,
+                       senders, fetched_ms)
+                     VALUES (?1, 't' || ?1, 'S', 's@example.com', 'Subject', '', ?1, 1, 0, 0,
+                       '[\"INBOX\"]', '[]', '[]', 0)",
+                    params![n as i64],
+                )?;
+                let data = format!(
+                    r#"{{"participants":"S","earlier":[],"body":[],"reply":null,"reply_all":[],
+                    "header":{{"from":{{"name":"","address":"s@example.com"}},
+                    "to":[{{"name":"","address":"{to}"}}],"cc":[],"reply_to":null,"date_ms":0,
+                    "attachments":[],"unsubscribe":null,"message_id":""}}}}"#
+                );
+                tx.execute(
+                    "INSERT INTO contents (thread, snippet, message_count, data, html, bytes,
+                       opened_ms)
+                     VALUES (?1, '', 1, ?2, NULL, 1, 0)",
+                    params![n as i64, data.into_bytes()],
+                )?;
+                let body = (0..1_500)
+                    .map(|k| match k % 10 {
+                        0 => format!("com{}", (n * 7 + k) % 900),
+                        1 => "www shop example com".into(),
+                        2 => format!("x{}y{k}", n * 31),
+                        _ => format!("word{}", (n * k) % 5_000),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                tx.execute(
+                    "INSERT INTO search (rowid, subject, people, body)
+                     VALUES (?1, 'Subject', ?2, ?3)",
+                    params![n as i64, format!("s@example.com {to}"), body],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        db
+    };
+    let (with, without) = std::thread::scope(|scope| {
+        let without = scope.spawn(|| fill(false));
+        (fill(true), without.join().unwrap())
+    });
+    for matching in [
+        "people : \"news@shop.example.com\"*",
+        "people : \"news@shop.example.com\"",
+        "people : \"news@shop.example\"",
+    ] {
+        let began = Instant::now();
+        let sql = "SELECT count(*) FROM search WHERE search MATCH ?1";
+        let count = with.read(|c| Ok(c.query_row(sql, [matching], |r| r.get::<_, i64>(0))?));
+        eprintln!("{matching}: {} in {:?}", count.unwrap(), began.elapsed());
+    }
+    let address = "{to:news@shop.example.com cc:news@shop.example.com}";
+    for (name, typed, db) in [
+        ("with some", address, &with),
+        ("with none", address, &without),
+        ("with none, a slip", "wrod4999", &without),
+    ] {
+        let query = Query::parse(typed).unwrap();
+        for _ in 0..2 {
+            // As after a while without a search, or a restart.
+            *locked(&db.words) = None;
+            let began = Instant::now();
+            let found = db.search(&query, 30, |_| None).unwrap().len();
+            eprintln!("{name}: {found} found in {:?}", began.elapsed());
+            db.write(|_| Ok(())).unwrap();
+        }
+    }
+    remove_db(&with);
+    remove_db(&without);
+}
+
+/// The index's words are listed for a word misspelt, once: kept, they are there after a
+/// restart. Never for an address, which has none near it.
+#[test]
+fn the_indexs_words_are_listed_once_and_never_for_an_address() {
+    let db = with_subjects(&["Invoice from Paris", "Lunch"]);
+    let kept = |db: &MailStore| {
+        db.write(|_| Ok(())).unwrap();
+        let sql = "SELECT count(*) FROM near_words";
+        db.read(|c| Ok(c.query_row(sql, [], |r| r.get::<_, i64>(0))?))
+            .unwrap()
+    };
+    assert!(
+        db.typed("to:nobody@shop.example.com", 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(locked(&db.words).is_none() && kept(&db) == 0);
+    assert_eq!(ids(&db.typed("invioce", 10).unwrap()), ["0"]);
+    assert!(kept(&db) > 0);
+
+    let again = MailStore::open_at(db.path(), DbKey::from_bytes([3; 32])).unwrap();
+    assert_eq!(ids(&again.typed("invioce", 10).unwrap()), ["0"]);
+    let words = locked(&again.words).clone().expect("read");
+    assert!(!words.unkept(), "those of the database");
+    drop(again);
+    remove_db(&db);
+}
+
+#[test]
+fn few_exact_ones_are_not_lost_among_words_that_only_have_it_inside() {
+    let mut subjects = vec!["Superstar"; crate::listing::PAGE + 5];
+    subjects.push("Star");
+    let db = with_subjects(&subjects);
+    let last = (subjects.len() - 1).to_string();
+    assert_eq!(ids(&db.typed("star", 10).unwrap()), [last]);
+    remove_db(&db);
+}
+
+#[test]
+fn a_long_code_is_not_cut_in_every_place() {
+    let db = with_subjects(&["Hello"]);
+    let code = "a1b2c3d4".repeat(100);
+    assert!(db.typed(&code, 10).unwrap().is_empty());
+    remove_db(&db);
+}
+
+#[test]
+fn a_search_finds_a_file_by_its_name() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 2_000), ("b", &["INBOX"], 1_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let mut messages = fake.thread("b").unwrap();
+    messages[0].attachments = vec![crate::mail::Attachment {
+        message_id: messages[0].key.clone(),
+        attachment_id: "2".into(),
+        name: "Devis_Résidence-2026.pdf".into(),
+        mime: "application/pdf".into(),
+        size: 900,
+        rfc_message_id: None,
+    }];
+    db.keep_thread("b", messages).unwrap();
+    assert_eq!(ids(&db.typed("devis residence", 10).unwrap()), ["b"]);
+    assert_eq!(ids(&db.typed("devis in:inbox", 10).unwrap()), ["b"]);
+    assert!(db.typed("devis -residence", 10).unwrap().is_empty());
+    remove_db(&db);
+}
+
+#[test]
+fn a_word_with_enough_found_is_not_looked_for_inside_others() {
+    let mut subjects = vec!["Star"; 12];
+    subjects.push("Superstar");
+    let db = with_subjects(&subjects);
+    assert_eq!(db.typed("star", 50).unwrap().len(), 12);
+    assert_eq!(db.typed("superstar", 50).unwrap().len(), 1);
+    remove_db(&db);
+}
+
 /// What a search for a recipient costs with long conversations kept, most of those the index
 /// finds being from that address, not to it:
 /// `cargo test --release -p nimbra-core --lib a_recipient_of_long -- --ignored --nocapture`
@@ -3759,7 +4035,10 @@ fn a_search_reads_only_the_newest_rows_it_answers() {
                         .collect::<rusqlite::Result<Vec<i64>>>()?;
                     let found = newest_found(
                         c,
-                        &Found::Words(word.into()),
+                        &Found::Words {
+                            words: word.into(),
+                            named: Vec::new(),
+                        },
                         messages,
                         count as usize,
                         (i64::MAX, i64::MAX),

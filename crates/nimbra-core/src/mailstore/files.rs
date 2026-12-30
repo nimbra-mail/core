@@ -40,7 +40,8 @@ pub(super) fn keep_files(connection: &mut Connection) -> Result<()> {
            timestamp_ms INTEGER NOT NULL,
            PRIMARY KEY (thread, message, attachment)
          ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS files_time ON files (timestamp_ms DESC);",
+         CREATE INDEX IF NOT EXISTS files_time ON files (timestamp_ms DESC);
+         CREATE INDEX IF NOT EXISTS files_name ON files (name_folded, thread);",
     )?;
     Ok(())
 }

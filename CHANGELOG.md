@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+
+- **A search of the kept mail finds words near those typed**: without a plural ending ("invoices" finds "invoice"), two words written as one and one as two ("super nova" and "supernova"), and files by their names. With few conversations found by then, also words with the one typed inside them ("star" finds "Superstar"), and with none, those a letter or two away. What was typed stays on the first page. A phrase in quotes is searched as it is, and so is a word after `+`. The index is the one there is: no mail is indexed again. Its words are listed the first time one is misspelt, then kept in the mail database.
+
 ### Fixed
 
 - **A divided inbox's category counts follow what is done to its mail.** Done, Undo, read and moves count the inbox's categories again with the inbox, in the same request, when the account's inbox is divided: `cached_counts` kept them as they were until the next refresh. Thanks, [corentinclichy](https://github.com/corentinclichy).

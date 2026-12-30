@@ -27,6 +27,7 @@ mod filling;
 mod import;
 mod lanes;
 mod lists;
+mod near;
 mod network;
 mod overlap;
 
@@ -217,6 +218,8 @@ pub struct MailStore {
     readers: Arc<Mutex<Vec<Connection>>>,
     /// Read or written since the connections last let go of their pages (`QUIET`).
     used: Arc<AtomicBool>,
+    /// The search index's words, once a search looked among them (`near`).
+    words: Arc<near::KeptWords>,
     closed: AtomicBool,
     /// The account's record store, where the apps keep its labels (`listing::META`):
     /// whether a label is a shared mailbox's folder. `None` for a database of its own.
@@ -296,6 +299,8 @@ impl MailStore {
         let readers: Arc<Mutex<Vec<Connection>>> = Arc::default();
         let used = Arc::new(AtomicBool::new(false));
         let (idle_readers, idle) = (readers.clone(), used.clone());
+        let words: Arc<near::KeptWords> = Arc::default();
+        let idle_words = words.clone();
         let writer = std::thread::Builder::new()
             .name("nimbra-mail-db".into())
             .spawn(move || {
@@ -336,6 +341,7 @@ impl MailStore {
                         Next::Quiet => {
                             if idle.swap(false, Ordering::SeqCst) {
                                 release_memory(&connection, &idle_readers);
+                                *locked(&idle_words) = None;
                             }
                         }
                         Next::Closed => break,
@@ -351,6 +357,7 @@ impl MailStore {
             writer: Mutex::new(Some(writer)),
             readers,
             used,
+            words,
             closed: AtomicBool::new(false),
             records: None,
         })
@@ -541,7 +548,8 @@ impl MailStore {
             let cleared = in_transaction(connection, |tx| {
                 let marks: Vec<String> = ONCE.iter().map(|mark| format!("'{mark}'")).collect();
                 tx.execute_batch(&format!(
-                    "DELETE FROM search; DELETE FROM members; DELETE FROM met; DELETE FROM contents;
+                    "DELETE FROM search; DELETE FROM members; DELETE FROM met; DELETE FROM near_words;
+                     DELETE FROM contents;
                      DELETE FROM threads; DELETE FROM mailboxes; DELETE FROM listed;
                      DELETE FROM state
                        WHERE key NOT IN ('imported', 'window', 'fill_bytes', {});",
@@ -817,6 +825,7 @@ impl MailStore {
         let asked = answers::Asked::new(&rest, label);
         let looked = self.read_to_search(|db| {
             let db = db.unchecked_transaction()?;
+            let matching = near::widened(&db, &self.words, query, matching)?;
             let found = newest_found(&db, &matching, false, usize::MAX, first)?;
             if rest.is_empty() {
                 return Ok(found.len());
@@ -832,8 +841,13 @@ impl MailStore {
         looked
     }
 
-    /// Keeps what a search read of messages, given up on or not, for the next one.
+    /// Keeps what a search read of messages, given up on or not, and of the index's words,
+    /// for the next one.
     fn keep_learned(&self, learned: answers::Learned) {
+        let words = locked(&self.words).clone();
+        if let Some(words) = words.filter(|words| words.unkept()) {
+            self.write_soon(move |tx| words.keep(tx));
+        }
         if !learned.is_empty() {
             self.write_soon(move |tx| learned.keep(tx));
         }
@@ -904,6 +918,7 @@ impl MailStore {
                 }
                 None => (i64::MAX, i64::MAX),
             };
+            let matching = near::widened(&db, &self.words, query, matching)?;
             let mut found = 0;
             for rowid in newest_found(&db, &matching, messages, most, past)? {
                 if found == count {
@@ -1342,6 +1357,8 @@ fn connect(path: &Path, key: &DbKey, writer: bool) -> Result<Connection> {
             .pragma_update_and_check(None, "wal_autocheckpoint", CHECKPOINT_PAGES, |_| Ok(()))?;
         connection.set_prepared_statement_cache_capacity(WRITER_STATEMENTS);
     } else {
+        // Before it only reads: a list of the connection's own, not of the file.
+        near::list_words(&connection)?;
         connection.pragma_update(None, "query_only", true)?;
     }
     Ok(connection)
@@ -1527,6 +1544,7 @@ const LEFT_SPAM_AND_TRASH: &str = "left_spam_and_trash";
 fn tidy(connection: &mut Connection) -> Result<()> {
     keep_columns(connection)?;
     answers::keep_met(connection)?;
+    near::keep_words(connection)?;
     keep_brief(connection)?;
     keep_decrypted(connection)?;
     keep_listed(connection)?;
@@ -2673,8 +2691,8 @@ fn newest_found(
          AND (timestamp_ms, rowid) < (?2, ?3)",
         rows_of(messages)
     );
-    let words = match matching {
-        Found::Words(words) => words,
+    let (words, named) = match matching {
+        Found::Words { words, named } => (words, named),
         // Without words, the rows with files or an invitation, or with neither.
         Found::Files(files) => {
             let files = match files {
@@ -2692,6 +2710,11 @@ fn newest_found(
         .prepare_cached("SELECT rowid FROM search WHERE search MATCH ?1")?
         .query_map([words], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<i64>>>()?;
+    if !named.is_empty() {
+        found.extend(named);
+        found.sort_unstable();
+        found.dedup();
+    }
     crate::quota::go_on()?;
     if found.len() <= LOOK_UP {
         let mut look = db.prepare_cached(&format!(
@@ -3610,8 +3633,12 @@ pub fn answers_whole(query: &Query) -> bool {
 /// none reads the rows that say so, newest first, the rest settled by each. `None` when the
 /// kept mail cannot answer it.
 fn kept_query(query: &Query) -> Option<(Found, Query)> {
-    if let Some((matching, rest)) = fts_query(query) {
-        return Some((Found::Words(matching), rest));
+    if let Some((matching, rest)) = fts_query(query, &near::Near::default()) {
+        let words = Found::Words {
+            words: matching,
+            named: Vec::new(),
+        };
+        return Some((words, rest));
     }
     let (at, files) =
         query
@@ -3641,7 +3668,11 @@ fn kept_query(query: &Query) -> Option<(Found, Query)> {
 /// none, those with files attached (or without).
 #[derive(Clone)]
 enum Found {
-    Words(String),
+    /// An FTS5 query, and rows found beside it by the names of their files (`near`).
+    Words {
+        words: String,
+        named: Vec<i64>,
+    },
     Files(bool),
 }
 
@@ -3661,11 +3692,11 @@ fn before_its_end(address: &str) -> Option<&str> {
 /// words as typed, `NOT` before those left out); the people and subject words as words in
 /// those columns, to narrow it (any of several in an `OR`). Never the words as syntax. `None`
 /// when nothing narrows it (it would read every row) or a word sits in an `OR` with other
-/// kinds.
-fn fts_query(query: &Query) -> Option<(String, Query)> {
+/// kinds. Each word is looked for with those `near` has beside it.
+fn fts_query(query: &Query, near: &near::Near) -> Option<(String, Query)> {
     let quoted = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
     let word = |term: &Term| match &term.what {
-        What::Text(text) if !term.not => Some(format!("{}*", quoted(text))),
+        What::Text(text) if !term.not => Some(near.or(text, format!("{}*", quoted(text)))),
         // That word whole: not one it starts.
         What::Word(text) if !term.not => Some(quoted(text)),
         What::With(address) if !term.not => Some(format!("people : {}", quoted(address))),
@@ -3678,11 +3709,11 @@ fn fts_query(query: &Query) -> Option<(String, Query)> {
             What::Subject(v) => ("subject", v),
             _ => return None,
         };
-        // The end of an address may be half typed, which its rows settle.
-        Some(match before_its_end(v).filter(|_| column == "people") {
-            Some(before) => format!("{column} : {}", quoted(before)),
-            None => format!("{column} : {}*", quoted(v)),
-        })
+        let words = match before_its_end(v).filter(|_| column == "people") {
+            Some(before) => quoted(before),
+            None => near.or(v, format!("{}*", quoted(v))),
+        };
+        Some(format!("{column} : {words}"))
     };
     let mut all = Vec::new();
     let mut left_out = Vec::new();
