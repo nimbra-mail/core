@@ -255,14 +255,38 @@ fn an_upload_that_is_not_in_the_folder_after_it_is_an_error() {
 #[test]
 fn a_date_out_of_range_is_left_out() {
     let (dove, client, work) = server();
-    let state = Carried {
-        received_ms: Some(i64::MAX / 2),
-        ..was()
-    };
-    client
-        .import_message(raw().as_bytes(), &work, &state)
-        .unwrap();
-    assert_eq!(dove.mail("Work").len(), 1);
+    // Past what can be told at all, the year 10000, and 1969.
+    for (n, at) in [i64::MAX / 2, 253_402_300_800_000, -86_400_000]
+        .into_iter()
+        .enumerate()
+    {
+        let state = Carried {
+            received_ms: Some(at),
+            ..was()
+        };
+        let raw = raw().replace(ID, &format!("<{n}@shop.example>"));
+        client
+            .import_message(raw.as_bytes(), &work, &state)
+            .unwrap();
+    }
+    let commands = dove.take_commands();
+    let sent: Vec<_> = commands
+        .iter()
+        .filter(|c| c.starts_with("APPEND "))
+        .collect();
+    assert_eq!(sent.len(), 3);
+    for append in sent {
+        let head = append.lines().next().unwrap();
+        assert!(!head.contains("-19") && !head.contains("10000"), "{head}");
+        assert_eq!(head.matches('"').count() % 2, 0, "{head}");
+    }
+    let there = dove.mail("Work");
+    // The test server's own date, for one that came without.
+    assert!(
+        there
+            .iter()
+            .all(|m| m.internal_date == "14-Dec-2026 09:30:00 +0000")
+    );
 }
 
 /// Umlauts, a cedilla and an apostrophe, in the message (as encoded words in its headers
@@ -309,4 +333,106 @@ fn letters_beyond_ascii_arrive_as_they_were_in_a_folder_named_with_them() {
         .import_message(raw.as_bytes(), &folder.id, &was())
         .unwrap();
     assert_eq!(appends(&dove), 1);
+}
+
+/// The sender writes the Message-ID: another message with the same one, whether its sender
+/// gives it to all of theirs or made it to pass for this one, is not this one. This one is
+/// sent, and found again when asked for once more.
+#[test]
+fn another_message_with_the_same_message_id_does_not_count_as_there() {
+    let (dove, client, work) = server();
+    let others = [
+        raw().replace("This week.", "Last week."),
+        raw().replace("14 Sep 2020", "13 Sep 2020"),
+        raw().replace("Subject: Offers", "Subject: Other offers"),
+        raw().replace("news@shop.example", "mallory@evil.example"),
+    ];
+    for (n, other) in others.iter().enumerate() {
+        client
+            .import_message(other.as_bytes(), &work, &was())
+            .unwrap();
+        assert_eq!(dove.mail("Work").len(), n + 1);
+    }
+    for _ in 0..2 {
+        client
+            .import_message(raw().as_bytes(), &work, &was())
+            .unwrap();
+    }
+    let there = dove.mail("Work");
+    assert_eq!(there.len(), 5);
+    assert_eq!(there[4].raw, raw());
+}
+
+/// The server says OK but keeps nothing, with another message of the same Message-ID in the
+/// folder: that one does not vouch for this one.
+#[test]
+fn another_message_does_not_vouch_for_an_upload_that_is_not_there() {
+    let (dove, client, work) = server();
+    let other = raw().replace("This week.", "Last week.");
+    client
+        .import_message(other.as_bytes(), &work, &was())
+        .unwrap();
+    dove.rule("APPEND ", 1, Does::Says(""));
+    let failed = client
+        .import_message(raw().as_bytes(), &work, &was())
+        .unwrap_err();
+    assert!(failed.is::<NotKept>(), "{failed:#}");
+    assert_eq!(dove.mail("Work").len(), 1);
+}
+
+/// The copy the other account received itself is the same message, though the servers on its
+/// way wrote other headers above it.
+#[test]
+fn the_copy_the_other_account_received_counts_as_there() {
+    let (dove, client, work) = server();
+    let received = format!("Received: from mx.example.net by here\r\n{}", raw());
+    client
+        .import_message(received.as_bytes(), &work, &was())
+        .unwrap();
+    client
+        .import_message(raw().as_bytes(), &work, &was())
+        .unwrap();
+    assert_eq!(dove.mail("Work").len(), 1);
+}
+
+/// Unread and put into the inbox by hand, it is a change, not mail that just arrived.
+#[test]
+fn a_message_put_in_the_inbox_is_not_new_mail() {
+    let (_dove, client, _) = server();
+    client.threads_page(View::Inbox, None, 50, None).unwrap();
+    let before = client.state.lock().unwrap().point().to_string();
+    let writes = client.writes();
+    let state = Carried {
+        unread: true,
+        ..Carried::default()
+    };
+    let row = client
+        .import_message(raw().as_bytes(), "INBOX", &state)
+        .unwrap();
+    let changes = client.history(&before).unwrap();
+    let thread = crate::mail::thread_of_row(&row).to_string();
+    assert!(changes.threads.contains(&thread));
+    assert!(changes.new_unread_inbox.is_empty());
+    assert!(client.writes() > writes);
+}
+
+/// What `carried` says is that copy's own, and nothing once the folder was numbered anew.
+#[test]
+fn a_message_says_what_it_keeps() {
+    let (_dove, client, work) = server();
+    let state = Carried {
+        unread: true,
+        ..was()
+    };
+    let row = client
+        .import_message(raw().as_bytes(), &work, &state)
+        .unwrap();
+    let thread = crate::mail::thread_of_row(&row);
+    let key = client.thread(thread).unwrap()[0].key.clone();
+    assert_eq!(client.carried(&key), Some(state));
+    let (folder, validity, uid) = parse_key(&key).unwrap();
+    assert_eq!(
+        client.carried(&message_key(&folder, validity + 1, uid)),
+        None
+    );
 }

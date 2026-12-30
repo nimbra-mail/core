@@ -103,6 +103,17 @@ pub fn set_on(store: &Store, on: bool, now_ms: i64) -> Result<()> {
     })
 }
 
+/// Lets one thread through, whoever wrote in it: the user put it in the inbox by hand, from
+/// another account. Its sender is not let in by that. Blocking (disk).
+pub fn let_through(store: &Store, thread: &str) -> Result<()> {
+    change(store, |gate| {
+        if gate.on {
+            gate.passed.insert(thread.to_string(), String::new());
+            gate.waiting.retain(|row| row.id.as_deref() != Some(thread));
+        }
+    })
+}
+
 /// Lets a sender in, now and from now on. Blocking (disk).
 pub fn allow(store: &Store, address: &str) -> Result<()> {
     let address = bare(address);
@@ -888,6 +899,25 @@ mod tests {
             ..Met::default()
         }];
         thread
+    }
+
+    /// A thread the user put in the inbox by hand does not wait, though nobody knows its
+    /// sender; the rest of theirs still does.
+    #[test]
+    fn a_thread_let_through_does_not_wait_and_its_sender_still_does() {
+        let (fake, client, store) = account();
+        for id in ["put", "other"] {
+            let mut thread = Fake::thread(id, &["INBOX"], NOW + 100);
+            thread.sender_address = "stranger@example.org".into();
+            thread.senders = vec!["stranger@example.org".into()];
+            fake.add(thread);
+        }
+        let_through(&store, "put").unwrap();
+        assert_eq!(inbox(&*client, &store), ["put"]);
+        assert_eq!(waiting(&store), ["other"]);
+        // One that waited already comes in too.
+        let_through(&store, "other").unwrap();
+        assert!(waiting(&store).is_empty());
     }
 
     #[test]

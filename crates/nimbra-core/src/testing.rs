@@ -135,6 +135,8 @@ pub struct Fake {
     pub originals: Mutex<HashMap<String, Vec<u8>>>,
     /// Every message put here from elsewhere (`import_message`), in order.
     pub imported: Mutex<Vec<Imported>>,
+    /// What `carried` says of a message, by its key; nothing for the others.
+    pub carried: Mutex<HashMap<String, crate::mail::Carried>>,
     /// `import_message` fails as the server refusing it.
     pub refuses_import: AtomicBool,
     /// Messages sent.
@@ -202,6 +204,8 @@ pub struct Fake {
     pub new_draft_each_save: AtomicBool,
     /// Runs as a draft is saved, before the server has it.
     pub on_save: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Called as a message is imported: what happens elsewhere meanwhile.
+    pub on_import: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Messages that moved to another folder, as on IMAP: their id (`add_message`) and the
     /// key each has now. Their row ids stay.
     pub moved_keys: Mutex<HashMap<String, String>>,
@@ -265,6 +269,7 @@ impl Fake {
             asked: Mutex::new(Vec::new()),
             originals: Mutex::new(HashMap::new()),
             imported: Mutex::new(Vec::new()),
+            carried: Mutex::new(HashMap::new()),
             refuses_import: AtomicBool::new(false),
             sent: Mutex::new(Vec::new()),
             drafts: Mutex::new(HashMap::new()),
@@ -284,6 +289,7 @@ impl Fake {
             refuses_saving: AtomicBool::new(false),
             new_draft_each_save: AtomicBool::new(false),
             on_save: Mutex::new(None),
+            on_import: Mutex::new(None),
             moved_keys: Mutex::new(HashMap::new()),
             unreachable_threads: Mutex::new(Vec::new()),
             refused_threads: Mutex::new(Vec::new()),
@@ -913,8 +919,11 @@ impl Provider for Fake {
         let kept = locked(&self.originals).get(key).cloned();
         Ok(kept.unwrap_or_else(|| b"file".to_vec()))
     }
-    /// As a server does: one with the same Message-ID already under the label is named
-    /// again, not kept twice.
+    fn carried(&self, key: &str) -> Option<crate::mail::Carried> {
+        locked(&self.carried).get(key).cloned()
+    }
+    /// As a server does: the same message already under the label is named again, not kept
+    /// twice.
     fn import_message(
         &self,
         raw: &[u8],
@@ -925,17 +934,14 @@ impl Provider for Fake {
         if self.refuses_import.load(Ordering::SeqCst) {
             return Err(anyhow!("the server refused the message"));
         }
-        let id = crate::mime::headers(raw)
+        crate::mime::headers(raw)
             .and_then(|head| crate::mail::normal_message_id(&head.message_id))
-            .ok_or_else(|| anyhow!("no Message-ID"))?;
+            .ok_or(crate::mail::NoMessageId)?;
+        if let Some(on_import) = locked(&self.on_import).as_ref() {
+            on_import();
+        }
         let mut imported = locked(&self.imported);
-        let same = |kept: &&Imported| {
-            kept.label == label
-                && crate::mime::headers(&kept.raw)
-                    .and_then(|head| crate::mail::normal_message_id(&head.message_id))
-                    .as_deref()
-                    == Some(id.as_str())
-        };
+        let same = |kept: &&Imported| kept.label == label && kept.raw == raw;
         if let Some(kept) = imported.iter().find(same) {
             return Ok(kept.row.clone());
         }

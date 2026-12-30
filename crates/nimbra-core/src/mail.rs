@@ -503,6 +503,32 @@ impl std::fmt::Display for NoImport {
 
 impl std::error::Error for NoImport {}
 
+/// A message without a Message-ID (`Provider::import_message`): it could not be found again
+/// where it was put, so it is not sent. Nothing was changed.
+#[derive(Debug)]
+pub struct NoMessageId;
+
+impl std::fmt::Display for NoMessageId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This message has no Message-ID, so it can't be put in another account.")
+    }
+}
+
+impl std::error::Error for NoMessageId {}
+
+/// The server took a message (`Provider::import_message`), but it is not in the folder it
+/// was put in: where it came from, it must stay.
+#[derive(Debug)]
+pub struct NotKept;
+
+impl std::fmt::Display for NotKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The server took this message, but it is not in that folder.")
+    }
+}
+
+impl std::error::Error for NotKept {}
+
 /// What a message keeps of where it was when it is put into another account's mailbox
 /// (`Provider::import_message`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -3501,17 +3527,19 @@ pub trait Provider: Send + Sync {
     fn download(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>>;
     /// Puts a whole message, as `download` gives it with `ORIGINAL` (from any account),
     /// into the mailbox of `label` (an id `labels` gave, or `INBOX`), with what it keeps of
-    /// where it was: for mail moved or copied from another account. A message with the
-    /// same Message-ID that is already in that mailbox is left as it is and named instead,
-    /// so asking again after an answer was lost makes no second copy: a message is known
-    /// by its Message-ID alone, so the copy an account sent and the one another received
-    /// count as the same. `Ok` only when it was seen in that mailbox, as the caller may
-    /// take the original away next. Its row id here (`message_row_id`), as `change` takes
-    /// it: that names the message in this account, in whichever of its mailboxes it is.
-    /// Blocking (network).
-    /// - IMAP: a UID SEARCH for the Message-ID in the folder (not one marked as deleted,
-    ///   and each found compared whole), then APPEND with the flags and the date
-    ///   received, the same look again, and one at the folder so the index has it.
+    /// where it was: for mail moved or copied from another account. The same message
+    /// already in that mailbox is left as it is and named instead, so asking again after an
+    /// answer was lost makes no second copy. The sender writes the Message-ID, so it alone
+    /// does not make two messages the same: their sender, subject, date and body are too.
+    /// (A server that rewrites what it is given may so end up with a second copy, never
+    /// with none.) `Ok` only when it was seen in that mailbox, as the caller may take the
+    /// original away next. Its row id here (`message_row_id`), as `change` takes it: that
+    /// names the message in this account, in whichever of its mailboxes it is. It is not
+    /// new mail (`Changes::new_unread_inbox`). Blocking (network).
+    /// - IMAP: a UID SEARCH for the Message-ID in the folder (not one marked as deleted),
+    ///   each found read and compared, then APPEND with the flags and the date received, a
+    ///   look for the one that came, and one at the folder so the index has it.
+    /// - Fails with `NoMessageId`, or `NotKept` when it is not in the folder afterwards.
     /// - Others: `NoImport`.
     fn import_message(&self, _raw: &[u8], _label: &str, _state: &Carried) -> Result<String> {
         Err(anyhow::anyhow!(NoImport))
