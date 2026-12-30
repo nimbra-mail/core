@@ -20,6 +20,7 @@
 //! encrypted file. Queries are parameterized. Nothing here logs mail content, addresses,
 //! ids or keys.
 
+mod answers;
 mod backfill;
 mod files;
 mod filling;
@@ -540,7 +541,7 @@ impl MailStore {
             let cleared = in_transaction(connection, |tx| {
                 let marks: Vec<String> = ONCE.iter().map(|mark| format!("'{mark}'")).collect();
                 tx.execute_batch(&format!(
-                    "DELETE FROM search; DELETE FROM members; DELETE FROM contents;
+                    "DELETE FROM search; DELETE FROM members; DELETE FROM met; DELETE FROM contents;
                      DELETE FROM threads; DELETE FROM mailboxes; DELETE FROM listed;
                      DELETE FROM state
                        WHERE key NOT IN ('imported', 'window', 'fill_bytes', {});",
@@ -813,8 +814,8 @@ impl MailStore {
             return Ok(0);
         };
         let first = (i64::MAX, i64::MAX);
-        let today = crate::query::today();
-        self.read_to_search(|db| {
+        let asked = answers::Asked::new(&rest, label);
+        let looked = self.read_to_search(|db| {
             let db = db.unchecked_transaction()?;
             let found = newest_found(&db, &matching, false, usize::MAX, first)?;
             if rest.is_empty() {
@@ -823,10 +824,19 @@ impl MailStore {
             let mut count = 0;
             for rowid in found {
                 crate::quota::go_on()?;
-                count += usize::from(settled(&db, rowid, &rest, today, &label)?);
+                count += usize::from(asked.matches(&db, rowid)?);
             }
             Ok(count)
-        })
+        });
+        self.keep_learned(asked.learned());
+        looked
+    }
+
+    /// Keeps what a search read of messages, given up on or not, for the next one.
+    fn keep_learned(&self, learned: answers::Learned) {
+        if !learned.is_empty() {
+            self.write_soon(move |tx| learned.keep(tx));
+        }
     }
 
     /// `search` of the messages kept one by one (`mail::message_row_id`), for a list of
@@ -872,8 +882,8 @@ impl MailStore {
         // A row still to be settled may not be found in the end: they are read one after the
         // other, newest first, until enough are found or the index has no more.
         let most = if rest.is_empty() { count } else { usize::MAX };
-        let today = crate::query::today();
-        self.read_to_search(|db| {
+        let asked = answers::Asked::new(&rest, label);
+        let looked = self.read_to_search(|db| {
             // One look at the database, so the rows are the ones the index found.
             let db = db.unchecked_transaction()?;
             let mut read = db.prepare_cached(&format!(
@@ -901,14 +911,16 @@ impl MailStore {
                 }
                 // Given up on: something else is typed by now (`quota::unless`).
                 crate::quota::go_on()?;
-                if rest.is_empty() || settled(&db, rowid, &rest, today, &label)? {
+                if rest.is_empty() || asked.matches(&db, rowid)? {
                     let (_, row) = read.query_row([rowid], |row| read_row(row, false, None))?;
                     found += 1;
                     each(row);
                 }
             }
             Ok(())
-        })
+        });
+        self.keep_learned(asked.learned());
+        looked
     }
 
     /// How many threads are kept, and how many with their messages. Blocking (disk).
@@ -1514,6 +1526,7 @@ const LEFT_SPAM_AND_TRASH: &str = "left_spam_and_trash";
 /// version, so a database tidied this way still opens in those versions.
 fn tidy(connection: &mut Connection) -> Result<()> {
     keep_columns(connection)?;
+    answers::keep_met(connection)?;
     keep_brief(connection)?;
     keep_decrypted(connection)?;
     keep_listed(connection)?;
@@ -2710,34 +2723,6 @@ fn newest_found(
     Ok(newest)
 }
 
-/// Whether the thread surely matches what a search asks beside its words (`kept_query`).
-/// Told by its row alone where that says it (its flags, its date, its labels), else with its
-/// messages read too, never their HTML: a word found in most of the mail would have
-/// gigabytes read to count it.
-fn settled(
-    db: &Connection,
-    rowid: i64,
-    rest: &Query,
-    today: chrono::NaiveDate,
-    label: impl Fn(&str) -> Option<String>,
-) -> Result<bool> {
-    let alone = format!("SELECT {COLUMNS} FROM threads t {NO_CONTENTS} WHERE t.rowid = ?1");
-    let messages = format!(
-        "SELECT {} FROM threads t LEFT JOIN contents c ON c.thread = t.rowid WHERE t.rowid = ?1",
-        COLUMNS.replace("c.html", "NULL")
-    );
-    for sql in [alone, messages] {
-        let (_, row) = db
-            .prepare_cached(&sql)?
-            .query_row([rowid], |row| read_row(row, false, None))?;
-        let text = crate::query::haystack(&row);
-        if let Some(matches) = rest.matches(&row, &text, today, &label) {
-            return Ok(matches);
-        }
-    }
-    Ok(false)
-}
-
 /// Every kept row that is `listed`, newest first, from the index that has all it takes
 /// (`keep_brief`).
 fn newest_first_sql(listed: &str) -> String {
@@ -3364,6 +3349,7 @@ fn put_data(
         bytes as i64,
         now_ms()
     ])?;
+    answers::forget(tx, rowid)?;
     let headers = std::iter::once(&content.header)
         .chain(content.earlier.iter().map(|e| &e.header))
         .chain(content.aside.iter().map(|e| &e.header));
@@ -3659,6 +3645,17 @@ enum Found {
     Files(bool),
 }
 
+/// An address without its last part, all the index is asked for: words starting as its end
+/// does ("com") are in every email. Its rows are settled one by one.
+fn before_its_end(address: &str) -> Option<&str> {
+    if !address.contains('@') {
+        return None;
+    }
+    let between = |c: char| c.is_ascii() && !c.is_ascii_alphanumeric();
+    let before = &address[..address.trim_end().rfind(between)?];
+    before.contains(char::is_alphanumeric).then_some(before)
+}
+
 /// An FTS5 query for a search's words, and the rest of the search, for each row found: each
 /// word a quoted string (quotes doubled), any word starting so, all of them (`OR` between
 /// words as typed, `NOT` before those left out); the people and subject words as words in
@@ -3681,7 +3678,11 @@ fn fts_query(query: &Query) -> Option<(String, Query)> {
             What::Subject(v) => ("subject", v),
             _ => return None,
         };
-        Some(format!("{column} : {}*", quoted(v)))
+        // The end of an address may be half typed, which its rows settle.
+        Some(match before_its_end(v).filter(|_| column == "people") {
+            Some(before) => format!("{column} : {}", quoted(before)),
+            None => format!("{column} : {}*", quoted(v)),
+        })
     };
     let mut all = Vec::new();
     let mut left_out = Vec::new();

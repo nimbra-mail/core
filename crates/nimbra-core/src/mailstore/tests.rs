@@ -1330,6 +1330,164 @@ fn a_word_beside_an_or_is_searched_in_the_kept_mail() {
     remove_db(&db);
 }
 
+/// The people of a thread's messages are read once for searches, and kept; asked again, one
+/// still answers by the messages kept by then.
+#[test]
+fn a_search_for_people_asked_again_follows_what_is_kept() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 1_000), ("b", &["INBOX"], 2_000)]);
+    let person = |address: &str| mail::Person {
+        name: String::new(),
+        address: address.into(),
+    };
+    let keep = |id: &str, to: &str| {
+        let mut messages = fake.thread(id).unwrap();
+        for message in &mut messages {
+            message.to = vec![person(to)];
+        }
+        assert!(db.keep_thread(id, messages).unwrap());
+    };
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    keep("a", "news@shop.example.com");
+    keep("b", "me@shop.example.com");
+    let found = |typed: &str| {
+        let rows = db.search(&Query::parse(typed).unwrap(), 10, |_| None);
+        let rows = rows.unwrap();
+        (rows.into_iter().filter_map(|row| row.id)).collect::<Vec<_>>()
+    };
+    for _ in 0..2 {
+        assert_eq!(found("to:news@shop.example.com"), ["a"]);
+        assert_eq!(found("to:shop.example.com"), ["b", "a"]);
+        assert_eq!(found("to:me@shop.example.com"), ["b"]);
+    }
+    let met = || {
+        db.read(|db| Ok(db.query_row("SELECT count(*) FROM met", [], |r| r.get::<_, i64>(0))?))
+            .unwrap()
+    };
+    assert_eq!(met(), 2);
+    // Kept with the mail, so after a restart too.
+    let again = MailStore::open_at(db.path(), DbKey::from_bytes([3; 32])).unwrap();
+    let kept = again.read(|db| {
+        let sql = "SELECT group_concat(people) FROM met";
+        Ok(db.query_row(sql, [], |r| r.get::<_, String>(0))?)
+    });
+    assert!(kept.unwrap().contains("news@shop.example.com"));
+    drop(again);
+    keep("b", "news@shop.example.com");
+    assert_eq!(found("to:news@shop.example.com"), ["b", "a"]);
+    assert_eq!(found("to:me@shop.example.com"), Vec::<String>::new());
+    remove_db(&db);
+}
+
+/// An address is found while its end is being typed, and by any part of it from a word on.
+#[test]
+fn an_address_is_found_as_it_is_typed() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let mut messages = fake.thread("a").unwrap();
+    for message in &mut messages {
+        message.to = vec![mail::Person {
+            name: "Ann Lee".into(),
+            address: "ann.lee@shop.example.com".into(),
+        }];
+    }
+    db.keep_thread("a", messages).unwrap();
+    for (typed, found) in [
+        ("to:ann.lee@shop.example.com", true),
+        ("to:ann.lee@shop.example.co", true),
+        ("to:ann.lee@sh", true),
+        ("to:ann.lee@", true),
+        ("to:lee@shop", true),
+        ("to:ann", true),
+        ("to:ann.lee@shop.example.org", false),
+        ("to:ann.lee@shopping", false),
+        ("to:bob@shop.example.com", false),
+    ] {
+        assert_eq!(
+            db.typed(typed, 10).unwrap().len(),
+            usize::from(found),
+            "{typed}"
+        );
+    }
+    remove_db(&db);
+}
+
+/// What a search for a recipient costs with long conversations kept, most of those the index
+/// finds being from that address, not to it:
+/// `cargo test --release -p nimbra-core --lib a_recipient_of_long -- --ignored --nocapture`
+#[test]
+#[ignore = "a measure"]
+fn a_recipient_of_long_conversations() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["INBOX"], 1_000)]);
+    let person = |address: &str| mail::Person {
+        name: String::new(),
+        address: address.into(),
+    };
+    let (news, me) = ("news@shop.example.com", "me@shop.example.com");
+    let data = |to: &str, from: &str| {
+        let mut row = Row::from_summary(Fake::thread("a", &["INBOX"], 1_000));
+        row.fill(fake.thread("a").unwrap());
+        let mut content = Content::of(&row);
+        content.header.to = vec![person(to)];
+        content.header.from = person(from);
+        let earlier = listing::Earlier {
+            sender: String::new(),
+            snippet: String::new(),
+            blocks: content.body.clone(),
+            expanded: false,
+            header: content.header.clone(),
+            html: Some("<p class=\"x\">A line of a letter</p>".repeat(1_000).into()),
+        };
+        content.earlier = vec![earlier; 11];
+        serde_json::to_vec(&content).unwrap()
+    };
+    let kinds = [data(news, me), data(me, news)];
+    eprintln!("{} KB a conversation", kinds[0].len() / 1_000);
+    let html = "<p>A line of a letter</p>".repeat(2_000);
+    db.write(move |tx| {
+        for n in 0..1_000_i64 {
+            tx.execute(
+                "INSERT INTO threads (rowid, id, sender, sender_address, subject, snippet,
+                   timestamp_ms, message_count, unread, starred, labels, message_labels,
+                   senders, fetched_ms)
+                 VALUES (?1, 't' || ?1, 'S', 's@example.com', 'Subject', '', ?1, 12, 0, 0,
+                   '[\"INBOX\"]', '[]', '[]', 0)",
+                params![n],
+            )?;
+            tx.execute(
+                "INSERT INTO contents (thread, snippet, message_count, data, html, bytes, opened_ms)
+                 VALUES (?1, '', 12, ?2, ?3, 1, 0)",
+                params![n, kinds[usize::from(n % 200 != 0)], html],
+            )?;
+            tx.execute(
+                "INSERT INTO search (rowid, subject, people, body) VALUES (?1, 'Subject', ?2, '')",
+                params![n, format!("{me} {news}")],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    for typed in [
+        "to:news@shop.example.com",
+        "{to:news@shop.example.com cc:news@shop.example.com}",
+    ] {
+        for _ in 0..2 {
+            let query = Query::parse(typed).unwrap();
+            let began = Instant::now();
+            let found = db.search(&query, 30, |_| None).unwrap().len();
+            eprintln!("{typed}: {found} in {:?}", began.elapsed());
+        }
+    }
+    let size = db.read(|db| {
+        let sql = "SELECT sum(length(people)) / count(*) FROM met";
+        Ok(db.query_row(sql, [], |r| r.get::<_, i64>(0))?)
+    });
+    eprintln!("{} bytes kept a conversation for news@", size.unwrap());
+    remove_db(&db);
+}
+
 /// A store with a thread for each subject, named by its place from "0", newest first.
 fn with_subjects(subjects: &[&str]) -> Arc<MailStore> {
     let db = MailStore::temp();

@@ -12,6 +12,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 - **A search hardly waits while mail is being kept.** It waited up to 10 seconds an account for the writes under way; it now finds what is there after 150 ms. Thanks, [sb4m](https://github.com/sb4m).
 - **A search with a word beside an `OR` is answered from the kept mail** ("quote lyon OR paris"). The index took it for a mistake in the query and found nothing. Thanks, [sb4m](https://github.com/sb4m).
 - **A search for people or subjects with an `OR` is answered from the kept mail** ("to:ann OR cc:ann"). Only the servers were asked, so it was slower to answer and found nothing offline. Thanks, [sb4m](https://github.com/sb4m).
+- **A search for who mail is to is quick from the second time on**, also after a restart. It read every message of each conversation found, each time, to see who was in To and Cc. What it needs of them is now kept beside them, in the mail database: 0.7 s, then 0.02 s, for 1,000 conversations of 400 KB.
 
 ## [0.1.144] - 2026-12-30
 
