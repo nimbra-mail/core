@@ -203,7 +203,7 @@ impl Engine {
             });
         }
         if done > 0 {
-            Self::recount_inbox(&open);
+            self.recount_inbox(&account_id, &open);
         }
         Ok(u32::try_from(done).unwrap_or(u32::MAX))
     }
@@ -216,7 +216,7 @@ impl Engine {
         let open = self.connect(&account_id)?;
         let changed = filters::sweep(&*open.client, &open.store);
         if changed > 0 {
-            Self::recount_inbox(&open);
+            self.recount_inbox(&account_id, &open);
         }
         Ok(u32::try_from(changed).unwrap_or(u32::MAX))
     }

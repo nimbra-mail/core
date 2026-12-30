@@ -6,6 +6,8 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Fixed
 
+- **A divided inbox's category counts follow what is done to its mail.** Done, Undo, read and moves count the inbox's categories again with the inbox, in the same request, when the account's inbox is divided: `cached_counts` kept them as they were until the next refresh. Thanks, [corentinclichy](https://github.com/corentinclichy).
+- **An Undo made offline counts at once.** When it reverses the last change the server took, `apply` puts the inbox's kept count and its categories' back as they were, so `badge_count` no longer stays one too low until the connection returns. Thanks, [corentinclichy](https://github.com/corentinclichy).
 - **A search in a large mailbox no longer reads every email it finds.** Counting the results, or a search with `is:unread` and the like, read each one whole with its HTML: gigabytes for a common word. What a conversation's row says is now enough, 4 s down to 0.07 s for 20,000 conversations of 60 KB.
 - **A search hardly waits while mail is being kept.** It waited up to 10 seconds an account for the writes under way; it now finds what is there after 150 ms.
 

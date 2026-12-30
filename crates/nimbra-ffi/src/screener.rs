@@ -279,7 +279,7 @@ impl Engine {
                 taken.push((thread.id.clone(), thread.unread));
             }
         }
-        Self::recount_inbox(&open);
+        self.recount_inbox(&account_id, &open);
         self.remember_answer(SenderAnswer {
             account: account_id,
             address,
@@ -311,7 +311,7 @@ impl Engine {
         // Undone: a failure above leaves it to be tried again.
         locked(&self.answers).retain(|a| a.account != account_id || a.address != address);
         if !answer.let_in {
-            Self::recount_inbox(&open);
+            self.recount_inbox(&account_id, &open);
         }
         self.judged(&open, || screener::check(&*open.client, &open.store));
         Ok(())
