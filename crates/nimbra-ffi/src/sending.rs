@@ -580,7 +580,7 @@ impl Engine {
         let (done, sent_copy) = done?;
         let left = outbox::drop_caught_up(&open.store, done.changes)?;
         if done.changes > 0 {
-            Self::recount_inbox(&open);
+            self.recount_inbox(&account_id, &open);
         }
         let (called_back, left_back) = self.save_called_back(&account_id);
         let mut waiting = locked(&self.waiting);

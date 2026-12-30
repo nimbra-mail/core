@@ -1491,7 +1491,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Done, star, read and the like. Offline, it waits in the account's queue and is made
      * once the server can be reached (`catch_up`), as on the Mac. So does one on a thread
      * that has a change waiting already, also online: an Undo is made after what it undoes
-     * (`Queued`; call `catch_up`). Network.
+     * (`Queued`; call `catch_up`). The kept counts (`cached_counts`, `badge_count`) follow
+     * what the server took, and at once the Undo that waits of the last of those. Network.
      */
     func apply(accountId: String, threadId: String, action: ThreadAction) throws  -> ActionOutcome
     
@@ -3840,7 +3841,8 @@ open func aliasSignature(accountId: String, address: String) -> AliasSignatureCh
      * Done, star, read and the like. Offline, it waits in the account's queue and is made
      * once the server can be reached (`catch_up`), as on the Mac. So does one on a thread
      * that has a change waiting already, also online: an Undo is made after what it undoes
-     * (`Queued`; call `catch_up`). Network.
+     * (`Queued`; call `catch_up`). The kept counts (`cached_counts`, `badge_count`) follow
+     * what the server took, and at once the Undo that waits of the last of those. Network.
      */
 open func apply(accountId: String, threadId: String, action: ThreadAction)throws  -> ActionOutcome  {
     return try  FfiConverterTypeActionOutcome_lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -25013,7 +25015,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_alias_signature() != 57237) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_apply() != 29992) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_apply() != 21805) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_apply_many() != 28805) {

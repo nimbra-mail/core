@@ -4,6 +4,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+
+- **A divided inbox's category counts follow what is done to its mail.** Done, Undo, read and moves count the inbox's categories again with the inbox, in the same request, when the account's inbox is divided: `cached_counts` kept them as they were until the next refresh.
+- **An Undo made offline counts at once.** When it reverses the last change the server took, `apply` puts the inbox's kept count and its categories' back as they were, so `badge_count` no longer stays one too low until the connection returns.
+
 ## [0.1.144] - 2026-12-30
 
 ### Added

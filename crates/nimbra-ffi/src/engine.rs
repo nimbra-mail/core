@@ -53,6 +53,53 @@ pub(crate) struct Open {
     pub(crate) shown_again: std::sync::atomic::AtomicU64,
 }
 
+/// How one conversation's change moved a label's kept count: by one at most either way, as
+/// other mail may have come or gone since it was last counted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Shift {
+    label: String,
+    unread: i32,
+    total: i32,
+}
+
+impl Shift {
+    fn between(label: &str, before: (u32, u32), now: (u32, u32)) -> Self {
+        let step = |before: u32, now: u32| match now.cmp(&before) {
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => 1,
+        };
+        Shift {
+            label: label.to_string(),
+            unread: step(before.0, now.0),
+            total: step(before.1, now.1),
+        }
+    }
+
+    fn reversed(&self) -> Self {
+        Shift {
+            label: self.label.clone(),
+            unread: -self.unread,
+            total: -self.total,
+        }
+    }
+
+    fn applied(&self, (unread, total): (u32, u32)) -> (u32, u32) {
+        (
+            unread.saturating_add_signed(self.unread),
+            total.saturating_add_signed(self.total),
+        )
+    }
+}
+
+/// The last change to one conversation with an Undo that the kept counts follow
+/// (`Engine::apply`), for that Undo made offline.
+struct LastCounted {
+    thread_id: String,
+    change: mail::Change,
+    shifts: Vec<Shift>,
+}
+
 /// A sign-in the browser has not come back from yet.
 enum Pending {
     Google {
@@ -103,6 +150,8 @@ pub struct Engine {
     /// Answers given to senders who waited (`let_sender_in`, `block_waiting_sender`), newest
     /// last, to undo.
     pub(crate) answers: Mutex<Vec<crate::screener::SenderAnswer>>,
+    /// Each account's last change the kept counts follow (`count_back`).
+    last_counted: Mutex<HashMap<String, LastCounted>>,
 }
 
 #[uniffi::export]
@@ -152,6 +201,7 @@ impl Engine {
             avatars: Mutex::new(None),
             system: Mutex::new(None),
             answers: Default::default(),
+            last_counted: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -1239,7 +1289,8 @@ impl Engine {
     /// Done, star, read and the like. Offline, it waits in the account's queue and is made
     /// once the server can be reached (`catch_up`), as on the Mac. So does one on a thread
     /// that has a change waiting already, also online: an Undo is made after what it undoes
-    /// (`Queued`; call `catch_up`). Network.
+    /// (`Queued`; call `catch_up`). The kept counts (`cached_counts`, `badge_count`) follow
+    /// what the server took, and at once the Undo that waits of the last of those. Network.
     pub fn apply(
         &self,
         account_id: String,
@@ -1253,18 +1304,28 @@ impl Engine {
             Ok(outcome)
         };
         if nimbra_core::outbox::queue_behind(&open.store, one, action.change())?[0] {
+            self.count_back(&account_id, &open, &thread_id, action.change());
             return done(ActionOutcome::Queued);
         }
         match open.client.change(&thread_id, action.change()) {
             Ok(()) => {
                 if action.changes_counts() {
-                    Self::recount_inbox(&open);
+                    let last = LastCounted {
+                        thread_id: thread_id.clone(),
+                        change: action.change(),
+                        shifts: self.recount_inbox(&account_id, &open),
+                    };
+                    // Reading the next one leaves the last that has an Undo.
+                    if last.change.inverse().is_some() {
+                        locked(&self.last_counted).insert(account_id.clone(), last);
+                    }
                 }
                 done(ActionOutcome::Done)
             }
             // Offline, or the server too busy for it now: it waits, as on the Mac.
             Err(error) if mail::retry_later(&error) => {
                 nimbra_core::outbox::queue(&open.store, &thread_id, action.change())?;
+                self.count_back(&account_id, &open, &thread_id, action.change());
                 done(ActionOutcome::Queued)
             }
             Err(error) => Err(error.into()),
@@ -1331,7 +1392,7 @@ impl Engine {
             .collect();
         nimbra_core::screener::changed(&open.store, &made, change);
         if action.changes_counts() && outcomes.contains(&ThreadOutcome::Done) {
-            Self::recount_inbox(&open);
+            self.recount_inbox(&account_id, &open);
         }
         Ok(outcomes)
     }
@@ -1367,7 +1428,7 @@ impl Engine {
                     .collect();
                 nimbra_core::screener::gone(&open.store, &made);
             }
-            Self::recount_inbox(&open);
+            self.recount_inbox(&account_id, &open);
         }
         Ok(outcomes)
     }
@@ -1389,7 +1450,7 @@ impl Engine {
             if remove.contains(&"INBOX") {
                 nimbra_core::screener::gone(&open.store, &[&thread_id]);
             }
-            Self::recount_inbox(&open);
+            self.recount_inbox(&account_id, &open);
         }
         Ok(())
     }
@@ -1490,7 +1551,7 @@ impl Engine {
     pub fn delete_thread(&self, account_id: String, thread_id: String) -> Result<()> {
         let open = self.connect(&account_id)?;
         open.client.delete_thread(&thread_id)?;
-        Self::recount_inbox(&open);
+        self.recount_inbox(&account_id, &open);
         Ok(())
     }
 
@@ -1538,7 +1599,7 @@ impl Engine {
         if row.labels.iter().any(|label| label == "INBOX") {
             open.client.change(&thread_id, mail::Change::Archive)?;
             nimbra_core::screener::gone(&open.store, &[&thread_id]);
-            Self::recount_inbox(&open);
+            self.recount_inbox(&account_id, &open);
         }
         Ok(())
     }
@@ -1564,7 +1625,7 @@ impl Engine {
             })?;
         if had {
             open.client.change(&thread_id, mail::Change::Unarchive)?;
-            Self::recount_inbox(&open);
+            self.recount_inbox(&account_id, &open);
         }
         Ok(())
     }
@@ -1588,7 +1649,7 @@ impl Engine {
                 snooze::wake_kept(&open.store, &*theirs.client, &item),
                 Ok(true)
             ) {
-                Self::recount_inbox(&theirs);
+                self.recount_inbox(&owner, &theirs);
                 back.push(SnoozedThread::from(&item));
             }
         }
@@ -1659,7 +1720,7 @@ impl Engine {
             return self.apply(account_id, thread_id, ThreadAction::from_change(change));
         };
         blocking::release(&*open.client, &open.store, thread, change, &blocked)?;
-        Self::recount_inbox(&open);
+        self.recount_inbox(&account_id, &open);
         Ok(ActionOutcome::Done)
     }
 
@@ -1684,7 +1745,7 @@ impl Engine {
             .relabel(&thread_id, &[label_id.as_str()], leaves)?;
         if !leaves.is_empty() {
             nimbra_core::screener::gone(&open.store, &[&thread_id]);
-            Self::recount_inbox(&open);
+            self.recount_inbox(&account_id, &open);
         }
         Ok(())
     }
@@ -2524,23 +2585,66 @@ impl Engine {
     }
 
     /// After a change the server took that can change the inbox (read, Done, a move): the
-    /// inbox's unread and total as the server counts them now, kept for `badge_count` and
-    /// `cached_counts`, which otherwise hold the last listing's until the next refresh.
-    /// Only once the inbox was listed; a count that fails keeps the last one. Network (one
-    /// request), then disk.
-    pub(crate) fn recount_inbox(open: &Open) {
-        if open.store.load::<listing::Meta>(listing::META).is_none() {
-            return;
-        }
-        let Some(&inbox) = open.client.counts(&["INBOX".to_string()]).get("INBOX") else {
-            return;
+    /// unread and total of the inbox, and of its categories when it is divided, as the
+    /// server counts them now, kept for `badge_count` and `cached_counts`, which otherwise
+    /// hold the last listing's until the next refresh. Only once the inbox was listed; a
+    /// count that fails keeps the last one. How each one changed. Network (one request),
+    /// then disk.
+    pub(crate) fn recount_inbox(&self, account_id: &str, open: &Open) -> Vec<Shift> {
+        let Some(meta) = open.store.load::<listing::Meta>(listing::META) else {
+            return Vec::new();
         };
+        let mut asked = vec!["INBOX".to_string()];
+        if self.has_split(account_id).unwrap_or(false) {
+            let kept = meta.counts.into_keys();
+            asked.extend(kept.filter(|label| label.starts_with("CATEGORY_")));
+        }
+        let mut counted = open.client.counts(&asked);
+        counted.retain(|label, _| asked.contains(label));
+        if counted.is_empty() {
+            return Vec::new();
+        }
+        let mut shifts = Vec::new();
         // The action was made: a count that cannot be kept is caught up by the next listing.
         let _ = open
             .store
             .update(listing::META, |meta: &mut listing::Meta| {
-                meta.counts.insert("INBOX".to_string(), inbox);
+                shifts.clear();
+                for (label, now) in &counted {
+                    if let Some(before) = meta.counts.insert(label.clone(), *now) {
+                        shifts.push(Shift::between(label, before, *now));
+                    }
+                }
             });
+        shifts
+    }
+
+    /// `change` waits for the connection. When it reverses the last one the server took
+    /// (Undo), the kept counts go back to what they were before that one, so the badge and
+    /// the inbox do not wait too. Any other leaves them until it is made. Disk.
+    fn count_back(&self, account_id: &str, open: &Open, thread_id: &str, change: mail::Change) {
+        let mut last = locked(&self.last_counted);
+        let Some(last) = last.get_mut(account_id) else {
+            return;
+        };
+        if last.thread_id != thread_id || last.change.inverse() != Some(change) {
+            return;
+        }
+        let back: Vec<Shift> = last.shifts.iter().map(Shift::reversed).collect();
+        let kept = open
+            .store
+            .update(listing::META, |meta: &mut listing::Meta| {
+                for shift in &back {
+                    if let Some(count) = meta.counts.get_mut(&shift.label) {
+                        *count = shift.applied(*count);
+                    }
+                }
+            });
+        if kept.is_ok() {
+            // Reversed again, it counts the other way.
+            last.change = change;
+            last.shifts = back;
+        }
     }
 
     /// Whether a relabel takes threads into or out of the inbox.
@@ -2838,6 +2942,7 @@ pub(crate) mod tests {
             avatars: Mutex::new(None),
             system: Mutex::new(None),
             answers: Default::default(),
+            last_counted: Mutex::new(HashMap::new()),
         }
     }
 
@@ -4691,6 +4796,125 @@ pub(crate) mod tests {
         fake.offline.store(false, Ordering::SeqCst);
         assert_eq!(engine.catch_up(id.clone()).unwrap().changes, 1);
         assert_eq!(inbox(&engine), Some((2, 2)));
+    }
+
+    /// An account with "d1", "d2" and "d3" unread in People, its inbox divided and listed, and
+    /// its kept unread of the inbox and of People.
+    fn divided(
+        engine: &Engine,
+        email: &str,
+    ) -> (
+        String,
+        Arc<nimbra_core::testing::Fake>,
+        impl Fn(&Engine) -> (u32, u32) + use<>,
+    ) {
+        use nimbra_core::testing::Fake;
+        let (id, fake) = fake_account(engine, email);
+        for (thread, at) in [("d1", 1), ("d2", 2), ("d3", 3)] {
+            fake.add(Fake::thread(
+                thread,
+                &["INBOX", "UNREAD", "CATEGORY_PERSONAL"],
+                at,
+            ));
+        }
+        engine
+            .set_category_style(id.clone(), crate::categories::CategoryStyle::Categories)
+            .unwrap();
+        engine.refresh_mailbox(id.clone(), Mailbox::Inbox).unwrap();
+        let account = id.clone();
+        let unread = move |engine: &Engine| {
+            let counts = engine.cached_counts(account.clone()).unwrap();
+            let of = |label: &str| counts.iter().find(|c| c.label_id == label).unwrap().unread;
+            (of("INBOX"), of("CATEGORY_PERSONAL"))
+        };
+        assert_eq!(unread(engine), (3, 3));
+        (id, fake, unread)
+    }
+
+    /// The fake counts a label wherever its threads are, as the servers do not for a category:
+    /// Done takes it out of People here too.
+    fn out_of_people(fake: &nimbra_core::testing::Fake, thread: &str, out: bool) {
+        let mut threads = locked(&fake.threads);
+        let thread = threads.iter_mut().find(|t| t.id == thread).unwrap();
+        thread.labels.retain(|l| l != "CATEGORY_PERSONAL");
+        if !out {
+            thread.labels.push("CATEGORY_PERSONAL".into());
+        }
+    }
+
+    #[test]
+    fn a_change_the_server_took_recounts_a_divided_inboxs_categories() {
+        let engine = engine();
+        let (id, fake, unread) = divided(&engine, "recount-people@example.com");
+        out_of_people(&fake, "d1", true);
+        engine
+            .apply(id.clone(), "d1".into(), ThreadAction::Done)
+            .unwrap();
+        assert_eq!(unread(&engine), (2, 2));
+        out_of_people(&fake, "d1", false);
+        engine
+            .apply(id.clone(), "d1".into(), ThreadAction::MoveToInbox)
+            .unwrap();
+        assert_eq!(unread(&engine), (3, 3));
+
+        // Whole, its categories are not shown: they are not asked for.
+        engine
+            .set_category_style(id.clone(), crate::categories::CategoryStyle::Off)
+            .unwrap();
+        out_of_people(&fake, "d1", true);
+        engine.apply(id, "d1".into(), ThreadAction::Done).unwrap();
+        assert_eq!(unread(&engine), (2, 3));
+    }
+
+    #[test]
+    fn an_undo_made_offline_counts_the_thread_again() {
+        use std::sync::atomic::Ordering;
+        let engine = engine();
+        let (id, fake, unread) = divided(&engine, "undo-offline@example.com");
+        let apply = |thread: &str, action| engine.apply(id.clone(), thread.into(), action).unwrap();
+        out_of_people(&fake, "d1", true);
+        assert_eq!(apply("d1", ThreadAction::Done), ActionOutcome::Done);
+        assert_eq!(unread(&engine), (2, 2));
+        // The next one opens and is read before the Undo.
+        assert_eq!(apply("d3", ThreadAction::MarkRead), ActionOutcome::Done);
+        assert_eq!(unread(&engine), (1, 1));
+
+        fake.offline.store(true, Ordering::SeqCst);
+        // Another thread's, never counted out: nothing to give back.
+        assert_eq!(
+            apply("d2", ThreadAction::MoveToInbox),
+            ActionOutcome::Queued
+        );
+        assert_eq!(unread(&engine), (1, 1));
+        assert_eq!(
+            apply("d1", ThreadAction::MoveToInbox),
+            ActionOutcome::Queued
+        );
+        assert_eq!(unread(&engine), (2, 2));
+        // Done again, then undone again, both behind what waits.
+        apply("d1", ThreadAction::Done);
+        assert_eq!(unread(&engine), (1, 1));
+        apply("d1", ThreadAction::MoveToInbox);
+        assert_eq!(unread(&engine), (2, 2));
+
+        // Back online, the server's own.
+        fake.offline.store(false, Ordering::SeqCst);
+        out_of_people(&fake, "d1", false);
+        engine.catch_up(id.clone()).unwrap();
+        assert_eq!(unread(&engine), (2, 2));
+    }
+
+    #[test]
+    fn a_done_that_waits_and_its_undo_leave_the_counts() {
+        use std::sync::atomic::Ordering;
+        let engine = engine();
+        let (id, fake, unread) = divided(&engine, "done-offline@example.com");
+        fake.offline.store(true, Ordering::SeqCst);
+        for action in [ThreadAction::Done, ThreadAction::MoveToInbox] {
+            let outcome = engine.apply(id.clone(), "d1".into(), action).unwrap();
+            assert_eq!(outcome, ActionOutcome::Queued);
+            assert_eq!(unread(&engine), (3, 3));
+        }
     }
 
     #[test]
