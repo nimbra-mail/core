@@ -3714,6 +3714,19 @@ impl Client {
             .map(|entry| entry.thread.clone())
     }
 
+    /// The same of the one indexed in `folder`: in another (a shared mailbox's) the same
+    /// message is in a thread of its own.
+    fn indexed_thread_in(&self, folder: &str, message_id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .folders
+            .get(folder)?
+            .messages
+            .values()
+            .find(|entry| entry.message_id == message_id)
+            .map(|entry| entry.thread.clone())
+    }
+
     pub fn new(account: String, email: String, servers: Servers, credential: Credential) -> Self {
         Client {
             account,
@@ -9302,9 +9315,12 @@ impl Client {
         if state.starred {
             flags.push(::imap::types::Flag::Flagged);
         }
+        // A date a server would not read (INTERNALDATE has four digits for the year) is
+        // left out: the server then dates it now.
         let received = state
             .received_ms
             .and_then(chrono::DateTime::from_timestamp_millis)
+            .filter(|date| (1970..=9999).contains(&chrono::Datelike::year(date)))
             .map(|date| date.fixed_offset());
         // Not asked again by itself: an upload sent twice would be there twice.
         let folder = self.with_beside(false, |connection| {
@@ -9320,7 +9336,7 @@ impl Client {
                 bail!("Nimbra cannot save into a folder whose name has quotes in it.");
             }
             Self::select(connection, &folder.name)?;
-            if find_by_message_id(&mut connection.session, &id)?.is_some() {
+            if kept_by_message_id(&mut connection.session, &id)?.is_some() {
                 return Ok(folder);
             }
             let mut append = connection.session.append(&folder.name, raw);
@@ -9328,7 +9344,23 @@ impl Client {
             if let Some(received) = received {
                 append.internal_date(received);
             }
-            append.finish()?;
+            let appended = append.finish()?;
+            // Looked at again before it is said to be there: a server may answer OK and
+            // keep it elsewhere (Gmail, for one it has in Trash). What is asked for next
+            // is to take the original away.
+            Self::select(connection, &folder.name)?;
+            let uid = appended.uids.and_then(|uids| match uids.first() {
+                Some(imap_proto::UidSetMember::Uid(uid)) => Some(*uid),
+                Some(imap_proto::UidSetMember::UidRange(range)) => Some(*range.start()),
+                None => None,
+            });
+            let named = match uid {
+                Some(uid) => with_message_id(&mut connection.session, &[uid], &id)?,
+                None => None,
+            };
+            if named.is_none() && kept_by_message_id(&mut connection.session, &id)?.is_none() {
+                bail!("The server took this message, but it is not in that folder.");
+            }
             Ok(folder)
         })?;
         let thread = thread_id_for(&head.references, head.in_reply_to.as_deref(), &id);
@@ -9336,7 +9368,7 @@ impl Client {
         // named, and found at the next look at the folder.
         let touched = HashSet::from([folder.name.clone()]);
         let looked = self.after_change(&thread, &touched);
-        let thread = self.indexed_thread(&id).unwrap_or(thread);
+        let thread = self.indexed_thread_in(&folder.name, &id).unwrap_or(thread);
         if let Err(error) = looked {
             eprintln!("imap: a message put in a folder is not listed yet: {error:#}");
         }
@@ -12655,6 +12687,50 @@ fn find_by_message_id<S: Read + Write>(
     }
     let found = session.uid_search(format!("HEADER Message-ID {}", quote(message_id)?))?;
     Ok(found.into_iter().max())
+}
+
+/// The message with exactly this Message-ID (`normal_message_id`'s form) that the selected
+/// folder keeps: not one marked as deleted, which the next EXPUNGE takes away. A search by
+/// header finds a part of one, in any case, so it is made for the text between the
+/// brackets (a header may have none) and each found is read and compared whole.
+fn kept_by_message_id<S: Read + Write>(
+    session: &mut ::imap::Session<S>,
+    message_id: &str,
+) -> Result<Option<u32>> {
+    if !crate::mail::is_message_id(message_id) {
+        return Ok(None);
+    }
+    let inner = message_id.trim_start_matches('<').trim_end_matches('>');
+    let found = session.uid_search(format!("UNDELETED HEADER Message-ID {}", quote(inner)?))?;
+    let found: Vec<u32> = found.into_iter().collect();
+    with_message_id(session, &found, message_id)
+}
+
+/// The newest of `uids` in the selected folder whose Message-ID is exactly `message_id`.
+fn with_message_id<S: Read + Write>(
+    session: &mut ::imap::Session<S>,
+    uids: &[u32],
+    message_id: &str,
+) -> Result<Option<u32>> {
+    if uids.is_empty() {
+        return Ok(None);
+    }
+    let set: Vec<String> = uids.iter().map(u32::to_string).collect();
+    let fetched =
+        session.uid_fetch(set.join(","), "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")?;
+    Ok(fetched
+        .iter()
+        .filter(|fetch| {
+            fetch
+                .header()
+                .and_then(crate::mime::headers)
+                .and_then(|head| crate::mail::normal_message_id(&head.message_id))
+                .as_deref()
+                == Some(message_id)
+        })
+        .filter_map(|fetch| fetch.uid)
+        .filter(|uid| uids.contains(uid))
+        .max())
 }
 
 /// A row's place in the list of `view`: newest first by the time it is listed by there

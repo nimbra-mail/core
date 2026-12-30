@@ -753,7 +753,11 @@ impl Provider for Delegated {
         label: &str,
         state: &crate::mail::Carried,
     ) -> Result<String> {
-        self.own.import_message(raw, label, state)
+        match self.route_label(label) {
+            Route::Own => self.own.import_message(raw, label, state),
+            Route::Shared(..) => Err(OtherMailbox.into()),
+            Route::Gone => Err(gone("label")),
+        }
     }
 
     fn carried(&self, key: &str) -> Option<crate::mail::Carried> {

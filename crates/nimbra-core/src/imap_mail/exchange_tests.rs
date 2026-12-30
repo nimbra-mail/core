@@ -715,26 +715,33 @@ pub(super) fn in_set(uid: u32, set: &str, largest: u32) -> bool {
     })
 }
 
-/// SEARCH: `UID <set>`, `UNSEEN`, `SEEN`; anything else is everything. Each found with
-/// its sequence number.
+/// SEARCH: `UID <set>`, `UNSEEN`, `SEEN`, `HEADER Message-ID`, each also after
+/// `UNDELETED`; anything else is everything. Each found with its sequence number.
 pub(super) fn search<'a>(mail: &'a [Mail], criteria: &str) -> Vec<(usize, &'a Mail)> {
     let words: Vec<&str> = criteria.split_whitespace().collect();
     let largest = uid_next(mail) - 1;
+    let (kept, words) = match words.as_slice() {
+        ["UNDELETED", rest @ ..] => (true, rest),
+        all => (false, all),
+    };
     mail.iter()
         .enumerate()
         .map(|(at, m)| (at + 1, m))
-        .filter(|(_, m)| match words.as_slice() {
+        .filter(|(_, m)| !kept || !m.keywords.iter().any(|k| k == "\\Deleted"))
+        .filter(|(_, m)| match words {
             ["UID", set, ..] => in_set(m.uid, set, largest),
             ["UNSEEN", ..] => !m.seen,
             ["KEYWORD", keyword, ..] => m.keywords.iter().any(|k| k.eq_ignore_ascii_case(keyword)),
             ["SEEN", ..] => m.seen,
-            // HEADER Message-ID "<id>": its own header's, not one it answers.
+            // HEADER Message-ID "<id>": its own header's, not one it answers. A part of
+            // it, in any case, as a server finds it.
             ["HEADER", name, value, ..] if name.eq_ignore_ascii_case("Message-ID") => m
                 .raw
                 .lines()
                 .take_while(|line| !line.is_empty())
-                .filter(|line| line.to_ascii_lowercase().starts_with("message-id:"))
-                .any(|line| line.contains(value.trim_matches('"'))),
+                .map(str::to_ascii_lowercase)
+                .filter(|line| line.starts_with("message-id:"))
+                .any(|line| line.contains(&value.trim_matches('"').to_ascii_lowercase())),
             _ => true,
         })
         .collect()

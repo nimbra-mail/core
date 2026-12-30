@@ -342,3 +342,27 @@ fn the_fills_threads_are_each_mailboxs_own_in_order() {
     assert_eq!(cut.len(), 3);
     assert!(cut[0].is_ok() && cut[1].is_err() && cut[2].is_ok());
 }
+
+/// A message from another account goes into the account's own folders only: a shared
+/// mailbox's folder is refused, and neither mailbox gets it.
+#[test]
+fn a_message_from_another_account_is_refused_for_a_shared_mailboxs_folder() {
+    let (own, team, delegated) = account();
+    let raw = b"Message-ID: <moved@example.org>\r\n\r\nText\r\n";
+    let state = crate::mail::Carried::default();
+    let theirs = format!("{TEAM};{FOLDER}");
+    let error = delegated
+        .import_message(raw, &theirs, &state)
+        .expect_err("refused");
+    assert!(error.is::<OtherMailbox>(), "{error:#}");
+    assert!(
+        delegated
+            .import_message(raw, &format!("nobody;{FOLDER}"), &state)
+            .is_err()
+    );
+    assert!(own.imported.lock().unwrap().is_empty());
+    assert!(team.imported.lock().unwrap().is_empty());
+    delegated.import_message(raw, FOLDER, &state).unwrap();
+    assert_eq!(own.imported.lock().unwrap().len(), 1);
+    assert!(team.imported.lock().unwrap().is_empty());
+}

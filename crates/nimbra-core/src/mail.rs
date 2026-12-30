@@ -3503,10 +3503,15 @@ pub trait Provider: Send + Sync {
     /// into the mailbox of `label` (an id `labels` gave, or `INBOX`), with what it keeps of
     /// where it was: for mail moved or copied from another account. A message with the
     /// same Message-ID that is already in that mailbox is left as it is and named instead,
-    /// so asking again after an answer was lost makes no second copy. Its row id here
-    /// (`message_row_id`), as `change` takes it. Blocking (network).
-    /// - IMAP: a UID SEARCH for the Message-ID in the folder, then APPEND with the flags
-    ///   and the date received, and a look at the folder so the index has it.
+    /// so asking again after an answer was lost makes no second copy: a message is known
+    /// by its Message-ID alone, so the copy an account sent and the one another received
+    /// count as the same. `Ok` only when it was seen in that mailbox, as the caller may
+    /// take the original away next. Its row id here (`message_row_id`), as `change` takes
+    /// it: that names the message in this account, in whichever of its mailboxes it is.
+    /// Blocking (network).
+    /// - IMAP: a UID SEARCH for the Message-ID in the folder (not one marked as deleted,
+    ///   and each found compared whole), then APPEND with the flags and the date
+    ///   received, the same look again, and one at the folder so the index has it.
     /// - Others: `NoImport`.
     fn import_message(&self, _raw: &[u8], _label: &str, _state: &Carried) -> Result<String> {
         Err(anyhow::anyhow!(NoImport))

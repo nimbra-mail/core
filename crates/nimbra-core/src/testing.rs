@@ -102,7 +102,6 @@ impl Failure {
     }
 }
 
-/// A provider in memory.
 /// A message put into a `Fake` from elsewhere (`Provider::import_message`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Imported {
@@ -116,6 +115,7 @@ pub struct Imported {
     pub state: crate::mail::Carried,
 }
 
+/// A provider in memory.
 pub struct Fake {
     pub email: String,
     /// Every thread, as rows.

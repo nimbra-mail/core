@@ -129,7 +129,7 @@ fn after_a_lost_answer_it_is_not_sent_again() {
 #[test]
 fn a_look_the_server_refuses_sends_nothing() {
     let (dove, client, work) = server();
-    dove.rule("SEARCH HEADER Message-ID", 1, Does::No("busy"));
+    dove.rule("SEARCH UNDELETED HEADER Message-ID", 1, Does::No("busy"));
     assert!(
         client
             .import_message(raw().as_bytes(), &work, &was())
@@ -193,8 +193,76 @@ fn a_message_of_another_account_arrives_as_it_was_and_goes_by_its_row() {
     target.change(&row, Change::Trash).unwrap();
     assert!(to.mail("Work").is_empty());
     assert_eq!(to.mail("Trash").len(), 1);
-    // The one already in the other inbox, with the same Message-ID, was never its copy.
     assert_eq!(to.mail("INBOX").len(), 1);
+}
+
+/// A copy another program only marked as deleted is not one the folder keeps: the next
+/// clean-up takes it away, so the message is sent.
+#[test]
+fn a_copy_marked_as_deleted_does_not_count() {
+    let (dove, client, work) = server();
+    client
+        .import_message(raw().as_bytes(), &work, &was())
+        .unwrap();
+    dove.mark_deleted("Work");
+    client
+        .import_message(raw().as_bytes(), &work, &was())
+        .unwrap();
+    assert_eq!(appends(&dove), 2);
+    assert_eq!(dove.mail("Work").len(), 2);
+}
+
+/// A search by header finds a part of a Message-ID, in any case: only the very same one
+/// counts as there already. One written without brackets is found again too.
+#[test]
+fn only_the_very_same_message_id_counts_as_there() {
+    let (dove, client, work) = server();
+    client
+        .import_message(raw().as_bytes(), &work, &was())
+        .unwrap();
+    for other in ["<OFFERS@shop.example>", "<ffers@shop.example>"] {
+        let near = raw().replace(ID, other);
+        client
+            .import_message(near.as_bytes(), &work, &was())
+            .unwrap();
+    }
+    assert_eq!(dove.mail("Work").len(), 3);
+    let bare = raw().replace(ID, "bare@shop.example");
+    for _ in 0..2 {
+        client
+            .import_message(bare.as_bytes(), &work, &was())
+            .unwrap();
+    }
+    assert_eq!(dove.mail("Work").len(), 4);
+    assert_eq!(appends(&dove), 4);
+}
+
+/// The server says OK but the folder does not have it: an error, so that nothing is taken
+/// away where it came from.
+#[test]
+fn an_upload_that_is_not_in_the_folder_after_it_is_an_error() {
+    let (dove, client, work) = server();
+    dove.rule("APPEND ", 1, Does::Says(""));
+    assert!(
+        client
+            .import_message(raw().as_bytes(), &work, &was())
+            .is_err()
+    );
+    assert!(dove.mail("Work").is_empty());
+}
+
+/// A date no server would read is left out, and the message still goes.
+#[test]
+fn a_date_out_of_range_is_left_out() {
+    let (dove, client, work) = server();
+    let state = Carried {
+        received_ms: Some(i64::MAX / 2),
+        ..was()
+    };
+    client
+        .import_message(raw().as_bytes(), &work, &state)
+        .unwrap();
+    assert_eq!(dove.mail("Work").len(), 1);
 }
 
 /// Umlauts, a cedilla and an apostrophe, in the message (as encoded words in its headers

@@ -327,6 +327,15 @@ impl Dove {
         self.folders.lock().unwrap()[folder].clone()
     }
 
+    /// Every message of a folder marked `\\Deleted`, as a program that only marks them
+    /// leaves them until its next clean-up.
+    pub(super) fn mark_deleted(&self, folder: &str) {
+        let mut folders = self.folders.lock().unwrap();
+        for mail in folders.get_mut(folder).into_iter().flatten() {
+            mail.keywords.push("\\Deleted".into());
+        }
+    }
+
     /// A message's keywords now.
     pub(super) fn keywords(&self, folder: &str, uid: u32) -> Vec<String> {
         self.folders.lock().unwrap()[folder]
