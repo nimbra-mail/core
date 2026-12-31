@@ -25182,7 +25182,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_import_gmail_signature() != 22459) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_keeps_tags() != 29413) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_keeps_tags() != 15813) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() != 12275) {

@@ -2603,7 +2603,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_gmail_signature() and 0xFFFF) != 22459) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_keeps_tags() and 0xFFFF) != 29413) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_keeps_tags() and 0xFFFF) != 15813) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() and 0xFFFF) != 12275) {
@@ -5064,7 +5064,7 @@ public interface EngineInterface {
     
     /**
      * Whether the account keeps tags beside its folders (an IMAP server that keeps its own
-     * keywords; never Gmail, Proton Mail Bridge or an account that `folders_only`): its
+     * keywords, also one that is `folders_only`; never Gmail or Proton Mail Bridge): its
      * `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
      * like without moving anything, and made with `create_tag`. Offer them as labels and
      * its folders in Move to. Opens the account; no network of its own (`false` until its
@@ -8163,7 +8163,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
     /**
      * Whether the account keeps tags beside its folders (an IMAP server that keeps its own
-     * keywords; never Gmail, Proton Mail Bridge or an account that `folders_only`): its
+     * keywords, also one that is `folders_only`; never Gmail or Proton Mail Bridge): its
      * `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
      * like without moving anything, and made with `create_tag`. Offer them as labels and
      * its folders in Move to. Opens the account; no network of its own (`false` until its
