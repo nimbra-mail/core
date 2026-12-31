@@ -126,7 +126,6 @@ fn keep_newest<T>(map: &mut HashMap<String, (T, u64)>, keep: usize) {
     }
 }
 
-/// `Mailbox/get` of every mailbox, with what the sidebar shows of each.
 /// Whether `email`, new in the change feed, was put here from another account
 /// (`Client::import`), and so is not new mail: one being put, by its Message-ID, or one
 /// just put, by its id, which is then forgotten.
@@ -135,6 +134,7 @@ fn put_here(putting: &mut HashSet<String>, email: &Email) -> bool {
         || (email.message_id.as_ref()).is_some_and(|id| putting.contains(&format!("<{id}>")))
 }
 
+/// `Mailbox/get` of every mailbox, with what the sidebar shows of each.
 fn mailbox_query(account: &str) -> Value {
     json!({
         "accountId": account,

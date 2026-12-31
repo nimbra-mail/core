@@ -29,8 +29,9 @@ struct Kept {
     inserts: Vec<(HashMap<String, String>, serde_json::Value)>,
     /// The next insert is kept, but its answer cannot be read.
     lose_answer: bool,
-    /// An insert that names a thread is refused (400), as for another subject.
-    refuse_threads: bool,
+    /// An insert that names a thread is refused with this code: 400 as for another subject,
+    /// 404 as for a thread deleted since.
+    refuse_threads: Option<u16>,
     /// The search finds nothing put there since, as Gmail's for a while.
     search_behind: bool,
     /// What `history` answers.
@@ -81,9 +82,11 @@ fn answer(kept: &Mutex<Kept>, asked: &Asked) -> Option<Reply> {
         let raw = part(parts.next()?)?;
         let raw = raw.strip_suffix("\r\n").unwrap_or(&raw).to_string();
         kept.inserts.push((query, metadata.clone()));
-        if metadata.get("threadId").is_some() && kept.refuse_threads {
+        if metadata.get("threadId").is_some()
+            && let Some(code) = kept.refuse_threads
+        {
             return Some(Reply::json(
-                400,
+                code,
                 &json!({"error": {"message": "Invalid thread_id value"}}),
             ));
         }
@@ -265,17 +268,19 @@ fn a_reply_joins_the_conversation_of_the_message_it_answers() {
         crate::mail::thread_of_row(&second),
         crate::mail::thread_of_row(&first)
     );
-    // A thread Gmail will not take it into: it is kept on its own.
-    kept.lock().unwrap().refuse_threads = true;
-    let third = reply.replace("q2@far.test", "q3@far.test");
-    let alone = client
-        .import_message(third.as_bytes(), WORK, &was())
-        .unwrap();
-    assert_ne!(
-        crate::mail::thread_of_row(&alone),
-        crate::mail::thread_of_row(&first)
-    );
-    assert_eq!(kept.lock().unwrap().mail.len(), 3);
+    // A thread Gmail will not take it into, or deleted since: it is kept on its own.
+    for (code, id) in [(400, "q3@far.test"), (404, "q4@far.test")] {
+        kept.lock().unwrap().refuse_threads = Some(code);
+        let other = reply.replace("q2@far.test", id);
+        let alone = client
+            .import_message(other.as_bytes(), WORK, &was())
+            .unwrap();
+        assert_ne!(
+            crate::mail::thread_of_row(&alone),
+            crate::mail::thread_of_row(&first)
+        );
+    }
+    assert_eq!(kept.lock().unwrap().mail.len(), 4);
 }
 
 #[test]
@@ -370,7 +375,18 @@ fn what_cannot_be_put_there_is_refused_before_anything_is_asked() {
 
 #[test]
 fn a_message_put_in_the_inbox_unread_is_not_new_mail() {
+    not_new_mail(false);
+}
+
+/// Nor one that was only found there, as Gmail's answer to it never came.
+#[test]
+fn a_message_put_there_with_its_answer_lost_is_not_new_mail() {
+    not_new_mail(true);
+}
+
+fn not_new_mail(lose_answer: bool) {
     let (_server, kept, client) = gmail();
+    kept.lock().unwrap().lose_answer = lose_answer;
     let unread = Carried {
         unread: true,
         ..Carried::default()

@@ -11,9 +11,10 @@
 //!
 //! An inserted message joins a conversation only when its thread is named, so the thread
 //! of the message it answers (`In-Reply-To`, then the last of `References`) is looked for
-//! and given. Gmail refuses a thread whose subject is another: it is then inserted on its
-//! own. Gmail's search finds a message only a while after it was put there, so the threads
-//! of those put here are remembered: a conversation's messages come one after another.
+//! and given. Gmail refuses a thread whose subject is another, or that was deleted: it is
+//! then inserted on its own. Gmail's search finds a message only a while after it was put
+//! there, so the threads of those put here are remembered: a conversation's messages come
+//! one after another.
 
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
@@ -76,7 +77,8 @@ impl Client {
         // (`history`).
         let mut put = self.put.lock().unwrap();
         let inserted = match self.insert(raw, &labels, thread.as_deref()) {
-            // Not a thread this message can join (another subject): on its own, then.
+            // Not a thread this message can join (another subject, or deleted since): on
+            // its own, then.
             Err(error) if thread.is_some() && refused(&error) => {
                 eprintln!(
                     "nimbra-core: Gmail did not take a message into its conversation: {error:#}"
@@ -89,9 +91,10 @@ impl Client {
             Ok(kept) => kept,
             // The answer never came: Gmail may have it all the same.
             Err(lost) if lost.is::<MayHaveArrived>() => {
-                drop(put);
                 return match self.same_kept(&id, raw, &head) {
                     Ok(Some(there)) => {
+                        put.insert(there.id.clone());
+                        drop(put);
                         self.thread_put(&id, &head, &there.thread_id);
                         self.labelled(there, label)
                     }
@@ -222,10 +225,14 @@ impl Client {
     }
 }
 
-/// Whether Gmail refused the request as it was written (400): with a thread, that is a
-/// thread the message can't join.
+/// Whether Gmail refused the request as it was written (400), or did not find what it names
+/// (404): with a thread, that is a thread the message can't join, or one deleted since it
+/// was remembered. Nothing was kept either way.
 fn refused(error: &anyhow::Error) -> bool {
-    error.to_string().starts_with("Gmail error 400")
+    let said = error.to_string();
+    ["Gmail error 400", "Gmail error 404"]
+        .iter()
+        .any(|code| said.starts_with(code))
 }
 
 #[cfg(test)]
