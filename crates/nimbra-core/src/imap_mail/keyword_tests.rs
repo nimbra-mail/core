@@ -1109,6 +1109,44 @@ fn a_server_that_keeps_each_message_in_one_folder_keeps_tags() {
     );
 }
 
+/// Zoho lists no keywords in a folder's FLAGS: a tag seen on a message is still listed once
+/// the last message loses it, and gone once it is deleted.
+#[test]
+fn a_tag_no_message_has_any_more_stays_until_it_is_deleted() {
+    let dove = Dove::start(Setup::default(), mailbox());
+    let client = dove.client();
+    let rows = inbox(&client);
+    let home = client.create_tag("Home").unwrap();
+    client.add_label(&rows["News"].id, &home.id).unwrap();
+    // Known only from the message, as one put on elsewhere.
+    client.state.lock().unwrap().tags.clear();
+    let listed = || client.labels().unwrap().iter().any(|l| l.id == home.id);
+    assert!(listed());
+    client.relabel(&rows["News"].id, &[], &[&home.id]).unwrap();
+    client
+        .state
+        .lock()
+        .unwrap()
+        .folders
+        .values()
+        .for_each(|known| {
+            assert!(
+                known
+                    .messages
+                    .values()
+                    .all(|e| !e.keywords.contains(&"home".into()))
+            );
+        });
+    assert!(listed());
+    client.delete_label(&home.id).unwrap();
+    assert!(!listed());
+    // Put on again, it is as any other.
+    client.add_label(&rows["News"].id, &home.id).unwrap();
+    assert!(listed());
+    client.relabel(&rows["News"].id, &[], &[&home.id]).unwrap();
+    assert!(listed());
+}
+
 /// Zoho's keywords are read, and an index kept before they were has every folder's flags
 /// read once more, on Zoho alone.
 #[test]
