@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+
+- **Dependencies with known flaws are updated.** On Linux, `zbus` 5.19.2 and `zvariant` 5.15.2: another local program could cut the app off from D-Bus, where the sign-ins are kept, or use up its memory with one message (RUSTSEC-2026-0724, 0740 and 0741). `html2text` 0.17.5 escapes the links it writes in an email's plain text (RUSTSEC-2026-0736).
+
 ## [0.1.146] - 2026-12-31
 
 ### Added
