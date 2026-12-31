@@ -135,6 +135,16 @@ impl Known {
         changed
     }
 
+    /// The name to show for them: none when it is another address, as a book saved before
+    /// names were checked for one may hold.
+    fn shown_name(&self, address: &str) -> &str {
+        if names_another(&self.name, address) {
+            ""
+        } else {
+            &self.name
+        }
+    }
+
     /// Higher for people written to, and for recent mail.
     fn score(&self, now: i64) -> f64 {
         let weight = |at: &i64| 1.0 / (1.0 + ((now - at).max(0) as f64 / DAY_MS) / 60.0);
@@ -228,7 +238,43 @@ impl Book {
     }
 }
 
-/// A name fit to show: one line, not the address again, not too long.
+/// Whether the name holds an email address other than the person's own. Anyone can write one
+/// in From, and a suggestion showing it reads as that address while the mail goes elsewhere.
+/// One disguised with invisible, full-width or look-alike characters counts too.
+fn names_another(name: &str, address: &str) -> bool {
+    use icu_normalizer::DecomposingNormalizerBorrowed;
+    use icu_properties::{CodePointMapData, props::GeneralCategory};
+    if !name.contains(['@', '\u{ff20}', '\u{fe6b}']) {
+        return false;
+    }
+    let category = CodePointMapData::<GeneralCategory>::new();
+    let plain: String = DecomposingNormalizerBorrowed::new_nfkd()
+        .normalize(name)
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                category.get(c),
+                GeneralCategory::NonspacingMark | GeneralCategory::Format
+            )
+        })
+        .collect();
+    let trim = |word: &str| {
+        word.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let own = trim(address);
+    plain
+        .split(|c: char| c.is_whitespace() || "<>()[]\",;:".contains(c))
+        .map(trim)
+        .any(|word| {
+            word != own
+                && word
+                    .split_once('@')
+                    .is_some_and(|(_, domain)| domain.contains('.'))
+        })
+}
+
+/// A name fit to show: one line, not the address again nor someone else's, not too long.
 fn clean_name(name: &str, address: &str) -> String {
     let name: String = name
         .chars()
@@ -237,7 +283,7 @@ fn clean_name(name: &str, address: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    if name.eq_ignore_ascii_case(address) {
+    if name.eq_ignore_ascii_case(address) || names_another(&name, address) {
         return String::new();
     }
     name.chars().take(NAME_MOST).collect()
@@ -326,6 +372,11 @@ pub fn rank_with<'a>(
         }
     }
     for person in seen {
+        // The mail on screen may be anyone's: its names are checked as learnt ones are.
+        let person = &Person {
+            name: clean_name(&person.name, &person.address),
+            address: person.address.clone(),
+        };
         // A row also names people nothing can be written to from here (`jürgen@müller.de`).
         if matches(person, token)
             && !automated(&person.address)
@@ -700,7 +751,7 @@ impl Contacts {
             .iter()
             .map(|(address, known)| {
                 let person = Person {
-                    name: known.name.clone(),
+                    name: known.shown_name(address).to_string(),
                     address: address.clone(),
                 };
                 (person, known)
@@ -725,8 +776,9 @@ impl Contacts {
     /// when they are not known, or only by their address. Memory only.
     pub fn name_of(&self, address: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
-        let known = state.book.people.get(&address.trim().to_lowercase())?;
-        (!known.name.is_empty()).then(|| known.name.clone())
+        let address = address.trim().to_lowercase();
+        let name = state.book.people.get(&address)?.shown_name(&address);
+        (!name.is_empty()).then(|| name.to_string())
     }
 
     /// One page of the first look through the account's newest sent, then received, mail.
@@ -2040,6 +2092,53 @@ mod tests {
             clean_name(&"x".repeat(500), "a@example.com").len(),
             NAME_MOST
         );
+    }
+
+    #[test]
+    fn a_name_that_holds_another_address_is_dropped() {
+        for name in [
+            "ana@example.com",
+            "Ana <ana@example.com>",
+            "'ana@example.com'",
+            "\u{201c}ana@example.com\u{201d}",
+            "Ana (ana@example.com).",
+            "ana\u{ff20}example.com",
+            "ana@exam\u{200b}ple.com",
+            "ana@ex\u{430}mple.com",
+        ] {
+            assert_eq!(clean_name(name, "info@stranger.example"), "", "{name}");
+        }
+        for (name, address) in [
+            ("Ana @ Work", "ana@example.com"),
+            ("Team @ Example.com", "team@example.com"),
+            ("Ana (Ana@Example.com)", "ana@example.com"),
+            ("O'Brien (o'brien@example.com)", "o'brien@example.com"),
+        ] {
+            assert_eq!(clean_name(name, address), name);
+        }
+    }
+
+    /// A stranger's mail can name itself with someone else's address: neither newly learnt,
+    /// kept from before, nor on screen does it pass for that address.
+    #[test]
+    fn a_stranger_is_never_suggested_as_someone_elses_address() {
+        let stranger = person("ana@example.com", "info@stranger.example");
+        let contacts = Contacts::new("me@example.com");
+        contacts.learn(&[met(stranger.clone(), &[me()], 10, false)]);
+        assert!(contacts.suggest("ana@").is_empty());
+        {
+            let mut state = contacts.state.lock().unwrap();
+            let known = state.book.people.get_mut("info@stranger.example").unwrap();
+            assert_eq!(known.name, "");
+            known.name = "ana@example.com".into();
+        }
+        assert!(contacts.suggest("ana@").is_empty());
+        assert_eq!(contacts.name_of("info@stranger.example"), None);
+        assert_eq!(contacts.suggest("info")[0].0.name, "");
+
+        let on_screen = |token| rank(token, "a", std::iter::empty(), [&stranger], &[], &[]);
+        assert!(on_screen("ana@").is_empty());
+        assert_eq!(on_screen("info")[0].name, "");
     }
 
     #[test]
