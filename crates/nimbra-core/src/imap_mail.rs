@@ -15598,8 +15598,11 @@ const ATTACHED: &str = "HEADER Content-Type \"multipart/mixed\"";
 /// literal (`search_text`).
 fn gmail_search(query: &str) -> Result<String> {
     let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
-    if query.is_empty() || query.len() > 2 * crate::query::MAX_LEN {
+    if query.is_empty() {
         bail!("Type something to search for.");
+    }
+    if query.len() > 4 * crate::query::MAX_LEN {
+        bail!("This search is too long. Use fewer words or conditions.");
     }
     Ok(format!("X-GM-RAW {}", search_text(&query)?))
 }
@@ -17784,6 +17787,26 @@ mod tests {
     fn gmail_typed(text: &str) -> Result<String> {
         let query = Query::parse(text)?;
         gmail_search(&query.gmail(crate::query::today(), crate::query::midnight))
+    }
+
+    #[test]
+    fn the_longest_search_fits_in_one_command() {
+        // The two asked for in the most words, as many as a search may have and as few.
+        for key in ["with:", "deliveredto:"] {
+            for terms in [64, 10] {
+                let long = crate::query::MAX_LEN / terms - key.len() - 1 - "@b.test".len();
+                let term = format!("{key}{}@b.test", "a".repeat(long));
+                let typed = vec![term; terms].join(" ");
+                let asked = search_criteria(&typed).unwrap().unwrap();
+                assert!(asked.len() < 8000, "{terms} {key} {}", asked.len());
+                assert!(gmail_typed(&typed).is_ok(), "{terms} {key}");
+            }
+        }
+        // Twelve subjects of a smart mailbox, a character past the 500 it could have before.
+        let twelve = ["subject:smart-mailbox-limit-test-000012"; 12].join(" OR ");
+        assert!(twelve.len() > 500);
+        assert!(search_criteria(&twelve).unwrap().is_some());
+        assert!(gmail_typed(&twelve).is_ok());
     }
 
     #[test]

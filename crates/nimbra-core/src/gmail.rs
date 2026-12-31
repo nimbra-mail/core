@@ -6009,7 +6009,7 @@ mod tests {
         // The same quota as a page of the list: 10 units.
         assert_eq!(crate::quota::cost_of("GET", request.url()), 10);
         assert!(count_request("   ").is_err());
-        assert!(count_request(&"a".repeat(501)).is_err());
+        assert!(count_request(&"a".repeat(crate::query::MAX_LEN + 1)).is_err());
     }
 
     #[test]

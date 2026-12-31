@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+
+- **A search can be up to 2000 characters long**, up from 500 (`query::MAX_LEN`). A smart mailbox with a dozen conditions was past the old limit. A search that is still too long now says so, where it said "Type something to search for." Reported in [desktop#1772](https://github.com/nimbra-mail/desktop/issues/1772). Thanks, [NarsEsp](https://github.com/NarsEsp).
+
 ## [0.1.148] - 2026-12-31
 
 ### Fixed

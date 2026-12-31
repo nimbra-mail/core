@@ -23,8 +23,9 @@ use std::fmt;
 
 use crate::listing::Row;
 
-/// The longest search.
-pub const MAX_LEN: usize = 500;
+/// The longest search, in bytes. Written out for an IMAP server it is a few times as
+/// long, and stays within the 8192 a command should have at most (RFC 7162 4).
+pub const MAX_LEN: usize = 2000;
 
 /// A search: every group must match.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -622,8 +623,11 @@ impl Query {
     pub fn parse_with(text: &str, words: &DateWords) -> Result<Query> {
         // Each run of spaces or line breaks is one space: none reaches a server's command.
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if text.is_empty() || text.len() > MAX_LEN {
+        if text.is_empty() {
             bail!("Type something to search for.");
+        }
+        if text.len() > MAX_LEN {
+            bail!("This search is too long. Use fewer words or conditions.");
         }
         let tokens = tokens(&text);
         let mut at = 0;
@@ -1320,7 +1324,13 @@ mod tests {
             assert!(Query::parse(hostile).is_err(), "{hostile}");
         }
         assert!(Query::parse("   ").is_err());
-        assert!(Query::parse(&"x".repeat(MAX_LEN + 1)).is_err());
+    }
+
+    #[test]
+    fn a_search_too_long_says_so() {
+        assert!(Query::parse(&"x".repeat(MAX_LEN)).is_ok());
+        let error = Query::parse(&"x".repeat(MAX_LEN + 1)).unwrap_err();
+        assert!(error.to_string().contains("too long"), "{error}");
     }
 
     #[test]
