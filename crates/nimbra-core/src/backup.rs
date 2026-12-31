@@ -1228,11 +1228,18 @@ impl Backup {
                 &template.subject,
                 &template.html,
             );
+            if let Ok(id) = &saved {
+                read.set_template_recipients(id, &template.to, &template.cc, &template.bcc);
+            }
             let Some(read) = saved.ok().and(read.templates.pop()) else {
                 plan.skipped += 1;
                 continue;
             };
-            let same = |t: &Template| t.subject == read.subject && t.html == read.html;
+            let same = |t: &Template| {
+                t.subject == read.subject
+                    && t.html == read.html
+                    && (&t.to, &t.cc, &t.bcc) == (&read.to, &read.cc, &read.bcc)
+            };
             let mut name = read.name.clone();
             let mut number = 2;
             let there = loop {
@@ -1247,7 +1254,10 @@ impl Backup {
                 continue;
             }
             match settings.save_template(&name, "Untitled", &read.subject, &read.html) {
-                Ok(_) => plan.added += 1,
+                Ok(id) => {
+                    settings.set_template_recipients(&id, &read.to, &read.cc, &read.bcc);
+                    plan.added += 1;
+                }
                 // More, or larger together, than are kept.
                 Err(_) => plan.skipped += 1,
             }
@@ -1637,6 +1647,31 @@ mod tests {
         let plan = backup.apply(&mut full);
         assert_eq!((plan.templates.added, plan.templates.skipped), (0, 2));
         assert_eq!(full.templates, before);
+    }
+
+    #[test]
+    fn a_templates_recipients_come_back() {
+        let to = |address: &str| vec![address.to_string()];
+        let mut from = set_up();
+        let id = from
+            .save_template("Hi", "Untitled", "", "<p>x</p>")
+            .unwrap();
+        let (cc, bcc) = (to("ann@example.com"), to("log@example.com"));
+        from.set_template_recipients(&id, &to("sam@example.com"), &cc, &bcc);
+        let mut backup = Backup::read(&export(&from, BTreeMap::new()).unwrap()).unwrap();
+        // Edited by hand.
+        backup.templates[0].to.push("not one".into());
+        let mut into = set_up();
+        // The same text to nobody is another template.
+        into.save_template("Hi", "Untitled", "", "<p>x</p>")
+            .unwrap();
+        backup.apply(&mut into);
+        assert_eq!(templates(&into), [("Hi", "<p>x</p>"), ("Hi 2", "<p>x</p>")]);
+        let kept = &into.templates[1];
+        assert_eq!(kept.to, ["sam@example.com"]);
+        assert_eq!((&kept.cc, &kept.bcc), (&cc, &bcc));
+        backup.apply(&mut into);
+        assert_eq!(into.templates.len(), 2, "again: nothing more");
     }
 
     #[test]

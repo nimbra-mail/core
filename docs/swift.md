@@ -54,7 +54,7 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 | Snooze | `snooze`, `snoozed`, `unsnooze`, `wakeDue`, `snoozeTimes`, `parseTime`, `dayTime` |
 | Notes | `note`, `notes`, `searchNotes`, `setNote`, `noteLine`, `noteLinks`, `noteMaxChars`, `noteDefaultColor` (kept on the device, found by `search` and `has:note`) |
 | Writing | `startAnswer`, `startAnswerTo` (any message, by its `key`; or `startAnswer` with its `rowId`), `copyToAnswer`, `mentionsAttachment`, `messageHtml`, `splitDraftHtml`, `draftParts`, `messageHtmlQuoting`, `textToHtml`, `saveDraft` (a `SavedDraft`: the draft's id and the thread it is in now), `saveToDrafts`, `draftForThread`, `draft` (by its id), `deleteDraft`, `queueSend` then `OutgoingSend.deliver`/`undo`, `cancelSend`, `unsent`, `catchUp`, `scheduleSend`, `scheduledSends`, `reschedule`, `sendScheduledNow`, `cancelScheduled`, `sendDue`, `sendLaterTimes`, `suggestContacts`, `learnContacts` |
-| Templates | `templates`, `templateNamed` (ask before replacing), `saveTemplate`, `renameTemplate`, `deleteTemplate`, `restoreTemplate` (errors: `TemplateError`) |
+| Templates | `templates`, `templateNamed` (ask before replacing), `saveTemplate`, `setTemplateRecipients`, `renameTemplate`, `deleteTemplate`, `restoreTemplate` (errors: `TemplateError`) |
 | Signatures | `signatures`, `addSignature`, `updateSignature`, `deleteSignature`, `setDefaultSignature`, `setSignatureShared` |
 | Preferences | `preferences`, `setPreferences` (the shared `Settings`), `clearKeptMail` |
 | Set up from a computer | `isPhoneSetupCode`, `PhoneSetup.receive` (local network) and `cancel`, then `reviewSettingsBackup` and `importSettingsBackup`. Only for a code from the app's own camera, never from a link |

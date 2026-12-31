@@ -3004,9 +3004,16 @@ public protocol EngineProtocol: AnyObject, Sendable {
     /**
      * Saves a message as a template: `html` is what the user wrote, without the signature
      * and the quote (`split_draft_html`). A template of that name is replaced, in its
-     * place. Without a name it is `untitled` (the app's "Untitled"). As it was kept. Disk.
+     * place, and keeps its recipients. Without a name it is `untitled` (the app's
+     * "Untitled"). As it was kept. Disk.
      */
     func saveTemplate(name: String, untitled: String, subject: String, html: String) throws  -> MailTemplate
+    
+    /**
+     * Chooses who a message the template is put into also goes to: in each field only what
+     * is an address, each once. As it was kept; `nil` when there is no such one. Disk.
+     */
+    func setTemplateRecipients(templateId: String, to: [String], cc: [String], bcc: [String]) throws  -> MailTemplate?
     
     /**
      * Whether a template has the name (case and spaces aside), which `save_template` would
@@ -6942,7 +6949,8 @@ open func restoreTemplate(deleted: DeletedTemplate)throws   {try rustCallWithErr
     /**
      * Saves a message as a template: `html` is what the user wrote, without the signature
      * and the quote (`split_draft_html`). A template of that name is replaced, in its
-     * place. Without a name it is `untitled` (the app's "Untitled"). As it was kept. Disk.
+     * place, and keeps its recipients. Without a name it is `untitled` (the app's
+     * "Untitled"). As it was kept. Disk.
      */
 open func saveTemplate(name: String, untitled: String, subject: String, html: String)throws  -> MailTemplate  {
     return try  FfiConverterTypeMailTemplate_lift(try rustCallWithError(FfiConverterTypeTemplateError_lift) {
@@ -6953,6 +6961,23 @@ open func saveTemplate(name: String, untitled: String, subject: String, html: St
         FfiConverterString.lower(untitled),
         FfiConverterString.lower(subject),
         FfiConverterString.lower(html),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Chooses who a message the template is put into also goes to: in each field only what
+     * is an address, each once. As it was kept; `nil` when there is no such one. Disk.
+     */
+open func setTemplateRecipients(templateId: String, to: [String], cc: [String], bcc: [String])throws  -> MailTemplate?  {
+    return try  FfiConverterOptionTypeMailTemplate.lift(try rustCallWithError(FfiConverterTypeTemplateError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_set_template_recipients(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(templateId),
+        FfiConverterSequenceString.lower(to),
+        FfiConverterSequenceString.lower(cc),
+        FfiConverterSequenceString.lower(bcc),uniffiCallStatus
     )
 })
 }
@@ -11569,7 +11594,8 @@ public func FfiConverterTypeMailServers_lift(_ buf: RustBuffer) throws -> MailSe
 
 /**
  * A message saved to start others from: its subject (may be empty) and its text, with its
- * formatting and pictures. Never its recipients, attachments, signature or quote.
+ * formatting and pictures. Never its attachments, signature or quote. Its recipients are
+ * only those chosen for it (`Engine::set_template_recipients`).
  */
 public struct MailTemplate: Equatable, Hashable {
     public var id: String
@@ -11582,6 +11608,12 @@ public struct MailTemplate: Equatable, Hashable {
      * Cleaned, as a signature is: it goes in the composer as it is.
      */
     public var html: String
+    /**
+     * Who a message it is put into also goes to: add those it does not have yet.
+     */
+    public var to: [String]
+    public var cc: [String]
+    public var bcc: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -11591,11 +11623,17 @@ public struct MailTemplate: Equatable, Hashable {
          */name: String, subject: String, 
         /**
          * Cleaned, as a signature is: it goes in the composer as it is.
-         */html: String) {
+         */html: String, 
+        /**
+         * Who a message it is put into also goes to: add those it does not have yet.
+         */to: [String] = [], cc: [String] = [], bcc: [String] = []) {
         self.id = id
         self.name = name
         self.subject = subject
         self.html = html
+        self.to = to
+        self.cc = cc
+        self.bcc = bcc
     }
 
     
@@ -11617,7 +11655,10 @@ public struct FfiConverterTypeMailTemplate: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 subject: FfiConverterString.read(from: &buf), 
-                html: FfiConverterString.read(from: &buf)
+                html: FfiConverterString.read(from: &buf), 
+                to: FfiConverterSequenceString.read(from: &buf), 
+                cc: FfiConverterSequenceString.read(from: &buf), 
+                bcc: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -11626,6 +11667,9 @@ public struct FfiConverterTypeMailTemplate: FfiConverterRustBuffer {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.subject, into: &buf)
         FfiConverterString.write(value.html, into: &buf)
+        FfiConverterSequenceString.write(value.to, into: &buf)
+        FfiConverterSequenceString.write(value.cc, into: &buf)
+        FfiConverterSequenceString.write(value.bcc, into: &buf)
     }
 }
 
@@ -25585,7 +25629,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_restore_template() != 59409) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_save_template() != 261) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_save_template() != 44274) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_set_template_recipients() != 36225) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_template_named() != 50770) {

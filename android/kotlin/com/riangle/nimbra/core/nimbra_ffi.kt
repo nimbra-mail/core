@@ -1355,6 +1355,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_save_template(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_set_template_recipients(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_template_named(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_templates(
@@ -1907,6 +1909,8 @@ internal object UniffiLib {
     external fun uniffi_nimbra_ffi_fn_method_engine_restore_template(`ptr`: Long,`deleted`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_save_template(`ptr`: Long,`name`: RustBuffer.ByValue,`untitled`: RustBuffer.ByValue,`subject`: RustBuffer.ByValue,`html`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_set_template_recipients(`ptr`: Long,`templateId`: RustBuffer.ByValue,`to`: RustBuffer.ByValue,`cc`: RustBuffer.ByValue,`bcc`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_template_named(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -3046,7 +3050,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_restore_template() and 0xFFFF) != 59409) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_save_template() and 0xFFFF) != 261) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_save_template() and 0xFFFF) != 44274) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_set_template_recipients() and 0xFFFF) != 36225) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_template_named() and 0xFFFF) != 50770) {
@@ -6256,9 +6263,16 @@ public interface EngineInterface {
     /**
      * Saves a message as a template: `html` is what the user wrote, without the signature
      * and the quote (`split_draft_html`). A template of that name is replaced, in its
-     * place. Without a name it is `untitled` (the app's "Untitled"). As it was kept. Disk.
+     * place, and keeps its recipients. Without a name it is `untitled` (the app's
+     * "Untitled"). As it was kept. Disk.
      */
     fun `saveTemplate`(`name`: kotlin.String, `untitled`: kotlin.String, `subject`: kotlin.String, `html`: kotlin.String): MailTemplate
+    
+    /**
+     * Chooses who a message the template is put into also goes to: in each field only what
+     * is an address, each once. As it was kept; `nil` when there is no such one. Disk.
+     */
+    fun `setTemplateRecipients`(`templateId`: kotlin.String, `to`: List<kotlin.String>, `cc`: List<kotlin.String>, `bcc`: List<kotlin.String>): MailTemplate?
     
     /**
      * Whether a template has the name (case and spaces aside), which `save_template` would
@@ -11350,7 +11364,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     /**
      * Saves a message as a template: `html` is what the user wrote, without the signature
      * and the quote (`split_draft_html`). A template of that name is replaced, in its
-     * place. Without a name it is `untitled` (the app's "Untitled"). As it was kept. Disk.
+     * place, and keeps its recipients. Without a name it is `untitled` (the app's
+     * "Untitled"). As it was kept. Disk.
      */
     @Throws(TemplateException::class)override fun `saveTemplate`(`name`: kotlin.String, `untitled`: kotlin.String, `subject`: kotlin.String, `html`: kotlin.String): MailTemplate {
             return FfiConverterTypeMailTemplate.lift(
@@ -11363,6 +11378,28 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         FfiConverterString.lower(`untitled`),
         FfiConverterString.lower(`subject`),
         FfiConverterString.lower(`html`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Chooses who a message the template is put into also goes to: in each field only what
+     * is an address, each once. As it was kept; `nil` when there is no such one. Disk.
+     */
+    @Throws(TemplateException::class)override fun `setTemplateRecipients`(`templateId`: kotlin.String, `to`: List<kotlin.String>, `cc`: List<kotlin.String>, `bcc`: List<kotlin.String>): MailTemplate? {
+            return FfiConverterOptionalTypeMailTemplate.lift(
+    callWithHandle {
+    uniffiRustCallWithError(TemplateException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_set_template_recipients(
+        it,
+        
+        FfiConverterString.lower(`templateId`),
+        FfiConverterSequenceString.lower(`to`),
+        FfiConverterSequenceString.lower(`cc`),
+        FfiConverterSequenceString.lower(`bcc`),_status)
 }
     }
     )
@@ -15830,7 +15867,8 @@ public object FfiConverterTypeMailServers: FfiConverterRustBuffer<MailServers> {
 
 /**
  * A message saved to start others from: its subject (may be empty) and its text, with its
- * formatting and pictures. Never its recipients, attachments, signature or quote.
+ * formatting and pictures. Never its attachments, signature or quote. Its recipients are
+ * only those chosen for it (`Engine::set_template_recipients`).
  */
 data class MailTemplate (
     var `id`: kotlin.String
@@ -15846,6 +15884,15 @@ data class MailTemplate (
      * Cleaned, as a signature is: it goes in the composer as it is.
      */
     var `html`: kotlin.String
+    , 
+    /**
+     * Who a message it is put into also goes to: add those it does not have yet.
+     */
+    var `to`: List<kotlin.String> = listOf() 
+    , 
+    var `cc`: List<kotlin.String> = listOf() 
+    , 
+    var `bcc`: List<kotlin.String> = listOf() 
     
 ){
     
@@ -15866,6 +15913,9 @@ public object FfiConverterTypeMailTemplate: FfiConverterRustBuffer<MailTemplate>
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
         )
     }
 
@@ -15873,7 +15923,10 @@ public object FfiConverterTypeMailTemplate: FfiConverterRustBuffer<MailTemplate>
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterString.allocationSize(value.`subject`) +
-            FfiConverterString.allocationSize(value.`html`)
+            FfiConverterString.allocationSize(value.`html`) +
+            FfiConverterSequenceString.allocationSize(value.`to`) +
+            FfiConverterSequenceString.allocationSize(value.`cc`) +
+            FfiConverterSequenceString.allocationSize(value.`bcc`)
     )
 
     override fun write(value: MailTemplate, buf: ByteBuffer) {
@@ -15881,6 +15934,9 @@ public object FfiConverterTypeMailTemplate: FfiConverterRustBuffer<MailTemplate>
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`subject`, buf)
             FfiConverterString.write(value.`html`, buf)
+            FfiConverterSequenceString.write(value.`to`, buf)
+            FfiConverterSequenceString.write(value.`cc`, buf)
+            FfiConverterSequenceString.write(value.`bcc`, buf)
     }
 }
 

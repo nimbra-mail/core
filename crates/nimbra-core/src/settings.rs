@@ -299,7 +299,8 @@ pub struct Signature {
 }
 
 /// A message saved to start others from: its subject (may be empty) and its text, with
-/// its formatting and pictures. Never its recipients, attachments, signature or quote.
+/// its formatting and pictures. Never its attachments, signature or quote. Its recipients
+/// are only those chosen for it (`Settings::set_template_recipients`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Template {
@@ -309,6 +310,14 @@ pub struct Template {
     pub name: String,
     pub subject: String,
     pub html: String,
+    /// Who a message it is put into also goes to. An older version leaves these out when it
+    /// saves its settings.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bcc: Vec<String>,
 }
 
 /// The most templates kept.
@@ -351,6 +360,18 @@ pub fn template_name(name: &str) -> String {
         .to_string()
 }
 
+/// Each address trimmed, kept only when it is one (`mail::is_address`) and once, case
+/// aside, in the order given.
+fn each_address_once(addresses: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    addresses
+        .iter()
+        .map(|a| a.trim())
+        .filter(|a| crate::mail::is_address(a) && seen.insert(a.to_ascii_lowercase()))
+        .map(str::to_string)
+        .collect()
+}
+
 impl Settings {
     /// The template with `id`.
     pub fn template(&self, id: &str) -> Option<&Template> {
@@ -366,7 +387,8 @@ impl Settings {
     }
 
     /// Saves a message as a template named `name`, and returns its id. A template of that
-    /// name (case aside) is replaced, keeping its id and place; else a new one goes last.
+    /// name (case aside) is replaced, keeping its id, place and recipients; else a new one
+    /// goes last.
     /// A name left empty is "Untitled" (`untitled`, the app's translation).
     pub fn save_template(
         &mut self,
@@ -431,8 +453,36 @@ impl Settings {
             name,
             subject,
             html,
+            ..Template::default()
         });
         Ok(id)
+    }
+
+    /// Chooses who a message the template is put into also goes to: in each field the
+    /// addresses `set_always_bcc_of` would keep. Returns whether it changed.
+    pub fn set_template_recipients(
+        &mut self,
+        id: &str,
+        to: &[String],
+        cc: &[String],
+        bcc: &[String],
+    ) -> bool {
+        let Some(template) = self.templates.iter_mut().find(|t| t.id == id) else {
+            return false;
+        };
+        let mut changed = false;
+        for (field, chosen) in [
+            (&mut template.to, to),
+            (&mut template.cc, cc),
+            (&mut template.bcc, bcc),
+        ] {
+            let kept = each_address_once(chosen);
+            if *field != kept {
+                *field = kept;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Renames a template. A name left empty changes nothing; one another template has is
@@ -2469,14 +2519,7 @@ impl Settings {
     /// only when it is an address (`mail::is_address`) and once, case aside, in the order
     /// given. None leaves the account out. Returns whether it changed.
     pub fn set_always_bcc_of(&mut self, account: &str, addresses: &[String]) -> bool {
-        let mut kept: Vec<String> = Vec::new();
-        for address in addresses.iter().map(|a| a.trim()) {
-            if crate::mail::is_address(address)
-                && !kept.iter().any(|k| k.eq_ignore_ascii_case(address))
-            {
-                kept.push(address.to_string());
-            }
-        }
+        let kept = each_address_once(addresses);
         if kept.as_slice() == self.always_bcc_of(account) {
             return false;
         }
@@ -3025,6 +3068,34 @@ mod tests {
         s.save_template("A", "Untitled", "S", "<p>a</p>").unwrap();
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.templates, s.templates);
+    }
+
+    #[test]
+    fn a_templates_recipients_are_kept_apart_from_its_text() {
+        let mut s = Settings::default();
+        let id = s.save_template("A", "Untitled", "", "<p>a</p>").unwrap();
+        assert!(!serde_json::to_string(&s).unwrap().contains("\"cc\""));
+        let list = |typed: &[&str]| typed.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let to = list(&[" sam@example.com", "SAM@example.com", "", "not one"]);
+        let cc = list(&["ann@example.com", "bob@example.com"]);
+        let bcc = list(&["log@example.com"]);
+        assert!(s.set_template_recipients(&id, &to, &cc, &bcc));
+        assert!(!s.set_template_recipients(&id, &to, &cc, &bcc), "the same");
+        assert!(!s.set_template_recipients("nope", &to, &cc, &bcc));
+        // The composer saves none: those the template has stay as it is replaced.
+        s.save_template("a", "Untitled", "", "<p>new</p>").unwrap();
+        let kept = s.template(&id).unwrap();
+        assert_eq!(kept.to, ["sam@example.com"]);
+        assert_eq!((&kept.cc, &kept.bcc), (&cc, &bcc));
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.templates, s.templates);
+        // As saved before templates had recipients.
+        let old: Template =
+            serde_json::from_str(r#"{"id":"1","name":"A","subject":"","html":"<p>a</p>"}"#)
+                .unwrap();
+        assert!(old.to.is_empty() && old.cc.is_empty() && old.bcc.is_empty());
+        assert!(s.set_template_recipients(&id, &[], &[], &[]));
+        assert!(s.template(&id).unwrap().to.is_empty());
     }
 
     #[test]

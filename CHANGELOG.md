@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+
+- **A template can have recipients.** `settings::Template` and `MailTemplate` have new fields `to`, `cc` and `bcc`, chosen with `set_template_recipients` (`setTemplateRecipients`): the app adds them to a message the template is put into. `save_template` works as before and leaves the recipients a template has. A backup carries them. Settings files without them still read, and an older version leaves them out when it saves. **Breaking** for code that builds a `settings::Template` as a struct literal: add `..Default::default()`.
+
 ### Fixed
 
 - **A change made as the connection drops waits in the queue** for accounts over IMAP. `apply` and `apply_many` failed with "You're offline."; they now answer `Queued`, and `catch_up` makes it. The same goes for a change Gmail refuses over IMAP because too much was asked at once, which `catch_up` dropped from the queue. For every kind of account, when one failure ends a change to many threads, all of them wait, not only the first. Reported in [desktop#1713](https://github.com/nimbra-mail/desktop/issues/1713). Thanks, [corentinclichy](https://github.com/corentinclichy).

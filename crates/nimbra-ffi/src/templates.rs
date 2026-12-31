@@ -8,7 +8,8 @@ use crate::engine::{Engine, locked};
 use crate::error::NimbraError;
 
 /// A message saved to start others from: its subject (may be empty) and its text, with its
-/// formatting and pictures. Never its recipients, attachments, signature or quote.
+/// formatting and pictures. Never its attachments, signature or quote. Its recipients are
+/// only those chosen for it (`Engine::set_template_recipients`).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct MailTemplate {
     pub id: String,
@@ -17,6 +18,13 @@ pub struct MailTemplate {
     pub subject: String,
     /// Cleaned, as a signature is: it goes in the composer as it is.
     pub html: String,
+    /// Who a message it is put into also goes to: add those it does not have yet.
+    #[uniffi(default = [])]
+    pub to: Vec<String>,
+    #[uniffi(default = [])]
+    pub cc: Vec<String>,
+    #[uniffi(default = [])]
+    pub bcc: Vec<String>,
 }
 
 impl From<&Template> for MailTemplate {
@@ -26,6 +34,9 @@ impl From<&Template> for MailTemplate {
             name: template.name.clone(),
             subject: template.subject.clone(),
             html: template.html.clone(),
+            to: template.to.clone(),
+            cc: template.cc.clone(),
+            bcc: template.bcc.clone(),
         }
     }
 }
@@ -139,7 +150,8 @@ impl Engine {
 
     /// Saves a message as a template: `html` is what the user wrote, without the signature
     /// and the quote (`split_draft_html`). A template of that name is replaced, in its
-    /// place. Without a name it is `untitled` (the app's "Untitled"). As it was kept. Disk.
+    /// place, and keeps its recipients. Without a name it is `untitled` (the app's
+    /// "Untitled"). As it was kept. Disk.
     pub fn save_template(
         &self,
         name: String,
@@ -152,6 +164,21 @@ impl Engine {
             Ok(settings.template(&id).map(MailTemplate::from))
         })?
         .ok_or(TemplateError::Empty)
+    }
+
+    /// Chooses who a message the template is put into also goes to: in each field only what
+    /// is an address, each once. As it was kept; `nil` when there is no such one. Disk.
+    pub fn set_template_recipients(
+        &self,
+        template_id: String,
+        to: Vec<String>,
+        cc: Vec<String>,
+        bcc: Vec<String>,
+    ) -> Result<Option<MailTemplate>> {
+        self.change_templates(|settings| {
+            settings.set_template_recipients(&template_id, &to, &cc, &bcc);
+            Ok(settings.template(&template_id).map(MailTemplate::from))
+        })
     }
 
     /// Renames a template; an empty name changes nothing. Disk.
@@ -175,14 +202,21 @@ impl Engine {
     /// since, or there is no room for it any more. Disk.
     pub fn restore_template(&self, deleted: DeletedTemplate) -> Result<()> {
         let DeletedTemplate { place, template } = deleted;
+        let (to, cc, bcc) = (template.to, template.cc, template.bcc);
         let template = Template {
             id: template.id,
             name: template.name,
             subject: template.subject,
             // It came from the app: cleaned as a new one is.
             html: nimbra_core::signature::clean_template(&template.html),
+            ..Template::default()
         };
-        self.change_templates(|settings| settings.restore_template(place as usize, template))
+        self.change_templates(|settings| {
+            let id = template.id.clone();
+            settings.restore_template(place as usize, template)?;
+            settings.set_template_recipients(&id, &to, &cc, &bcc);
+            Ok(())
+        })
     }
 }
 
@@ -207,8 +241,19 @@ mod tests {
             engine.template_named(" thanks ".into()),
             Some(thanks.clone())
         );
+        let sam = vec!["sam@example.com".to_string()];
+        let typed = vec!["sam@example.com".to_string(), "not one".into()];
+        let chosen = engine
+            .set_template_recipients(thanks.id.clone(), typed, Vec::new(), sam.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!((&chosen.to, &chosen.bcc), (&sam, &sam));
+        assert!(chosen.cc.is_empty());
+        let none = engine.set_template_recipients("nope".into(), sam.clone(), vec![], vec![]);
+        assert_eq!(none, Ok(None));
         let again = save("thanks", "<div>Many thanks</div>").unwrap();
         assert_eq!(again.id, thanks.id, "replaced");
+        assert_eq!(again.to, sam, "its recipients stay");
         assert_eq!(engine.templates(), [again.clone(), untitled.clone()]);
 
         assert_eq!(save("None", "<div> </div>"), Err(TemplateError::Empty));
