@@ -2476,17 +2476,34 @@ fn set_edge(
 /// How far down a mailbox's rows can be shown from the store: its own edge, or All Mail's
 /// when that is further down and the mailbox is part of All Mail (`borrows_all_mail`);
 /// never past the window (but in Drafts). The second: whether the server has nothing past
-/// it.
+/// it, nor the store a row it leaves out (`lists_past_window`).
 fn shown_down_to(db: &Connection, kept: &Mailbox, shared: Option<bool>) -> Result<(Cursor, bool)> {
     let known = known_down_to(db, kept, shared)?;
-    let floor = match cutoff_of(db)? {
+    let cutoff = cutoff_of(db)?;
+    let floor = match cutoff {
         Some(cutoff) if kept.view != View::Drafts => known.max(Cursor {
             timestamp_ms: cutoff,
             thread: i64::MIN,
         }),
         _ => known,
     };
-    Ok((floor, known == Cursor::BOTTOM))
+    let whole = known == Cursor::BOTTOM && !lists_past_window(db, kept, cutoff)?;
+    Ok((floor, whole))
+}
+
+/// Whether a kept mailbox lists rows older than the window, which its pages from the store
+/// leave out (`shown_down_to`): a conversation kept for its draft, or for a reply sent since
+/// the last message received. Even with all of the mailbox in the store, those are still to
+/// come from the server (`network::past_window`). Never in Drafts, shown whatever its age.
+fn lists_past_window(db: &Connection, kept: &Mailbox, cutoff: Option<i64>) -> Result<bool> {
+    let Some(cutoff) = cutoff.filter(|_| kept.view != View::Drafts) else {
+        return Ok(false);
+    };
+    Ok(db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM members WHERE mailbox = ?1 AND timestamp_ms < ?2)",
+        params![kept.name, cutoff],
+        |r| r.get(0),
+    )?)
 }
 
 fn known_down_to(db: &Connection, kept: &Mailbox, shared: Option<bool>) -> Result<Cursor> {

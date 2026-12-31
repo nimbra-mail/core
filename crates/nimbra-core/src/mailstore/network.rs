@@ -11,8 +11,9 @@ use rusqlite::{Transaction, params};
 use super::{
     Cursor, HISTORY, MESSAGES_DUE, MailStore, Mailbox, PAST_WINDOW, RELIST_DUE, SYNC_DUE,
     add_mailbox, all_mail_of, cutoff_of, delete_messages_of, delete_thread, get_value, in_window,
-    lists_messages, mailbox, mailboxes, names_recipient, note_done, past_window_in, place,
-    put_thread, set_edge, set_value, shown_down_to, stored_name, stored_name_of, stored_thread,
+    lists_messages, lists_past_window, mailbox, mailboxes, names_recipient, note_done,
+    past_window_in, place, put_thread, set_edge, set_value, shown_down_to, stored_name,
+    stored_name_of, stored_thread,
 };
 use crate::listing::Row;
 use crate::mail::{self, HistoryExpired, Summary, View};
@@ -313,7 +314,17 @@ pub(crate) fn extend(
     let token: Option<String> = match &kept {
         // Never listed: its first page, after the feed's point.
         None => None,
-        Some(kept) if kept.complete => return Ok(Extended::End),
+        Some(kept) if kept.complete => {
+            // All of it is here, but what is past the window is not shown from here: from
+            // the server, found from the top.
+            let kept = kept.clone();
+            let past = db.read(move |db| lists_past_window(db, &kept, cutoff))?;
+            return Ok(if past {
+                Extended::AtWindow(None)
+            } else {
+                Extended::End
+            });
+        }
         Some(kept) if kept.at_window => {
             // Down to the window already, and the window is no longer than it was.
             let edge = kept.edge.map_or(i64::MIN, |e| e.timestamp_ms);

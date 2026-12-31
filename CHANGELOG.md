@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+
+- **An old conversation with a draft is listed in its mailbox.** `mailstore::page` left out a conversation dated before the window the mail is kept for, but kept for its unsent draft or a reply sent since, when the store had all of the mailbox: with nothing else in it, the inbox came back empty and at its end. The same could happen for one check as the background fill finished listing All Mail. It now comes from the server, as other mail past the window does.
+
 ## [0.1.147] - 2026-12-31
 
 ### Added

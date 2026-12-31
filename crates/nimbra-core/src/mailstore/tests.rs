@@ -2817,6 +2817,56 @@ fn an_old_conversation_with_a_draft_is_listed_past_the_window() {
     remove_db(&db);
 }
 
+/// An inbox whose only mail is an old conversation with a draft: the store has all of it,
+/// and shows none of it by itself.
+#[test]
+fn an_inbox_with_only_an_old_conversation_with_a_draft_is_not_empty() {
+    let db = MailStore::temp();
+    let fake = Fake::new("me@example.com");
+    let old = now_ms() - 800 * DAY;
+    fake.add(Fake::thread("draft", &["INBOX", "DRAFT"], old));
+    for _ in 0..2 {
+        let listed = page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+        assert_eq!(ids(&listed.rows), ["draft"]);
+        assert!(!listed.more);
+    }
+    remove_db(&db);
+}
+
+/// The background fill lists the whole of All Mail between a check's sync and its page.
+#[test]
+fn the_fill_ending_during_a_check_does_not_empty_the_inbox() {
+    let db = MailStore::temp();
+    let fake = Fake::new("me@example.com");
+    let old = now_ms() - 800 * DAY;
+    fake.add(Fake::thread("draft", &["INBOX", "DRAFT"], old));
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    sync(&*fake, &db, &[]).unwrap();
+    backfill_step(&*fake, &db).unwrap();
+    assert!(backfill_progress(&db).unwrap().listed);
+    let listed = page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    assert_eq!(ids(&listed.rows), ["draft"]);
+    assert!(!listed.more);
+    remove_db(&db);
+}
+
+/// Kept for the reply sent yesterday, and listed by the last message received.
+#[test]
+fn an_old_conversation_answered_since_joins_a_whole_list() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[("a", &["STARRED"], 1_000)]);
+    page(&*fake, &db, View::Starred, None, None, 10).unwrap();
+    let now = now_ms();
+    fake.add_message("old", "received", &["STARRED"], now - 400 * DAY);
+    fake.add_message("old", "answer", &["SENT"], now - DAY);
+    changed(&fake, &["old"]);
+    sync(&*fake, &db, &[]).unwrap();
+    let listed = page(&*fake, &db, View::Starred, None, None, 10).unwrap();
+    assert_eq!(ids(&listed.rows), ["a", "old"]);
+    assert!(!listed.more);
+    remove_db(&db);
+}
+
 #[test]
 fn the_window_moves_once_a_day_not_with_every_check() {
     let now = now_ms();
