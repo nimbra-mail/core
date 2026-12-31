@@ -327,7 +327,7 @@ impl Client {
 
     /// Patches messages, as many requests as the server's limits need. Messages the server
     /// no longer has are passed over; when it has none of them, the thread is gone.
-    fn update(&self, updates: Vec<(String, Map<String, Value>)>) -> Result<()> {
+    pub(super) fn update(&self, updates: Vec<(String, Map<String, Value>)>) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
         }
@@ -524,7 +524,11 @@ impl Client {
     /// The mailboxes, fetched again when a label asked for is not among them (made or
     /// renamed since they were fetched). A label to add that is still not there is gone.
     /// Blocking (network, when they are fetched).
-    fn labels_known(&self, add: &[&str], remove: &[&str]) -> Result<std::sync::Arc<Mailboxes>> {
+    pub(super) fn labels_known(
+        &self,
+        add: &[&str],
+        remove: &[&str],
+    ) -> Result<std::sync::Arc<Mailboxes>> {
         let mut mailboxes = self.mailboxes()?;
         let known = |m: &Mailboxes, label: &str| {
             matches!(label, "UNREAD" | "STARRED") || m.mailbox_of(label).is_some()

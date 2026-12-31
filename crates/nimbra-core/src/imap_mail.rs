@@ -12757,7 +12757,7 @@ fn with_message_id<S: Read + Write>(
 
 /// How many messages with one Message-ID are read to find the same one. Past these the
 /// message is sent: twice there is better than not at all.
-const SAME_MOST: usize = 5;
+pub(crate) const SAME_MOST: usize = 5;
 
 /// The first of `uids` in the selected folder that is the message `raw` (its headers read
 /// as `head`), not only one with its Message-ID: the sender writes that, and some give it to
@@ -12785,7 +12785,7 @@ fn same_message<S: Read + Write>(
 /// Whether `there` is the message `raw`: sent by the same person at the same time, with the
 /// same subject and body. The other headers may differ, as each server on the way to an
 /// account adds its own.
-fn same_mail(there: &[u8], raw: &[u8], head: &crate::mime::Headers) -> bool {
+pub(crate) fn same_mail(there: &[u8], raw: &[u8], head: &crate::mime::Headers) -> bool {
     crate::mime::headers(there).is_some_and(|other| {
         other.timestamp_ms == head.timestamp_ms
             && other.from.address == head.from.address

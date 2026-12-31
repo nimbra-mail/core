@@ -88,6 +88,11 @@ pub(crate) struct Model {
     /// The next `Email/import` refuses its emails with this type, as a server over its
     /// quota does (`overQuota`).
     pub(crate) refuse_import: Option<&'static str>,
+    /// `Email/import` refuses a message the account already has, naming that one
+    /// (`alreadyExists`), as Fastmail does.
+    pub(crate) one_copy: bool,
+    /// The `header` filter finds nothing by Message-ID, as on Stalwart.
+    pub(crate) no_message_id_search: bool,
     pub(crate) max_mailboxes: Option<u64>,
     /// Every API request's method calls.
     pub(crate) requests: Vec<Value>,
@@ -845,7 +850,7 @@ fn query_ids(model: &Model, args: &Value) -> Vec<String> {
     let mut mails: Vec<&Mail> = model
         .emails
         .values()
-        .filter(|m| matches(m, &filter))
+        .filter(|m| matches(m, &filter, model.no_message_id_search))
         .collect();
     mails.sort_by(|a, b| b.received.cmp(&a.received).then(b.id.cmp(&a.id)));
     if args["collapseThreads"].as_bool() == Some(true) {
@@ -960,10 +965,12 @@ fn email_json(mail: &Mail, properties: &[String]) -> Value {
     Value::Object(out)
 }
 
-fn matches(mail: &Mail, filter: &Value) -> bool {
+fn matches(mail: &Mail, filter: &Value, no_message_id_search: bool) -> bool {
     if let Some(operator) = filter.get("operator").and_then(Value::as_str) {
         let conditions = filter["conditions"].as_array().cloned().unwrap_or_default();
-        let each = conditions.iter().map(|c| matches(mail, c));
+        let each = conditions
+            .iter()
+            .map(|c| matches(mail, c, no_message_id_search));
         return match operator {
             "AND" => each.collect::<Vec<_>>().into_iter().all(|b| b),
             "OR" => each.collect::<Vec<_>>().into_iter().any(|b| b),
@@ -1016,6 +1023,9 @@ fn matches(mail: &Mail, filter: &Value) -> bool {
                 "header" => {
                     let name = value[0].as_str().unwrap_or_default().to_lowercase();
                     let want = value[1].as_str().unwrap_or_default().to_lowercase();
+                    if name == "message-id" && no_message_id_search {
+                        return false;
+                    }
                     text.lines().any(|line| {
                         line.split_once(':').is_some_and(|(n, v)| {
                             n.trim().eq_ignore_ascii_case(&name) && v.trim().contains(&want)
@@ -1411,7 +1421,19 @@ fn method(
                     .map(|(k, _)| k.clone())
                     .collect();
                 let keywords: Vec<&str> = keywords.iter().map(String::as_str).collect();
-                let received = 2_000_000_000 + model.next as i64;
+                let same = model.blobs.get(&blob).and_then(|raw| {
+                    let kept = model.emails.values().find(|mail| &mail.raw == raw);
+                    kept.map(|mail| mail.id.clone())
+                });
+                if let Some(existing) = same.filter(|_| model.one_copy) {
+                    out["notCreated"][&creation] =
+                        json!({ "type": "alreadyExists", "existingId": existing });
+                    continue;
+                }
+                let received = spec["receivedAt"]
+                    .as_str()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .map_or(2_000_000_000 + model.next as i64, |at| at.timestamp());
                 let id = model.import(&blob, &mailboxes, &keywords, received);
                 created.insert(creation.clone(), id.clone());
                 let thread = model.emails[&id].thread.clone();

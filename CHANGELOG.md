@@ -11,6 +11,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Fixed
 
 - **A suggested person is never shown under someone else's address.** A sender can write any text as their name, an email address too, so a suggestion could read as an address the user knows while the mail went to the sender's own. A name that holds an address other than the person's own is no longer kept, shown or matched (`suggest`, `rank`, `people`, `name_of`), also where it was kept before. Thanks, [kurrat](https://github.com/kurrat).
+- **A JMAP account takes a message from another account.** `Provider::import_message` now works over JMAP too (Fastmail, Stalwart): the message is uploaded and imported into the mailbox with `$seen`, `$flagged` and `receivedAt` as it was read, starred and received. The mailbox is looked in first, also by sender and subject for servers that do not search the Message-ID, and what is found is compared whole, so asking again makes no second copy. Where the server keeps one copy of a message in the account (`alreadyExists`), that one is put in the mailbox too, out of Trash and Spam. It is not told as new mail. A shared account's mailbox refuses with `OtherMailbox`.
 
 ## [0.1.145] - 2026-12-30
 

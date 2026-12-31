@@ -5,7 +5,7 @@
 //! of. The index (`Index`, the store's "jmap-index" record) holds the thread of each
 //! message read here, and, for mail moved to Trash or Spam, the mailboxes it was in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -127,6 +127,14 @@ fn keep_newest<T>(map: &mut HashMap<String, (T, u64)>, keep: usize) {
 }
 
 /// `Mailbox/get` of every mailbox, with what the sidebar shows of each.
+/// Whether `email`, new in the change feed, was put here from another account
+/// (`Client::import`), and so is not new mail: one being put, by its Message-ID, or one
+/// just put, by its id, which is then forgotten.
+fn put_here(putting: &mut HashSet<String>, email: &Email) -> bool {
+    putting.remove(&email.id)
+        || (email.message_id.as_ref()).is_some_and(|id| putting.contains(&format!("<{id}>")))
+}
+
 fn mailbox_query(account: &str) -> Value {
     json!({
         "accountId": account,
@@ -351,7 +359,7 @@ impl Client {
                 "Email/get",
                 json!({ "accountId": account,
                     "#ids": back(&changed, "Email/changes", "/created"),
-                    "properties": ["id", "threadId", "mailboxIds", "keywords"] }),
+                    "properties": ["id", "threadId", "mailboxIds", "keywords", "messageId"] }),
             );
             let updated = batch.add(
                 "Email/get",
@@ -385,6 +393,9 @@ impl Client {
                     let arrived = inbox.as_deref().is_some_and(|inbox| email.is_in(inbox))
                         && !email.has(mapping::SEEN)
                         && !mailboxes.own_copy(email);
+                    if put_here(&mut self.putting.lock().unwrap(), email) {
+                        continue;
+                    }
                     if arrived {
                         add(&mut changes.new_unread_inbox, &email.thread_id);
                     } else if !email.has(mapping::SEEN)

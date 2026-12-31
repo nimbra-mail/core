@@ -47,6 +47,7 @@ use crate::store::Store;
 
 mod discover;
 mod events;
+mod import;
 mod list;
 mod mapping;
 mod read;
@@ -1098,6 +1099,9 @@ pub struct Client {
     senders: Mutex<HashMap<String, HashSet<String>>>,
     /// Threads sorted anew since the last look at what changed, told with it (`history`).
     told: Mutex<Vec<String>>,
+    /// Messages being put here from another account, by Message-ID, and those just put
+    /// here, by id, until the change feed names them: not new mail (`import`).
+    putting: Mutex<HashSet<String>>,
 }
 
 impl Drop for Client {
@@ -1142,6 +1146,7 @@ impl Client {
             split: std::sync::atomic::AtomicBool::new(false),
             senders: Mutex::default(),
             told: Mutex::default(),
+            putting: Mutex::default(),
         }
     }
 
@@ -1553,6 +1558,17 @@ impl Provider for Client {
         }
         crate::mime::attachment(&raw.0, attachment_id, &self.keys())
             .ok_or_else(|| anyhow!("That attachment is not in the message any more."))
+    }
+
+    /// Into one of the account's own mailboxes (`Client::import`); a shared account's
+    /// refuses with `OtherMailbox`.
+    fn import_message(
+        &self,
+        raw: &[u8],
+        label: &str,
+        state: &crate::mail::Carried,
+    ) -> Result<String> {
+        self.import(raw, label, state)
     }
 
     /// As labels added and removed (`write::labels_of`): in a shared account, its own
