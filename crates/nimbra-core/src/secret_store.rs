@@ -98,12 +98,15 @@ fn system_store() -> keyring_core::Result<std::sync::Arc<keyring_core::Credentia
     Ok(windows_native_keyring_store::Store::new()?)
 }
 
-/// The Secret Service, with the items keyring 3 made (`linux::Keyring3`).
+/// The Secret Service, with the items keyring 3 made (`linux::Keyring3`), opened again when
+/// it is started anew (`linux::Reopening`).
 #[cfg(target_os = "linux")]
 fn system_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
-    Ok(std::sync::Arc::new(linux::Keyring3(
-        zbus_secret_service_keyring_store::Store::new()?,
-    )))
+    Ok(std::sync::Arc::new(linux::Reopening::new(|| {
+        Ok(std::sync::Arc::new(linux::Keyring3(
+            zbus_secret_service_keyring_store::Store::new()?,
+        )))
+    })?))
 }
 
 /// No store of the system's: the app gives its own (`SecretStore` on Android).
@@ -119,9 +122,183 @@ fn system_store() -> keyring_core::Result<std::sync::Arc<keyring_core::Credentia
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use keyring_core::api::CredentialStoreApi;
+    use keyring_core::api::{CredentialApi, CredentialStoreApi};
+    use keyring_core::{Credential, CredentialStore, Entry, Error, Result};
     use std::collections::HashMap;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    type Open = dyn Fn() -> Result<Arc<CredentialStore>> + Send + Sync;
+
+    /// A Secret Service store that outlives the service. Secrets travel in a session the
+    /// service gives when the store opens, and one started again (GNOME Keyring or KWallet
+    /// restarted, or one in place of the other) knows none from before: every save and read
+    /// was refused until the app was started again. A use refused for its session opens the
+    /// store again and is made once more; the service did nothing with the refused one.
+    pub(super) struct Reopening(Arc<Shared>);
+
+    struct Shared {
+        open: Box<Open>,
+        store: Mutex<Arc<CredentialStore>>,
+    }
+
+    impl Reopening {
+        pub(super) fn new(
+            open: impl Fn() -> Result<Arc<CredentialStore>> + Send + Sync + 'static,
+        ) -> Result<Self> {
+            let store = Mutex::new(open()?);
+            Ok(Self(Arc::new(Shared {
+                open: Box::new(open),
+                store,
+            })))
+        }
+    }
+
+    impl Shared {
+        fn store(&self) -> Arc<CredentialStore> {
+            self.store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+
+        /// The store opened again in place of `lost`, or the one another use already
+        /// opened.
+        fn reopened(&self, lost: &Arc<CredentialStore>) -> Result<Arc<CredentialStore>> {
+            let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            if Arc::ptr_eq(&store, lost) {
+                *store = (self.open)()?;
+            }
+            Ok(store.clone())
+        }
+
+        fn with<T>(&self, run: impl Fn(&CredentialStore) -> Result<T>) -> Result<T> {
+            let store = self.store();
+            match run(store.as_ref()) {
+                Err(error) if session_lost(&error) => run(self.reopened(&store)?.as_ref()),
+                done => done,
+            }
+        }
+    }
+
+    /// Whether the service refused a use because it does not know the session: GNOME
+    /// Keyring by the error's name, KWallet by its words (under a general name).
+    pub(super) fn session_lost(error: &Error) -> bool {
+        let Error::PlatformFailure(cause) = error else {
+            return false;
+        };
+        let cause = cause.to_string();
+        cause.contains("org.freedesktop.Secret.Error.NoSession")
+            || cause.contains("Can't find session")
+    }
+
+    impl CredentialStoreApi for Reopening {
+        fn vendor(&self) -> String {
+            self.0.store().vendor()
+        }
+
+        fn id(&self) -> String {
+            self.0.store().id()
+        }
+
+        fn build(
+            &self,
+            service: &str,
+            user: &str,
+            modifiers: Option<&HashMap<&str, &str>>,
+        ) -> Result<Entry> {
+            // Refuses here what the store refuses.
+            self.0.store().build(service, user, modifiers)?;
+            Ok(Entry::new_with_credential(Arc::new(Item {
+                shared: self.0.clone(),
+                service: service.to_string(),
+                user: user.to_string(),
+                modifiers: modifiers
+                    .into_iter()
+                    .flatten()
+                    .map(|(key, value)| (key.to_string(), value.to_string()))
+                    .collect(),
+            })))
+        }
+
+        fn search(&self, spec: &HashMap<&str, &str>) -> Result<Vec<Entry>> {
+            self.0.with(|store| store.search(spec))
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn persistence(&self) -> keyring_core::CredentialPersistence {
+            self.0.store().persistence()
+        }
+
+        fn debug_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.store().debug_fmt(f)
+        }
+    }
+
+    /// A credential of `Reopening`, made in the store as it is at each use.
+    struct Item {
+        shared: Arc<Shared>,
+        service: String,
+        user: String,
+        modifiers: HashMap<String, String>,
+    }
+
+    impl Item {
+        fn with<T>(&self, run: impl Fn(&Entry) -> Result<T>) -> Result<T> {
+            let modifiers = self
+                .modifiers
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            self.shared
+                .with(|store| run(&store.build(&self.service, &self.user, Some(&modifiers))?))
+        }
+    }
+
+    impl CredentialApi for Item {
+        fn set_secret(&self, secret: &[u8]) -> Result<()> {
+            self.with(|entry| entry.set_secret(secret))
+        }
+
+        fn get_secret(&self) -> Result<Vec<u8>> {
+            self.with(Entry::get_secret)
+        }
+
+        fn get_attributes(&self) -> Result<HashMap<String, String>> {
+            self.with(Entry::get_attributes)
+        }
+
+        fn update_attributes(&self, attributes: &HashMap<&str, &str>) -> Result<()> {
+            self.with(|entry| entry.update_attributes(attributes))
+        }
+
+        fn delete_credential(&self) -> Result<()> {
+            self.with(Entry::delete_credential)
+        }
+
+        /// Itself, when there is one: it finds its item in the store at each use.
+        fn get_credential(&self) -> Result<Option<Arc<Credential>>> {
+            self.with(|entry| entry.get_credential().map(|_| None))
+        }
+
+        fn get_specifiers(&self) -> Option<(String, String)> {
+            Some((self.service.clone(), self.user.clone()))
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        /// Never the secret: only what names it.
+        fn debug_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Item")
+                .field("service", &self.service)
+                .field("user", &self.user)
+                .finish()
+        }
+    }
 
     /// The Secret Service store, finding and making items as keyring 3 did. keyring 3 gave
     /// every item the attribute `target` "default" and looked items up by `target`,
@@ -343,6 +520,96 @@ mod tests {
 
         // Ended without saying so (an error): the store's own error is the answer.
         assert!(started_within(wait, |_| {}));
+    }
+
+    /// Saves and reads across a restart of a real GNOME Keyring, which the script runs on a
+    /// bus and in a home of its own: `scripts/test-keyring-restart.sh`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "restarts the keyring: only through scripts/test-keyring-restart.sh"]
+    fn a_restarted_keyring_saves_and_reads() {
+        let restart = std::env::var("NIMBRA_TEST_KEYRING_RESTART")
+            .expect("run through scripts/test-keyring-restart.sh");
+        let restart = || {
+            let done = std::process::Command::new(&restart).status().unwrap();
+            assert!(done.success());
+        };
+        let store = system_store().unwrap();
+        let entry = |user: &str| store.build("nimbra-test", user, None).unwrap();
+        let held = entry("held");
+        held.set_password("before").unwrap();
+        assert_eq!(held.get_password().unwrap(), "before");
+
+        // A new item, an item there already, and a read, each the first use after one.
+        restart();
+        entry("new").set_password("made after").unwrap();
+        restart();
+        held.set_password("after").unwrap();
+        restart();
+        assert_eq!(held.get_password().unwrap(), "after");
+        assert_eq!(entry("new").get_password().unwrap(), "made after");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_store_whose_session_is_lost_is_opened_again_once() {
+        use keyring_core::{CredentialStore, Entry, Error, Result, api::CredentialStoreApi};
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        /// A store whose every search is refused with `0`, or finds nothing.
+        struct Fake(Option<&'static str>);
+        impl CredentialStoreApi for Fake {
+            fn vendor(&self) -> String {
+                String::new()
+            }
+            fn id(&self) -> String {
+                String::new()
+            }
+            fn build(&self, _: &str, _: &str, _: Option<&HashMap<&str, &str>>) -> Result<Entry> {
+                Err(Error::NoEntry)
+            }
+            fn search(&self, _: &HashMap<&str, &str>) -> Result<Vec<Entry>> {
+                match self.0 {
+                    Some(refused) => Err(Error::PlatformFailure(refused.into())),
+                    None => Ok(Vec::new()),
+                }
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+        // How many times a store refusing with `first`, then `then`, is opened by a search,
+        // and whether the search went through.
+        let search = |first: Option<&'static str>, then: Option<&'static str>| {
+            let opened = Arc::new(AtomicUsize::new(0));
+            let count = opened.clone();
+            let store = linux::Reopening::new(move || {
+                let first_time = count.fetch_add(1, Ordering::SeqCst) == 0;
+                let store: Arc<CredentialStore> =
+                    Arc::new(Fake(if first_time { first } else { then }));
+                Ok(store)
+            })
+            .unwrap();
+            let went = store.search(&HashMap::new()).is_ok();
+            (opened.load(Ordering::SeqCst), went)
+        };
+        let gnome = Some(
+            "zbus error: org.freedesktop.Secret.Error.NoSession: The session wrapping the \
+             secret does not exist",
+        );
+        let kwallet = Some(
+            "zbus error: org.freedesktop.DBus.Error.UnknownObject: Can't find session \
+             /org/freedesktop/secrets/session/1",
+        );
+        assert_eq!(search(None, None), (1, true));
+        assert_eq!(search(gnome, None), (2, true));
+        assert_eq!(search(kwallet, None), (2, true));
+        // Still refused by the new one: told, not tried for ever.
+        assert_eq!(search(gnome, gnome), (2, false));
+        // Any other refusal is not the session's.
+        assert_eq!(search(Some("SS error: prompt dismissed"), None), (1, false));
     }
 
     #[test]
