@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+
+- **High importance.** A message can be sent and saved as a draft as of high importance (`Outgoing::urgent`, `OutgoingMessage.urgent`): it goes out with `Importance: high` and `X-Priority: 1`, which other mail apps mark. A draft opened again still has it (`Draft::urgent`, `DraftMessage.urgent`). A row says when its conversation's latest message came so (`Summary::urgent`, `listing::Row::urgent`, `ThreadRow.urgent`), on every kind of account. Rows kept from before say nothing until they are listed again. **Breaking** for code that builds these structs field by field.
+
 ## [0.1.149] - 2027-01-01
 
 ### Fixed

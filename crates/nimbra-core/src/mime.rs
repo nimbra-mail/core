@@ -46,6 +46,8 @@ pub struct Headers {
     pub delivered_to: Vec<String>,
     /// What its headers say it is (`sorting::shape`).
     pub shape: crate::sorting::Shape,
+    /// Of high importance (`mail::urgent`).
+    pub urgent: bool,
 }
 
 /// One whole message. `message_key` is the backend's id for it, carried by its attachments.
@@ -276,6 +278,7 @@ pub fn draft(
             message_id,
         }),
         protection,
+        urgent: crate::mail::urgent(|name| header_raw(&parsed, name)),
     })
 }
 
@@ -310,6 +313,7 @@ pub fn headers(raw_header_bytes: &[u8]) -> Option<Headers> {
         authentication: authentication_results(&parsed),
         delivered_to: delivered_to(&parsed),
         shape,
+        urgent: crate::mail::urgent(|name| header_raw(&parsed, name)),
     })
 }
 

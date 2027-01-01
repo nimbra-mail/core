@@ -346,6 +346,7 @@ impl Fake {
             message_ids: Vec::new(),
             has_attachments: None,
             has_invite: None,
+            urgent: false,
             people: Vec::new(),
             shapes: Vec::new(),
         }
@@ -1013,6 +1014,7 @@ impl Provider for Fake {
             html: out.html,
             reply: out.reply,
             protection: out.protection,
+            urgent: out.urgent,
         })
     }
     /// Over a draft that is gone (sent or discarded) it fails with `DraftGone`, as Gmail's

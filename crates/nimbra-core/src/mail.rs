@@ -860,6 +860,8 @@ pub struct Draft {
     pub reply: Option<ReplyTo>,
     /// The protection it was saved asking for (S/MIME or OpenPGP).
     pub protection: crate::smime::Protection,
+    /// Saved as of high importance (`Outgoing::urgent`).
+    pub urgent: bool,
 }
 
 impl From<&Draft> for Outgoing {
@@ -884,6 +886,7 @@ impl From<&Draft> for Outgoing {
             from: draft.from.clone(),
             reply_to: None,
             protection: draft.protection,
+            urgent: draft.urgent,
         }
     }
 }
@@ -1005,6 +1008,28 @@ pub struct Outgoing {
     /// Signed and/or encrypted, with S/MIME or OpenPGP (`protection::seal`).
     #[serde(default)]
     pub protection: crate::smime::Protection,
+    /// Of high importance, which the recipient's app marks (`URGENT_HEADERS`).
+    #[serde(default)]
+    pub urgent: bool,
+}
+
+/// What a message of high importance says: Importance (RFC 2156), which Outlook reads and
+/// writes, and the older X-Priority, which other apps do.
+pub(crate) const URGENT_HEADERS: &str = "Importance: high\r\nX-Priority: 1\r\n";
+
+/// Whether a message's sender marked it as of high importance. `header` reads one of its
+/// headers, `None` when missing. Importance decides where it is written: some apps put
+/// "X-Priority: 1" beside "Importance: normal".
+pub(crate) fn urgent<'a>(header: impl Fn(&str) -> Option<&'a str>) -> bool {
+    let value = |name| header(name).map(str::trim).filter(|v| !v.is_empty());
+    match value("Importance") {
+        Some(importance) => importance.eq_ignore_ascii_case("high"),
+        // "1", "2 (High)".
+        None => value("X-Priority").is_some_and(|p| {
+            let digits = p.split(|c: char| !c.is_ascii_digit()).next();
+            matches!(digits, Some("1" | "2"))
+        }),
+    }
 }
 
 /// A file to attach, read into memory.
@@ -1566,6 +1591,9 @@ impl Outgoing {
                 "References: {}\r\n",
                 reply.references_header().join("\r\n ")
             ));
+        }
+        if self.urgent {
+            message.push_str(URGENT_HEADERS);
         }
         if draft && self.protection.any() {
             message.push_str(&format!(
@@ -2791,6 +2819,10 @@ pub struct Summary {
     /// as `has_attachments` is (Gmail: `filename:ics`).
     #[serde(default)]
     pub has_invite: Option<bool>,
+    /// Whether the latest message's sender marked it as of high importance (`urgent`). False
+    /// for rows kept before it was read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgent: bool,
     /// Who each message was from and to, for address suggestions (`contacts.rs`), which
     /// learn them as the row is fetched. Not kept with the row: what was learnt is kept.
     #[serde(skip)]
@@ -4368,6 +4400,7 @@ mod tests {
                 html: None,
                 reply: None,
                 protection: Default::default(),
+                urgent: false,
             })
         };
         let files = kept_files(&outgoing, Some("draft"), download, draft).unwrap();
@@ -4585,6 +4618,56 @@ mod tests {
         )
         .unwrap();
         assert!(!text.contains("multipart/related"));
+    }
+
+    #[test]
+    fn high_importance_is_read_as_mail_apps_write_it() {
+        let read = |headers: &[(&str, &'static str)]| {
+            urgent(|name| headers.iter().find(|(n, _)| *n == name).map(|(_, v)| *v))
+        };
+        assert!(read(&[("Importance", "High")]));
+        assert!(read(&[("Importance", " high\r\n")]));
+        assert!(read(&[("X-Priority", "1")]));
+        assert!(read(&[("X-Priority", " 2 (High)")]));
+        assert!(!read(&[]));
+        assert!(!read(&[("Importance", "normal")]));
+        assert!(!read(&[("Importance", "low"), ("X-Priority", "5")]));
+        assert!(!read(&[("X-Priority", "3 (Normal)")]));
+        assert!(!read(&[("X-Priority", "10")]));
+        // Importance decides; an empty one says nothing.
+        assert!(!read(&[("Importance", "normal"), ("X-Priority", "1")]));
+        assert!(read(&[("Importance", ""), ("X-Priority", "1")]));
+    }
+
+    #[test]
+    fn a_message_of_high_importance_is_sent_and_saved_as_one() {
+        let keys = crate::smime::Keys::none();
+        let mail = |urgent| Outgoing {
+            to: "ben@example.com".into(),
+            subject: "Plan".into(),
+            body: "Today, please.".into(),
+            urgent,
+            ..Outgoing::default()
+        };
+        let text = |urgent, draft| {
+            let raw = mail(urgent).to_rfc822(draft, &[], &keys).unwrap();
+            String::from_utf8(raw).unwrap()
+        };
+        for draft in [false, true] {
+            let marked = text(true, draft);
+            assert!(marked.contains("\r\nImportance: high\r\nX-Priority: 1\r\n"));
+            assert!(crate::mime::headers(marked.as_bytes()).unwrap().urgent);
+            let plain = text(false, draft);
+            assert!(!plain.contains("Importance") && !plain.contains("X-Priority"));
+            assert!(!crate::mime::headers(plain.as_bytes()).unwrap().urgent);
+        }
+        // Opened again, a draft still is one, and is sent as one.
+        let draft = crate::mime::draft(text(true, true).as_bytes(), "d", "d", "", &keys).unwrap();
+        assert!(draft.urgent && Outgoing::from(&draft).urgent);
+        // One kept to be sent before this was: not marked.
+        let mut kept = serde_json::to_value(mail(true)).unwrap();
+        kept.as_object_mut().unwrap().remove("urgent");
+        assert!(!serde_json::from_value::<Outgoing>(kept).unwrap().urgent);
     }
 
     #[test]

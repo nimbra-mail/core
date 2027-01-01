@@ -1614,11 +1614,13 @@ fn forget_misnamed(connection: &mut Connection) -> Result<()> {
 /// NULL when not known), `message_id` (the latest message's Message-ID, from
 /// `Summary::message_ids`, for a link to the row), `people` (`Row::cast`, as JSON),
 /// `decrypted` (`Decrypted`, as JSON), `received_ms` (`Summary::received_ms`),
-/// `arrived_ms` (`Summary::arrived_ms`) and `proof` (`Summary::proof`, `proof_text`).
+/// `arrived_ms` (`Summary::arrived_ms`), `proof` (`Summary::proof`, `proof_text`) and
+/// `urgent` (`Summary::urgent`).
 /// Columns older versions do not name, so the database still opens in them. Rows kept
 /// before them are NULL: the flags until an app asks for them (`attachment_flags`), as it
 /// does for any row shown that does not know; the Message-ID and people until the row is
-/// listed again, and the proof until then too. What was decrypted is filled in at once (`keep_decrypted`).
+/// listed again, and the proof and the importance until then too. What was decrypted is
+/// filled in at once (`keep_decrypted`).
 fn keep_columns(connection: &mut Connection) -> Result<()> {
     for (column, kind) in [
         ("attachments", "INTEGER"),
@@ -1629,6 +1631,7 @@ fn keep_columns(connection: &mut Connection) -> Result<()> {
         ("received_ms", "INTEGER"),
         ("arrived_ms", "INTEGER"),
         ("proof", "TEXT"),
+        ("urgent", "INTEGER"),
     ] {
         let has: bool = connection.query_row(
             "SELECT count(*) > 0 FROM pragma_table_info('threads') WHERE name = ?1",
@@ -2677,7 +2680,7 @@ const COLUMNS: &str = "t.rowid, t.id, t.sender, t.sender_address, t.brand_domain
     c.snippet, c.message_count, c.data, c.html, t.authenticity, t.attachments, t.invite,
     t.message_id, t.people, t.decrypted,
     (SELECT json_group_array(m.message_id) FROM message_ids m WHERE m.thread = t.rowid),
-    t.received_ms, t.arrived_ms, t.proof";
+    t.received_ms, t.arrived_ms, t.proof, t.urgent";
 
 /// What `MailStore::kept` asks: how many conversations, their messages, the oldest's time.
 fn kept_sql() -> String {
@@ -2859,6 +2862,7 @@ fn read_stored(row: &rusqlite::Row) -> rusqlite::Result<Kept> {
             },
             has_attachments: row.get::<_, Option<i64>>(22)?.map(|n| n != 0),
             has_invite: row.get::<_, Option<i64>>(23)?.map(|n| n != 0),
+            urgent: row.get::<_, Option<bool>>(31)?.unwrap_or(false),
             people: Vec::new(),
             shapes: Vec::new(),
         },
@@ -3033,13 +3037,13 @@ fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str
         "INSERT INTO threads (id, sender, sender_address, brand_domain, recipient,
            recipient_address, subject, snippet, timestamp_ms, message_count, unread, starred,
            labels, message_labels, senders, fetched_ms, authenticity, attachments,
-           invite, message_id, people, received_ms, arrived_ms, proof)
+           invite, message_id, people, received_ms, arrived_ms, proof, urgent)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-           ?19, ?20, ?21, ?22, ?23, ?25)
+           ?19, ?20, ?21, ?22, ?23, ?25, ?26)
          ON CONFLICT (id) DO UPDATE SET
            sender = excluded.sender, sender_address = excluded.sender_address,
            brand_domain = excluded.brand_domain, authenticity = excluded.authenticity,
-           proof = excluded.proof,
+           proof = excluded.proof, urgent = excluded.urgent,
            recipient = coalesce(excluded.recipient, recipient),
            recipient_address = coalesce(excluded.recipient_address, recipient_address),
            subject = excluded.subject, snippet = excluded.snippet,
@@ -3106,6 +3110,7 @@ fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str
             summary.arrived_ms,
             previewed_again,
             proof_text(summary.proof),
+            summary.urgent,
         ],
         |row| row.get(0),
     )?;

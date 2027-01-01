@@ -1090,6 +1090,37 @@ fn a_row_tells_an_invitation_from_the_files_beside_it() {
 }
 
 #[test]
+fn a_row_says_when_its_latest_message_is_of_high_importance() {
+    let fake = Fake::start();
+    let inbox = |id: &str, subject: &str, more: &str, at: i64| {
+        let raw = message(
+            &format!("{id}@x.test"),
+            "ana@x.test",
+            ME,
+            subject,
+            more,
+            "Hi",
+        );
+        fake.deliver(&raw, "inbox", &[], at);
+    };
+    inbox("u1", "Plan", "Importance: high\r\nX-Priority: 1\r\n", 1_000);
+    inbox("u2", "Lunch", "", 2_000);
+    // Answered since, as any other.
+    inbox("u3", "Budget", "X-Priority: 1 (Highest)\r\n", 3_000);
+    inbox("u4", "Re: Budget", "In-Reply-To: <u3@x.test>\r\n", 4_000);
+    let (rows, _) = fake
+        .client()
+        .threads_page(View::Inbox, None, 10, None)
+        .unwrap();
+    let marked: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.urgent)
+        .map(|r| r.subject.as_str())
+        .collect();
+    assert_eq!((rows.len(), marked), (3, vec!["Plan"]));
+}
+
+#[test]
 fn a_thread_is_read_from_its_raw_mail_with_its_attachments() {
     let fake = Fake::start();
     let raw = "Message-ID: <f1@x.test>\r\nFrom: Ana <ana@x.test>\r\nTo: me@example.com\r\nSubject: Files\r\nDate: Thu, 3 Dec 2026 10:00:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n--b\r\nContent-Type: text/plain; name=\"notes.txt\"\r\nContent-Disposition: attachment; filename=\"notes.txt\"\r\n\r\nthe notes\r\n--b--\r\n";

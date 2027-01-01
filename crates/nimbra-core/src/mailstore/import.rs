@@ -58,6 +58,7 @@ fn summary_of(row: &Row) -> Option<Summary> {
         message_ids: Vec::new(),
         has_attachments: row.has_attachments,
         has_invite: row.has_invite,
+        urgent: row.urgent,
         people: Vec::new(),
         shapes: Vec::new(),
     })

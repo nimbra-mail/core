@@ -2872,6 +2872,7 @@ impl Client {
             protection: crate::protection::protection_of(
                 message.header(crate::protection::PROTECTION_HEADER),
             ),
+            urgent: message.urgent(),
         })
     }
 
@@ -4345,6 +4346,9 @@ const METADATA: &[(&str, &str)] = &[
     ("metadataHeaders", "X-MSYS-API"),
     ("metadataHeaders", "X-MarketoID"),
     ("metadataHeaders", "Reply-To"),
+    // What `mail::urgent` reads.
+    ("metadataHeaders", "Importance"),
+    ("metadataHeaders", "X-Priority"),
     (
         "fields",
         "id,messages(snippet,labelIds,internalDate,payload/headers)",
@@ -4739,6 +4743,7 @@ fn summary_of(thread: Thread, recipient: bool) -> Summary {
         // Not in the metadata: asked for a run of rows at a time (`Client::attachment_flags`).
         has_attachments: None,
         has_invite: None,
+        urgent: last.is_some_and(RawMessage::urgent),
         people: thread.messages.iter().map(met).collect(),
         shapes: thread.messages.iter().map(shape_of).collect(),
     }
@@ -5142,6 +5147,12 @@ fn is_own_copy(label_ids: &[String]) -> bool {
 }
 
 impl RawMessage {
+    /// Of high importance (`mail::urgent`), when its headers were asked for (`METADATA`).
+    fn urgent(&self) -> bool {
+        let header = |name: &str| self.payload.as_ref().and_then(|part| part.header(name));
+        crate::mail::urgent(header)
+    }
+
     /// Whether it is signed or encrypted as a whole, with S/MIME or OpenPGP: told apart by
     /// its whole `Content-Type` (`protocol`), which `mimeType` leaves out.
     fn is_protected(&self) -> bool {
@@ -6104,10 +6115,17 @@ mod tests {
         assert!(row.unread && !row.starred && row.message_count == 1);
         assert_eq!(row.senders, ["ana@example.com"]);
         assert_eq!(row.arrived_ms, Some(1_764_000_000_000));
+        assert!(!row.urgent);
+        let marked = metadata_json("a1", "Lunch").replace(
+            r#"{"name":"Subject""#,
+            r#"{"name":"Importance","value":"high"},{"name":"Subject""#,
+        );
+        assert!(summary_of(serde_json::from_str(&marked).unwrap(), false).urgent);
         // The path a batch asks for: the same query as `summary`, fields included.
         let path = metadata_path("a1");
         assert!(path.starts_with("/gmail/v1/users/me/threads/a1?format=metadata&"));
         assert!(path.contains("metadataHeaders=Authentication-Results"));
+        assert!(path.contains("metadataHeaders=Importance&metadataHeaders=X-Priority"));
         assert!(path.contains(
             "fields=id%2Cmessages%28snippet%2ClabelIds%2CinternalDate%2Cpayload%2Fheaders%29"
         ));
@@ -6688,6 +6706,7 @@ mod tests {
             message_ids: Vec::new(),
             has_attachments: None,
             has_invite: None,
+            urgent: false,
             people: Vec::new(),
             shapes: Vec::new(),
         };
@@ -6878,6 +6897,7 @@ mod tests {
             message_ids: Vec::new(),
             has_attachments: None,
             has_invite: None,
+            urgent: false,
             people: Vec::new(),
             shapes: Vec::new(),
         };

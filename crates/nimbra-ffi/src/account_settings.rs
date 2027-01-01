@@ -633,6 +633,7 @@ mod tests {
             from: None,
             reply_to: None,
             protection: None,
+            urgent: false,
         }
     }
 

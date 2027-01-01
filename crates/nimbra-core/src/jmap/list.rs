@@ -892,6 +892,7 @@ pub(crate) fn row(
             .collect(),
         has_attachments,
         has_invite,
+        urgent: latest.is_some_and(|m| m.urgent),
         people,
         shapes: messages.iter().map(|m| Some(m.shape)).collect(),
     }

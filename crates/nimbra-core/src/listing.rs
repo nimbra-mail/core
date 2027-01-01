@@ -327,6 +327,9 @@ pub struct Row {
     pub has_attachments: Option<bool>,
     /// Whether any of its messages carries an invitation (`Summary::has_invite`).
     pub has_invite: Option<bool>,
+    /// Whether the latest message is of high importance (`Summary::urgent`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub urgent: bool,
     pub subject: String,
     pub snippet: String,
     /// How many messages, as shown beside the row when there is more than one.
@@ -439,6 +442,7 @@ impl Row {
             proof: summary.proof,
             has_attachments: summary.has_attachments,
             has_invite: summary.has_invite,
+            urgent: summary.urgent,
             subject: summary.subject,
             snippet: summary.snippet,
             timestamp_ms: summary.timestamp_ms,
@@ -2686,6 +2690,7 @@ mod tests {
             message_ids: Vec::new(),
             has_attachments: None,
             has_invite: None,
+            urgent: false,
             people: Vec::new(),
             shapes: Vec::new(),
         }

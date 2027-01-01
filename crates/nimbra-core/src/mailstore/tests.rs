@@ -3594,6 +3594,7 @@ fn a_threads_authenticity_is_kept_and_read_back() {
         threads[0].authenticity = Authenticity::Pass;
         threads[0].brand_domain = Some("example.com".into());
         threads[0].proof = crate::mail::Proof::Sender;
+        threads[0].urgent = true;
         threads[1].authenticity = Authenticity::Fail;
     }
     page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
@@ -3619,13 +3620,20 @@ fn a_threads_authenticity_is_kept_and_read_back() {
         proofs(&db.page(View::Inbox, None, None, 10).unwrap().rows),
         want_proofs
     );
+    let urgent = |rows: &[Row]| -> Vec<bool> { rows.iter().map(|r| r.urgent).collect() };
+    assert_eq!(
+        urgent(&db.page(View::Inbox, None, None, 10).unwrap().rows),
+        [true, false, false]
+    );
     // A row changed through the feed keeps what the server now says.
     fake.offline.store(false, Ordering::SeqCst);
     fake.threads.lock().unwrap()[1].authenticity = Authenticity::Pass;
+    fake.threads.lock().unwrap()[1].urgent = true;
     changed(&fake, &["b"]);
     sync(&*fake, &db, &[]).unwrap();
     let inbox = db.page(View::Inbox, None, None, 10).unwrap();
     assert_eq!(inbox.rows[1].authenticity, Authenticity::Pass);
+    assert_eq!(urgent(&inbox.rows), [true, true, false]);
     // Sent names the recipient: the sender's say does not stand for them.
     fake.threads.lock().unwrap()[0].sender = "Recipient".into();
     page(&*fake, &db, View::Sent, None, None, 10).unwrap();

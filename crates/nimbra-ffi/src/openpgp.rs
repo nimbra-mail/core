@@ -389,6 +389,7 @@ mod tests {
             reply: None,
             from: None,
             reply_to: None,
+            urgent: false,
             protection: Some(crate::security::MessageProtection {
                 sign: true,
                 encrypt,
