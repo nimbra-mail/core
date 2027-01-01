@@ -7,6 +7,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Added
 
 - **A snooze can leave its conversation in the inbox.** `Snooze` has a new field `keep` (`kept_in_place`): a reminder that puts nothing away. At its time the conversation is unread in the inbox, also when someone replied meanwhile, unless it waits for a reply (`no_reply`); one in Trash or Spam is left there. `snooze::wake_item` brings back a kept snooze of either kind, and `Snooze::is_reminder` says whether it is listed in Reminders. Lists written before read as they were. **Breaking** for code that builds a `Snooze` field by field: set `keep` to `false`, or use `Snooze::new`. Thanks, [wbonis](https://github.com/wbonis).
+- **A setting for snoozes that stay in the inbox.** `Settings::snooze_keeps`, off unless turned on, and kept in a backup: an app's Snooze menu opens with "Keep in inbox" on.
 
 ### Changed
 
