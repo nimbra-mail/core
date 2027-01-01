@@ -18,19 +18,25 @@
 //!   search names a label that is gone (`in:Name`) does nothing, rather than guess.
 //! - A change that fails leaves the mail told about as any new mail, and is tried again by
 //!   the next sweep.
-//! - Nothing is asked of the server while an account has no filters. With some, what the
+//! - Starred senders (`Settings::starred_senders`, one list for every account) go the same
+//!   way: while they are on, their new mail gets a star with whatever the filters do to it,
+//!   unless it failed its sender's check (`Authenticity::Fail`).
+//! - Nothing is asked of the server while an account has no filters and no sender is
+//!   starred. With filters, what the
 //!   list of new mail already says (sender, subject, preview) settles most; only a filter
 //!   it cannot settle (words that may be in the text, recipients) reads that one message.
 
 use crate::listing;
 use crate::mail::{self, Change, Message, Summary};
 use crate::query::{self, Flag, Place, Query, What};
+use crate::settings::{Settings, StarredSender};
 use crate::store::Store;
 use anyhow::{Result, bail};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, PoisonError};
 
 /// The most filters an account keeps.
 pub const MAX: usize = 200;
@@ -163,6 +169,11 @@ pub struct Kept {
     /// (ms): the next looks at mail from then on, and a little before (`LOOK_BACK_MS`).
     #[serde(default)]
     swept_ms: i64,
+    /// When this device first looked at the account's new mail (ms): no star for a starred
+    /// sender goes on mail from before, which a new device or an account added again found
+    /// there.
+    #[serde(default)]
+    seen_ms: i64,
 }
 
 /// The account's filters, in order. Blocking (disk).
@@ -772,10 +783,53 @@ fn places_now(client: &mail::Client) -> Result<Vec<String>> {
     Ok(client.labels()?.into_iter().map(|l| l.id).collect())
 }
 
+/// Runs `f` on the starred senders new mail is judged by: `None` until Settings said
+/// (`know_starred`).
+fn with_starred<R>(f: impl FnOnce(&mut Option<Vec<StarredSender>>) -> R) -> R {
+    #[cfg(not(test))]
+    static STARRED: Mutex<Option<Vec<StarredSender>>> = Mutex::new(None);
+    // Each test has its own.
+    #[cfg(test)]
+    thread_local! {
+        static STARRED: &'static Mutex<Option<Vec<StarredSender>>> = Box::leak(Box::default());
+    }
+    #[cfg(not(test))]
+    return f(&mut STARRED.lock().unwrap_or_else(PoisonError::into_inner));
+    #[cfg(test)]
+    STARRED.with(|starred| f(&mut starred.lock().unwrap_or_else(PoisonError::into_inner)))
+}
+
+/// Takes the starred senders of `settings`, none while they are off: as they are saved
+/// (`saved`), or as read from the file, which counts only before any save, as a newer list
+/// may still be on its way to the disk.
+pub(crate) fn know_starred(settings: &Settings, saved: bool) {
+    with_starred(|starred| {
+        if saved || starred.is_none() {
+            let on = settings.starred_senders_on;
+            *starred = Some(if on {
+                settings.starred_senders.clone()
+            } else {
+                Vec::new()
+            });
+        }
+    });
+}
+
+fn starred_now() -> Vec<StarredSender> {
+    with_starred(|starred| starred.clone().unwrap_or_default())
+}
+
+/// Whether new mail of any sender is to be starred.
+pub(crate) fn stars_senders() -> bool {
+    with_starred(|starred| starred.as_ref().is_some_and(|s| !s.is_empty()))
+}
+
 /// The filters ready to judge with (each with its search read), and what the label names
 /// a named `in:` gives are, from the account's labels.
 struct Judge {
     filters: Vec<(Filter, Query)>,
+    /// The senders whose mail gets a star (none while Starred senders are off).
+    senders: Vec<StarredSender>,
     names: Vec<(String, String)>,
     /// The labels and folders there now, asked for once, when a filter first needs them
     /// (`None`: they could not be listed).
@@ -783,11 +837,23 @@ struct Judge {
 }
 
 impl Judge {
-    /// `None` when there is nothing to judge with: no filters, or none that can tell now.
+    /// `None` when there is nothing to judge with: no starred senders, and no filters or
+    /// none that can tell now.
     /// Blocking (disk; network when a search says `me`: the account's addresses).
     fn load(client: &mail::Client, store: &Store) -> Option<(Judge, Kept)> {
-        let kept = load(store);
-        if kept.filters.is_empty() {
+        let mut kept = load(store);
+        if kept.seen_ms == 0 {
+            kept.seen_ms = chrono::Utc::now().timestamp_millis();
+            let saved = store.update(KEY, |k: &mut Kept| k.seen_ms = kept.seen_ms);
+            if saved.is_err() {
+                eprintln!("nimbra: could not save what the filters did");
+            }
+        }
+        let mut senders = starred_now();
+        for sender in &mut senders {
+            sender.since_ms = sender.since_ms.max(kept.seen_ms);
+        }
+        if kept.filters.is_empty() && senders.is_empty() {
             return None;
         }
         let names: Vec<(String, String)> = store
@@ -837,12 +903,13 @@ impl Judge {
                 *query = query.with_me(&own);
             }
         }
-        if filters.is_empty() {
+        if filters.is_empty() && senders.is_empty() {
             return None;
         }
         Some((
             Judge {
                 filters,
+                senders,
                 names,
                 places: OnceCell::new(),
             },
@@ -860,11 +927,24 @@ impl Judge {
         }
     }
 
-    /// When the oldest filter was made (ms), the clocks' slack before it: no filter looks at
-    /// mail dated before.
+    /// When the oldest filter was made or sender starred (ms), the clocks' slack before it:
+    /// none of them looks at mail dated before.
     fn oldest(&self) -> i64 {
-        let made = self.filters.iter().map(|(f, _)| f.made_ms).min();
+        let made = self.filters.iter().map(|(f, _)| f.made_ms);
+        let made = made.chain(self.senders.iter().map(|s| s.since_ms)).min();
         made.unwrap_or(0) - CLOCKS_MS
+    }
+
+    /// Whether a message gets a star for who sent it: from a starred sender, since they
+    /// were starred whenever it is judged, and not one that failed its sender's check.
+    fn stars(&self, new: &New) -> bool {
+        let row = &new.row;
+        !row.starred
+            && row.authenticity != mail::Authenticity::Fail
+            && self.senders.iter().any(|s| {
+                s.address.eq_ignore_ascii_case(row.sender_address.trim())
+                    && new.received() + CLOCKS_MS >= s.since_ms
+            })
     }
 
     /// The filters a probe matches; `None` when one could match and the probe cannot tell.
@@ -942,13 +1022,14 @@ impl Judge {
         } else {
             None
         };
-        let plan = Plan::of(matched, places);
+        let mut plan = Plan::of(matched, places);
+        plan.star |= self.stars(new);
         if plan.is_empty() {
             return left;
         }
         let done = plan.apply(client, &new.id);
         if done.is_err() {
-            eprintln!("nimbra: a filter could not change a message");
+            eprintln!("nimbra: could not change a new message");
         }
         // What could not be done leaves it in the inbox: told about as any new mail.
         Judged {
@@ -1136,13 +1217,18 @@ pub fn apply_to(client: &mail::Client, _store: &Store, filter: &Filter, rows: &[
 mod tests {
     use super::*;
     use crate::mail::Provider;
+    use crate::settings::Settings;
     use crate::testing::Fake;
     use std::sync::Arc;
 
     fn account() -> (Arc<Fake>, Arc<mail::Client>, Store) {
         let fake = Fake::new("me@example.com");
         let client: Arc<mail::Client> = fake.clone();
-        (fake, client, Store::temp())
+        let store = Store::temp();
+        store
+            .update(KEY, |kept: &mut Kept| kept.seen_ms = 1)
+            .unwrap();
+        (fake, client, store)
     }
 
     /// Saves a filter made long ago, so the fake's old mail is new to it.
@@ -1774,5 +1860,176 @@ mod tests {
         };
         assert_eq!(apply_to(&*client, &store, &filter, &fresh(&["x", "y"])), 2);
         assert_eq!(fake.labels_of("y"), ["UNREAD"]);
+    }
+
+    /// Turns Starred senders on with these, each since the epoch unless told otherwise.
+    fn starring(addresses: &[(&str, i64)]) -> Settings {
+        let mut settings = Settings {
+            starred_senders_on: true,
+            ..Settings::default()
+        };
+        for (address, since_ms) in addresses {
+            settings.star_sender(address, *since_ms, &[]).unwrap();
+        }
+        know_starred(&settings, true);
+        settings
+    }
+
+    fn starred(fake: &Fake, thread: &str) -> bool {
+        fake.labels_of(thread).contains(&"STARRED".into())
+    }
+
+    #[test]
+    fn new_mail_of_a_starred_sender_is_starred_and_still_notifies() {
+        let (fake, client, store) = account();
+        starring(&[("ana@example.com", 0)]);
+        fake.add(Fake::thread("ana", &["INBOX", "UNREAD"], 5));
+        fake.add(Fake::thread("bo", &["INBOX", "UNREAD"], 6));
+        let told = crate::blocking::screen(&*client, &store, fresh(&["ana", "bo"]));
+        assert_eq!(told, ["ana", "bo"]);
+        assert!(starred(&fake, "ana") && !starred(&fake, "bo"));
+    }
+
+    #[test]
+    fn mail_from_before_the_sender_was_starred_is_left() {
+        let (fake, client, store) = account();
+        let now = chrono::Utc::now().timestamp_millis();
+        starring(&[("ana@example.com", now), ("bo@example.com", now)]);
+        fake.add(Fake::thread("ana", &["INBOX", "UNREAD"], now - DAY_MS));
+        fake.add(Fake::thread("bo", &["INBOX"], now - 60_000));
+        // Old mail marked unread again is told of as new.
+        crate::blocking::screen(&*client, &store, fresh(&["ana"]));
+        assert_eq!(sweep(&*client, &store), 1, "within the clocks' slack");
+        assert!(!starred(&fake, "ana") && starred(&fake, "bo"));
+    }
+
+    #[test]
+    fn only_the_new_message_of_an_old_conversation_is_starred() {
+        let (fake, client, store) = account();
+        starring(&[("ana@example.com", 10 * DAY_MS)]);
+        fake.add_message("t", "ana", &["INBOX"], 5);
+        fake.add_message("t", "mine", &["SENT"], 6);
+        fake.add_message("t", "bo", &["INBOX"], 20 * DAY_MS);
+        starring(&[("bo@example.com", 10 * DAY_MS), ("mine@example.com", 0)]);
+        crate::blocking::screen(&*client, &store, fresh(&["t"]));
+        assert!(message_labels(&fake, "t", "bo").contains(&"STARRED".into()));
+        assert!(!message_labels(&fake, "t", "ana").contains(&"STARRED".into()));
+        assert!(!message_labels(&fake, "t", "mine").contains(&"STARRED".into()));
+    }
+
+    #[test]
+    fn a_look_alike_of_a_starred_sender_is_not_starred() {
+        let (fake, client, store) = account();
+        starring(&[("kate@example.com", 0)]);
+        fake.add_message("t", "kate", &["INBOX", "UNREAD"], 5);
+        fake.add_message("u", "\u{212a}ate", &["INBOX", "UNREAD"], 6);
+        crate::blocking::screen(&*client, &store, fresh(&["t", "u"]));
+        assert_eq!(sweep(&*client, &store), 0);
+        assert!(message_labels(&fake, "t", "kate").contains(&"STARRED".into()));
+        assert!(!message_labels(&fake, "u", "\u{212a}ate").contains(&"STARRED".into()));
+    }
+
+    #[test]
+    fn mail_that_failed_its_senders_check_is_not_starred() {
+        let (fake, client, store) = account();
+        starring(&[("ana@example.com", 0)]);
+        let mut forged = Fake::thread("ana", &["INBOX", "UNREAD"], 5);
+        forged.authenticity = mail::Authenticity::Fail;
+        fake.add(forged);
+        crate::blocking::screen(&*client, &store, fresh(&["ana"]));
+        assert!(fake.asked().is_empty());
+    }
+
+    #[test]
+    fn a_star_goes_with_what_the_filters_do_and_trash_wins() {
+        let (fake, client, store) = account();
+        add(&store, "from:ana", |f| f.archive = true);
+        add(&store, "from:bo", |f| f.trash = true);
+        starring(&[("ana@example.com", 0), ("bo@example.com", 0)]);
+        fake.add(Fake::thread("ana", &["INBOX", "UNREAD"], 5));
+        fake.add(Fake::thread("bo", &["INBOX", "UNREAD"], 6));
+        assert!(crate::blocking::screen(&*client, &store, fresh(&["ana", "bo"])).is_empty());
+        assert!(starred(&fake, "ana") && !starred(&fake, "bo"));
+        assert!(fake.labels_of("bo").contains(&"TRASH".into()));
+    }
+
+    #[test]
+    fn a_star_the_server_refused_is_tried_again_by_the_next_sweep() {
+        let (fake, client, store) = account();
+        starring(&[("ana@example.com", 0)]);
+        fake.add(Fake::thread("ana", &["INBOX", "UNREAD"], 5));
+        fake.refused_threads.lock().unwrap().push("ana".into());
+        assert_eq!(
+            crate::blocking::screen(&*client, &store, fresh(&["ana"])),
+            ["ana"]
+        );
+        assert!(!starred(&fake, "ana"));
+        fake.refused_threads.lock().unwrap().clear();
+        assert_eq!(sweep(&*client, &store), 1);
+        assert!(starred(&fake, "ana"));
+    }
+
+    #[test]
+    fn a_star_taken_off_is_not_put_on_again() {
+        let (fake, client, store) = account();
+        starring(&[("ana@example.com", 0)]);
+        fake.add(Fake::thread("ana", &["INBOX", "UNREAD"], 5));
+        crate::blocking::screen(&*client, &store, fresh(&["ana"]));
+        client.change("ana", Change::Unstar).unwrap();
+        crate::blocking::screen(&*client, &store, fresh(&["ana"]));
+        assert_eq!(sweep(&*client, &store), 0);
+        assert!(!starred(&fake, "ana"));
+    }
+
+    #[test]
+    fn with_starred_senders_off_nothing_is_asked_or_starred() {
+        let (fake, client, store) = account();
+        let mut settings = starring(&[("ana@example.com", 0)]);
+        settings.starred_senders_on = false;
+        know_starred(&settings, true);
+        fake.add(Fake::thread("ana", &["INBOX", "UNREAD"], 5));
+        let before = fake.requests.load(std::sync::atomic::Ordering::SeqCst);
+        crate::blocking::screen(&*client, &store, fresh(&["ana"]));
+        assert_eq!(sweep(&*client, &store), 0);
+        assert_eq!(
+            fake.requests.load(std::sync::atomic::Ordering::SeqCst),
+            before
+        );
+        assert!(!starred(&fake, "ana"));
+    }
+
+    #[test]
+    fn a_settings_file_read_again_does_not_undo_what_was_saved() {
+        let (fake, client, store) = account();
+        starring(&[("ana@example.com", 0)]);
+        // As read while the newer ones are still being written.
+        know_starred(&Settings::default(), false);
+        fake.add(Fake::thread("ana", &["INBOX", "UNREAD"], 5));
+        crate::blocking::screen(&*client, &store, fresh(&["ana"]));
+        assert!(starred(&fake, "ana"));
+    }
+
+    #[test]
+    fn mail_blocked_or_waiting_in_the_gatekeeper_is_not_starred() {
+        let (fake, client, store) = account();
+        starring(&[("ana@example.com", 0), ("bo@example.com", 0)]);
+        crate::blocking::set(&store, "ana@example.com", true).unwrap();
+        crate::screener::set_on(&store, true, 0).unwrap();
+        fake.add(Fake::thread("ana", &["INBOX", "UNREAD"], 5));
+        fake.add(Fake::thread("bo", &["INBOX", "UNREAD"], 6));
+        crate::blocking::screen(&*client, &store, fresh(&["ana", "bo"]));
+        sweep(&*client, &store);
+        assert!(!starred(&fake, "ana") && !starred(&fake, "bo"));
+    }
+
+    #[test]
+    fn an_account_new_to_this_device_gets_no_star_on_mail_already_there() {
+        let (fake, client, _) = account();
+        let store = Store::temp();
+        starring(&[("ana@example.com", 1)]);
+        let month_ago = chrono::Utc::now().timestamp_millis() - FURTHEST_MS;
+        fake.add(Fake::thread("ana", &["INBOX"], month_ago));
+        sweep(&*client, &store);
+        assert!(!starred(&fake, "ana"));
     }
 }

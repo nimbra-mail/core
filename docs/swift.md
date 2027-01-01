@@ -50,6 +50,7 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 | Apple Contacts | `setSystemContacts`, `clearSystemContacts`, `systemContactsCount`, `searchPeople` |
 | Actions | `apply` (queued when offline), `undoAction`, `applyToCopies` and `undoOnCopies` (a row with `copies`), `moveToInbox`, `moveToLabel`, `relabel`, label CRUD, tags (`keepsTags`, `createTag`; a tag is a `Label` with `tag` set, added and removed with `relabel` and never moving a thread), `deleteThread`, `blockSender`, `unblockSender`, `blockedSenders` |
 | Filters | `filters`, `filterProblem`, `saveFilter`, `deleteFilter`, `moveFilter`, `countFilterMatches`, `applyFilter`, `sweepFilters` (once for each account after the app opens, and after `letSenderIn`) |
+| Starred senders | `starredSenders`, `isStarredSender`, `starSender`, `unstarSender`, `restoreStarredSender` (their new mail gets a star while `starredSendersOn` in `preferences`; one list for every account, of this device) |
 | Gatekeeper | `setScreener`, `screenerOn`, `screenerWaiting`, `checkScreener`, `letSenderIn`, `blockWaitingSender`, `undoSenderAnswer` (the first mail from someone the user does not know waits for an answer; each device has its own) |
 | Snooze | `snooze`, `snoozed`, `unsnooze`, `wakeDue`, `snoozeTimes`, `parseTime`, `dayTime` |
 | Notes | `note`, `notes`, `searchNotes`, `setNote`, `noteLine`, `noteLinks`, `noteMaxChars`, `noteDefaultColor` (kept on the device, found by `search` and `has:note`) |

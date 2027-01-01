@@ -1673,6 +1673,7 @@ impl Engine {
         }
         let open = self.connect(&account_id)?;
         let (label, _) = blocking::block(&*open.client, &open.store, &address)?;
+        self.unstar_blocked(&account_id, &address)?;
         if let Some(thread_id) = thread_id {
             self.move_to_label(account_id, thread_id, label, from)?;
         }
@@ -1694,6 +1695,7 @@ impl Engine {
         let open = self.connect(&account_id)?;
         let thread = thread_id.as_deref().map(mail::thread_of_row);
         blocking::unblock(&*open.client, &open.store, &address, thread)?;
+        self.restar_unblocked(&account_id, &address)?;
         Ok(())
     }
 
@@ -1719,7 +1721,10 @@ impl Engine {
         let Some(blocked) = blocking::label_to_leave(&open.store, view, label, thread) else {
             return self.apply(account_id, thread_id, ThreadAction::from_change(change));
         };
-        blocking::release(&*open.client, &open.store, thread, change, &blocked)?;
+        let unblocked = blocking::release(&*open.client, &open.store, thread, change, &blocked)?;
+        if let Some(sender) = unblocked {
+            self.restar_unblocked(&account_id, &sender)?;
+        }
         self.recount_inbox(&account_id, &open);
         Ok(ActionOutcome::Done)
     }

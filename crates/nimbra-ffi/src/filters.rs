@@ -211,7 +211,8 @@ impl Engine {
     /// Filters what came while the app was closed and `check_for_changes` did not name: call
     /// it once for each account after the app opens, and after `let_sender_in`, whose mail
     /// was not filtered while it waited. How many conversations it changed: over 0, list the
-    /// mailbox shown again. Network (nothing for an account without filters).
+    /// mailbox shown again. It also stars what came from starred senders. Network (nothing for an
+    /// account without filters while no sender is starred).
     pub fn sweep_filters(&self, account_id: String) -> Result<u32> {
         let open = self.connect(&account_id)?;
         let changed = filters::sweep(&*open.client, &open.store);

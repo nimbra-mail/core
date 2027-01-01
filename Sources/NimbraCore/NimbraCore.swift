@@ -2203,7 +2203,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Filters what came while the app was closed and `check_for_changes` did not name: call
      * it once for each account after the app opens, and after `let_sender_in`, whose mail
      * was not filtered while it waited. How many conversations it changed: over 0, list the
-     * mailbox shown again. Network (nothing for an account without filters).
+     * mailbox shown again. It also stars what came from starred senders. Network (nothing for an
+     * account without filters while no sender is starred).
      */
     func sweepFilters(accountId: String) throws  -> UInt32
     
@@ -2953,6 +2954,36 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * the one it has. Disk.
      */
     func updateSpace(spaceId: String, name: String, icon: String?, color: String?) throws 
+    
+    /**
+     * Whether a sender is on the list, in any case, also while Starred senders are off.
+     * Memory only.
+     */
+    func isStarredSender(address: String)  -> Bool
+    
+    /**
+     * Undo of `unstar_sender`: back on the list, starred since when they were. Disk.
+     */
+    func restoreStarredSender(sender: StarredSenderEntry) throws 
+    
+    /**
+     * Adds a sender: their mail from now on gets a star. It stars nothing already there.
+     * Whether they were not on the list yet. `invalid` for one of the user's own
+     * addresses, and past 500 senders. Disk.
+     */
+    func starSender(address: String) throws  -> Bool
+    
+    /**
+     * The starred senders, one list for every account of this device, in the order they
+     * were added. Memory only.
+     */
+    func starredSenders()  -> [StarredSenderEntry]
+    
+    /**
+     * Takes a sender off the list, leaving every star: what was there, to put back with
+     * `restore_starred_sender` (`None`: they were not on it). Disk.
+     */
+    func unstarSender(address: String) throws  -> StarredSenderEntry?
     
     /**
      * Forgets every card handed over, and their photos: call it when the user turns Apple
@@ -5304,7 +5335,8 @@ open func saveFilter(accountId: String, filter: MailFilter)throws  -> MailFilter
      * Filters what came while the app was closed and `check_for_changes` did not name: call
      * it once for each account after the app opens, and after `let_sender_in`, whose mail
      * was not filtered while it waited. How many conversations it changed: over 0, list the
-     * mailbox shown again. Network (nothing for an account without filters).
+     * mailbox shown again. It also stars what came from starred senders. Network (nothing for an
+     * account without filters while no sender is starred).
      */
 open func sweepFilters(accountId: String)throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -6844,6 +6876,74 @@ open func updateSpace(spaceId: String, name: String, icon: String?, color: Strin
         FfiConverterOptionString.lower(color),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Whether a sender is on the list, in any case, also while Starred senders are off.
+     * Memory only.
+     */
+open func isStarredSender(address: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_is_starred_sender(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Undo of `unstar_sender`: back on the list, starred since when they were. Disk.
+     */
+open func restoreStarredSender(sender: StarredSenderEntry)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_restore_starred_sender(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeStarredSenderEntry_lower(sender),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Adds a sender: their mail from now on gets a star. It stars nothing already there.
+     * Whether they were not on the list yet. `invalid` for one of the user's own
+     * addresses, and past 500 senders. Disk.
+     */
+open func starSender(address: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_star_sender(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The starred senders, one list for every account of this device, in the order they
+     * were added. Memory only.
+     */
+open func starredSenders() -> [StarredSenderEntry]  {
+    return try!  FfiConverterSequenceTypeStarredSenderEntry.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_starred_senders(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Takes a sender off the list, leaving every star: what was there, to put back with
+     * `restore_starred_sender` (`None`: they were not on it). Disk.
+     */
+open func unstarSender(address: String)throws  -> StarredSenderEntry?  {
+    return try  FfiConverterOptionTypeStarredSenderEntry.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_unstar_sender(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -13043,6 +13143,16 @@ public struct Preferences: Equatable, Hashable {
      * Notes show only in their conversation, not under its row. Off unless turned on.
      */
     public var hideRowNotes: Bool
+    /**
+     * New mail of the starred senders gets a star (`Engine::starred_senders`). Off unless
+     * turned on. The list is not part of the preferences: saving these leaves it.
+     */
+    public var starredSendersOn: Bool
+    /**
+     * Collapse starred emails: the Starred section shows only its newest conversations.
+     * Off unless turned on.
+     */
+    public var collapseStarred: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -13132,7 +13242,15 @@ public struct Preferences: Equatable, Hashable {
          */noteColor: String? = nil, 
         /**
          * Notes show only in their conversation, not under its row. Off unless turned on.
-         */hideRowNotes: Bool = false) {
+         */hideRowNotes: Bool = false, 
+        /**
+         * New mail of the starred senders gets a star (`Engine::starred_senders`). Off unless
+         * turned on. The list is not part of the preferences: saving these leaves it.
+         */starredSendersOn: Bool = false, 
+        /**
+         * Collapse starred emails: the Starred section shows only its newest conversations.
+         * Off unless turned on.
+         */collapseStarred: Bool = false) {
         self.notifications = notifications
         self.originalView = originalView
         self.loadImages = loadImages
@@ -13159,6 +13277,8 @@ public struct Preferences: Equatable, Hashable {
         self.groupBySender = groupBySender
         self.noteColor = noteColor
         self.hideRowNotes = hideRowNotes
+        self.starredSendersOn = starredSendersOn
+        self.collapseStarred = collapseStarred
     }
 
     
@@ -13202,7 +13322,9 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
                 deduplicateMail: FfiConverterBool.read(from: &buf), 
                 groupBySender: FfiConverterBool.read(from: &buf), 
                 noteColor: FfiConverterOptionString.read(from: &buf), 
-                hideRowNotes: FfiConverterBool.read(from: &buf)
+                hideRowNotes: FfiConverterBool.read(from: &buf), 
+                starredSendersOn: FfiConverterBool.read(from: &buf), 
+                collapseStarred: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -13233,6 +13355,8 @@ public struct FfiConverterTypePreferences: FfiConverterRustBuffer {
         FfiConverterBool.write(value.groupBySender, into: &buf)
         FfiConverterOptionString.write(value.noteColor, into: &buf)
         FfiConverterBool.write(value.hideRowNotes, into: &buf)
+        FfiConverterBool.write(value.starredSendersOn, into: &buf)
+        FfiConverterBool.write(value.collapseStarred, into: &buf)
     }
 }
 
@@ -15128,6 +15252,75 @@ public func FfiConverterTypeSpace_lift(_ buf: RustBuffer) throws -> Space {
 #endif
 @Sendable public func FfiConverterTypeSpace_lower(_ value: Space) -> RustBuffer {
     return FfiConverterTypeSpace.lower(value)
+}
+
+
+/**
+ * A sender whose new mail is starred (`Engine::starred_senders`).
+ */
+public struct StarredSenderEntry: Equatable, Hashable {
+    /**
+     * Their address, in lower case.
+     */
+    public var address: String
+    /**
+     * When they were added (ms since the epoch).
+     */
+    public var sinceMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Their address, in lower case.
+         */address: String, 
+        /**
+         * When they were added (ms since the epoch).
+         */sinceMs: Int64) {
+        self.address = address
+        self.sinceMs = sinceMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StarredSenderEntry: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStarredSenderEntry: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StarredSenderEntry {
+        return
+            try StarredSenderEntry(
+                address: FfiConverterString.read(from: &buf), 
+                sinceMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StarredSenderEntry, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.address, into: &buf)
+        FfiConverterInt64.write(value.sinceMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStarredSenderEntry_lift(_ buf: RustBuffer) throws -> StarredSenderEntry {
+    return try FfiConverterTypeStarredSenderEntry.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeStarredSenderEntry_lower(_ value: StarredSenderEntry) -> RustBuffer {
+    return FfiConverterTypeStarredSenderEntry.lower(value)
 }
 
 
@@ -22602,6 +22795,30 @@ fileprivate struct FfiConverterOptionTypeSnoozeGuess: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeStarredSenderEntry: FfiConverterRustBuffer {
+    typealias SwiftType = StarredSenderEntry?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeStarredSenderEntry.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeStarredSenderEntry.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeThreadRow: FfiConverterRustBuffer {
     typealias SwiftType = ThreadRow?
 
@@ -23856,6 +24073,31 @@ fileprivate struct FfiConverterSequenceTypeSpace: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSpace.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeStarredSenderEntry: FfiConverterRustBuffer {
+    typealias SwiftType = [StarredSenderEntry]
+
+    public static func write(_ value: [StarredSenderEntry], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStarredSenderEntry.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StarredSenderEntry] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StarredSenderEntry]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStarredSenderEntry.read(from: &buf))
         }
         return seq
     }
@@ -25332,7 +25574,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_save_filter() != 43449) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_sweep_filters() != 14360) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_sweep_filters() != 19627) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_sender_groups() != 55032) {
@@ -25606,6 +25848,21 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_update_space() != 11412) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_is_starred_sender() != 30416) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_restore_starred_sender() != 21226) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_star_sender() != 59861) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_starred_senders() != 56762) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_unstar_sender() != 19719) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_clear_system_contacts() != 61968) {

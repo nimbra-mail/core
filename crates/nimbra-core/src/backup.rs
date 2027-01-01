@@ -567,6 +567,9 @@ preferences! {
     load_images: bool,
     reader_images: bool,
     images_from: Vec<String>,
+    starred_senders_on: bool,
+    starred_senders: Vec<crate::settings::StarredSender>,
+    collapse_starred: bool,
     dark_emails: bool,
     theme: ThemeChoice,
     theme_colors: ThemeColors,
@@ -598,7 +601,21 @@ preferences! {
 impl Preferences {
     /// Puts these preferences in `settings`, each held to what Settings offers.
     fn put(&self, settings: &mut Settings) {
+        let starred = settings.starred_senders.clone();
+        let was_on = settings.starred_senders_on;
         self.copy(settings);
+        // One starred here already stays starred since when it was, one new here since now:
+        // mail already in this device's mailboxes is left as it is.
+        let now = chrono::Utc::now().timestamp_millis();
+        for sender in &mut settings.starred_senders {
+            sender.since_ms = starred
+                .iter()
+                .find(|s| s.address.eq_ignore_ascii_case(&sender.address))
+                .map_or(now, |here| here.since_ms);
+        }
+        let on = std::mem::replace(&mut settings.starred_senders_on, was_on);
+        settings.set_starred_senders_on(on, now);
+        settings.starred_senders = crate::settings::normalize_starred(&settings.starred_senders);
         settings.check_every = settings.check_every.clamp(10, 3600);
         settings.undo_send = settings.undo_send.min(30);
         settings.interface_zoom = ZOOM_STEPS
@@ -757,6 +774,7 @@ pub fn only_accounts(settings: &Settings, ids: &[&str]) -> Settings {
     only.spaces.retain(|space| used.contains(&space.id));
     if !left_out.is_empty() {
         only.images_from.clear();
+        only.starred_senders.clear();
         // The names of labels folded or put in order in the sidebar: All inboxes keeps every
         // account's by name alone, so which are whose is not known.
         // Any other key with something after a colon may be about an account left out.
@@ -1396,6 +1414,45 @@ mod tests {
     }
 
     #[test]
+    fn starred_senders_come_back_and_keep_when_they_were_starred_here() {
+        let mut from = Settings {
+            starred_senders_on: true,
+            ..Settings::default()
+        };
+        from.star_sender("ana@example.com", 5, &[]).unwrap();
+        from.star_sender("bo@example.com", 6, &[]).unwrap();
+        let text = export(&from, BTreeMap::new()).unwrap();
+
+        let mut into = Settings {
+            starred_senders_on: true,
+            ..Settings::default()
+        };
+        into.star_sender("ana@example.com", 9, &[]).unwrap();
+        let before = chrono::Utc::now().timestamp_millis();
+        Backup::read(&text).unwrap().apply(&mut into);
+        let [ana, bo] = &into.starred_senders[..] else {
+            panic!("{:?}", into.starred_senders);
+        };
+        assert_eq!((ana.address.as_str(), ana.since_ms), ("ana@example.com", 9));
+        // New on this device: nothing already in its mailboxes is theirs to star.
+        assert_eq!(bo.address, "bo@example.com");
+        assert!(bo.since_ms >= before, "{}", bo.since_ms);
+    }
+
+    #[test]
+    fn collapsing_the_starred_section_comes_back_on_its_own() {
+        let from = Settings {
+            collapse_starred: true,
+            ..Settings::default()
+        };
+        let mut into = Settings::default();
+        assert!(!into.collapse_starred, "off at first");
+        round_trip(&from, &mut into);
+        assert!(into.collapse_starred);
+        assert!(!into.starred_senders_on);
+    }
+
+    #[test]
     fn an_account_left_out_leaves_nothing_in_the_file() {
         let mut from = set_up();
         from.signatures.last_mut().unwrap().html = "<p>Shared by Ana</p>".into();
@@ -1420,8 +1477,12 @@ mod tests {
         from.sidebar_order
             .insert("labels:every".into(), vec!["Ana3".into()]);
         from.images_from = vec!["friend.of.ana@example.net".into()];
+        from.starred_senders_on = true;
+        from.star_sender("friend.of.ana@example.net", 5, &[])
+            .unwrap();
         let only = only_accounts(&from, &["b1"]);
         assert!(only.images_from.is_empty());
+        assert!(only.starred_senders.is_empty());
         assert_eq!(
             only.collapsed,
             ["mailbox", "fold:labels:b1:Work", "inbox:labels:b1"]
@@ -1448,6 +1509,7 @@ mod tests {
         let all = only_accounts(&from, &["", "b1"]);
         assert_eq!(all.signatures.len(), 2);
         assert_eq!(all.images_from, from.images_from);
+        assert_eq!(all.starred_senders, from.starred_senders);
         assert_eq!(all.collapsed, from.collapsed);
         assert_eq!(all.sidebar_order, from.sidebar_order);
     }

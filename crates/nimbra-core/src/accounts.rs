@@ -448,6 +448,7 @@ pub fn remove(settings: &mut Settings, id: &str) {
     settings.openpgp.remove(id);
     settings.scheme.remove(id);
     settings.always_bcc.remove(id);
+    settings.starred_blocked.retain(|b| b.account != id);
     if settings.default_account.as_deref() == Some(id) {
         settings.default_account = None;
     }

@@ -1339,6 +1339,16 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_update_space(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_is_starred_sender(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_restore_starred_sender(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_star_sender(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_starred_senders(
+    ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_unstar_sender(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_clear_system_contacts(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_search_people(
@@ -1894,6 +1904,16 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_update_space(`ptr`: Long,`spaceId`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`icon`: RustBuffer.ByValue,`color`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_is_starred_sender(`ptr`: Long,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_nimbra_ffi_fn_method_engine_restore_starred_sender(`ptr`: Long,`sender`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nimbra_ffi_fn_method_engine_star_sender(`ptr`: Long,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_nimbra_ffi_fn_method_engine_starred_senders(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_unstar_sender(`ptr`: Long,`address`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_clear_system_contacts(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nimbra_ffi_fn_method_engine_search_people(`ptr`: Long,`query`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
@@ -2753,7 +2773,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_save_filter() and 0xFFFF) != 43449) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_sweep_filters() and 0xFFFF) != 14360) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_sweep_filters() and 0xFFFF) != 19627) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_sender_groups() and 0xFFFF) != 55032) {
@@ -3027,6 +3047,21 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_update_space() and 0xFFFF) != 11412) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_is_starred_sender() and 0xFFFF) != 30416) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_restore_starred_sender() and 0xFFFF) != 21226) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_star_sender() and 0xFFFF) != 59861) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_starred_senders() and 0xFFFF) != 56762) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_unstar_sender() and 0xFFFF) != 19719) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_clear_system_contacts() and 0xFFFF) != 61968) {
@@ -5462,7 +5497,8 @@ public interface EngineInterface {
      * Filters what came while the app was closed and `check_for_changes` did not name: call
      * it once for each account after the app opens, and after `let_sender_in`, whose mail
      * was not filtered while it waited. How many conversations it changed: over 0, list the
-     * mailbox shown again. Network (nothing for an account without filters).
+     * mailbox shown again. It also stars what came from starred senders. Network (nothing for an
+     * account without filters while no sender is starred).
      */
     fun `sweepFilters`(`accountId`: kotlin.String): kotlin.UInt
     
@@ -6212,6 +6248,36 @@ public interface EngineInterface {
      * the one it has. Disk.
      */
     fun `updateSpace`(`spaceId`: kotlin.String, `name`: kotlin.String, `icon`: kotlin.String?, `color`: kotlin.String?)
+    
+    /**
+     * Whether a sender is on the list, in any case, also while Starred senders are off.
+     * Memory only.
+     */
+    fun `isStarredSender`(`address`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * Undo of `unstar_sender`: back on the list, starred since when they were. Disk.
+     */
+    fun `restoreStarredSender`(`sender`: StarredSenderEntry)
+    
+    /**
+     * Adds a sender: their mail from now on gets a star. It stars nothing already there.
+     * Whether they were not on the list yet. `invalid` for one of the user's own
+     * addresses, and past 500 senders. Disk.
+     */
+    fun `starSender`(`address`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * The starred senders, one list for every account of this device, in the order they
+     * were added. Memory only.
+     */
+    fun `starredSenders`(): List<StarredSenderEntry>
+    
+    /**
+     * Takes a sender off the list, leaving every star: what was there, to put back with
+     * `restore_starred_sender` (`None`: they were not on it). Disk.
+     */
+    fun `unstarSender`(`address`: kotlin.String): StarredSenderEntry?
     
     /**
      * Forgets every card handed over, and their photos: call it when the user turns Apple
@@ -9239,7 +9305,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * Filters what came while the app was closed and `check_for_changes` did not name: call
      * it once for each account after the app opens, and after `let_sender_in`, whose mail
      * was not filtered while it waited. How many conversations it changed: over 0, list the
-     * mailbox shown again. Network (nothing for an account without filters).
+     * mailbox shown again. It also stars what came from starred senders. Network (nothing for an
+     * account without filters while no sender is starred).
      */
     @Throws(NimbraException::class)override fun `sweepFilters`(`accountId`: kotlin.String): kotlin.UInt {
             return FfiConverterUInt.lift(
@@ -11224,6 +11291,97 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 }
     }
     
+    
+
+    
+    /**
+     * Whether a sender is on the list, in any case, also while Starred senders are off.
+     * Memory only.
+     */override fun `isStarredSender`(`address`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_is_starred_sender(
+        it,
+        
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Undo of `unstar_sender`: back on the list, starred since when they were. Disk.
+     */
+    @Throws(NimbraException::class)override fun `restoreStarredSender`(`sender`: StarredSenderEntry)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_restore_starred_sender(
+        it,
+        
+        FfiConverterTypeStarredSenderEntry.lower(`sender`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Adds a sender: their mail from now on gets a star. It stars nothing already there.
+     * Whether they were not on the list yet. `invalid` for one of the user's own
+     * addresses, and past 500 senders. Disk.
+     */
+    @Throws(NimbraException::class)override fun `starSender`(`address`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_star_sender(
+        it,
+        
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The starred senders, one list for every account of this device, in the order they
+     * were added. Memory only.
+     */override fun `starredSenders`(): List<StarredSenderEntry> {
+            return FfiConverterSequenceTypeStarredSenderEntry.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_starred_senders(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Takes a sender off the list, leaving every star: what was there, to put back with
+     * `restore_starred_sender` (`None`: they were not on it). Disk.
+     */
+    @Throws(NimbraException::class)override fun `unstarSender`(`address`: kotlin.String): StarredSenderEntry? {
+            return FfiConverterOptionalTypeStarredSenderEntry.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_unstar_sender(
+        it,
+        
+        FfiConverterString.lower(`address`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -16990,6 +17148,18 @@ data class Preferences (
      * Notes show only in their conversation, not under its row. Off unless turned on.
      */
     var `hideRowNotes`: kotlin.Boolean = false 
+    , 
+    /**
+     * New mail of the starred senders gets a star (`Engine::starred_senders`). Off unless
+     * turned on. The list is not part of the preferences: saving these leaves it.
+     */
+    var `starredSendersOn`: kotlin.Boolean = false 
+    , 
+    /**
+     * Collapse starred emails: the Starred section shows only its newest conversations.
+     * Off unless turned on.
+     */
+    var `collapseStarred`: kotlin.Boolean = false 
     
 ){
     
@@ -17032,6 +17202,8 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -17061,7 +17233,9 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.allocationSize(value.`deduplicateMail`) +
             FfiConverterBoolean.allocationSize(value.`groupBySender`) +
             FfiConverterOptionalString.allocationSize(value.`noteColor`) +
-            FfiConverterBoolean.allocationSize(value.`hideRowNotes`)
+            FfiConverterBoolean.allocationSize(value.`hideRowNotes`) +
+            FfiConverterBoolean.allocationSize(value.`starredSendersOn`) +
+            FfiConverterBoolean.allocationSize(value.`collapseStarred`)
     )
 
     override fun write(value: Preferences, buf: ByteBuffer) {
@@ -17091,6 +17265,8 @@ public object FfiConverterTypePreferences: FfiConverterRustBuffer<Preferences> {
             FfiConverterBoolean.write(value.`groupBySender`, buf)
             FfiConverterOptionalString.write(value.`noteColor`, buf)
             FfiConverterBoolean.write(value.`hideRowNotes`, buf)
+            FfiConverterBoolean.write(value.`starredSendersOn`, buf)
+            FfiConverterBoolean.write(value.`collapseStarred`, buf)
     }
 }
 
@@ -18454,6 +18630,53 @@ public object FfiConverterTypeSpace: FfiConverterRustBuffer<Space> {
             FfiConverterOptionalString.write(value.`color`, buf)
             FfiConverterBoolean.write(value.`muted`, buf)
             FfiConverterBoolean.write(value.`hiddenFromBadge`, buf)
+    }
+}
+
+
+
+/**
+ * A sender whose new mail is starred (`Engine::starred_senders`).
+ */
+data class StarredSenderEntry (
+    /**
+     * Their address, in lower case.
+     */
+    var `address`: kotlin.String
+    , 
+    /**
+     * When they were added (ms since the epoch).
+     */
+    var `sinceMs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeStarredSenderEntry: FfiConverterRustBuffer<StarredSenderEntry> {
+    override fun read(buf: ByteBuffer): StarredSenderEntry {
+        return StarredSenderEntry(
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: StarredSenderEntry) = (
+            FfiConverterString.allocationSize(value.`address`) +
+            FfiConverterLong.allocationSize(value.`sinceMs`)
+    )
+
+    override fun write(value: StarredSenderEntry, buf: ByteBuffer) {
+            FfiConverterString.write(value.`address`, buf)
+            FfiConverterLong.write(value.`sinceMs`, buf)
     }
 }
 
@@ -25142,6 +25365,38 @@ public object FfiConverterOptionalTypeSnoozeGuess: FfiConverterRustBuffer<Snooze
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeStarredSenderEntry: FfiConverterRustBuffer<StarredSenderEntry?> {
+    override fun read(buf: ByteBuffer): StarredSenderEntry? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeStarredSenderEntry.read(buf)
+    }
+
+    override fun allocationSize(value: StarredSenderEntry?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeStarredSenderEntry.allocationSize(value)
+        }
+    }
+
+    override fun write(value: StarredSenderEntry?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeStarredSenderEntry.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeThreadRow: FfiConverterRustBuffer<ThreadRow?> {
     override fun read(buf: ByteBuffer): ThreadRow? {
         if (buf.get().toInt() == 0) {
@@ -26612,6 +26867,34 @@ public object FfiConverterSequenceTypeSpace: FfiConverterRustBuffer<List<Space>>
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeSpace.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeStarredSenderEntry: FfiConverterRustBuffer<List<StarredSenderEntry>> {
+    override fun read(buf: ByteBuffer): List<StarredSenderEntry> {
+        val len = buf.getInt()
+        return List<StarredSenderEntry>(len) {
+            FfiConverterTypeStarredSenderEntry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<StarredSenderEntry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeStarredSenderEntry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<StarredSenderEntry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeStarredSenderEntry.write(it, buf)
         }
     }
 }

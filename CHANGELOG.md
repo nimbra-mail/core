@@ -4,6 +4,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+
+- **Starred senders.** New mail of the senders on the list gets a star, on the server, as it arrives and in the catch-up after the app was closed (`blocking::screen`, `filters::sweep`), unless it failed DMARC. Off unless turned on, one list for every account of the device, at most 500 addresses, in backups. New: `Settings::starred_senders_on`, `starred_senders`, `StarredSender`, `star_sender`, `set_starred_senders_on` (turning the switch on through it stars only mail from then on), `forget_starred_sender`, `restore_starred_sender`, `is_starred_sender`, `unstar_blocked`, `restar_unblocked`, `starred_blocked`, `BlockedStar`; `Preferences.starredSendersOn`, `Engine::starred_senders`, `star_sender`, `unstar_sender`, `restore_starred_sender`, `is_starred_sender`, `StarredSenderEntry`. Blocking a sender takes them off the list, and undoing the block puts them back; until then they keep their place among the 500. **Breaking** for code that builds `Settings` field by field.
+- **Collapse starred emails.** A switch for the Starred section to show only its newest conversations, as many as each app chooses. Off unless turned on, not tied to Starred senders, in backups. New: `Settings::collapse_starred`, `Preferences.collapseStarred`. **Breaking** for code that builds `Settings` field by field.
+
 ## [0.1.149] - 2027-01-01
 
 ### Fixed

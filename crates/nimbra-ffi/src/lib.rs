@@ -42,6 +42,7 @@ mod sending;
 mod signature_pictures;
 mod smime;
 mod spaces;
+mod starred;
 mod system_contacts;
 mod templates;
 mod types;

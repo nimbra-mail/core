@@ -392,13 +392,14 @@ pub fn put_away(client: &mail::Client, thread: &str, label: &str) -> Result<()> 
 }
 
 /// Of the threads that just got new mail in an inbox, the blocked ones (`Screen::hides`)
-/// are put away; the rest go through the account's filters (`filters::screen`), and those
-/// still worth telling about are given back, to notify about. Nothing is asked of the
-/// server while the account blocks and filters nothing. Blocking (network: the threads'
+/// are put away; the rest go through the account's filters and the starred senders
+/// (`filters::screen`), and those still worth telling about are given back, to notify
+/// about. Nothing is asked of the server while the account blocks and filters nothing and
+/// no sender is starred. Blocking (network: the threads'
 /// rows, Gmail in batch requests, 40 quota units each; one change per thread put away).
 pub fn screen(client: &mail::Client, store: &Store, fresh: Vec<String>) -> Vec<String> {
     let screen = Screen::load(store);
-    let filters = !crate::filters::list(store).is_empty();
+    let filters = !crate::filters::list(store).is_empty() || crate::filters::stars_senders();
     if (screen.is_empty() && !filters) || fresh.is_empty() {
         return fresh;
     }

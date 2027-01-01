@@ -1201,6 +1201,24 @@ pub enum MarkReadChoice {
     Never,
 }
 
+/// A sender whose new mail is starred (`Engine::starred_senders`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct StarredSenderEntry {
+    /// Their address, in lower case.
+    pub address: String,
+    /// When they were added (ms since the epoch).
+    pub since_ms: i64,
+}
+
+impl From<&settings::StarredSender> for StarredSenderEntry {
+    fn from(sender: &settings::StarredSender) -> Self {
+        StarredSenderEntry {
+            address: sender.address.clone(),
+            since_ms: sender.since_ms,
+        }
+    }
+}
+
 /// The preferences both apps share. The rest of the settings file is the Mac's.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Preferences {
@@ -1279,6 +1297,14 @@ pub struct Preferences {
     /// Notes show only in their conversation, not under its row. Off unless turned on.
     #[uniffi(default = false)]
     pub hide_row_notes: bool,
+    /// New mail of the starred senders gets a star (`Engine::starred_senders`). Off unless
+    /// turned on. The list is not part of the preferences: saving these leaves it.
+    #[uniffi(default = false)]
+    pub starred_senders_on: bool,
+    /// Collapse starred emails: the Starred section shows only its newest conversations.
+    /// Off unless turned on.
+    #[uniffi(default = false)]
+    pub collapse_starred: bool,
 }
 
 /// The size of mail text in the reader, from smallest to largest. The Mac draws them at
@@ -2158,6 +2184,8 @@ impl From<&settings::Settings> for Preferences {
             group_by_sender: settings.group_by_sender,
             note_color: settings.note_color.map(crate::notes::hex),
             hide_row_notes: settings.hide_row_notes,
+            starred_senders_on: settings.starred_senders_on,
+            collapse_starred: settings.collapse_starred,
         }
     }
 }
@@ -2202,6 +2230,8 @@ impl Preferences {
             .as_deref()
             .and_then(crate::notes::note_color);
         settings.hide_row_notes = self.hide_row_notes;
+        settings.set_starred_senders_on(self.starred_senders_on, crate::engine::now_ms());
+        settings.collapse_starred = self.collapse_starred;
     }
 }
 

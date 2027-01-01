@@ -279,6 +279,7 @@ impl Engine {
                 taken.push((thread.id.clone(), thread.unread));
             }
         }
+        self.unstar_blocked(&account_id, &address)?;
         self.recount_inbox(&account_id, &open);
         self.remember_answer(SenderAnswer {
             account: account_id,
@@ -306,6 +307,7 @@ impl Engine {
             let taken = answer.taken.iter().map(|(id, unread)| (&**id, *unread));
             blocking::put_back(&*open.client, &open.store, taken)?;
             blocking::set(&open.store, &address, false)?;
+            self.restar_unblocked(&account_id, &address)?;
         }
         screener::ask_again(&open.store, &address, &answer.rows)?;
         // Undone: a failure above leaves it to be tried again.
