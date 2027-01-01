@@ -23,9 +23,13 @@ use std::fmt;
 
 use crate::listing::Row;
 
-/// The longest search, in bytes. Written out for an IMAP server it is a few times as
-/// long, and stays within the 8192 a command should have at most (RFC 7162 4).
+/// The longest search, in bytes. Flat searches written out for an IMAP server stay within
+/// the 8192 a command should have at most (RFC 7162 4); expanded queries past that are
+/// refused with `TOO_LONG`.
 pub const MAX_LEN: usize = 2000;
+
+/// What a search past `MAX_LEN`, or one that grows past a server's command limit, says.
+pub(crate) const TOO_LONG: &str = "This search is too long. Use fewer words or conditions.";
 
 /// A search: every group must match.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -462,6 +466,10 @@ enum Node {
 /// (`Query::groups`): `(a b) OR (c d) OR ...` grows fast.
 const MOST_GROUPS: usize = 64;
 
+/// How deep brackets may nest before `nodes` refuses the search, keeping recursion shallow
+/// on background worker threads.
+const MOST_DEPTH: usize = 32;
+
 /// Reads tokens from `at` up to the `Close` of an open bracket (or the end): the words
 /// side by side, each of them perhaps either of several (`OR`). A word without a key of
 /// its own takes `key`, the one before the bracket.
@@ -470,6 +478,7 @@ fn nodes(
     at: &mut usize,
     key: Option<&str>,
     words: &DateWords,
+    depth: usize,
 ) -> Result<Vec<Node>> {
     let mut all: Vec<Node> = Vec::new();
     let mut or = false;
@@ -482,7 +491,10 @@ fn nodes(
                 continue;
             }
             Token::Open { not, key: own, any } => {
-                let inner = nodes(tokens, at, own.as_deref().or(key), words)?;
+                if depth >= MOST_DEPTH {
+                    bail!("This search has too many brackets and ORs to combine.");
+                }
+                let inner = nodes(tokens, at, own.as_deref().or(key), words, depth + 1)?;
                 if inner.is_empty() {
                     continue;
                 }
@@ -577,7 +589,11 @@ fn groups(node: &Node, not: bool) -> Result<Vec<Vec<Term>>> {
             if matches!(node, Node::All(_)) != not {
                 let mut all = Vec::new();
                 for node in nodes {
-                    all.extend(groups(node, not)?);
+                    let more = groups(node, not)?;
+                    if all.len() + more.len() > MOST_GROUPS {
+                        return Err(too_many());
+                    }
+                    all.extend(more);
                 }
                 all
             } else {
@@ -585,7 +601,10 @@ fn groups(node: &Node, not: bool) -> Result<Vec<Vec<Term>>> {
                 let mut all = vec![Vec::new()];
                 for node in nodes {
                     let each = groups(node, not)?;
-                    let mut next = Vec::new();
+                    if all.len().saturating_mul(each.len()) > MOST_GROUPS {
+                        return Err(too_many());
+                    }
+                    let mut next = Vec::with_capacity(all.len() * each.len());
                     for group in &all {
                         for more in &each {
                             let mut joined: Vec<Term> = group.clone();
@@ -599,9 +618,6 @@ fn groups(node: &Node, not: bool) -> Result<Vec<Vec<Term>>> {
                             }
                             next.push(joined);
                         }
-                    }
-                    if next.len() > MOST_GROUPS {
-                        return Err(too_many());
                     }
                     all = next;
                 }
@@ -627,14 +643,14 @@ impl Query {
             bail!("Type something to search for.");
         }
         if text.len() > MAX_LEN {
-            bail!("This search is too long. Use fewer words or conditions.");
+            bail!("{TOO_LONG}");
         }
         let tokens = tokens(&text);
         let mut at = 0;
         let mut query = Query::default();
         // A `)` too many ends only what came before it: the rest is read on.
         while at < tokens.len() {
-            let nodes = nodes(&tokens, &mut at, None, words)?;
+            let nodes = nodes(&tokens, &mut at, None, words, 0)?;
             query
                 .groups
                 .extend(groups(&Node::All(nodes), false)?.into_iter().map(Group));
@@ -1328,9 +1344,32 @@ mod tests {
 
     #[test]
     fn a_search_too_long_says_so() {
+        assert_eq!(MAX_LEN, 2000);
         assert!(Query::parse(&"x".repeat(MAX_LEN)).is_ok());
         let error = Query::parse(&"x".repeat(MAX_LEN + 1)).unwrap_err();
         assert!(error.to_string().contains("too long"), "{error}");
+        let empty = Query::parse("   ").unwrap_err();
+        assert!(empty.to_string().contains("Type something"), "{empty}");
+    }
+
+    #[test]
+    fn deep_brackets_and_cartesian_or_blowups_are_refused() {
+        let deep = format!("{}a", "(".repeat(MAX_LEN - 1));
+        assert!(Query::parse(&deep).is_err());
+
+        // 64 groups of 64 terms OR'd with many repeated groups would multiply into millions
+        // of terms if `groups` did not stop early.
+        let sixty_two: String = (0..62)
+            .map(|n| format!("w{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let left = format!("((a a a a a a a a) OR (b b b b b b b b) OR {{{sixty_two}}})");
+        let unit = "(a a a a) OR (a a a a) OR (a a a a) ";
+        let count = (MAX_LEN - left.len() - 6) / unit.len();
+        let right = unit.repeat(count);
+        let query = format!("{left} OR ({right})");
+        assert!(query.len() <= MAX_LEN, "{}", query.len());
+        assert!(Query::parse(&query).is_err());
     }
 
     #[test]

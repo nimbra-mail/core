@@ -4920,7 +4920,11 @@ fn search_query(query: Option<&str>) -> Result<String> {
     if query.is_empty() {
         bail!("Type something to search for.");
     }
-    Ok(query.gmail(crate::query::today(), crate::query::midnight))
+    let written = query.gmail(crate::query::today(), crate::query::midnight);
+    if written.len() > 4 * crate::query::MAX_LEN {
+        bail!("{}", crate::query::TOO_LONG);
+    }
+    Ok(written)
 }
 
 /// The search for the email with this Message-ID (`Client::find_message`): its thread's id
@@ -6010,6 +6014,17 @@ mod tests {
         assert_eq!(crate::quota::cost_of("GET", request.url()), 10);
         assert!(count_request("   ").is_err());
         assert!(count_request(&"a".repeat(crate::query::MAX_LEN + 1)).is_err());
+        // A bracket expansion that grows past 4 * MAX_LEN is refused before building a URL.
+        let side = |prefix: &str| {
+            (0..8)
+                .map(|i| format!("subject:{prefix}{i}{}", "x".repeat(90)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let wide = format!("({}) OR ({})", side("a"), side("b"));
+        assert!(wide.len() <= crate::query::MAX_LEN);
+        let error = search_query(Some(&wide)).unwrap_err();
+        assert!(error.to_string().contains("too long"), "{error}");
     }
 
     #[test]

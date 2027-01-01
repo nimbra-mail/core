@@ -306,9 +306,13 @@ pub(super) fn widened(
     for group in &query.groups {
         for term in group.0.iter().filter(|term| !term.not) {
             match &term.what {
-                What::Text(text) if one(text) => texts.push(text),
-                What::From(v) | What::To(v) | What::Cc(v) | What::Subject(v) if one(v) => {
-                    within.push(v)
+                What::Text(text) if one(text) && !texts.contains(&text.as_str()) => {
+                    texts.push(text);
+                }
+                What::From(v) | What::To(v) | What::Cc(v) | What::Subject(v)
+                    if one(v) && !within.contains(&v.as_str()) =>
+                {
+                    within.push(v);
                 }
                 _ => {}
             }
@@ -317,6 +321,7 @@ pub(super) fn widened(
     if texts.is_empty() && within.is_empty() {
         return Ok(matching);
     }
+    texts.truncate(super::SEARCH_WORDS);
     // Words of an `OR` are not beside each other: none are joined.
     let beside = query.groups.iter().all(|group| group.0.len() == 1);
     let mut near = if beside {
@@ -343,9 +348,14 @@ pub(super) fn widened(
     let found = count(&words, FEW)? + named.len();
     if found < FEW {
         crate::quota::go_on()?;
-        texts.extend(within);
+        for text in within {
+            if !texts.contains(&text) {
+                texts.push(text);
+            }
+        }
         // An address, or a word too short or too long, has none near it.
         texts.retain(|text| may_be_near(&fold(text)));
+        texts.truncate(super::SEARCH_WORDS);
         if !texts.is_empty() {
             near.add_from_index(&*Words::of(db, kept)?, &texts)?;
         }

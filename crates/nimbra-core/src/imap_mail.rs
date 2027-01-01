@@ -15346,11 +15346,15 @@ fn imap_criteria(
             parts.push(either);
         }
     }
-    Ok(if !parts.is_empty() {
-        Some(parts.join(" "))
+    if !parts.is_empty() {
+        let criteria = parts.join(" ");
+        if criteria.len() > MAX_SEARCH_COMMAND {
+            bail!("{}", crate::query::TOO_LONG);
+        }
+        Ok(Some(criteria))
     } else {
-        query.has_place().then(|| "ALL".to_string())
-    })
+        Ok(query.has_place().then(|| "ALL".to_string()))
+    }
 }
 
 /// A search as a server is asked it (`Client::search_asked`).
@@ -15592,6 +15596,10 @@ fn entry_matches(
 /// What tells a message with files attached (`imap_criteria`).
 const ATTACHED: &str = "HEADER Content-Type \"multipart/mixed\"";
 
+/// The longest SEARCH criteria we send in one command, leaving room for the tag,
+/// `UID SEARCH CHARSET UTF-8 `, and CRLF under RFC 7162 section 4's 8192-octet limit.
+const MAX_SEARCH_COMMAND: usize = 8000;
+
 /// A search on Gmail's own IMAP servers: Gmail's search words (`Query::gmail`, or the
 /// app's own), through its X-GM-RAW criterion. Each run of spaces or line breaks is one
 /// space, so no line break typed reaches the command. Words that are not ASCII go as a
@@ -15601,10 +15609,16 @@ fn gmail_search(query: &str) -> Result<String> {
     if query.is_empty() {
         bail!("Type something to search for.");
     }
-    if query.len() > 4 * crate::query::MAX_LEN {
-        bail!("This search is too long. Use fewer words or conditions.");
+    // Gmail over IMAP advertises LITERAL- (4096 bytes); a non-ASCII literal past that
+    // would fall back in `for_server` to an 8-bit quoted string, which Gmail refuses.
+    if !query.is_ascii() && query.len() > LITERAL_MINUS_MOST {
+        bail!("{}", crate::query::TOO_LONG);
     }
-    Ok(format!("X-GM-RAW {}", search_text(&query)?))
+    let criteria = format!("X-GM-RAW {}", search_text(&query)?);
+    if criteria.len() > MAX_SEARCH_COMMAND {
+        bail!("{}", crate::query::TOO_LONG);
+    }
+    Ok(criteria)
 }
 
 /// The Message-ID header of a raw message.
@@ -17807,6 +17821,39 @@ mod tests {
         assert!(twelve.len() > 500);
         assert!(search_criteria(&twelve).unwrap().is_some());
         assert!(gmail_typed(&twelve).is_ok());
+
+        // Expanded IMAP commands and X-GM-RAW past 8000 bytes (including escaping) are
+        // refused cleanly instead of crossing RFC 7162's 8192-octet limit.
+        let many_delivered = (0..4)
+            .map(|g| {
+                let items = (0..64)
+                    .map(|i| format!("a{g}_{i}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("deliveredto:{{{items}}}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(many_delivered.len() <= crate::query::MAX_LEN);
+        let error = search_criteria(&many_delivered).unwrap_err();
+        assert!(error.to_string().contains("too long"), "{error}");
+
+        let empty = gmail_search("   ").unwrap_err();
+        assert!(empty.to_string().contains("Type something"), "{empty}");
+        // Escaping backslashes doubles their length; the cap is checked after escaping.
+        let escaped = gmail_search(&"\\".repeat(4500)).unwrap_err();
+        assert!(escaped.to_string().contains("too long"), "{escaped}");
+        // Non-ASCII queries on Gmail IMAP stay within LITERAL- (4096 bytes).
+        let non_ascii_ok = format!("café {}", "a".repeat(4000));
+        let ok = gmail_search(&non_ascii_ok).unwrap();
+        assert!(
+            for_server(&ok, Literal::Minus, true)
+                .unwrap()
+                .contains("+}\r\n")
+        );
+        let non_ascii_long = format!("café {}", "a".repeat(LITERAL_MINUS_MOST));
+        let over = gmail_search(&non_ascii_long).unwrap_err();
+        assert!(over.to_string().contains("too long"), "{over}");
     }
 
     #[test]
