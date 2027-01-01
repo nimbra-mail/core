@@ -52,7 +52,9 @@ use crate::query::{Flag, Place, Query, Term, What};
 use crate::servers::{Secret, Security, Server, Servers};
 use crate::store::{Json, Store};
 use crate::tls::{self, TlsStream};
+use alike::{Alike, People};
 
+mod alike;
 mod kept;
 mod sent_copy;
 
@@ -397,11 +399,11 @@ struct Entry {
     /// Message-ID (or one made up from where it is, if it has none).
     message_id: String,
     thread: String,
-    from: Person,
-    to: Vec<Person>,
+    from: Alike<Person>,
+    to: People,
     /// (Indexes saved before this was kept still load.)
     #[serde(default)]
-    cc: Vec<Person>,
+    cc: People,
     subject: String,
     timestamp_ms: i64,
     /// When the server took it in (its INTERNALDATE). `None` for one indexed before it was
@@ -414,7 +416,7 @@ struct Entry {
     /// The sender's domain when the message passed DMARC for it (`mail::dmarc_domain`).
     /// (Indexes saved before this was kept still load.)
     #[serde(default)]
-    dmarc_domain: Option<String>,
+    dmarc_domain: Option<Alike<String>>,
     /// Whether the sender is vouched for (`mail::authenticity`). Indexes kept before it was
     /// read are not taken up (`INDEX_FORMAT`).
     #[serde(default)]
@@ -435,11 +437,11 @@ struct Entry {
     /// a label's id), read with X-GM-LABELS: one copy says all of them, so the folders of
     /// every label need not be looked at. `None` elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    labels: Option<Vec<String>>,
+    labels: Option<Alike<Vec<String>>>,
     /// A preview the start of the text could not make (`preview_due`), to be asked of the
     /// server (`fill_previews`). Taken off once asked, whatever came back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    preview_due: Option<PreviewDue>,
+    preview_due: Option<Box<PreviewDue>>,
     /// Its tags: the keywords it has that a tag can be (`keywords_of`), by key
     /// (`keyword_key`), sorted. Never read on Gmail's servers or Proton Mail Bridge
     /// (`Client::reads_keywords`). (Indexes saved before this was kept still load, and
@@ -1111,7 +1113,7 @@ impl State {
                         && let Some(labels) = &mut entry.labels
                     {
                         let before = labels.len();
-                        labels.retain(|label| label != "INBOX");
+                        labels.change(|labels| labels.retain(|label| label != "INBOX"));
                         corrected |= labels.len() < before;
                     }
                 }
@@ -5225,7 +5227,7 @@ impl Client {
                 .rev()
                 .filter(|(_, entry)| entry.preview_due.is_some())
                 .take(PREVIEWS_A_TURN)
-                .filter_map(|(uid, entry)| Some((*uid, entry.preview_due.take()?)))
+                .filter_map(|(uid, entry)| Some((*uid, *entry.preview_due.take()?)))
                 .collect();
             (known.uid_validity, due)
         };
@@ -5334,7 +5336,7 @@ impl Client {
             if let Some(entry) = known.messages.get_mut(&uid)
                 && entry.preview_due.is_none()
             {
-                entry.preview_due = Some(preview);
+                entry.preview_due = Some(Box::new(preview));
             }
         }
     }
@@ -5698,21 +5700,22 @@ impl Client {
                     Entry {
                         thread: thread_in(group, root),
                         message_id,
-                        dmarc_domain,
+                        dmarc_domain: dmarc_domain.map(Alike::from),
                         authenticity,
                         proof: Some(proof),
                         has_attachments: fetch.bodystructure().map(has_attachment),
                         invite: fetch.bodystructure().map(has_invite),
-                        labels: fetch.gmail_labels().map(gmail_labels),
+                        labels: fetch.gmail_labels().map(gmail_labels).map(Alike::from),
                         preview_due: preview_due(
                             preview,
                             &snippet,
                             fetch.text(),
                             fetch.bodystructure(),
-                        ),
-                        from: headers.from,
-                        to: headers.to,
-                        cc: headers.cc,
+                        )
+                        .map(Box::new),
+                        from: headers.from.into(),
+                        to: headers.to.into(),
+                        cc: headers.cc.into(),
                         subject: headers.subject,
                         timestamp_ms,
                         arrived_ms,
@@ -8792,12 +8795,14 @@ impl Client {
             else {
                 continue;
             };
-            labels.retain(|l| !removing.iter().any(|(id, _)| id == l));
-            for (id, _) in &adding {
-                if !labels.contains(id) {
-                    labels.push(id.clone());
+            labels.change(|labels| {
+                labels.retain(|l| !removing.iter().any(|(id, _)| id == l));
+                for (id, _) in &adding {
+                    if !labels.contains(id) {
+                        labels.push(id.clone());
+                    }
                 }
-            }
+            });
         }
         Ok(())
     }
@@ -12583,13 +12588,13 @@ fn take_flags(
             Vec::new()
         };
         if let Some(entry) = known.messages.get_mut(&uid) {
-            let relabelled = labels.is_some() && entry.labels != labels;
+            let relabelled = labels.is_some() && entry.labels.as_deref() != labels.as_ref();
             let retagged = entry.keywords != tags;
             if entry.seen != seen || entry.flagged != flagged || relabelled || retagged {
                 entry.seen = seen;
                 entry.flagged = flagged;
                 if relabelled {
-                    entry.labels = labels;
+                    entry.labels = labels.map(Alike::from);
                 }
                 entry.keywords = tags;
                 touched.push((entry.thread.clone(), false));
@@ -13514,9 +13519,9 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
         .iter()
         .zip(&message_labels)
         .map(|(m, labels)| Met {
-            from: m.from.clone(),
-            to: m.to.clone(),
-            cc: m.cc.clone(),
+            from: Person::clone(&m.from),
+            to: m.to.iter().map(|p| Person::clone(p)).collect(),
+            cc: m.cc.iter().map(|p| Person::clone(p)).collect(),
             timestamp_ms: m.timestamp_ms,
             sent: labels.iter().any(|l| l == "SENT"),
         })
@@ -13546,7 +13551,7 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
     });
     let brand_domain = latest
         .filter(|_| !recipient)
-        .and_then(|m| m.dmarc_domain.clone());
+        .and_then(|m| m.dmarc_domain.as_deref().cloned());
     let authenticity = latest
         .filter(|_| !recipient)
         .map_or_else(Default::default, Entry::authenticity);
@@ -15556,7 +15561,7 @@ fn entry_matches(
                     || std::iter::once(&entry.from)
                         .chain(&entry.to)
                         .chain(&entry.cc)
-                        .any(who)
+                        .any(|p| who(p))
             }
             What::Subject(word) => has(&entry.subject, word),
             What::Larger(n) => entry.size.is_some_and(|size| u64::from(size) > *n),
@@ -17310,9 +17315,9 @@ mod tests {
             size: None,
             message_id: format!("<{thread}@x>"),
             thread: thread.into(),
-            from: Person::default(),
-            to: Vec::new(),
-            cc: Vec::new(),
+            from: Person::default().into(),
+            to: People::default(),
+            cc: People::default(),
             subject: String::new(),
             timestamp_ms: 0,
             arrived_ms: None,
@@ -17423,9 +17428,9 @@ mod tests {
             size: None,
             message_id: format!("<{thread}@x>"),
             thread: thread.into(),
-            from: Person::default(),
-            to: Vec::new(),
-            cc: Vec::new(),
+            from: Person::default().into(),
+            to: People::default(),
+            cc: People::default(),
             subject: String::new(),
             timestamp_ms: 0,
             arrived_ms: None,
@@ -19797,10 +19802,10 @@ mod tests {
         let names = ["Archive", "INBOX", "Sent", "Work"];
         for name in names {
             let mut due = entry("<a@x>", "t", 1, true);
-            due.preview_due = Some(PreviewDue {
+            due.preview_due = Some(Box::new(PreviewDue {
                 alternative: false,
                 html: None,
-            });
+            }));
             client.state.lock().unwrap().folders.insert(
                 name.into(),
                 Indexed {
@@ -19985,9 +19990,10 @@ mod tests {
             from: Person {
                 name: "Ana".into(),
                 address: "ana@example.com".into(),
-            },
-            to: vec![],
-            cc: vec![],
+            }
+            .into(),
+            to: People::default(),
+            cc: People::default(),
             subject: "Trip".into(),
             timestamp_ms: at,
             arrived_ms: None,
@@ -20304,7 +20310,8 @@ mod tests {
             from: Person {
                 name: String::new(),
                 address: from.into(),
-            },
+            }
+            .into(),
             shape,
             ..entry(id, &thread_id(id), 1_000, false)
         };
@@ -20383,7 +20390,8 @@ mod tests {
             from: Person {
                 name: String::new(),
                 address: from.into(),
-            },
+            }
+            .into(),
             shape: Some(shape),
             ..entry(id, &thread_id(id), 1_000, false)
         };
@@ -20658,7 +20666,7 @@ mod tests {
                     if next(4) == 0 {
                         copy.timestamp_ms += 500;
                     }
-                    copy.labels = Some(labels);
+                    copy.labels = Some(labels.into());
                     put(&all.name, copy);
                 }
             }
@@ -20873,7 +20881,8 @@ mod tests {
             entry.to = vec![Person {
                 name: "Me".into(),
                 address: "me@example.com".into(),
-            }];
+            }]
+            .into();
             let home = if n % 20_000 == 0 {
                 0
             } else {
@@ -21003,13 +21012,15 @@ mod tests {
         forged.from = Person {
             name: "Mallory".into(),
             address: "mallory@example.com".into(),
-        };
+        }
+        .into();
         let mut own = entry("<b@x>", "t", 1, true);
         own.snippet = "Written: no, do not pay.".into();
         own.from = Person {
             name: "Me".into(),
             address: "me@example.com".into(),
-        };
+        }
+        .into();
         for copies in [
             [(&inbox, &forged), (&sent, &own)],
             [(&sent, &own), (&inbox, &forged)],
@@ -21472,9 +21483,9 @@ mod tests {
             assert!(!client.files_mail(&folder("X", role)));
         }
         let mut labelled = entry("<a@x>", "t1", 1, false);
-        labelled.labels = Some(vec!["Work".into()]);
+        labelled.labels = Some(vec!["Work".into()].into());
         assert!(!in_gmail_inbox(&labelled));
-        labelled.labels = Some(vec!["INBOX".into(), "Work".into()]);
+        labelled.labels = Some(vec!["INBOX".into(), "Work".into()].into());
         assert!(in_gmail_inbox(&labelled));
     }
 
@@ -21483,7 +21494,7 @@ mod tests {
         // Kept by a version that read `dmarc_domain` from whatever header came first, which
         // a sender can write: it must not stand for a pass.
         let mut forged = entry("<a@x>", "t1", 1, true);
-        forged.dmarc_domain = Some("paypal.com".into());
+        forged.dmarc_domain = Some("paypal.com".to_string().into());
         let mut old = State::default();
         old.folders.insert(
             "INBOX".into(),
@@ -21611,13 +21622,13 @@ mod tests {
 
             let thread = thread_id("<archive@example.com>");
             let message = Entry {
-                labels: Some(vec!["INBOX".into(), label_id("Work")]),
+                labels: Some(vec!["INBOX".into(), label_id("Work")].into()),
                 ..entry("<archive@example.com>", &thread, 1_000, true)
             };
             // Another conversation may still be in the part of Inbox not indexed yet.
             let older_thread = thread_id("<older@example.com>");
             let older = Entry {
-                labels: Some(vec!["INBOX".into()]),
+                labels: Some(vec!["INBOX".into()].into()),
                 ..entry("<older@example.com>", &older_thread, 500, true)
             };
             let inbox_index = Indexed {
@@ -21711,7 +21722,7 @@ mod tests {
         let inbox = folder("INBOX", Role::Inbox);
         let all = folder("[Gmail]/All Mail", Role::All);
         let with_inbox = |id| Entry {
-            labels: Some(vec!["INBOX".into()]),
+            labels: Some(vec!["INBOX".into()].into()),
             ..entry(id, "t", 1_000, true)
         };
         let first = with_inbox("<one@example.com>");
@@ -21849,7 +21860,7 @@ mod tests {
         let inbox = folder("INBOX", Role::Inbox);
         let all = folder("[Gmail]/All Mail", Role::All);
         let message = Entry {
-            labels: Some(vec!["INBOX".into()]),
+            labels: Some(vec!["INBOX".into()].into()),
             ..entry("<refused@example.com>", "t2", 1_000, true)
         };
         let mut state = State::default();
@@ -21900,7 +21911,7 @@ mod tests {
         let inbox = folder("INBOX", Role::Inbox);
         let all = folder("[Gmail]/All Mail", Role::All);
         let with_inbox = |id| Entry {
-            labels: Some(vec!["INBOX".into()]),
+            labels: Some(vec!["INBOX".into()].into()),
             ..entry(id, "t", 1_000, true)
         };
         let mut state = State::default();
@@ -21914,7 +21925,7 @@ mod tests {
         assert!(state.keep_folder(&inbox, known.clone(), true, 0, &[]));
         // All Mail has another message, and this one's copy already without the label.
         let filed = Entry {
-            labels: Some(vec![label_id("Work")]),
+            labels: Some(vec![label_id("Work")].into()),
             ..entry("<gone@example.com>", "t", 1_000, true)
         };
         let all_index = Indexed {
