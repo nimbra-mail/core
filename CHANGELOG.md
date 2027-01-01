@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Added
+
+- **A snooze can leave its conversation in the inbox.** `Snooze` has a new field `keep` (`kept_in_place`): a reminder that puts nothing away. At its time the conversation is unread in the inbox, also when someone replied meanwhile, unless it waits for a reply (`no_reply`); one in Trash or Spam is left there. `snooze::wake_item` brings back a kept snooze of either kind, and `Snooze::is_reminder` says whether it is listed in Reminders. Lists written before read as they were. **Breaking** for code that builds a `Snooze` field by field: set `keep` to `false`, or use `Snooze::new`.
+
 ### Changed
 
 - **Web addresses in an email are found three to four times faster** (`rich::find_urls`, `link_bare_urls`, `from_html`): words without a dot are passed over at once. Thanks, [sb4m](https://github.com/sb4m).
