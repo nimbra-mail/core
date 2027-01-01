@@ -9,7 +9,7 @@
 //!   changes waiting one behind the other share one), in the order handed over; reads use
 //!   a few connections of their own (WAL) and wait for the writes handed over before them.
 //!   The background fill's own writes go in a lane behind all others (`lanes`), which
-//!   neither reads nor other writes wait for.
+//!   neither reads nor other writes wait for, and the file is made smaller after both.
 //!   Everything here blocks: never on the main thread, except `write_soon`, `clear_soon`
 //!   and the others in `_soon`, which return at once.
 //! - `page` lists a mailbox from the store first and from the server only past what the
@@ -503,11 +503,11 @@ impl MailStore {
         answer
     }
 
-    /// Waits until every write handed over so far is done, the fill's too, or `deadline`
+    /// Waits until every write handed over so far is done, of every lane, or `deadline`
     /// (quitting).
     pub fn flush(&self, deadline: Instant) -> bool {
-        // Both counted first: what comes while it waits is not waited for.
-        let asked = [Lane::Main, Lane::Fill].map(|lane| (lane, self.lanes.handed(lane)));
+        // All counted first: what comes while it waits is not waited for.
+        let asked = Lane::ALL.map(|lane| (lane, self.lanes.handed(lane)));
         asked.into_iter().all(|(lane, writes)| {
             let patience = deadline.saturating_duration_since(Instant::now());
             self.lanes.wait_for(lane, writes, patience)
@@ -566,14 +566,23 @@ impl MailStore {
                     "nimbra: clearing the mail database failed: {}",
                     error.root_cause()
                 );
-                return;
             }
-            // Outside a transaction, which VACUUM cannot run in. A reader still holding the
-            // log only keeps the checkpoint from emptying it this time.
+        }));
+        self.compact_soon();
+    }
+
+    /// Gives the space of what went back (`compact`), once no other write waits. Reads never
+    /// wait for it: only a write handed over while it runs does. Returns at once.
+    #[track_caller]
+    fn compact_soon(&self) {
+        // Outside a transaction, which VACUUM cannot run in. A reader still holding the
+        // log only keeps the checkpoint from emptying it this time.
+        let work: Work = Box::new(|connection| {
             if let Err(error) = compact(connection) {
                 eprintln!("nimbra: compacting the mail database failed: {error}");
             }
-        }));
+        });
+        self.queue(Lane::Space, Job::Alone(work));
     }
 
     /// What the database keeps: its threads, their messages, and the oldest thread's
@@ -1064,11 +1073,7 @@ impl MailStore {
             .cutoff_ms(now)
             .is_some_and(|cutoff| before.is_none_or(|before| cutoff > before))
         {
-            self.hand_over(Box::new(|connection| {
-                if let Err(error) = compact(connection) {
-                    eprintln!("nimbra: compacting the mail database failed: {error}");
-                }
-            }));
+            self.compact_soon();
         }
         Ok(())
     }

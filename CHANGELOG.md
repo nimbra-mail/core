@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Fixed
+
+- **Mail opens at once after keeping it for a shorter time.** Giving the freed space back (`VACUUM`) went in the queue every read waits for, so on a large mailbox the next list or conversation took seconds. It now goes after every other write, and reads no longer wait for it. Part of [#299](https://github.com/nimbra-mail/core/issues/299). Thanks, [nils-fl](https://github.com/nils-fl).
+
 ## [0.1.149] - 2027-01-01
 
 ### Fixed

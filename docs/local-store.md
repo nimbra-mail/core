@@ -86,7 +86,11 @@ file of the folder while a database may be open. Clearing kept mail
   writer takes only while nothing else waits: reads and other writes never wait behind
   them, but for the one being written. They may land after a write handed over later, so
   each is checked again as it is written: a thread that changed, went, or was opened since
-  is left (`filling.rs`). `flush` and `close` wait for both lanes.
+  is left (`filling.rs`).
+- **Giving free space back goes last** (`VACUUM`, `Lane::Space`): the writer takes it once
+  no other write waits, and reads never wait for it. A write handed over while it runs
+  waits until it is done, and so does a read after that write. `flush` and `close` wait for
+  every lane.
 - One `MailStore` per account and process: opening it again gives the same one (the
   macOS app often holds an account twice), keyed by its path.
 - `PRAGMA journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
@@ -385,7 +389,8 @@ has its own (`Settings::keep_mail_of`): the one chosen for it, else `Settings::k
   how much the account's folder takes (`Store::size_on_disk`).
 - Rows: about 1 KB each with the index, so 100,000 threads is about 100 MB.
 - A shorter window, like a clear, rebuilds the database without its free pages
-  (`VACUUM`, on the writer), so the space it says it frees is given back.
+  (`VACUUM`, on the writer, after every other write), so the space it says it frees is
+  given back.
 
 ## Migration
 

@@ -152,10 +152,15 @@ fn a_conversation_that_changed_under_another_preview_lets_go_of_its_messages() {
 
 /// A write in the fill's lane that runs until the sender is told, once it has begun.
 fn held_fill(db: &MailStore) -> (std::sync::mpsc::Sender<()>, Asked<()>) {
+    held(db, Lane::Fill)
+}
+
+/// The same, in `lane`.
+fn held(db: &MailStore, lane: Lane) -> (std::sync::mpsc::Sender<()>, Asked<()>) {
     let (release, released) = std::sync::mpsc::channel::<()>();
     let (begin, begun) = std::sync::mpsc::channel::<()>();
     let asked = db
-        .ask(Lane::Fill, move |_| {
+        .ask(lane, move |_| {
             begin.send(()).ok();
             released.recv().ok();
             Ok(())
@@ -189,6 +194,23 @@ fn reads_never_wait_for_the_fills_writes() {
     held.wait().unwrap();
     assert!(db.thread("t0").unwrap().unwrap().loaded);
     assert_eq!(keeping.wait().unwrap(), 1);
+    assert!(db.flush(soon(LONG)));
+    remove_db(&db);
+}
+
+#[test]
+fn reads_never_wait_while_the_space_of_cleared_mail_is_given_back() {
+    let db = MailStore::temp();
+    let fake = inbox(2);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let (release, held) = held(&db, Lane::Space);
+    // One running: a read answers all the same, a quit does not.
+    let asked = Instant::now();
+    assert_eq!(db.counts().unwrap().0, 2);
+    assert!(asked.elapsed() < READ_WAIT / 2, "{:?}", asked.elapsed());
+    assert!(!db.flush(soon(50)));
+    release.send(()).unwrap();
+    held.wait().unwrap();
     assert!(db.flush(soon(LONG)));
     remove_db(&db);
 }
