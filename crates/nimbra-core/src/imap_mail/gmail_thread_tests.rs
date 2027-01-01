@@ -45,7 +45,9 @@ fn signed_in(inbox: Vec<Mail>, gmail: bool) -> (DoveRunning, Client, Connection)
 
 fn sync(client: &Client, connection: &mut Connection, name: &str) {
     let folder = folder(name, Role::Inbox);
-    client.sync_folder_once(connection, &folder, false).unwrap();
+    client
+        .sync_folder_once(connection, &folder, false, Reach::Whole)
+        .unwrap();
 }
 
 fn thread_of(client: &Client, uid: u32) -> String {
@@ -348,7 +350,7 @@ fn deleting_by_an_id_from_before_leaves_the_rest_of_the_conversation() {
     let mut connection = client.open().unwrap();
     let trash = folder("Trash", Role::Trash);
     client
-        .sync_folder_once(&mut connection, &trash, false)
+        .sync_folder_once(&mut connection, &trash, false, Reach::Whole)
         .unwrap();
     client.servers = crate::servers::gmail("ana@gmail.com");
     let known = |client: &Client| client.state.lock().unwrap().folders["Trash"].clone();
@@ -362,7 +364,7 @@ fn deleting_by_an_id_from_before_leaves_the_rest_of_the_conversation() {
         .gmail_threads_read = false;
     numbered(&dove, &[(1, 100), (2, 100)]);
     client
-        .sync_folder_once(&mut connection, &trash, false)
+        .sync_folder_once(&mut connection, &trash, false, Reach::Whole)
         .unwrap();
     let all = number_id(None, 100);
     assert!(known(&client).messages.values().all(|e| e.thread == all));

@@ -134,6 +134,14 @@ const SWEEP_NEWEST: usize = 200;
 /// The folders one look sweeps at most, so many due at once (after an update, or a long
 /// sleep) are spread over the looks that follow.
 const SWEEPS_A_LOOK: usize = 2;
+/// Without CONDSTORE a folder's flags can only be read again one by one. Those of its newest
+/// `SWEEP_NEWEST` messages are at every look; the rest (`Reach::Older`) this long after they
+/// last all were,
+const FLAGS_EVERY: Duration = Duration::from_secs(60);
+/// this many at a time, the connection let go in between,
+const FLAGS_AT_ONCE: usize = 1000;
+/// and for this long in one look at most, which may have to end in time. The next goes on.
+const FLAGS_FOR: Duration = Duration::from_secs(10);
 /// After sending, Sent is looked at this often, this many times, for the copy a server
 /// files itself (some take a few seconds) before Nimbra files one. Never for Gmail's or
 /// Microsoft's servers, which always file it (`Servers::files_sent_itself`).
@@ -577,9 +585,43 @@ struct Indexed {
     /// they were, whose next look reads them all and groups again (`State::regroup`).
     #[serde(default)]
     gmail_threads_read: bool,
+    /// Without CONDSTORE, while every flag is being read again, newest first: those of the
+    /// messages under this UID are still to come. Not kept: a launch starts over.
+    #[serde(skip)]
+    flags_under: Option<u32>,
+    /// When they last all were, in seconds since 1970 (`flags_due`).
+    #[serde(skip)]
+    flags_read: Option<u64>,
 }
 
 impl Indexed {
+    /// Up to `most` of the messages under the UID `under` (the newest without one), newest
+    /// first, and how to ask for them. Those found below `oldest` are asked for by UID, on
+    /// their own: between them are messages that are not indexed.
+    fn newest_under(&self, under: Option<u32>, most: usize) -> Option<(Vec<u32>, String)> {
+        let upto = (
+            std::ops::Bound::Unbounded,
+            match under {
+                Some(under) => std::ops::Bound::Excluded(under),
+                None => std::ops::Bound::Unbounded,
+            },
+        );
+        let under = self.messages.range(upto).rev().map(|(uid, _)| *uid);
+        let uids: Vec<u32> = under
+            .clone()
+            .take(most)
+            .take_while(|uid| *uid >= self.oldest)
+            .collect();
+        if let (Some(last), Some(first)) = (uids.first(), uids.last()) {
+            let asked = format!("{first}:{last}");
+            return Some((uids, asked));
+        }
+        let mut uids: Vec<u32> = under.take(UIDS_AT_ONCE).collect();
+        uids.sort_unstable();
+        let asked = uid_set(&uids);
+        (!uids.is_empty()).then_some((uids, asked))
+    }
+
     /// Indexed back to its first message.
     fn whole(&self) -> bool {
         self.complete || self.oldest <= 1
@@ -2701,6 +2743,37 @@ fn sweep_due(known: &Indexed, now: u64) -> bool {
         && known
             .swept
             .is_none_or(|at| at > now || now - at >= SWEEP_EVERY.as_secs())
+}
+
+/// Whether every flag of a folder without CONDSTORE is to be read again by now: `FLAGS_EVERY`
+/// after they last all were, or a clock that went back.
+fn flags_due(known: &Indexed, now: u64) -> bool {
+    known
+        .flags_read
+        .is_none_or(|at| at > now || now - at >= FLAGS_EVERY.as_secs())
+}
+
+/// How much of a folder is read at once. It only matters without CONDSTORE, where flags are
+/// read one by one: everything there is to read takes a minute in a large folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// All of it.
+    Whole,
+    /// New messages, and nothing more when there are any, so that they show; else the flags
+    /// of the newest.
+    Newest,
+    /// New messages, as `Newest`, else the next flags of the older ones.
+    Older,
+}
+
+/// What a read of a folder found (`Client::sync_folder_once`).
+#[derive(Clone, Copy, Debug, Default)]
+struct Taken {
+    changed: bool,
+    /// Unread messages came, and it stopped there.
+    arrived: bool,
+    /// Flags of older messages are still to be read (`Reach::Older`).
+    more: bool,
 }
 
 /// Whether a row on Gmail's servers is Done: in no inbox, and with a message that is not
@@ -4898,8 +4971,26 @@ impl Client {
         let _indexing = lock.lock().unwrap();
         loop {
             crate::quota::go_on()?;
-            if let Some(changed) = self.sync_folder_once(connection, folder, sweep)? {
-                return Ok(changed);
+            if let Some(found) = self.sync_folder_once(connection, folder, sweep, Reach::Whole)? {
+                return Ok(found.changed);
+            }
+        }
+    }
+
+    /// `sync_folder_changed`, reading as much of it as `reach` says.
+    fn sync_folder_reaching(
+        &self,
+        connection: &mut Connection,
+        folder: &Folder,
+        sweep: bool,
+        reach: Reach,
+    ) -> Result<Taken> {
+        let lock = self.folder_lock(&folder.name);
+        let _indexing = lock.lock().unwrap();
+        loop {
+            crate::quota::go_on()?;
+            if let Some(found) = self.sync_folder_once(connection, folder, sweep, reach)? {
+                return Ok(found);
             }
         }
     }
@@ -4911,7 +5002,8 @@ impl Client {
         connection: &mut Connection,
         folder: &Folder,
         sweep: bool,
-    ) -> Result<Option<bool>> {
+        reach: Reach,
+    ) -> Result<Option<Taken>> {
         let started = std::time::Instant::now();
         let (mut known, generation) = {
             let state = self.state.lock().unwrap();
@@ -4940,7 +5032,7 @@ impl Client {
         let unproven = unproven(folder, &known);
         if !sweep && !unshaped && !unnumbered && !unproven && stands(&known, validity, now) {
             self.looked_at(&folder.name);
-            return Ok(Some(false));
+            return Ok(Some(Taken::default()));
         }
         let fresh = known.uid_validity != validity || known.uid_next == 0;
         let uncounted = known.messages.values().any(|entry| entry.unlooked());
@@ -4953,6 +5045,7 @@ impl Client {
         let first_look = known.uid_next == 0 && known.messages.is_empty();
         let mut max_found: Option<u32> = None;
         let mut came = 0;
+        let mut arrived = false;
         let mut regrouped = false;
         if fresh {
             // First look, or the server numbered the folder anew: index its newest.
@@ -5020,6 +5113,7 @@ impl Client {
                     let arrival = !entry.seen
                         && !putting.contains(&entry.message_id)
                         && (folder.role == Role::Inbox || (filing && !in_gmail_inbox(&entry)));
+                    arrived |= arrival;
                     touched.push((entry.thread.clone(), arrival));
                     known.messages.insert(uid, entry.into());
                 }
@@ -5027,7 +5121,15 @@ impl Client {
                     return Ok(None);
                 }
             }
-            if known.oldest > 0 && !known.messages.is_empty() {
+            arrived &= reach != Reach::Whole && now.mod_seq.is_none();
+            if arrived {
+                // They show at once: every flag was read before, a minute in a large folder,
+                // and a look that ran out of time lost them. How many there were then is
+                // kept as it was, to know whether some went.
+                now.exists = known
+                    .exists
+                    .map_or(now.exists, |before| before + came as u32);
+            } else if known.oldest > 0 && !known.messages.is_empty() {
                 let range = known.looked_at();
                 // On Gmail's servers a label added or taken off is a change too.
                 let flags = if self.servers.is_gmail() {
@@ -5086,11 +5188,49 @@ impl Client {
                             removed.extend(drop_gone(&mut known, &present, &mut touched));
                         }
                     }
+                    // The flags of some, and which of those went.
+                    (_, None) if known.keywords_read && reach != Reach::Whole => {
+                        let newest = reach == Reach::Newest;
+                        let (under, most) = match newest {
+                            true => (None, SWEEP_NEWEST),
+                            false => (known.flags_under, FLAGS_AT_ONCE),
+                        };
+                        let asked = known.newest_under(under, most);
+                        if let Some((uids, asked)) = &asked {
+                            let fetched = connection.session.uid_fetch(asked, flags)?;
+                            let present = take_flags(&mut known, &fetched, &mut touched, keywords);
+                            let gone: Vec<u32> = uids
+                                .iter()
+                                .filter(|uid| !present.contains(uid))
+                                .copied()
+                                .collect();
+                            removed.extend(drop_uids(&mut known, &gone, &mut touched));
+                        }
+                        // Some of the older ones went: which, by what is left (no flags).
+                        let went = removed.len() as u32;
+                        let before = known.exists.map(|before| before.saturating_sub(went));
+                        if newest && may_have_gone(before, came, now.exists) {
+                            let present = connection.session.uid_search(format!("UID {range}"))?;
+                            removed.extend(drop_gone(&mut known, &present, &mut touched));
+                        }
+                        let down_to = asked.and_then(|(uids, _)| uids.into_iter().min());
+                        let left = down_to
+                            .filter(|down_to| known.messages.range(..down_to).next().is_some());
+                        let starts = known.flags_under.is_none() && flags_due(&known, now_secs());
+                        if !newest || starts {
+                            known.flags_under = left;
+                        }
+                        if left.is_none() {
+                            known.flags_read = Some(now_secs());
+                        }
+                    }
                     // Flags and what went, for everything indexed.
                     _ => {
                         let fetched = connection.session.uid_fetch(&range, flags)?;
                         let present = take_flags(&mut known, &fetched, &mut touched, keywords);
                         removed.extend(drop_gone(&mut known, &present, &mut touched));
+                        known.flags_under = None;
+                        known.flags_read = Some(now_secs());
                     }
                 }
                 // What CONDSTORE may have left out: the newest flags, all of them, and which
@@ -5145,7 +5285,11 @@ impl Client {
             known.swept = Some(now_secs());
         }
         known.mod_seq = now.mod_seq;
-        known.synced = Some(now_secs());
+        // Cut short by new mail, it stays as due as it was.
+        if !arrived {
+            known.synced = Some(now_secs());
+        }
+        let more = known.flags_under.is_some();
         let changed = fresh || came > 0 || regrouped || !touched.is_empty();
         if self.servers.is_gmail() && folder.role == Role::Inbox && !removed.is_empty() {
             // A failed search counts as a match (`confirmed_inbox_removals`), so it never
@@ -5181,7 +5325,11 @@ impl Client {
                 state.note(&thread, kind);
             }
         }
-        Ok(Some(changed))
+        Ok(Some(Taken {
+            changed,
+            arrived,
+            more,
+        }))
     }
 
     /// Makes the previews of the rows whose own were short (`preview_due`) again, on the
@@ -5451,7 +5599,7 @@ impl Client {
         if connection.validity != validity {
             // UID boundaries from the old validity cannot be used to extend this folder.
             return Ok(self
-                .sync_folder_once(connection, folder, false)?
+                .sync_folder_once(connection, folder, false, Reach::Whole)?
                 .map(|_| true));
         }
         if !older.stands(validity, oldest) {
@@ -9705,6 +9853,9 @@ impl Client {
 
     /// Looks at every folder due a look. The connection is let go between two of them: an
     /// action waits for one folder, not for them all.
+    ///
+    /// New mail ends it, where the rest is slow to read (no CONDSTORE): it shows, and the
+    /// next look, which follows at once, goes on (`Reach`).
     fn sync_watched(&self, everything: bool) -> Result<()> {
         // Taken before the inbox is looked at: a change announced during the look is
         // looked at next time.
@@ -9740,7 +9891,7 @@ impl Client {
             // Each folder: whether it is indexed, whether this look is for it, whether it
             // is watched for filed mail (looked at when its UIDNEXT moved), and whether it
             // is swept.
-            let plan: Vec<(&Folder, bool, bool, bool, bool)> = folders
+            let mut plan: Vec<(&Folder, bool, bool, bool, bool)> = folders
                 .iter()
                 .map(|folder| {
                     let sweep = sweeping.contains(folder.name.as_str());
@@ -9751,6 +9902,7 @@ impl Client {
                                 true,
                                 (cheap && folder.role != Role::Inbox && known.mod_seq.is_some())
                                     || looked_long_ago(known.synced, now_secs())
+                                    || known.flags_under.is_some()
                                     || sweep,
                             ),
                             None => (false, false),
@@ -9774,6 +9926,7 @@ impl Client {
                     (folder, indexed, look.wanted(), filed, sweep)
                 })
                 .collect();
+            plan.sort_by_key(|(folder, ..)| folder.role != Role::Inbox);
             // Two folders or more to ask (one, where looks are `cheap`): every folder's
             // numbers in one command where the server can, so a folder where nothing moved
             // needs no SELECT, and filed mail no STATUS of its own.
@@ -9794,8 +9947,14 @@ impl Client {
             );
             Ok((plan, listed))
         })?;
+        let reach = match everything {
+            true => Reach::Whole,
+            false => Reach::Newest,
+        };
+        let mut unread = Vec::new();
         for (folder, indexed, look, filed, sweep) in plan {
-            self.with(true, |connection| {
+            let found = self.with(true, |connection| {
+                let mut found = Taken::default();
                 let wanted = look || (filed && self.mail_came(connection, folder, listed.as_ref()));
                 if wanted {
                     let still = listed
@@ -9804,22 +9963,29 @@ impl Client {
                         .is_some_and(|status| {
                             indexed && !sweep && self.stands_by_status(folder, status)
                         });
-                    let changed = match still {
-                        true => false,
-                        false => match self.sync_folder_changed(connection, folder, sweep) {
-                            Ok(changed) => changed,
-                            Err(error) if self.passed_over(folder, &error) => return Ok(()),
+                    if !still {
+                        found = match self.sync_folder_reaching(connection, folder, sweep, reach) {
+                            Ok(found) => found,
+                            Err(error) if self.passed_over(folder, &error) => return Ok(found),
                             Err(error) => return Err(error),
-                        },
-                    };
+                        };
+                    }
                     if folder.role == Role::Inbox {
-                        let (next_heard, next_retry) = after_inbox_look(prev_heard, heard, changed);
+                        let (next_heard, next_retry) =
+                            after_inbox_look(prev_heard, heard, found.changed);
                         *self.inbox_heard.lock().unwrap() = next_heard;
                         *self.inbox_retry.lock().unwrap() = next_retry;
                     }
                 }
-                Ok(())
+                Ok(found)
             })?;
+            if found.arrived {
+                self.watch.announce();
+                return Ok(());
+            }
+            if found.more {
+                unread.push(folder);
+            }
         }
         // The inbox's first look took its newest `FIRST`: the rest up to `WINDOW`
         // come now, `MORE` a look, so a scroll down finds them here.
@@ -9857,6 +10023,38 @@ impl Client {
             match self.with(true, |connection| self.sync_folder(connection, &folder)) {
                 Err(error) if !self.passed_over(&folder, &error) => return Err(error),
                 _ => {}
+            }
+        }
+        self.read_older_flags(&unread, heard)
+    }
+
+    /// Goes on reading the flags of these folders' older messages, for `FLAGS_FOR` at most and
+    /// until the server says something changed in the inbox since `heard`. What is left is for
+    /// the next look, which then follows at once.
+    fn read_older_flags(&self, folders: &[&Folder], heard: Option<u64>) -> Result<()> {
+        let until = Instant::now() + FLAGS_FOR;
+        for folder in folders {
+            loop {
+                if heard.is_some() && self.watch.heard() != heard {
+                    return Ok(());
+                }
+                if Instant::now() >= until {
+                    self.watch.announce();
+                    return Ok(());
+                }
+                let found = self.with(true, |connection| {
+                    self.sync_folder_reaching(connection, folder, false, Reach::Older)
+                });
+                match found {
+                    Ok(found) if found.arrived => {
+                        self.watch.announce();
+                        return Ok(());
+                    }
+                    Ok(found) if found.more => {}
+                    Ok(_) => break,
+                    Err(error) if self.passed_over(folder, &error) => break,
+                    Err(error) => return Err(error),
+                }
             }
         }
         Ok(())
@@ -15804,6 +16002,8 @@ mod gmail_thread_tests;
 #[cfg(test)]
 mod keyword_tests;
 
+#[cfg(test)]
+mod arrival_tests;
 #[cfg(test)]
 mod step_tests;
 #[cfg(test)]

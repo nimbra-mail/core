@@ -7,6 +7,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Changed
 
 - **An IMAP change no longer waits for a whole look at the account.** A look for new mail held the account's connection until every folder due was read, and deleting, marking or moving mail reached the server only after it. The connection is now let go between two folders and given in the order it was asked for, so a change, or a message opened in a shared mailbox, waits for one folder at most. Thanks, [sb4m](https://github.com/sb4m).
+- **New mail shows first on an IMAP server without CONDSTORE**, such as Outlook's. Each look read the flags of every message of the inbox before it gave the new ones, which takes a minute in a large mailbox, and an app that stopped waiting lost them until the next look. New mail is now given as soon as it is read. The flags of the newest 200 messages are read at every look, and those of the older ones, 1,000 at a time, at least a minute apart: a message read or starred elsewhere further down shows a little later than before. Thanks, [sb4m](https://github.com/sb4m).
 
 ## [0.1.149] - 2027-01-01
 
