@@ -6,7 +6,8 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Changed
 
-- **Mail is sorted for less work as it is kept.** The phrases that tell a notification from a newsletter (`sorting::hints`) are looked for together in one pass over a subject, instead of one after another: 112 µs down to 0.3 µs a message. They were a sixth of the writing time of a first sync.
+- **Mail is sorted for less work as it is kept.** The phrases that tell a notification from a newsletter (`sorting::hints`) are looked for together in one pass over a subject, instead of one after another: 112 µs down to 0.3 µs a message. They were a sixth of the writing time of a first sync. Thanks, [sb4m](https://github.com/sb4m).
+- **An IMAP change no longer waits for a whole look at the account.** A look for new mail held the account's connection until every folder due was read, and deleting, marking or moving mail reached the server only after it. The connection is now let go between two folders and given in the order it was asked for, so a change, or a message opened in a shared mailbox, waits for one folder at most. Thanks, [sb4m](https://github.com/sb4m).
 
 ## [0.1.149] - 2027-01-01
 
