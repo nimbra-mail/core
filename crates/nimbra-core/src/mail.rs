@@ -3732,6 +3732,11 @@ pub trait Provider: Send + Sync {
     fn set_label_color(&self, _id: &str, _color: Option<&str>) -> Result<()> {
         anyhow::bail!("This mail server does not keep label colours.")
     }
+    /// Deletes a label. The mail it was on stays, except in an IMAP folder: the server
+    /// deletes the folder with the messages in it, and they do not go to Trash. Warn first,
+    /// or move them out. Gmail and Proton Mail over IMAP keep them in All Mail. An IMAP tag
+    /// (`Label::is_tag`) is only taken off its messages, and JMAP files what the label alone
+    /// held in Archive. Blocking (network).
     fn delete_label(&self, id: &str) -> Result<()>;
     fn add_label(&self, id: &str, label_id: &str) -> Result<()>;
     fn remove_label(&self, id: &str, label_id: &str) -> Result<()>;
