@@ -44,20 +44,41 @@ impl<T: Kind> Default for Pool<T> {
 }
 
 impl<T: Kind> Pool<T> {
+    fn sweep(&mut self) {
+        self.values.retain(|kept| Arc::strong_count(kept) > 1);
+        let room = self.values.len().saturating_mul(2);
+        self.values.shrink_to(room);
+        self.sweep_at = room.max(SWEEP);
+    }
+
     fn share(&mut self, mut value: T) -> Arc<T> {
         if let Some(kept) = self.values.get(&value) {
             return kept.clone();
         }
         if self.values.len() >= self.sweep_at {
-            self.values.retain(|kept| Arc::strong_count(kept) > 1);
-            self.values.shrink_to(self.values.len() * 2);
-            self.sweep_at = (self.values.len() * 2).max(SWEEP);
+            self.sweep();
         }
         value.trim();
         let value = Arc::new(value);
         self.values.insert(value.clone());
         value
     }
+}
+
+fn sweep_kind<T: Kind>() {
+    T::pool()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .sweep();
+}
+
+/// Drops values no entry holds any more from every pool, when an account's index goes.
+pub(super) fn sweep() {
+    // Recipient lists hold people, so sweep them before `Person`.
+    sweep_kind::<Vec<Alike<Person>>>();
+    sweep_kind::<Person>();
+    sweep_kind::<String>();
+    sweep_kind::<Vec<String>>();
 }
 
 impl Kind for Person {
@@ -237,5 +258,28 @@ mod tests {
         }
         assert!(pool.values.len() <= SWEEP);
         assert!(Arc::ptr_eq(&used, &pool.share("used".to_string())));
+    }
+
+    #[test]
+    fn sweep_drops_people_only_held_by_dropped_lists() {
+        let gone: People = vec![person("alike-sweep-gone")].into();
+        let kept: People = vec![person("alike-sweep-kept")].into();
+        let domain: Alike<String> = "alike-sweep-gone.example".to_string().into();
+        let labels: Alike<Vec<String>> = vec!["alike-sweep-gone".to_string()].into();
+        assert_eq!(Arc::strong_count(&gone.0), 2);
+        assert_eq!(Arc::strong_count(&gone[0].0), 2);
+        let gone_list = Arc::downgrade(&gone.0);
+        let gone_person = Arc::downgrade(&gone[0].0);
+        let gone_domain = Arc::downgrade(&domain.0);
+        let gone_labels = Arc::downgrade(&labels.0);
+        drop((gone, domain, labels));
+
+        sweep();
+        assert!(gone_list.upgrade().is_none());
+        assert!(gone_person.upgrade().is_none());
+        assert!(gone_domain.upgrade().is_none());
+        assert!(gone_labels.upgrade().is_none());
+        assert_eq!(Arc::strong_count(&kept.0), 2);
+        assert_eq!(Arc::strong_count(&kept[0].0), 2);
     }
 }

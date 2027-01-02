@@ -3727,6 +3727,13 @@ impl Watch {
 impl Drop for Client {
     fn drop(&mut self) {
         self.watch.stop();
+        if let Ok(mut base) = self.base.lock() {
+            *base = None;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            state.folders.clear();
+        }
+        alike::sweep();
     }
 }
 
@@ -9913,6 +9920,7 @@ impl Provider for Client {
             };
         }
         self.raw.lock().unwrap().clear();
+        alike::sweep();
     }
 
     fn sort_with(&self, contacts: &Arc<crate::contacts::Contacts>) {
