@@ -24,6 +24,13 @@ pub struct EngineConfig {
     pub push: bool,
     #[uniffi(default = false)]
     pub inbox_categories: bool,
+    /// Google's client for the calendars: one of its own, as Google reviews a client by all
+    /// it may ask for. Without it, Google's calendars cannot be connected.
+    #[uniffi(default = None)]
+    pub google_calendar_client_id: Option<String>,
+    /// Microsoft's client for the calendars, when it is not the mail's.
+    #[uniffi(default = None)]
+    pub microsoft_calendar_client_id: Option<String>,
 }
 
 // ------------------------------------------------------------------ accounts

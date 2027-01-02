@@ -201,7 +201,7 @@ pub fn flush(deadline: Instant) -> bool {
 /// `flush` for the writer of one store (tests have writers of their own).
 #[cfg(any(test, feature = "test-support"))]
 pub fn flush_store(store: &Store, deadline: Instant) -> bool {
-    store.writer.flush(deadline)
+    store.flush(deadline)
 }
 
 /// What the writer has of one record.
@@ -724,6 +724,13 @@ impl Store {
         })
     }
 
+    /// A record as `update` would change it: its default with none kept yet, and an error, never
+    /// an empty one, when the disk would not give it. Blocking.
+    pub fn load_or_new<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
+        self.wait_for_writer(name, None);
+        self.read_to_change(name)
+    }
+
     /// Hands a copy of a record to the writer and returns at once. A newer copy handed over
     /// before this one is written replaces it.
     pub fn save_soon<T: Serialize + Send + 'static>(self: &Arc<Self>, name: &str, value: T) {
@@ -872,6 +879,12 @@ impl Store {
         waits
             .iter()
             .all(|(writer, ticket)| writer.wait_for(*ticket, deadline))
+    }
+
+    /// Waits until everything handed to this store's writer is on disk, or `deadline`.
+    /// Whether it was.
+    pub(crate) fn flush(&self, deadline: Instant) -> bool {
+        self.writer.flush(deadline)
     }
 
     /// The records whose name starts with `prefix`.

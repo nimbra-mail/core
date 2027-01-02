@@ -10,6 +10,7 @@
 //!   store or the settings.
 //! - Signed and encrypted mail (`security.rs`): OpenPGP keys and the key book in
 //!   `openpgp.rs`, S/MIME certificates in `smime.rs`.
+//! - Calendars at their own providers (`calendar.rs`), signed in to apart from the mail.
 //! - Inbox categories for each account (`categories.rs`).
 //! - Conversations grouped by sender (`grouping.rs`).
 //! - Settings backup (`backup.rs`): the file the Mac exports and imports, made and read here.
@@ -19,6 +20,7 @@ uniffi::setup_scaffolding!();
 
 mod account_settings;
 mod backup;
+mod calendar;
 mod categories;
 mod composing;
 mod copies;
@@ -49,6 +51,11 @@ mod watching;
 
 pub use account_settings::{FolderRole, RoleFolder};
 pub use backup::{BackupReview, settings_backup_file_name};
+pub use calendar::{
+    CalendarAccount, CalendarAgenda, CalendarError, CalendarEvent, CalendarInfo, CalendarService,
+    EventAnswer, EventDraft, EventGuest, EventTime, EventTimes, TimeStretch, event_clashes,
+    free_times, new_event_key,
+};
 pub use categories::{CategoryStyle, InboxCategories, InboxCategory};
 pub use composing::{
     draft_parts, message_html, message_html_quoting, split_draft_html, text_to_html,

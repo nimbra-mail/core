@@ -36,6 +36,8 @@ export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-26.0}"
 
 # The iOS engine is given its sign-in clients by the app at run time: nothing is built in.
 unset NIMBRA_BUILTIN_GOOGLE_CLIENT_ID NIMBRA_BUILTIN_GOOGLE_CLIENT_SECRET NIMBRA_BUILTIN_MICROSOFT_CLIENT_ID
+unset NIMBRA_BUILTIN_GOOGLE_CALENDAR_CLIENT_ID NIMBRA_BUILTIN_GOOGLE_CALENDAR_CLIENT_SECRET
+unset NIMBRA_BUILTIN_MICROSOFT_CALENDAR_CLIENT_ID NIMBRA_BUILTIN_ZOHO_CLIENT_ID NIMBRA_BUILTIN_ZOHO_CLIENT_SECRET
 
 command -v rustup >/dev/null || { echo "error: rustup is needed (https://rustup.rs)" >&2; exit 1; }
 # rustup's own cargo and rustc, named outright: cargo would otherwise run the first rustc

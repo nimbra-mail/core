@@ -43,6 +43,7 @@ The Swift API, by area (each `Engine` method says in its doc whether it goes to 
 | Area | Calls |
 | --- | --- |
 | Setup | `Engine(config:dataDir:cacheDir:secrets:)`, `flush`, `useDnsResolver` (MX and TXT lookups through the system on iOS), `coreVersion` |
+| Calendars | `calendarAccounts`, `begin`/`finish`/`cancelCalendarSignIn`, `addCaldavCalendar`, `removeCalendarAccount`, `setCalendarShown`, `keptEvents`, `refreshEvents`, `createEvent`, `updateEvent`, `deleteEvent`, `answerEvent`, `eventDeleteTimes`, `eventUpdateTimes`, `newEventKey`, `eventClashes`, `freeTimes` ([Calendars](#calendars)) |
 | Accounts | `accounts`, `setDefaultAccount`, `moveAccount`, `accountPhoto`, `keptAccountPhoto`, `setAccountPicture`, `clearAccountPicture`, `chosenAccountPicture`, `begin`/`finishGoogleSignIn`, `begin`/`finishMicrosoftSignIn`, `cancelSignIn`, `knownServers`, `discoverServers`, `addImapAccount`, `updateImapPassword` (with an outgoing server's own sign-in: `addImapAccountWithSmtpPassword`, `updateImapPasswords`), `typedJmapServer`, `setAccountName`, `setDefaultFrom`, `removeAccount`, `isEmailAddress` |
 | Mailboxes | `mailboxes`, `cachedThreads`, `refreshMailbox`, `loadMore`, `cachedAllInboxes`, `allInboxes`, `cachedEveryMailbox`, `everyMailbox`, `combineRows` and `duplicateUnread` (the same email in several accounts), `search` (with `peopleSearchQuery`), `labels`, `counts`, `cachedCounts` |
 | Reading | `readThread`, `cachedThread`, `downloadAttachment`, `fetchRemoteImage`, `parseMailto`, `unsubscribeAction`, `leaveMailingList` (one press, only when the user presses), `signInCode`, `splitQuotedHtml`, `brandLogo` (deprecated: `senderPicture`) |
@@ -109,6 +110,40 @@ very same HTML.
 
 `draftForThread` fails with `NotFound` when the thread's draft is no longer in Drafts (sent,
 discarded or trashed elsewhere): take its row out of Drafts and list Drafts again.
+
+## Calendars
+
+An account's calendars are signed in to apart from its mail, so an app can have one without the other. The
+rules (iCalendar, repeating events, each provider's own) are the engine's, the same as the Mac app's.
+
+```swift
+// Google and Microsoft, on their own page; a CalDAV server (iCloud, Fastmail) with a password.
+let request = try engine.beginCalendarSignIn(service: .google, redirectUri: redirect, hint: "ana@example.com")
+let account = try engine.finishCalendarSignIn(requestId: request.id, callbackUrl: callback)
+let icloud = try engine.addCaldavCalendar(user: "ana@icloud.com", password: appPassword, server: "")
+
+let kept = try engine.keptEvents(from: first, to: last)                                  // disk
+let fresh = try engine.refreshEvents(accountId: account.id, from: first, to: last)       // network
+```
+
+- `EngineConfig.googleCalendarClientId` is a client of its own, as Google reviews the calendar's permission
+  apart from the mail's: without it, `beginCalendarSignIn` throws `NotSetUp`. Without
+  `microsoftCalendarClientId`, the mail's client is used, which needs `Calendars.ReadWrite` in its registration.
+  Zoho has no sign-in for a phone.
+- Show `keptEvents`, then `refreshEvents`. Events are kept by whole months, encrypted as the mail is.
+- `createEvent`, `updateEvent`, `deleteEvent` and `answerEvent` go to the provider at once, and it writes to the
+  guests: hold them for an undo time before calling. Give back the event the user saw, so a change made
+  elsewhere since is refused with `Changed` in place of overwritten. After `Unsure`, read the events again
+  before asking once more: the change may have been made.
+- `newEventKey` gives an `EventDraft` its key. Keep it for a second try, so an event is made once.
+- For a repeating event, `eventUpdateTimes` and `eventDeleteTimes` say which `EventTimes` can be offered.
+- `eventClashes` and `freeTimes` are plain functions over the events the app has: call them off the main actor
+  when there are many.
+- A CalDAV server of another organisation than the address's throws `Elsewhere(server:)` before the password is
+  sent. Show the server, and give it as `server` once the user says it is theirs. To sign in again, give
+  `CalendarAccount.server` back: the address may lead to another one by now.
+- A time with no event is free only in a month of `CalendarAgenda.knownMonths`, in every account.
+- `Twice` and `TakenBack` are a change to "this one and the following" that was only half made: say which.
 
 ## Sender pictures
 

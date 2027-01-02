@@ -152,6 +152,8 @@ pub struct Engine {
     pub(crate) answers: Mutex<Vec<crate::screener::SenderAnswer>>,
     /// Each account's last change the kept counts follow (`count_back`).
     last_counted: Mutex<HashMap<String, LastCounted>>,
+    /// The calendars, signed in to apart from the mail (`calendar.rs`).
+    pub(crate) calendars: crate::calendar::Calendars,
 }
 
 #[uniffi::export]
@@ -201,6 +203,7 @@ impl Engine {
             avatars: Mutex::new(None),
             system: Mutex::new(None),
             answers: Default::default(),
+            calendars: crate::calendar::Calendars::new(&config),
             last_counted: Mutex::new(HashMap::new()),
         }))
     }
@@ -2546,7 +2549,7 @@ impl Engine {
         Self::shared(&self.avatars, "avatars")
     }
 
-    fn shared(slot: &Mutex<Option<Arc<Store>>>, name: &str) -> Result<Arc<Store>> {
+    pub(crate) fn shared(slot: &Mutex<Option<Arc<Store>>>, name: &str) -> Result<Arc<Store>> {
         let mut kept = locked(slot);
         if let Some(store) = kept.as_ref() {
             return Ok(store.clone());
@@ -2907,6 +2910,8 @@ pub(crate) mod tests {
                         microsoft_client_id: None,
                         push: false,
                         inbox_categories: true,
+                        google_calendar_client_id: None,
+                        microsoft_calendar_client_id: None,
                     },
                     dir.join("data").to_string_lossy().into_owned(),
                     dir.join("cache").to_string_lossy().into_owned(),
@@ -2941,6 +2946,7 @@ pub(crate) mod tests {
             brands: Mutex::new(None),
             avatars: Mutex::new(None),
             system: Mutex::new(None),
+            calendars: Default::default(),
             answers: Default::default(),
             last_counted: Mutex::new(HashMap::new()),
         }
@@ -3000,6 +3006,8 @@ pub(crate) mod tests {
             microsoft_client_id: None,
             push: false,
             inbox_categories: false,
+            google_calendar_client_id: None,
+            microsoft_calendar_client_id: None,
         };
         assert!(Engine::new(config(), String::new(), "/tmp".into(), None).is_err());
         assert!(Engine::new(config(), "/elsewhere".into(), "/elsewhere/c".into(), None).is_err());

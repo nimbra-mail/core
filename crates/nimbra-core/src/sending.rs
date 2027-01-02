@@ -61,6 +61,8 @@ struct WrittenMail<'a> {
 
 struct State {
     stage: Stage,
+    /// Its server took it, whatever became of the job since.
+    sent: bool,
     draft_id: Option<String>,
     /// Shared with a write under way, so that taking a copy to write is no work.
     outgoing: Arc<mail::Outgoing>,
@@ -74,6 +76,7 @@ impl State {
     fn new(stage: Stage, mail: QueuedMail, store: Option<Arc<Store>>) -> Self {
         State {
             stage,
+            sent: false,
             draft_id: mail.draft_id,
             outgoing: Arc::new(mail.outgoing),
             store,
@@ -212,6 +215,11 @@ impl Job {
 
     pub fn stage(&self) -> Stage {
         self.state().stage
+    }
+
+    /// Whether it has gone, for sure: `Stage::Over` is also one taken back.
+    pub fn was_sent(&self) -> bool {
+        self.state().sent
     }
 
     pub fn subject(&self) -> String {
@@ -382,6 +390,7 @@ impl Job {
             .map(|copy| least_filed(apart, copy))
         });
         let mut state = self.state();
+        state.sent = result.is_ok();
         if state.stage == Stage::Out {
             state.stage = match &result {
                 Ok(_) => Stage::Over,
@@ -957,5 +966,20 @@ mod tests {
         assert_eq!(draft.as_deref(), Some("r123"));
         assert_eq!(outgoing.files[0].bytes, [104, 105, 0, 255]);
         assert_eq!(found[0].subject(), "Old");
+    }
+
+    #[test]
+    fn a_message_taken_back_is_over_and_was_not_sent() {
+        let store = || Some(Arc::new(Store::temp()));
+        let job = |client| Job::new(String::new(), 1, client, store(), with_file(vec![1]));
+        let (gone, kept) = (
+            job(crate::testing::Fake::new("me@example.com")).unwrap(),
+            job(client()).unwrap(),
+        );
+        assert!(!gone.was_sent());
+        gone.send().unwrap().unwrap();
+        kept.forget();
+        assert_eq!((gone.stage(), kept.stage()), (Stage::Over, Stage::Over));
+        assert!(gone.was_sent() && !kept.was_sent());
     }
 }

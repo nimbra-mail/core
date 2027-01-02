@@ -599,6 +599,8 @@ mod tests {
                 microsoft_client_id: None,
                 push: true,
                 inbox_categories: false,
+                google_calendar_client_id: None,
+                microsoft_calendar_client_id: None,
             },
             memory,
         )
