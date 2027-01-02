@@ -6,6 +6,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Changed
 
+- **An IMAP change no longer waits for a whole look at the account.** A look for new mail held the account's connection until every folder due was read, and deleting, marking or moving mail reached the server only after it. The connection is now let go between two folders and given in the order it was asked for, so a change, or a message opened in a shared mailbox, waits for one folder at most. Thanks, [sb4m](https://github.com/sb4m).
 - **Gmail over IMAP answers sooner.** Gmail's servers move every folder's HIGHESTMODSEQ with any change in the account, so one message read or moved opened every indexed folder and read the flags of all its messages again, on the connection actions wait for: 10 to 30 seconds on a large account. The flags are no longer read whole there: each CHANGEDSINCE answer is asked for again for two minutes, so a change it left out still comes. A folder where only HIGHESTMODSEQ moved waits for its look every five minutes, except the Inbox, All Mail and the one open. What the Inbox or All Mail says changed goes to the message's copies in the other folders at once. Measured and reported by [rafaeliribarrem](https://github.com/rafaeliribarrem) in [#440](https://github.com/nimbra-mail/core/issues/440). Thanks, [sb4m](https://github.com/sb4m).
 
 ## [0.1.149] - 2027-01-01

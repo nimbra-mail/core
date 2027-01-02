@@ -315,7 +315,7 @@ fn a_change_by_an_id_from_before_is_made_to_the_messages_it_had() {
     assert_eq!(asked(&client, &d), std::slice::from_ref(&d));
 
     // Through to the server: made to those messages alone.
-    *client.connection.lock().unwrap() = Some(connection);
+    *client.connection.lock() = Some(connection);
     let stored = |change: &dyn Fn() -> Result<()>| {
         dove.take_commands();
         change().unwrap();
@@ -366,7 +366,7 @@ fn deleting_by_an_id_from_before_leaves_the_rest_of_the_conversation() {
         .unwrap();
     let all = number_id(None, 100);
     assert!(known(&client).messages.values().all(|e| e.thread == all));
-    *client.connection.lock().unwrap() = Some(connection);
+    *client.connection.lock() = Some(connection);
     client.delete_thread(&thread_id("<a@x>")).unwrap();
     let left: Vec<u32> = known(&client).messages.keys().copied().collect();
     assert_eq!(left, [2]);
@@ -560,7 +560,7 @@ fn a_look_that_changes_more_than_the_feed_holds_expires_it() {
     kept_before(&mut client);
     let numbers: Vec<_> = (1..=count).map(|uid| (uid, u64::from(uid / 2))).collect();
     numbered(&dove, &numbers);
-    *client.connection.lock().unwrap() = Some(connection);
+    *client.connection.lock() = Some(connection);
     let expired = client.history(&start.to_string()).unwrap_err();
     assert!(expired.is::<HistoryExpired>(), "{expired:#}");
     // Listed again from there, it goes on as before.
