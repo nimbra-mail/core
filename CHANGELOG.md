@@ -6,6 +6,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ### Changed
 
+- **An IMAP change no longer waits for a whole look at the account.** A look for new mail held the account's connection until every folder due was read, and deleting, marking or moving mail reached the server only after it. The connection is now let go between two folders and given in the order it was asked for, so a change, or a message opened in a shared mailbox, waits for one folder at most. Thanks, [sb4m](https://github.com/sb4m).
 - **The mail kept takes less than half the room on the disk.** Each conversation's messages and their HTML are compressed together: 6,000 conversations, two thirds of them HTML, go from 103 MB to 45 MB, and writing them takes a quarter less time. Mail already kept is read as it is, and compressed when it is next kept. An earlier version opens the database and fetches again what it cannot read. Thanks, [sb4m](https://github.com/sb4m).
 
 ## [0.1.149] - 2027-01-01

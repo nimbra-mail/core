@@ -3009,6 +3009,16 @@ impl<T> Turns<T> {
         self.take(turns)
     }
 
+    /// `lock`, when nobody holds it or waits for it.
+    fn try_lock(&self) -> Option<Turn<'_, T>> {
+        let mut turns = self.turns.lock().unwrap();
+        if turns.now != turns.next {
+            return None;
+        }
+        turns.next += 1;
+        Some(self.take(turns))
+    }
+
     /// `lock`, unless its turn has not come within `wait`: it is then given up, and those
     /// who asked after it go on without it.
     fn lock_within(&self, wait: Duration) -> Option<Turn<'_, T>> {
@@ -3347,7 +3357,9 @@ pub struct Client {
     email: String,
     servers: Servers,
     credential: Credential,
-    connection: Mutex<Option<Connection>>,
+    /// In turns, so that an action or a message asked for goes between two folders of a look
+    /// at all of them (`sync_watched`).
+    connection: Turns<Option<Connection>>,
     /// A second connection, for reading a message while the first is busy (`with_free`).
     reader: Mutex<Option<Connection>>,
     /// The connection for work in the background (`quota::background`: the fill of older
@@ -3745,7 +3757,7 @@ impl Client {
             email,
             servers,
             credential,
-            connection: Mutex::new(None),
+            connection: Turns::new(None),
             reader: Mutex::new(None),
             background: Turns::new(None),
             folder_locks: Mutex::default(),
@@ -3925,7 +3937,7 @@ impl Client {
         {
             return self.run_on(&mut self.background.lock(), again, work);
         }
-        self.run_on(&mut self.connection.lock().unwrap(), again, work)
+        self.run_on(&mut self.connection.lock(), again, work)
     }
 
     /// The lock of one folder's index (`folder_locks`).
@@ -3947,14 +3959,14 @@ impl Client {
     fn with_free<R>(&self, work: impl FnMut(&mut Connection) -> Result<R>) -> Result<R> {
         // A shared mailbox has its one connection alone (`shared_mailbox`).
         if self.delegate.is_some() {
-            return self.run_on(&mut self.connection.lock().unwrap(), true, work);
+            return self.run_on(&mut self.connection.lock(), true, work);
         }
         if crate::quota::current() == crate::quota::Priority::Background {
             return self.run_on(&mut self.background.lock(), true, work);
         }
         match self.connection.try_lock() {
-            Ok(mut slot) => self.run_on(&mut slot, true, work),
-            Err(_) => self.run_on(&mut self.reader.lock().unwrap(), true, work),
+            Some(mut slot) => self.run_on(&mut slot, true, work),
+            None => self.run_on(&mut self.reader.lock().unwrap(), true, work),
         }
     }
 
@@ -3973,7 +3985,7 @@ impl Client {
         {
             return self.with(again, work);
         }
-        if let Ok(mut slot) = self.connection.try_lock() {
+        if let Some(mut slot) = self.connection.try_lock() {
             return self.run_on(&mut slot, again, work);
         }
         let kept = {
@@ -9691,15 +9703,17 @@ impl Client {
         true
     }
 
+    /// Looks at every folder due a look. The connection is let go between two of them: an
+    /// action waits for one folder, not for them all.
     fn sync_watched(&self, everything: bool) -> Result<()> {
-        self.with(true, |connection| {
-            let folders = self.folders(connection)?;
-            // Taken before the inbox is looked at: a change announced during the look is
-            // looked at next time.
-            let heard = self.watch.heard();
-            let prev_heard = *self.inbox_heard.lock().unwrap();
-            let retrying = *self.inbox_retry.lock().unwrap();
-            let quiet = heard.is_some() && prev_heard == heard && !retrying;
+        // Taken before the inbox is looked at: a change announced during the look is
+        // looked at next time.
+        let heard = self.watch.heard();
+        let prev_heard = *self.inbox_heard.lock().unwrap();
+        let retrying = *self.inbox_retry.lock().unwrap();
+        let quiet = heard.is_some() && prev_heard == heard && !retrying;
+        let folders = self.with(true, |connection| self.folders(connection))?;
+        let (plan, listed) = self.with(true, |connection| {
             let elsewhere = self.elsewhere.load(std::sync::atomic::Ordering::Relaxed);
             // With LIST-STATUS and CONDSTORE a look at a folder where nothing moved costs no
             // command of its own, so every folder but the inbox (which IDLE watches) is
@@ -9778,7 +9792,10 @@ impl Client {
                 connection.selected.as_deref(),
                 items,
             );
-            for (folder, indexed, look, filed, sweep) in plan {
+            Ok((plan, listed))
+        })?;
+        for (folder, indexed, look, filed, sweep) in plan {
+            self.with(true, |connection| {
                 let wanted = look || (filed && self.mail_came(connection, folder, listed.as_ref()));
                 if wanted {
                     let still = listed
@@ -9791,7 +9808,7 @@ impl Client {
                         true => false,
                         false => match self.sync_folder_changed(connection, folder, sweep) {
                             Ok(changed) => changed,
-                            Err(error) if self.passed_over(folder, &error) => continue,
+                            Err(error) if self.passed_over(folder, &error) => return Ok(()),
                             Err(error) => return Err(error),
                         },
                     };
@@ -9801,47 +9818,48 @@ impl Client {
                         *self.inbox_retry.lock().unwrap() = next_retry;
                     }
                 }
+                Ok(())
+            })?;
+        }
+        // The inbox's first look took its newest `FIRST`: the rest up to `WINDOW`
+        // come now, `MORE` a look, so a scroll down finds them here.
+        if let Some(inbox) = folders.iter().find(|f| f.role == Role::Inbox) {
+            let short = self
+                .state
+                .lock()
+                .unwrap()
+                .folders
+                .get(&inbox.name)
+                .is_some_and(|known| !known.complete && known.messages.len() < WINDOW);
+            if short {
+                self.with(true, |connection| self.extend_folder(connection, inbox))?;
             }
-            // The inbox's first look took its newest `FIRST`: the rest up to `WINDOW`
-            // come now, `MORE` a look, so a scroll down finds them here.
-            if let Some(inbox) = folders.iter().find(|f| f.role == Role::Inbox) {
-                let short = self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .folders
-                    .get(&inbox.name)
-                    .is_some_and(|known| !known.complete && known.messages.len() < WINDOW);
-                if short {
-                    self.extend_folder(connection, inbox)?;
-                }
+        }
+        // The folders a first page did not wait for: some each look, in the order the
+        // server lists them, until all are. Gmail's All Mail last: it is only needed for
+        // Done, Starred and search, which index it themselves when opened.
+        let began = Instant::now();
+        let mut waiting = self.with(true, |connection| self.label_folders(connection))?;
+        waiting.sort_by_key(|folder| folder.role == Role::All);
+        for folder in waiting {
+            let indexed = self
+                .state
+                .lock()
+                .unwrap()
+                .folders
+                .contains_key(&folder.name);
+            if indexed {
+                continue;
             }
-            // The folders a first page did not wait for: some each look, in the order the
-            // server lists them, until all are. Gmail's All Mail last: it is only needed for
-            // Done, Starred and search, which index it themselves when opened.
-            let began = Instant::now();
-            let mut waiting = self.label_folders(connection)?;
-            waiting.sort_by_key(|folder| folder.role == Role::All);
-            for folder in waiting {
-                let indexed = self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .folders
-                    .contains_key(&folder.name);
-                if indexed {
-                    continue;
-                }
-                if began.elapsed() >= FILL_FOR {
-                    break;
-                }
-                match self.sync_folder(connection, &folder) {
-                    Err(error) if !self.passed_over(&folder, &error) => return Err(error),
-                    _ => {}
-                }
+            if began.elapsed() >= FILL_FOR {
+                break;
             }
-            Ok(())
-        })
+            match self.with(true, |connection| self.sync_folder(connection, &folder)) {
+                Err(error) if !self.passed_over(&folder, &error) => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
@@ -15788,6 +15806,8 @@ mod keyword_tests;
 
 #[cfg(test)]
 mod step_tests;
+#[cfg(test)]
+mod turn_tests;
 
 #[cfg(test)]
 mod import_tests;
@@ -20465,7 +20485,7 @@ mod tests {
         let client = Arc::new(offline_client());
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // One check holds the connection; others wait for it, and are given up on.
-        let slow = client.connection.lock().unwrap();
+        let slow = client.connection.lock();
         let waiting: Vec<_> = (0..3)
             .map(|_| {
                 let (client, stop) = (client.clone(), stop.clone());
@@ -23628,7 +23648,7 @@ mod live {
         c.profile().unwrap();
         // Quiet for longer than `PROBE_AFTER`, and cut meanwhile without a word.
         {
-            let mut slot = c.connection.lock().unwrap();
+            let mut slot = c.connection.lock();
             let connection = slot.as_mut().unwrap();
             connection.used = Instant::now() - PROBE_AFTER - Duration::from_secs(1);
             let socket = connection.socket.as_ref().unwrap();
@@ -25116,7 +25136,7 @@ mod live {
             })
             .unwrap();
         // As after a reconnect: the server's Drafts were made anew meanwhile.
-        *c.connection.lock().unwrap() = None;
+        *c.connection.lock() = None;
         let second = c.save_draft(Some(&first.id), &out("Second")).unwrap();
         assert_eq!(held_in(&c, "Drafts"), 1, "the earlier copy stayed");
         assert_eq!(c.draft(&second.id).unwrap().subject, "Second");
@@ -25648,7 +25668,6 @@ mod live {
         .unwrap();
         c.connection
             .lock()
-            .unwrap()
             .as_ref()
             .and_then(|x| x.socket.as_ref())
             .expect("a socket")
