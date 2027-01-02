@@ -14892,6 +14892,17 @@ fn id_says_proton(answer: &[u8]) -> bool {
     })
 }
 
+/// Whether the account's folders (`own`, as LIST gives them) have the `prefix` NAMESPACE
+/// says they do. One that none of them has is not believed, unless there is only the inbox.
+fn own_prefix(prefix: &str, own: &[&::imap::types::Name]) -> bool {
+    let others: Vec<&str> = own
+        .iter()
+        .map(|name| name.name())
+        .filter(|name| !name.eq_ignore_ascii_case("INBOX"))
+        .collect();
+    !prefix.is_empty() && (others.is_empty() || others.iter().any(|name| name.starts_with(prefix)))
+}
+
 /// Where a server keeps folders, as its NAMESPACE says (RFC 2342): the account's own
 /// namespace's prefix and separator, and those of other users' and shared folders, where
 /// each folder at the top is a shared mailbox (Dovecot's "shared/bob", Cyrus's
@@ -14998,8 +15009,9 @@ fn namespaces_said(answer: &[u8]) -> Option<Namespaces> {
 /// (`Hierarchy`). The account's own, one per role (`one_per_role`), with the inbox even
 /// when it was not listed; then each shared mailbox's (`Namespaces::place`), with its role
 /// there by special-use, else by its name inside the mailbox, one per role in each, and
-/// never a role of the account's own (`Role::Shared`). With shared namespaces, the account's
-/// own namespace says the hierarchy, else what the listing shows. On a Microsoft account's
+/// never a role of the account's own (`Role::Shared`). The account's own namespace says the
+/// hierarchy with shared namespaces, or when it has a prefix the listing does not show
+/// (`own_prefix`); else what the listing shows. On a Microsoft account's
 /// Exchange (`exchange`), its folders that hold no mail are left out (`exchange_not_mail`),
 /// by their names in the mailbox's language (`exchange_language`), in a shared mailbox read
 /// whole (`Client::shared_mailbox`) too, from its own listing.
@@ -15017,7 +15029,8 @@ fn listed_folders(
         .partition(|name| namespaces.place(name.name()).is_some());
     let mut hierarchy = Hierarchy::of(own.iter().map(|name| (name.name(), name.delimiter())));
     if let Some((prefix, separator)) = namespaces.personal.as_ref()
-        && !namespaces.shared.is_empty()
+        && (!namespaces.shared.is_empty()
+            || (hierarchy.prefix.is_empty() && own_prefix(prefix, &own)))
     {
         hierarchy = Hierarchy {
             separator: separator.unwrap_or(hierarchy.separator),
@@ -19324,6 +19337,46 @@ mod tests {
             "imap.example.com",
         );
         assert_eq!(acme.name, "Clients/Acme");
+    }
+
+    /// The prefix the server says its own folders have (NAMESPACE), with nobody else's
+    /// folders there: taken off their names, and put on a new folder's.
+    #[test]
+    fn the_prefix_the_server_says_is_taken_off_its_folders_names() {
+        let hierarchy = |said: &str, separator: char, names: &[&str]| {
+            let said = format!("* NAMESPACE ((\"{said}\" \"{separator}\")) NIL NIL\r\n");
+            let list: String = names
+                .iter()
+                .map(|name| format!("* LIST () \"{separator}\" {name}\r\n"))
+                .collect();
+            listing(&list, &namespaces_said(said.as_bytes()).unwrap()).1
+        };
+        let slash = hierarchy(
+            "INBOX/",
+            '/',
+            &["INBOX", "INBOX/Sent", "INBOX/Clients/Acme"],
+        );
+        assert_eq!(slash.path("INBOX/Clients/Acme"), "Clients/Acme");
+        assert_eq!(slash.folder("Travel").unwrap(), "INBOX/Travel");
+
+        // One folder beside the inbox keeps its name.
+        let dots = hierarchy("INBOX.", '.', &["INBOX", "INBOX.Clients.Acme", "Public"]);
+        assert_eq!(dots.path("INBOX.Clients.Acme"), "Clients/Acme");
+        assert_eq!(dots.path("Public"), "Public");
+        assert_eq!(dots.folder("Travel").unwrap(), "INBOX.Travel");
+
+        // No folder yet: the first one goes where the server says.
+        let empty = hierarchy("INBOX.", '.', &["INBOX"]);
+        assert_eq!(empty.folder("Travel").unwrap(), "INBOX.Travel");
+
+        // Folders are in the inbox because someone put them there.
+        let none = hierarchy("", '/', &["INBOX", "INBOX/Clients", "Sent"]);
+        assert_eq!(none.path("INBOX/Clients"), "INBOX/Clients");
+        assert_eq!(none.folder("Travel").unwrap(), "Travel");
+
+        // A prefix none of its folders has is not believed.
+        let wrong = hierarchy("INBOX.", '.', &["INBOX", "Sent", "Clients"]);
+        assert_eq!(wrong.folder("Travel").unwrap(), "Travel");
     }
 
     #[test]
