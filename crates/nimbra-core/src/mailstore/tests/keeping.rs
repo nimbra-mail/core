@@ -516,7 +516,7 @@ mod before {
         let mut people = people;
         let mut body = snippet;
         let mut subject = subject;
-        if let Some(content) = data.and_then(|d| serde_json::from_slice::<Content>(&d).ok()) {
+        if let Some(content) = data.and_then(|d| packed::messages::<Content>(&d).ok()) {
             content.text_into(&mut people, &mut body, html.as_deref());
             if let Some(protected) = content.protected_subject() {
                 subject = protected.to_string();
@@ -731,6 +731,9 @@ fn messages_are_kept_and_found_exactly_as_before() {
         reads.reverse();
         reads.rotate_left(17);
         assert_eq!(now.keep_read(reads).unwrap(), THREADS);
+        // The same but for how the messages are packed.
+        now.write(packed::as_before).unwrap();
+        opened.write(packed::as_before).unwrap();
         let (was, now, opened) = (everything(&was), everything(&now), everything(&opened));
         assert!(
             was.iter()
@@ -779,4 +782,34 @@ fn messages_are_kept_and_found_exactly_as_before() {
     for db in [was, now, opened] {
         remove_db(&db);
     }
+}
+
+#[test]
+fn a_listed_page_is_put_in_the_search_index_in_one_go() {
+    let db = MailStore::temp();
+    let fake = Fake::new("me@example.com");
+    for k in 0..40 {
+        fake.add(Fake::thread(
+            &format!("t{k}"),
+            &["INBOX"],
+            now_ms() - k * 60_000,
+        ));
+    }
+    backfill_step(&*fake, &db).unwrap();
+    // One segment: a statement between two entries would begin another.
+    let segments: i64 = db
+        .read(|db| {
+            Ok(db.query_row(
+                "SELECT count(DISTINCT id >> 37) FROM search_data WHERE id > 10",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(segments, 1);
+    let found: i64 = db
+        .read(|db| Ok(db.query_row("SELECT count(*) FROM search", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(found, 40);
+    remove_db(&db);
 }

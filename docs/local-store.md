@@ -285,6 +285,10 @@ change feed, which `mailstore::sync` reads like Gmail's. What changes there:
   `UID SEARCH` of every UID is not needed.
 - **CONDSTORE** as today: a folder whose HIGHESTMODSEQ, UIDNEXT and EXISTS did not move is
   not asked; else only flags changed since the last HIGHESTMODSEQ.
+  Gmail's servers move every folder's HIGHESTMODSEQ with any change in the account: there,
+  a folder where nothing else moved waits for its look every five minutes (not the Inbox,
+  All Mail nor the one open), what those say changed goes to the message's other copies, and
+  each answer is asked for again for two minutes, as it may leave a change out.
 - **UIDVALIDITY** changed: the folder is indexed afresh, as today; its threads are in the
   feed, so the store replaces their rows.
 - **Moves**: a thread is the same thread wherever its messages are (threads are built from
