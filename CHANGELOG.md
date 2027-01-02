@@ -4,8 +4,11 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+
+- **Mail is indexed for search with less work.** The index gathers 4 MB of new words in memory before it writes them, not 1 MB, so it has fewer pieces to merge: filling a large mailbox takes about a tenth less time, and a search right after it half as long. Thanks, [sb4m](https://github.com/sb4m).
+
 ## [0.1.149] - 2027-01-01
-- **Mail is indexed for search with less work.** The index gathers 4 MB of new words in memory before it writes them, not 1 MB, so it has fewer pieces to merge: filling a large mailbox takes about a tenth less time, and a search right after it half as long.
 
 ### Fixed
 
