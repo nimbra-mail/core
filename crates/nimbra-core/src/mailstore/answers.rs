@@ -56,6 +56,9 @@ impl Learned {
 /// What a search asks beside its words, of one thread after the other.
 pub(super) struct Asked<'a, L> {
     rest: &'a Query,
+    /// It asks only what the row says (flags, folders, dates), which its messages never
+    /// tell more of: a row that cannot settle it is not read further.
+    row_only: bool,
     today: chrono::NaiveDate,
     label: L,
     learned: Mutex<Learned>,
@@ -63,8 +66,16 @@ pub(super) struct Asked<'a, L> {
 
 impl<'a, L: Fn(&str) -> Option<String>> Asked<'a, L> {
     pub(super) fn new(rest: &'a Query, label: L) -> Self {
+        use crate::query::What;
+        let row_only = rest.terms().all(|term| {
+            matches!(
+                term.what,
+                What::Is(_) | What::In(_) | What::Since(_) | What::Before(_)
+            )
+        });
         Asked {
             rest,
+            row_only,
             today: crate::query::today(),
             label,
             learned: Default::default(),
@@ -85,8 +96,10 @@ impl<'a, L: Fn(&str) -> Option<String>> Asked<'a, L> {
             ))?
             .query_row([rowid], |row| read_row(row, false, None))?;
         let text = crate::query::haystack(&row);
-        if let Some(matches) = self.rest.matches(&row, &text, self.today, &self.label) {
-            return Ok(matches);
+        match self.rest.matches(&row, &text, self.today, &self.label) {
+            Some(matches) => return Ok(matches),
+            None if self.row_only => return Ok(false),
+            None => {}
         }
         // Asked on their own: the lengths are in the record's head, so the messages are not
         // read for them.

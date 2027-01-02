@@ -2711,17 +2711,23 @@ fn newest_found(
     );
     let (words, named) = match matching {
         Found::Words { words, named } => (words, named),
-        // Without words, the rows with files or an invitation, or with neither.
-        Found::Files(files) => {
-            let files = match files {
-                true => "(attachments = 1 OR invite = 1)",
-                false => "attachments = 0 AND invite = 0",
+        // Without words, the rows their own columns keep. Filters carry their own dates
+        // and labels in SQL, so only the unfiltered scan is cached.
+        Found::Rows(only) => {
+            let take = |stmt: &mut rusqlite::Statement<'_>| -> Result<Vec<i64>> {
+                Ok(stmt
+                    .query_map(params![mail::SHARED, past.0, past.1], |row| row.get(0))?
+                    .take(most)
+                    .collect::<rusqlite::Result<_>>()?)
             };
-            return Ok(db
-                .prepare_cached(&newest_first_sql(&format!("{files} AND {listed}")))?
-                .query_map(params![mail::SHARED, past.0, past.1], |row| row.get(0))?
-                .take(most)
-                .collect::<rusqlite::Result<_>>()?);
+            if only.is_empty() {
+                let mut stmt = db.prepare_cached(&newest_first_sql(&listed))?;
+                return take(&mut stmt);
+            }
+            let filtered = only
+                .iter()
+                .fold(listed, |all, sql| format!("{sql} AND {all}"));
+            return take(&mut db.prepare(&newest_first_sql(&filtered))?);
         }
     };
     let mut found = db
@@ -3602,8 +3608,9 @@ impl Content {
 
 /// Whether the kept mail can answer a search (`MailStore::search`): it has words to look up
 /// in the index (a word, a phrase, `with:`, `from:`, `to:`, `cc:` or `subject:`), and none
-/// it could only guess at (a word in an `OR` with other kinds of words). People and subjects
-/// may be in an `OR` with each other.
+/// it could only guess at (a word in an `OR` with other kinds of words), or no words and
+/// only what each row says (`is:`, `in:`, `has:attachment`, `before:`, `after:`). People and
+/// subjects may be in an `OR` with each other.
 pub fn can_search(query: &Query) -> bool {
     kept_query(query).is_some()
 }
@@ -3622,7 +3629,9 @@ pub fn answers_whole(query: &Query) -> bool {
             place,
             Place::Inbox | Place::Sent | Place::Drafts | Place::Named(_)
         ),
-        What::From(_)
+        What::Text(_)
+        | What::Word(_)
+        | What::From(_)
         | What::To(_)
         | What::Cc(_)
         | What::With(_)
@@ -3633,15 +3642,16 @@ pub fn answers_whole(query: &Query) -> bool {
         | What::Attachment => true,
         _ => false,
     };
-    kept_query(query)
-        .is_some_and(|(_, rest)| rest.groups.iter().all(|group| group.0.iter().all(settled)))
+    can_search(query) && query.terms().all(settled)
 }
 
 /// What the kept mail is asked for a search: its words as `fts_query` has them, and the
-/// rest for each row; with no words, a search for files attached (`has:attachment`) or
-/// none reads the rows that say so, newest first, the rest settled by each. `None` when the
-/// kept mail cannot answer it.
+/// rest for each row; with no words, a search of what each row settles alone (`is:`,
+/// `in:`, `has:attachment`, `before:`, `after:`) reads the rows, newest first, only those
+/// its own columns keep where a part says it in SQL, the rest settled by each. `None` when
+/// the kept mail cannot answer it.
 fn kept_query(query: &Query) -> Option<(Found, Query)> {
+    use crate::query::{Flag, Place};
     if let Some((matching, rest)) = fts_query(query, &near::Near::default()) {
         let words = Found::Words {
             words: matching,
@@ -3649,32 +3659,96 @@ fn kept_query(query: &Query) -> Option<(Found, Query)> {
         };
         return Some((words, rest));
     }
-    let (at, files) =
-        query
-            .groups
-            .iter()
-            .enumerate()
-            .find_map(|(at, group)| match group.0.as_slice() {
-                [
-                    Term {
-                        not,
-                        what: What::Attachment,
-                    },
-                ] => Some((at, !not)),
-                _ => None,
-            })?;
+    // Anything else needs words to find its rows, or its messages to settle each, but
+    // beside files attached, which are few.
+    let settled = |term: &Term| match &term.what {
+        What::In(place) => !matches!(place, Place::Done),
+        What::Is(_) | What::Attachment | What::Since(_) | What::Before(_) => true,
+        _ => false,
+    };
+    let files = query.groups.iter().any(|group| {
+        matches!(
+            group.0.as_slice(),
+            [Term {
+                what: What::Attachment,
+                ..
+            }]
+        )
+    });
     let words = query
         .terms()
         .any(|term| matches!(term.what, What::Text(_) | What::Word(_) | What::With(_)));
-    (!words && query.groups.len() <= SEARCH_WORDS).then(|| {
-        let mut rest = query.clone();
-        rest.groups.remove(at);
-        (Found::Files(files), rest)
-    })
+    // `in:anywhere` alone says where to look, not what to find.
+    let anything = query
+        .terms()
+        .any(|term| !matches!(term.what, What::In(Place::Anywhere)));
+    if query.groups.len() > SEARCH_WORDS
+        || words
+        || !anything
+        || !(files || query.terms().all(settled))
+    {
+        return None;
+    }
+    let today = crate::query::today();
+    let midnight = |when: &crate::query::When| {
+        when.day(today)
+            .map(|day| crate::query::midnight(day).saturating_mul(1000))
+    };
+    // A part alone in its group, as SQL on the row's own columns, said as `Query::matches`
+    // says it.
+    let sql = |term: &Term| -> Option<String> {
+        let (yes, no) = match &term.what {
+            What::Is(Flag::Unread) => ("unread = 1".into(), "unread = 0".into()),
+            What::Is(Flag::Read) => ("unread = 0".into(), "unread = 1".into()),
+            What::Is(Flag::Starred) => ("starred = 1".into(), "starred = 0".into()),
+            What::Attachment => (
+                "(attachments = 1 OR invite = 1)".into(),
+                "attachments = 0 AND invite = 0".into(),
+            ),
+            What::In(place) => {
+                let label = match place {
+                    Place::Inbox => "INBOX",
+                    Place::Sent => "SENT",
+                    Place::Drafts => "DRAFT",
+                    Place::Trash => "TRASH",
+                    Place::Spam => "SPAM",
+                    _ => return None,
+                };
+                let has =
+                    format!("EXISTS (SELECT 1 FROM json_each(labels) WHERE value = '{label}')");
+                (has.clone(), format!("NOT {has}"))
+            }
+            What::Since(when) => {
+                let at = midnight(when)?;
+                (
+                    format!("timestamp_ms >= {at}"),
+                    format!("timestamp_ms < {at}"),
+                )
+            }
+            What::Before(when) => {
+                let at = midnight(when)?;
+                (
+                    format!("timestamp_ms < {at}"),
+                    format!("timestamp_ms >= {at}"),
+                )
+            }
+            _ => return None,
+        };
+        Some(if term.not { no } else { yes })
+    };
+    let mut only = Vec::new();
+    let mut rest = Query::default();
+    for group in &query.groups {
+        match group.0.as_slice() {
+            [term] if let Some(sql) = sql(term) => only.push(sql),
+            _ => rest.groups.push(group.clone()),
+        }
+    }
+    Some((Found::Rows(only), rest))
 }
 
 /// What the kept mail reads for a search (`kept_query`): the rows its words find, or with
-/// none, those with files attached (or without).
+/// none, every row its SQL conditions keep.
 #[derive(Clone)]
 enum Found {
     /// An FTS5 query, and rows found beside it by the names of their files (`near`).
@@ -3682,7 +3756,7 @@ enum Found {
         words: String,
         named: Vec<i64>,
     },
-    Files(bool),
+    Rows(Vec<String>),
 }
 
 /// An address without its last part, all the index is asked for: words starting as its end

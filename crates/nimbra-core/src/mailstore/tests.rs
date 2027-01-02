@@ -1234,7 +1234,6 @@ fn search_finds_words_in_the_subject_people_and_text() {
     assert!(db.typed("invoice is:starred", 10).unwrap().is_empty());
     assert!(db.typed("invoice in:trash", 10).unwrap().is_empty());
     // What the index cannot narrow is not guessed at.
-    assert!(!can_search(&Query::parse("is:unread").unwrap()));
     assert!(!can_search(&Query::parse("invoice OR is:unread").unwrap()));
     // Whole answers: only words (and ones left out); anything a row must settle is not.
     for (typed, whole) in [
@@ -1857,6 +1856,23 @@ fn typing_in_a_large_mailbox() {
     let size = std::fs::metadata(db.path()).unwrap().len() / 1_000_000;
     eprintln!("{size} MB, peak {} MB", peak());
     for typed in ["zzz", "sup", "su", "s", "e"] {
+        let began = Instant::now();
+        let found = db.typed(typed, 10).map(|rows| rows.len());
+        eprintln!(
+            "{typed}: {:?}, {found:?}, peak {} MB",
+            began.elapsed(),
+            peak()
+        );
+    }
+    // No words: three unread, the oldest, so every row is gone through for them.
+    db.write(|tx| Ok(tx.execute("UPDATE threads SET unread = 1 WHERE rowid < 3", [])?))
+        .unwrap();
+    for typed in [
+        "is:unread",
+        "in:inbox",
+        "is:unread OR is:starred",
+        "in:work",
+    ] {
         let began = Instant::now();
         let found = db.typed(typed, 10).map(|rows| rows.len());
         eprintln!(
@@ -5129,6 +5145,69 @@ fn a_done_that_is_the_archive_folder_opens_from_the_fill_without_filed_mail() {
     let done = page(&*fake, &db, View::Done, None, None, 10).unwrap();
     assert!(!done.fetched);
     assert_eq!(ids(&done.rows), ["arch"]);
+    remove_db(&db);
+}
+
+#[test]
+fn a_search_with_no_words_is_answered_by_the_kept_rows() {
+    let db = MailStore::temp();
+    let fake = fake_with(&[
+        ("new", &["INBOX", "UNREAD"], 4_000),
+        ("star", &["INBOX", "STARRED"], 3_000),
+        ("work", &["INBOX", "Label_1"], 2_000),
+        ("old", &["INBOX", "UNREAD"], -10 * DAY),
+    ]);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let label = |name: &str| (name == "work").then(|| "Label_1".to_string());
+    let found = |text: &str| {
+        let query = Query::parse(text).unwrap();
+        assert!(can_search(&query), "{text}");
+        ids(&db.search(&query, 10, label).unwrap())
+    };
+    let day = (chrono::Local::now() - chrono::Duration::days(5)).format("%Y-%m-%d");
+    for (text, rows) in [
+        ("is:unread".to_string(), &["new", "old"][..]),
+        ("is:read".into(), &["star", "work"]),
+        ("-is:unread".into(), &["star", "work"]),
+        ("is:starred".into(), &["star"]),
+        ("is:unread OR is:starred".into(), &["new", "star", "old"]),
+        ("in:inbox is:unread".into(), &["new", "old"]),
+        ("in:sent".into(), &[]),
+        ("in:work".into(), &["work"]),
+        ("-in:work is:read".into(), &["star"]),
+        (format!("after:{day}"), &["new", "star", "work"]),
+        (format!("before:{day}"), &["old"]),
+        (format!("is:unread after:{day}"), &["new"]),
+    ] {
+        assert_eq!(found(&text), rows, "{text}");
+    }
+    let unread = Query::parse("is:unread").unwrap();
+    assert!(answers_whole(&unread));
+    assert_eq!(db.search_count(&unread, label).unwrap(), 2);
+    // A page at a time.
+    assert_eq!(ids(&db.search(&unread, 1, label).unwrap()), ["new"]);
+    let next = db.search_after(&unread, 1, label, "new").unwrap();
+    assert_eq!(ids(&next), ["old"]);
+    // Trash and Spam may not be kept, so kept rows do not answer them whole.
+    for text in [
+        "in:trash",
+        "in:spam",
+        "is:unread in:trash",
+        "has:attachment in:trash",
+    ] {
+        let query = Query::parse(text).unwrap();
+        assert!(can_search(&query), "{text}");
+        assert!(!answers_whole(&query), "{text}");
+    }
+    // What a row alone does not settle still takes words.
+    for text in [
+        "in:done",
+        "in:anywhere",
+        "is:unread list:news@example.com",
+        "filename:pdf",
+    ] {
+        assert!(!can_search(&Query::parse(text).unwrap()), "{text}");
+    }
     remove_db(&db);
 }
 
