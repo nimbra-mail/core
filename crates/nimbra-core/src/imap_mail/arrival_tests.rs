@@ -177,10 +177,63 @@ fn with_condstore_a_look_takes_new_mail_and_changed_flags_at_once() {
         ..Default::default()
     };
     let (dove, client) = large_inbox(setup);
-    dove.set_keyword("INBOX", 7, "$Later", true);
+    dove.set_keyword("INBOX", 7, "Later", true);
     dove.comes(&client, INBOX + 1);
     client.sync_watched(false).unwrap();
     let known = indexed(&client);
     assert!(known.messages.contains_key(&(INBOX + 1)));
+    assert_eq!(known.messages[&7].keywords, ["later"]);
     assert_eq!(known.flags_under, None);
+}
+
+#[test]
+fn without_idle_new_mail_wakes_the_follow_up_wait_once() {
+    let (dove, client) = large_inbox(Setup::default());
+    assert_eq!(client.watch.state.lock().unwrap().can_idle, Some(false));
+    assert!(!client.wait_for_change(Duration::from_secs(5)));
+    dove.folders
+        .lock()
+        .unwrap()
+        .get_mut("INBOX")
+        .unwrap()
+        .push(letter(INBOX + 1));
+    client.watch.listening(false);
+    client.sync_watched(false).unwrap();
+    assert!(flags_asked(&dove.take_commands()).is_empty());
+    assert_eq!(indexed(&client).synced, None);
+    assert!(client.wait_for_change(Duration::from_secs(5)));
+    assert!(!client.wait_for_change(Duration::from_secs(5)));
+}
+
+#[test]
+fn deletion_outside_an_older_flags_batch_is_detected() {
+    let (dove, client) = large_inbox(Setup::default());
+    a_while_later(&client);
+    client
+        .with(false, |connection| {
+            let inbox = client.folder(connection, Role::Inbox)?.unwrap();
+            client.sync_folder_reaching(connection, &inbox, false, Reach::Newest)
+        })
+        .unwrap();
+    assert_eq!(
+        indexed(&client).flags_under,
+        Some(INBOX - SWEEP_NEWEST as u32 + 1)
+    );
+    dove.folders
+        .lock()
+        .unwrap()
+        .get_mut("INBOX")
+        .unwrap()
+        .retain(|m| m.uid != 7 && m.uid != INBOX - 3);
+    client
+        .with(false, |connection| {
+            let inbox = client.folder(connection, Role::Inbox)?.unwrap();
+            client.sync_folder_reaching(connection, &inbox, false, Reach::Older)
+        })
+        .unwrap();
+    let known = indexed(&client);
+    assert!(!known.messages.contains_key(&7));
+    assert!(!known.messages.contains_key(&(INBOX - 3)));
+    assert_eq!(known.messages.len(), INBOX as usize - 2);
+    assert_eq!(known.exists, Some(INBOX - 2));
 }

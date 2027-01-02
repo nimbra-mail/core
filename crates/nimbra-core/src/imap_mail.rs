@@ -5128,7 +5128,7 @@ impl Client {
                 // kept as it was, to know whether some went.
                 now.exists = known
                     .exists
-                    .map_or(now.exists, |before| before + came as u32);
+                    .map_or(now.exists, |before| before.saturating_add(came as u32));
             } else if known.oldest > 0 && !known.messages.is_empty() {
                 let range = known.looked_at();
                 // On Gmail's servers a label added or taken off is a change too.
@@ -5206,10 +5206,10 @@ impl Client {
                                 .collect();
                             removed.extend(drop_uids(&mut known, &gone, &mut touched));
                         }
-                        // Some of the older ones went: which, by what is left (no flags).
+                        // Some outside what was asked went: which, by what is left (no flags).
                         let went = removed.len() as u32;
                         let before = known.exists.map(|before| before.saturating_sub(went));
-                        if newest && may_have_gone(before, came, now.exists) {
+                        if may_have_gone(before, came, now.exists) {
                             let present = connection.session.uid_search(format!("UID {range}"))?;
                             removed.extend(drop_gone(&mut known, &present, &mut touched));
                         }
@@ -5217,7 +5217,7 @@ impl Client {
                         let left = down_to
                             .filter(|down_to| known.messages.range(..down_to).next().is_some());
                         let starts = known.flags_under.is_none() && flags_due(&known, now_secs());
-                        if !newest || starts {
+                        if !newest || starts || left.is_none() {
                             known.flags_under = left;
                         }
                         if left.is_none() {
@@ -5285,10 +5285,8 @@ impl Client {
             known.swept = Some(now_secs());
         }
         known.mod_seq = now.mod_seq;
-        // Cut short by new mail, it stays as due as it was.
-        if !arrived {
-            known.synced = Some(now_secs());
-        }
+        // Cut short by new mail, it is due at the follow-up look right after.
+        known.synced = (!arrived).then(now_secs);
         let more = known.flags_under.is_some();
         let changed = fresh || came > 0 || regrouped || !touched.is_empty();
         if self.servers.is_gmail() && folder.role == Role::Inbox && !removed.is_empty() {
@@ -10258,7 +10256,14 @@ impl Provider for Client {
 
     fn wait_for_change(&self, timeout: Duration) -> bool {
         let mut state = self.watch.state.lock().unwrap();
-        if state.can_idle != Some(true) || state.off || state.stop {
+        if state.stop {
+            return false;
+        }
+        if state.announced != state.seen {
+            state.seen = state.announced;
+            return true;
+        }
+        if state.can_idle != Some(true) || state.off {
             return false;
         }
         if !state.started {
