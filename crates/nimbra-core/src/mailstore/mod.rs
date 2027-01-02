@@ -3003,6 +3003,21 @@ fn previewed_again(tx: &Transaction, summary: &Summary) -> Result<bool> {
 /// (`index`, `Content::text_into`) indexes the kept threads again once, as
 /// `QUOTES_INDEXED` does.
 fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str)>) -> Result<i64> {
+    let (rowid, out_of_date) = put_row(tx, summary, recipient)?;
+    if out_of_date {
+        index(tx, rowid)?;
+    }
+    Ok(rowid)
+}
+
+/// `put_thread`, but for the search entry: the row's id, and whether its entry is to be made
+/// again (`index`). Statements here open savepoints, and at each one the search index writes
+/// the words it was still gathering, so many rows go faster with their entries after them all.
+fn put_row(
+    tx: &Transaction,
+    summary: &Summary,
+    recipient: Option<(&str, &str)>,
+) -> Result<(i64, bool)> {
     let before = indexed_of(tx, &summary.id)?;
     let previewed_again = previewed_again(tx, summary)?;
     if previewed_again {
@@ -3142,10 +3157,9 @@ fn put_thread(tx: &Transaction, summary: &Summary, recipient: Option<(&str, &str
             .optional()?
             .is_none())
     };
-    if changed || before.is_none() || before != indexed_of(tx, &summary.id)? || unindexed()? {
-        index(tx, rowid)?;
-    }
-    Ok(rowid)
+    let out_of_date =
+        changed || before.is_none() || before != indexed_of(tx, &summary.id)? || unindexed()?;
+    Ok((rowid, out_of_date))
 }
 
 /// Lists a kept thread in every kept mailbox it belongs in, and in none it does not.

@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+
+- **Listing a large account writes less.** Each conversation listed made the search index write the few words it had gathered, then merge the many small parts that left. A page's rows are now all kept first, and its words written together: 44,000 conversations take 1.5 s to write instead of 2.0, and no page holds the mail database for more than 50 ms instead of 115. Thanks, [sb4m](https://github.com/sb4m).
+
 ## [0.1.149] - 2027-01-01
 
 ### Fixed

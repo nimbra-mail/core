@@ -758,3 +758,33 @@ fn messages_are_kept_and_found_exactly_as_before() {
         remove_db(&db);
     }
 }
+
+#[test]
+fn a_listed_page_is_put_in_the_search_index_in_one_go() {
+    let db = MailStore::temp();
+    let fake = Fake::new("me@example.com");
+    for k in 0..40 {
+        fake.add(Fake::thread(
+            &format!("t{k}"),
+            &["INBOX"],
+            now_ms() - k * 60_000,
+        ));
+    }
+    backfill_step(&*fake, &db).unwrap();
+    // One segment: a statement between two entries would begin another.
+    let segments: i64 = db
+        .read(|db| {
+            Ok(db.query_row(
+                "SELECT count(DISTINCT id >> 37) FROM search_data WHERE id > 10",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(segments, 1);
+    let found: i64 = db
+        .read(|db| Ok(db.query_row("SELECT count(*) FROM search", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(found, 40);
+    remove_db(&db);
+}
