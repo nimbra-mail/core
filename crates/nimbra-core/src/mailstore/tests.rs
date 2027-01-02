@@ -3655,6 +3655,12 @@ fn a_threads_authenticity_is_kept_and_read_back() {
     let inbox = db.page(View::Inbox, None, None, 10).unwrap();
     assert_eq!(inbox.rows[1].authenticity, Authenticity::Pass);
     assert_eq!(urgent(&inbox.rows), [true, true, false]);
+    // A non-urgent reply clears it back to false.
+    fake.threads.lock().unwrap()[1].urgent = false;
+    changed(&fake, &["b"]);
+    sync(&*fake, &db, &[]).unwrap();
+    let inbox = db.page(View::Inbox, None, None, 10).unwrap();
+    assert_eq!(urgent(&inbox.rows), [true, false, false]);
     // Sent names the recipient: the sender's say does not stand for them.
     fake.threads.lock().unwrap()[0].sender = "Recipient".into();
     page(&*fake, &db, View::Sent, None, None, 10).unwrap();
@@ -3666,6 +3672,21 @@ fn a_threads_authenticity_is_kept_and_read_back() {
     assert_eq!(inbox.rows[0].authenticity, Authenticity::Pass);
     assert_eq!(inbox.rows[0].proof, Proof::Sender);
     assert_eq!(inbox.rows[0].brand_domain.as_deref(), Some("example.com"));
+    // A database from before `urgent` opens cleanly and reads rows as non-urgent.
+    let path = db.path().to_path_buf();
+    db.close();
+    drop(db);
+    let key = DbKey::from_bytes([3; 32]);
+    {
+        let old = connect(&path, &key, true).unwrap();
+        old.execute_batch("ALTER TABLE threads DROP COLUMN urgent;")
+            .unwrap();
+    }
+    let db = MailStore::open_at(&path, key).unwrap();
+    assert_eq!(
+        urgent(&db.page(View::Inbox, None, None, 10).unwrap().rows),
+        [false, false, false]
+    );
     remove_db(&db);
 }
 

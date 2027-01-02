@@ -14587,6 +14587,11 @@ data class DraftMessage (
      * neither.
      */
     var `protection`: MessageProtection? = null 
+    , 
+    /**
+     * Saved as of high importance, to send it so (`OutgoingMessage::urgent`).
+     */
+    var `urgent`: kotlin.Boolean = false 
     
 ){
     
@@ -14616,6 +14621,7 @@ public object FfiConverterTypeDraftMessage: FfiConverterRustBuffer<DraftMessage>
             FfiConverterOptionalTypeReplyRef.read(buf),
             FfiConverterOptionalTypePerson.read(buf),
             FfiConverterOptionalTypeMessageProtection.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -14632,7 +14638,8 @@ public object FfiConverterTypeDraftMessage: FfiConverterRustBuffer<DraftMessage>
             FfiConverterSequenceTypeAttachmentInfo.allocationSize(value.`attachments`) +
             FfiConverterOptionalTypeReplyRef.allocationSize(value.`reply`) +
             FfiConverterOptionalTypePerson.allocationSize(value.`from`) +
-            FfiConverterOptionalTypeMessageProtection.allocationSize(value.`protection`)
+            FfiConverterOptionalTypeMessageProtection.allocationSize(value.`protection`) +
+            FfiConverterBoolean.allocationSize(value.`urgent`)
     )
 
     override fun write(value: DraftMessage, buf: ByteBuffer) {
@@ -14649,6 +14656,7 @@ public object FfiConverterTypeDraftMessage: FfiConverterRustBuffer<DraftMessage>
             FfiConverterOptionalTypeReplyRef.write(value.`reply`, buf)
             FfiConverterOptionalTypePerson.write(value.`from`, buf)
             FfiConverterOptionalTypeMessageProtection.write(value.`protection`, buf)
+            FfiConverterBoolean.write(value.`urgent`, buf)
     }
 }
 
@@ -16596,6 +16604,11 @@ data class OutgoingMessage (
      * encrypted to the sender alone.
      */
     var `protection`: MessageProtection? = null 
+    , 
+    /**
+     * Of high importance, which the recipient's app marks.
+     */
+    var `urgent`: kotlin.Boolean = false 
     
 ){
     
@@ -16624,6 +16637,7 @@ public object FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer<OutgoingMe
             FfiConverterOptionalTypePerson.read(buf),
             FfiConverterOptionalTypePerson.read(buf),
             FfiConverterOptionalTypeMessageProtection.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -16639,7 +16653,8 @@ public object FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer<OutgoingMe
             FfiConverterOptionalTypeReplyRef.allocationSize(value.`reply`) +
             FfiConverterOptionalTypePerson.allocationSize(value.`from`) +
             FfiConverterOptionalTypePerson.allocationSize(value.`replyTo`) +
-            FfiConverterOptionalTypeMessageProtection.allocationSize(value.`protection`)
+            FfiConverterOptionalTypeMessageProtection.allocationSize(value.`protection`) +
+            FfiConverterBoolean.allocationSize(value.`urgent`)
     )
 
     override fun write(value: OutgoingMessage, buf: ByteBuffer) {
@@ -16655,6 +16670,7 @@ public object FfiConverterTypeOutgoingMessage: FfiConverterRustBuffer<OutgoingMe
             FfiConverterOptionalTypePerson.write(value.`from`, buf)
             FfiConverterOptionalTypePerson.write(value.`replyTo`, buf)
             FfiConverterOptionalTypeMessageProtection.write(value.`protection`, buf)
+            FfiConverterBoolean.write(value.`urgent`, buf)
     }
 }
 
@@ -18942,6 +18958,12 @@ data class ThreadRow (
      * for `Engine::sender_groups`. Empty for a row kept before it was.
      */
     var `writtenTo`: List<kotlin.String> = listOf() 
+    , 
+    /**
+     * The latest message's sender marked it as of high importance. False for a row kept
+     * before it was read.
+     */
+    var `urgent`: kotlin.Boolean = false 
     
 ){
     
@@ -18982,6 +19004,7 @@ public object FfiConverterTypeThreadRow: FfiConverterRustBuffer<ThreadRow> {
             FfiConverterOptionalString.read(buf),
             FfiConverterSequenceTypeRowCopy.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -19009,7 +19032,8 @@ public object FfiConverterTypeThreadRow: FfiConverterRustBuffer<ThreadRow> {
             FfiConverterOptionalString.allocationSize(value.`messageKey`) +
             FfiConverterOptionalString.allocationSize(value.`latestMessageId`) +
             FfiConverterSequenceTypeRowCopy.allocationSize(value.`copies`) +
-            FfiConverterSequenceString.allocationSize(value.`writtenTo`)
+            FfiConverterSequenceString.allocationSize(value.`writtenTo`) +
+            FfiConverterBoolean.allocationSize(value.`urgent`)
     )
 
     override fun write(value: ThreadRow, buf: ByteBuffer) {
@@ -19037,6 +19061,7 @@ public object FfiConverterTypeThreadRow: FfiConverterRustBuffer<ThreadRow> {
             FfiConverterOptionalString.write(value.`latestMessageId`, buf)
             FfiConverterSequenceTypeRowCopy.write(value.`copies`, buf)
             FfiConverterSequenceString.write(value.`writtenTo`, buf)
+            FfiConverterBoolean.write(value.`urgent`, buf)
     }
 }
 

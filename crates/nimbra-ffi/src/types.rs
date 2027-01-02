@@ -2356,4 +2356,53 @@ mod tests {
         preferences.apply_to(&mut kept);
         assert_eq!((kept.check_every, kept.undo_send), (10, 60));
     }
+
+    #[test]
+    fn high_importance_round_trips_through_ffi_types() {
+        let row = listing::Row {
+            id: Some("t1".into()),
+            urgent: true,
+            ..Default::default()
+        };
+        assert!(ThreadRow::from(&row).urgent);
+        assert!(!ThreadRow::from(&listing::Row::default()).urgent);
+
+        let outgoing = OutgoingMessage {
+            to: "ana@example.com".into(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: "Alert".into(),
+            body: "Now".into(),
+            html: None,
+            files: Vec::new(),
+            kept: Vec::new(),
+            reply: None,
+            from: None,
+            reply_to: None,
+            protection: None,
+            urgent: true,
+        };
+        let core = mail::Outgoing::from(&outgoing);
+        assert!(core.urgent);
+        assert!(OutgoingMessage::from(&core).urgent);
+        assert!(!OutgoingMessage::from(&mail::Outgoing::default()).urgent);
+
+        let draft = mail::Draft {
+            id: "d1".into(),
+            thread_id: "t1".into(),
+            from: None,
+            to: "ana@example.com".into(),
+            cc: String::new(),
+            bcc: String::new(),
+            attachments: Vec::new(),
+            subject: "Alert".into(),
+            body: "Now".into(),
+            quoted: None,
+            html: None,
+            reply: None,
+            protection: Default::default(),
+            urgent: true,
+        };
+        assert!(DraftMessage::from(draft).urgent);
+    }
 }

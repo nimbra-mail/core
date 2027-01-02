@@ -82,6 +82,7 @@ impl From<ThreadRow> for Shown {
             starred: shown.starred,
             has_attachments: shown.has_attachments,
             has_invite: shown.has_invite,
+            urgent: shown.urgent,
             timestamp_ms: shown.timestamp_ms,
             ..Row::default()
         };
@@ -118,6 +119,7 @@ fn grouped(group: &Grouped<Shown>) -> ThreadRow {
     row.starred = group.starred;
     row.has_attachments = group.has_attachments;
     row.has_invite = group.has_invite;
+    row.urgent = group.primary.shown.urgent || group.duplicates.iter().any(|d| d.shown.urgent);
     row.timestamp_ms = group.timestamp_ms;
     row.copies = std::iter::once(&group.primary)
         .chain(&group.duplicates)
@@ -573,5 +575,46 @@ mod tests {
         assert_eq!(engine.copy_to_answer(Vec::new()), None);
         engine.remove_account(first).unwrap();
         engine.remove_account(second).unwrap();
+    }
+
+    #[test]
+    fn grouped_rows_keep_urgent_from_any_copy() {
+        let mut primary = ThreadRow::from(&Row {
+            id: Some("p".into()),
+            account: Some("a1".into()),
+            ..Default::default()
+        });
+        primary.urgent = false;
+        let mut duplicate = ThreadRow::from(&Row {
+            id: Some("d".into()),
+            account: Some("a2".into()),
+            ..Default::default()
+        });
+        duplicate.urgent = true;
+
+        let shown_dup = Shown::from(duplicate);
+        assert!(shown_dup.row.urgent);
+
+        let group = Grouped {
+            primary: Shown::from(primary),
+            duplicates: vec![shown_dup],
+            unread: false,
+            starred: false,
+            has_attachments: None,
+            has_invite: None,
+            timestamp_ms: 10,
+        };
+        assert!(grouped(&group).urgent);
+
+        let calm = Grouped {
+            primary: Shown::from(ThreadRow::from(&Row::default())),
+            duplicates: vec![Shown::from(ThreadRow::from(&Row::default()))],
+            unread: false,
+            starred: false,
+            has_attachments: None,
+            has_invite: None,
+            timestamp_ms: 10,
+        };
+        assert!(!grouped(&calm).urgent);
     }
 }
