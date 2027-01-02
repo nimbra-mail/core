@@ -1271,11 +1271,11 @@ fn exchange_shared_mailbox_rows_are_its_own_and_out_of_the_accounts_inbox() {
     assert!(tokens.holds(TOKEN));
 }
 
-/// Client::keeps_tags on Exchange Online, whose inbox's PERMANENTFLAGS have no `\*`: a
-/// client may not make keywords there, so the account keeps no tags, lists none, makes
-/// none, and refuses a tag's id in a change. Its `$MDNSent` is no tag either.
+/// Client::tags_only_here on Exchange Online, whose inbox's PERMANENTFLAGS have no `\*`: a
+/// client may not make keywords there, so the account's tags are kept on this device and
+/// nothing of them is sent. Its `$MDNSent` is no tag.
 #[test]
-fn exchange_keeps_no_tags_as_its_permanent_flags_have_no_star() {
+fn exchange_has_its_tags_kept_here_as_its_permanent_flags_have_no_star() {
     let exchange = Exchange::start(vec![(ME, own_mail())]);
     let (_, credential) = signed_in();
     let own = Client::new("a1".into(), ME.into(), exchange.servers(ME), credential);
@@ -1283,11 +1283,12 @@ fn exchange_keeps_no_tags_as_its_permanent_flags_have_no_star() {
     let (rows, _) = own.threads_page(View::Inbox, None, 50, None).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(own.state.lock().unwrap().keywords_ok, Some(false));
-    assert!(!own.keeps_tags());
+    assert!(own.keeps_tags() && own.tags_only_here());
     assert!(own.labels().unwrap().iter().all(|l| !l.is_tag()));
-    assert!(own.create_tag("Later").is_err());
-    let tag = tag_id(&keyword_key(&tag_keyword("Later").unwrap()));
-    assert!(own.add_label(&rows[0].id, &tag).is_err());
+    let later = own.create_tag("Later").unwrap();
+    own.add_label(&rows[0].id, &later.id).unwrap();
+    let (rows, _) = own.threads_page(View::Inbox, None, 50, None).unwrap();
+    assert!(rows[0].labels.contains(&later.id));
     assert!(
         exchange
             .of(ME)

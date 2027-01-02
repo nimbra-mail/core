@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use nimbra_core::backup::{self, Backup, FilterPlan, Plan};
+use nimbra_core::backup::{self, Backup, FilterPlan, FromStore, Plan};
 use nimbra_core::filters;
 use nimbra_core::notes::{self, Notes};
 use nimbra_core::store::Store;
@@ -194,7 +194,8 @@ impl Engine {
     /// label colours, by its address. The Mac imports it, and keeps its own preferences
     /// for what this app does not set. The user's notes on conversations are in it, in plain
     /// text like the rest: the app says so where it offers the export. Each account's filters
-    /// are in it too. Disk and Keychain.
+    /// are in it too, and the tags kept on this device alone (`tags_only_here`). Disk and
+    /// Keychain.
     pub fn export_settings(&self) -> Result<Vec<u8>> {
         // Not a file without them when they cannot be read: it would pass for all there is.
         self.load_notes()?;
@@ -218,18 +219,18 @@ impl Engine {
             })?;
             app.insert(NOTES.to_string(), kept);
         }
-        // Nor without an account's filters.
-        let mut filters_of = std::collections::HashMap::new();
+        // Nor without an account's filters and tags.
+        let mut kept_of = std::collections::HashMap::new();
         for account in &settings.accounts {
             let store = self
                 .store_of(&account.id)
                 .ok_or_else(|| NimbraError::Failed {
-                    message: "An account's filters could not be read.".into(),
+                    message: "An account's filters and tags could not be read.".into(),
                 })?;
-            filters_of.insert(account.id.clone(), filters::list(&store));
+            kept_of.insert(account.id.clone(), FromStore::read(&store));
         }
         let bytes = backup::export_with(&settings, app, |id| {
-            filters_of.get(id).cloned().unwrap_or_default()
+            kept_of.get(id).cloned().unwrap_or_default()
         })?;
         let mut file: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| NimbraError::Failed {
@@ -267,7 +268,8 @@ impl Engine {
     /// until then). Accounts here that the file does not have keep theirs. Every value is
     /// checked and held to what Settings allows; signatures are cleaned as typed ones are.
     /// Its notes on conversations are added to those here: where both have one, the newer
-    /// stays. Its filters are added after each account's own, for mail that comes from now on.
+    /// stays. Its filters are added after each account's own, for mail that comes from now on,
+    /// and its tags kept on the device alone to those each account has.
     /// What it did, as `review_settings_backup` said. Read `accounts` and
     /// `preferences` again after. Disk and Keychain.
     pub fn import_settings_backup(&self, bytes: Vec<u8>) -> Result<BackupReview> {
@@ -294,6 +296,17 @@ impl Engine {
         // After the settings, so an account it added gets its own before it is signed in to.
         let settings = locked(&self.settings).clone();
         plan.filters = backup.add_filters(&settings, |id| self.store_of(id));
+        let failed = backup.add_tags(&settings, |id| self.store_of(id));
+        if !failed.is_empty() {
+            eprintln!(
+                "nimbra: the tags of {} accounts were not added",
+                failed.len()
+            );
+        }
+        let open: Vec<_> = locked(&self.open).values().cloned().collect();
+        for open in open {
+            open.client.tags_restored();
+        }
         // It may have changed how the accounts' inboxes are divided.
         self.tell_all_sorting();
         Ok(BackupReview::of(plan, &backup))

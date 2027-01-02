@@ -1203,6 +1203,12 @@ impl<P: Provider> Provider for Learning<P> {
     fn keeps_tags(&self) -> bool {
         self.inner.keeps_tags()
     }
+    fn tags_only_here(&self) -> bool {
+        self.inner.tags_only_here()
+    }
+    fn tags_restored(&self) {
+        self.inner.tags_restored();
+    }
     fn create_tag(&self, name: &str) -> Result<Label> {
         self.inner.create_tag(name)
     }

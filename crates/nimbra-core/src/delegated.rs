@@ -896,6 +896,12 @@ impl Provider for Delegated {
     fn keeps_tags(&self) -> bool {
         self.own.keeps_tags()
     }
+    fn tags_only_here(&self) -> bool {
+        self.own.tags_only_here()
+    }
+    fn tags_restored(&self) {
+        self.own.tags_restored();
+    }
     /// In the account's own mailbox.
     fn create_tag(&self, name: &str) -> Result<Label> {
         self.own.create_tag(name)

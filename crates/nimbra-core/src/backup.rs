@@ -3,8 +3,8 @@
 //!
 //! It holds the preferences, and for each account how it is reached (`Connection`: Gmail,
 //! its servers, or its JMAP server) and what is set up for it (its name, the addresses
-//! typed for it, its signatures, its label colours, the order of its labels and its
-//! filters), kept by
+//! typed for it, its signatures, its label colours, the order of its labels, its
+//! filters and the tags kept on this device alone), kept by
 //! the account's address: account ids are made on each device, so another device knows the
 //! same account by another id. It never holds a sign-in (passwords and tokens stay in the
 //! keychain), mail, or what belongs to one device (window and column sizes, recent
@@ -416,6 +416,59 @@ pub struct AccountBackup {
     /// not have (`Backup::add_filters`).
     #[serde(deserialize_with = "filters_in", skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<FilterBackup>,
+    /// Its tags kept on this device alone (`Provider::tags_only_here`), with the messages
+    /// each is on. Importing adds them to those it has (`Backup::add_tags`).
+    #[serde(deserialize_with = "tags_in", skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<TagBackup>,
+}
+
+/// A tag kept on the device alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagBackup {
+    pub name: String,
+    /// The Message-IDs of the messages it is on.
+    #[serde(default)]
+    pub messages: Vec<String>,
+}
+
+/// An account's tags in a file: one that cannot be read is passed over.
+fn tags_in<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<TagBackup>, D::Error> {
+    let list = match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(list) => list,
+        _ => return Ok(Vec::new()),
+    };
+    Ok(list
+        .into_iter()
+        .filter_map(|tag| serde_json::from_value(tag).ok())
+        .collect())
+}
+
+/// What a backup has of an account from its store, which the settings do not have
+/// (`export_with`).
+#[derive(Clone, Debug, Default)]
+pub struct FromStore {
+    filters: Vec<Filter>,
+    tags: Vec<TagBackup>,
+}
+
+impl FromStore {
+    /// Blocking (disk).
+    pub fn read(store: &crate::store::Store) -> FromStore {
+        FromStore {
+            filters: crate::filters::list(store),
+            tags: crate::imap_mail::tags_for_backup(store),
+        }
+    }
+}
+
+/// An account's filters alone.
+impl From<Vec<Filter>> for FromStore {
+    fn from(filters: Vec<Filter>) -> FromStore {
+        FromStore {
+            filters,
+            tags: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -783,21 +836,21 @@ pub fn only_accounts(settings: &Settings, ids: &[&str]) -> Settings {
     only
 }
 
-/// `export_with` for an app without filters.
+/// `export_with` without what is in the accounts' stores.
 pub fn export(settings: &Settings, app: BTreeMap<String, serde_json::Value>) -> Result<Vec<u8>> {
-    export_with(settings, app, |_| Vec::new())
+    export_with(settings, app, |_| FromStore::default())
 }
 
 /// The file's bytes for `settings`, with `app` (what only the app keeps, by name) and each
-/// account's filters: `filters` gives them by the account's id (`filters::list` of its
-/// store, which the settings do not have). Accounts
+/// account's filters and tags: `kept` gives them by the account's id (`FromStore::read` of
+/// its store, which the settings do not have). Accounts
 /// turned off go in as the others do, but not that they are off: that is this device's, as
 /// the account shown is, and an import turns no account on or off (it could otherwise turn
 /// off the one shown, or every one).
-pub fn export_with(
+pub fn export_with<K: Into<FromStore>>(
     settings: &Settings,
     app: BTreeMap<String, serde_json::Value>,
-    filters: impl Fn(&str) -> Vec<Filter>,
+    kept: impl Fn(&str) -> K,
 ) -> Result<Vec<u8>> {
     // The one chosen, even while it is off.
     let default = settings
@@ -819,6 +872,7 @@ pub fn export_with(
                         && Some(id) == first
                         && !settings.accounts.iter().any(|a| a.id == signature.account))
             };
+            let kept: FromStore = kept(id).into();
             AccountBackup {
                 email: account.email.clone(),
                 connection: Some(Connection::of(account)),
@@ -889,7 +943,8 @@ pub fn export_with(
                 space: settings
                     .spaces_on()
                     .then(|| settings.space_of(id).to_string()),
-                filters: filters(id).iter().map(FilterBackup::of).collect(),
+                filters: kept.filters.iter().map(FilterBackup::of).collect(),
+                tags: kept.tags,
             }
         })
         .collect();
@@ -1025,6 +1080,29 @@ impl Backup {
             }
         }
         done
+    }
+
+    /// Adds the file's tags to its accounts that are in `settings`, as `add_filters` does
+    /// its filters: those an account has stay as they are, on the messages they are on. A
+    /// connection that is open takes them up with `Provider::tags_restored`. The addresses
+    /// of the accounts whose store could not be read or written. Blocking, as `add_filters`.
+    pub fn add_tags<S: std::ops::Deref<Target = crate::store::Store>>(
+        &self,
+        settings: &Settings,
+        store: impl Fn(&str) -> Option<S>,
+    ) -> Vec<String> {
+        let mut failed = Vec::new();
+        for account in self.accounts.iter().filter(|a| !a.tags.is_empty()) {
+            let Some(id) = Self::local(settings, account) else {
+                continue;
+            };
+            let added = store(id)
+                .is_some_and(|store| crate::imap_mail::add_tags(&store, &account.tags).is_ok());
+            if !added {
+                failed.push(account.email.trim().to_string());
+            }
+        }
+        failed
     }
 
     /// What `apply` would do to `settings`. Without the filters (`plan_with`).
@@ -2549,5 +2627,47 @@ mod tests {
         assert!(plan.filters.is_empty());
         let done = backup.add_filters(&none, |_| None::<Arc<Store>>);
         assert!(done.is_empty());
+    }
+
+    /// Tags kept on the device alone come back on their messages beside those there, and
+    /// what a file has that is no tag or no Message-ID is passed over.
+    #[test]
+    fn tags_kept_here_go_into_a_file_and_are_added_to_those_there() {
+        let tag = |name: &str, messages: &[&str]| TagBackup {
+            name: name.into(),
+            messages: messages.iter().map(|id| id.to_string()).collect(),
+        };
+        let there = Store::temp();
+        let made = [tag("Later on", &["<1@x>", "<2@x>"]), tag("Unused", &[])];
+        crate::imap_mail::add_tags(&there, &made).unwrap();
+        let from = Settings {
+            accounts: vec![account("there", "ana@example.com")],
+            ..Settings::default()
+        };
+        let bytes = export_with(&from, BTreeMap::new(), |_| FromStore::read(&there)).unwrap();
+        let mut backup = Backup::read(&bytes).unwrap();
+        assert_eq!(backup.accounts[0].tags, made);
+        let bad = [tag("a/b", &["<3@x>"]), tag("Fine", &["not an id", "<4@x>"])];
+        backup.accounts[0].tags.extend(bad);
+
+        let (settings, store) = here();
+        let mine = [tag("LATER on", &["<9@x>"]), tag("Mine", &["<1@x>"])];
+        crate::imap_mail::add_tags(&store, &mine).unwrap();
+        // Importing again adds nothing.
+        for _ in 0..2 {
+            let failed = backup.add_tags(&settings, |_| Some(store.clone()));
+            assert!(failed.is_empty());
+            assert_eq!(
+                crate::imap_mail::tags_for_backup(&store),
+                [
+                    tag("Fine", &["<4@x>"]),
+                    tag("LATER on", &["<1@x>", "<2@x>", "<9@x>"]),
+                    tag("Mine", &["<1@x>"]),
+                    tag("Unused", &[]),
+                ]
+            );
+        }
+        let failed = backup.add_tags(&settings, |_| None::<Arc<Store>>);
+        assert_eq!(failed, ["ana@example.com"]);
     }
 }

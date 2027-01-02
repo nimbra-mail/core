@@ -991,14 +991,23 @@ impl Engine {
         Ok(self.connect(&account_id)?.client.folders_only())
     }
 
-    /// Whether the account keeps tags beside its folders (an IMAP server that keeps its own
-    /// keywords, also one that is `folders_only`; never Gmail or Proton Mail Bridge): its
+    /// Whether the account keeps tags beside its folders (an IMAP account, also one that is
+    /// `folders_only`; never Gmail or Proton Mail Bridge), on its server or, where that keeps
+    /// none, on this device (`tags_only_here`): its
     /// `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
     /// like without moving anything, and made with `create_tag`. Offer them as labels and
     /// its folders in Move to. Opens the account; no network of its own (`false` until its
     /// inbox was first opened).
     pub fn keeps_tags(&self, account_id: String) -> Result<bool> {
         Ok(self.connect(&account_id)?.client.keeps_tags())
+    }
+
+    /// Whether the account's tags are kept on this device alone, as its server keeps none
+    /// (Exchange over IMAP): they are on no other device and in no other mail app, and gone
+    /// when the account is removed. Say so where tags are listed and made. Opens the
+    /// account; no network of its own (`false` until its inbox was first opened).
+    pub fn tags_only_here(&self, account_id: String) -> Result<bool> {
+        Ok(self.connect(&account_id)?.client.tags_only_here())
     }
 
     /// Unread and total threads for these labels ("INBOX", "STARRED", label ids). Network.

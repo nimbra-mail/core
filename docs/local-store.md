@@ -216,6 +216,10 @@ this store through the same change feed Gmail's does. It has a format of its own
 (`INDEX_FORMAT`): one kept in an older format is indexed afresh, and its feed moves past
 every point it gave, so the store lists each mailbox afresh rather than following it.
 
+Tags on an IMAP server that keeps no keywords of a client's own (`tags-here`: each tag's
+name, and each tagged message's tags by its Message-ID) are a record of their own too.
+They are nowhere else, so they are not part of the index, which may be dropped at any time.
+
 ## Paging: the store first, then the network
 
 `mailstore::page(client, store, view, label, cursor, count)`:

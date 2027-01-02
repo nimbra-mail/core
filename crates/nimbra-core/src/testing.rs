@@ -216,6 +216,8 @@ pub struct Fake {
     /// It keeps tags (`Provider::keeps_tags`), as an IMAP server with keywords does. Off
     /// unless a test turns it on.
     pub keeps_tags: AtomicBool,
+    /// It keeps them on this device alone (`Provider::tags_only_here`), as on Exchange.
+    pub tags_only_here: AtomicBool,
     /// The names `create_tag` was asked for, in order (refused ones too).
     pub tags_asked: Mutex<Vec<String>>,
     /// How many times `message_rows` was asked.
@@ -305,6 +307,7 @@ impl Fake {
             changed: AtomicBool::new(false),
             counts_asked: AtomicU64::new(0),
             keeps_tags: AtomicBool::new(false),
+            tags_only_here: AtomicBool::new(false),
             tags_asked: Mutex::new(Vec::new()),
             message_rows_asked: AtomicU64::new(0),
             message_rows_fail: AtomicBool::new(false),
@@ -1174,6 +1177,9 @@ impl Provider for Fake {
     }
     fn keeps_tags(&self) -> bool {
         self.keeps_tags.load(Ordering::SeqCst)
+    }
+    fn tags_only_here(&self) -> bool {
+        self.tags_only_here.load(Ordering::SeqCst)
     }
     /// Recorded (`tags_asked`), then made with the id an IMAP account gives it (`k` and its
     /// keyword in hex) and listed by `labels`; one already listed is returned as it is.

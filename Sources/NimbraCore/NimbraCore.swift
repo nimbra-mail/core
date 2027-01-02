@@ -1245,7 +1245,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * label colours, by its address. The Mac imports it, and keeps its own preferences
      * for what this app does not set. The user's notes on conversations are in it, in plain
      * text like the rest: the app says so where it offers the export. Each account's filters
-     * are in it too. Disk and Keychain.
+     * are in it too, and the tags kept on this device alone (`tags_only_here`). Disk and
+     * Keychain.
      */
     func exportSettings() throws  -> Data
     
@@ -1256,7 +1257,8 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * until then). Accounts here that the file does not have keep theirs. Every value is
      * checked and held to what Settings allows; signatures are cleaned as typed ones are.
      * Its notes on conversations are added to those here: where both have one, the newer
-     * stays. Its filters are added after each account's own, for mail that comes from now on.
+     * stays. Its filters are added after each account's own, for mail that comes from now on,
+     * and its tags kept on the device alone to those each account has.
      * What it did, as `review_settings_backup` said. Read `accounts` and
      * `preferences` again after. Disk and Keychain.
      */
@@ -1808,8 +1810,9 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func importGmailSignature(accountId: String, address: String) throws  -> String
     
     /**
-     * Whether the account keeps tags beside its folders (an IMAP server that keeps its own
-     * keywords, also one that is `folders_only`; never Gmail or Proton Mail Bridge): its
+     * Whether the account keeps tags beside its folders (an IMAP account, also one that is
+     * `folders_only`; never Gmail or Proton Mail Bridge), on its server or, where that keeps
+     * none, on this device (`tags_only_here`): its
      * `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
      * like without moving anything, and made with `create_tag`. Offer them as labels and
      * its folders in Move to. Opens the account; no network of its own (`false` until its
@@ -2079,6 +2082,14 @@ public protocol EngineProtocol: AnyObject, Sendable {
      * Disk, no network.
      */
     func suggestContacts(accountId: String, query: String, present: [String]) throws  -> [Person]
+    
+    /**
+     * Whether the account's tags are kept on this device alone, as its server keeps none
+     * (Exchange over IMAP): they are on no other device and in no other mail app, and gone
+     * when the account is removed. Say so where tags are listed and made. Opens the
+     * account; no network of its own (`false` until its inbox was first opened).
+     */
+    func tagsOnlyHere(accountId: String) throws  -> Bool
     
     /**
      * Several threads' rows, fresh, in the order given: each its row, or `None` when the
@@ -3386,7 +3397,8 @@ open func turnAccountOn(accountId: String)throws  -> Bool  {
      * label colours, by its address. The Mac imports it, and keeps its own preferences
      * for what this app does not set. The user's notes on conversations are in it, in plain
      * text like the rest: the app says so where it offers the export. Each account's filters
-     * are in it too. Disk and Keychain.
+     * are in it too, and the tags kept on this device alone (`tags_only_here`). Disk and
+     * Keychain.
      */
 open func exportSettings()throws  -> Data  {
     return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
@@ -3404,7 +3416,8 @@ open func exportSettings()throws  -> Data  {
      * until then). Accounts here that the file does not have keep theirs. Every value is
      * checked and held to what Settings allows; signatures are cleaned as typed ones are.
      * Its notes on conversations are added to those here: where both have one, the newer
-     * stays. Its filters are added after each account's own, for mail that comes from now on.
+     * stays. Its filters are added after each account's own, for mail that comes from now on,
+     * and its tags kept on the device alone to those each account has.
      * What it did, as `review_settings_backup` said. Read `accounts` and
      * `preferences` again after. Disk and Keychain.
      */
@@ -4479,8 +4492,9 @@ open func importGmailSignature(accountId: String, address: String)throws  -> Str
 }
     
     /**
-     * Whether the account keeps tags beside its folders (an IMAP server that keeps its own
-     * keywords, also one that is `folders_only`; never Gmail or Proton Mail Bridge): its
+     * Whether the account keeps tags beside its folders (an IMAP account, also one that is
+     * `folders_only`; never Gmail or Proton Mail Bridge), on its server or, where that keeps
+     * none, on this device (`tags_only_here`): its
      * `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
      * like without moving anything, and made with `create_tag`. Offer them as labels and
      * its folders in Move to. Opens the account; no network of its own (`false` until its
@@ -5040,6 +5054,22 @@ open func suggestContacts(accountId: String, query: String, present: [String])th
         FfiConverterString.lower(accountId),
         FfiConverterString.lower(query),
         FfiConverterSequenceString.lower(present),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the account's tags are kept on this device alone, as its server keeps none
+     * (Exchange over IMAP): they are on no other device and in no other mail app, and gone
+     * when the account is removed. Say so where tags are listed and made. Opens the
+     * account; no network of its own (`false` until its inbox was first opened).
+     */
+open func tagsOnlyHere(accountId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeNimbraError_lift) {
+        uniffiCallStatus in
+    uniffi_nimbra_ffi_fn_method_engine_tags_only_here(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(accountId),uniffiCallStatus
     )
 })
 }
@@ -25036,10 +25066,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_turn_account_on() != 18276) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_export_settings() != 44545) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_export_settings() != 25786) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_import_settings_backup() != 59809) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_import_settings_backup() != 36433) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_review_settings_backup() != 53960) {
@@ -25222,7 +25252,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_import_gmail_signature() != 22459) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_keeps_tags() != 15813) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_keeps_tags() != 31764) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() != 12275) {
@@ -25322,6 +25352,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_suggest_contacts() != 23572) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nimbra_ffi_checksum_method_engine_tags_only_here() != 32931) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_thread_summaries() != 8440) {

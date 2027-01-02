@@ -770,35 +770,6 @@ fn a_keyword_the_server_refuses_says_what_it_said() {
     assert!(dove.keywords("INBOX", 3).is_empty());
 }
 
-/// Without `\*` in the inbox's PERMANENTFLAGS, keywords are read (another client's tags
-/// show on rows) but the account keeps no tags: none listed, none made.
-#[test]
-fn a_server_without_star_keeps_no_tags() {
-    let dove = Dove::start(
-        Setup {
-            may_create: false,
-            ..Setup::default()
-        },
-        mailbox(),
-    );
-    let client = dove.client();
-    inbox(&client);
-    assert!(!client.keeps_tags());
-    assert!(client.labels().unwrap().iter().all(|l| !l.is_tag()));
-    assert!(client.create_tag("Later").is_err());
-    // Another client's keywords are read, yet no row carries a tag the account does not
-    // list, and none is renamed or deleted.
-    let rows = inbox(&client);
-    assert!(
-        rows.values()
-            .flat_map(|r| r.labels.iter().chain(r.message_labels.iter().flatten()))
-            .all(|l| tag_of_label(l).is_err())
-    );
-    assert!(client.delete_label(&tag_of("Work")).is_err());
-    assert!(client.rename_label(&tag_of("Work"), "Job").is_err());
-    assert_eq!(dove.keywords("INBOX", 1), ["Work"]);
-}
-
 /// Client::labels: asked for in a row, as at launch, the folders are listed once. One made,
 /// renamed or deleted here shows at once; one made elsewhere does when they are asked for
 /// afresh (`fresh_labels`), or once the listing is `FOLDERS_FRESH` old.

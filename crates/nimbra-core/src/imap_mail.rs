@@ -53,8 +53,11 @@ use crate::servers::{Secret, Security, Server, Servers};
 use crate::store::{Json, Store};
 use crate::tls::{self, TlsStream};
 use alike::{Alike, People};
+use here::{TAGS_HERE, Tagging, TagsHere};
+pub(crate) use here::{add_tags, tags_for_backup};
 
 mod alike;
+mod here;
 mod kept;
 mod sent_copy;
 
@@ -1001,6 +1004,10 @@ struct State {
     /// `\*`): what `Client::keeps_tags` needs. `None` until the inbox was first opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keywords_ok: Option<bool>,
+    /// The tags kept on this device, where the server keeps none (`here`): a record of
+    /// their own in the store.
+    #[serde(skip)]
+    here: Arc<TagsHere>,
     /// Message-IDs that different messages came with (some devices and scripts send every
     /// message with the same one), each with the time of the message that keeps it: the
     /// others are indexed under one of their own (`tell_apart`).
@@ -1112,6 +1119,7 @@ impl Default for State {
             tags_gone: std::collections::BTreeSet::new(),
             tag_names: BTreeMap::new(),
             keywords_ok: None,
+            here: Arc::default(),
             shared_ids: HashMap::new(),
             sent_at: None,
             gmail_ids: None,
@@ -1186,6 +1194,10 @@ impl State {
             if let Some(id) = self.renumbered(entry) {
                 entry.thread = id;
             }
+        }
+        // Read before a tag kept here was put on or taken off.
+        if self.tags_here() {
+            self.here.put_on(&mut known);
         }
         if gmail && folder.role == Role::Inbox && !removed.is_empty() {
             let mut gone: HashSet<(&str, &str)> = removed
@@ -3575,6 +3587,11 @@ pub struct Client {
     /// have the keyword: iCloud always, any other once caught at it (`tagged_uids`), until
     /// the app restarts. A tag's messages are then found from the folders' flags.
     keywords_unfound: AtomicBool,
+    /// Held through a change of the tags kept here, so the last one made is the one shown.
+    tagging: Mutex<()>,
+    /// The folder, its UIDVALIDITY and the Message-ID of each tagged message searched for in
+    /// this run and not there (`tagged_uids_here`).
+    looked_here: Mutex<HashSet<(String, u32, String)>>,
     /// Where they are, each folder's tagged messages as last read (`read_tags`), by name.
     tags_read: Mutex<HashMap<String, TagsRead>>,
     /// The folders, found once per connection.
@@ -3958,6 +3975,8 @@ impl Client {
             search_totals: Mutex::default(),
             heeds: Mutex::default(),
             keywords_unfound,
+            tagging: Mutex::new(()),
+            looked_here: Mutex::default(),
             tags_read: Mutex::default(),
             folders: Mutex::new(None),
             listed: Mutex::new(Vec::new()),
@@ -4480,6 +4499,9 @@ impl Client {
     }
 
     fn known_tags_in(state: &State) -> BTreeMap<String, (String, String)> {
+        if state.tags_here() {
+            return state.here.known();
+        }
         let mut tags: BTreeMap<String, String> = state
             .tags
             .iter()
@@ -4668,6 +4690,9 @@ impl Client {
         if !self.keeps_tags() {
             bail!("This mail server does not keep tags.");
         }
+        if self.tags_here() {
+            return self.rename_tag_here(key, name);
+        }
         let keyword = tag_keyword(name)?;
         let new_key = keyword_key(&keyword);
         if new_key != key {
@@ -4688,6 +4713,9 @@ impl Client {
     fn retag(&self, key: &str, to: Option<&str>) -> Result<()> {
         if !self.keeps_tags() {
             bail!("This mail server does not keep tags.");
+        }
+        if self.tags_here() {
+            return self.delete_tag_here(key);
         }
         let old = self.keyword_spelling(key);
         if !is_tag_keyword(&old) || to.is_some_and(|to| !is_tag_keyword(to)) {
@@ -4783,16 +4811,19 @@ impl Client {
     /// Takes what a SELECT of one of the account's own folders said of keywords: the
     /// inbox's PERMANENTFLAGS say whether a client may make its own (`\*`,
     /// `State::keywords_ok`), and every folder's FLAGS the keywords it has, each a tag
-    /// (`State::tags`) unless it was deleted here.
-    fn take_mailbox_flags(&self, folder: &Folder, mailbox: &::imap::types::Mailbox) {
+    /// (`State::tags`) unless it was deleted here. Whether the messages' keywords are to be
+    /// read from now on, where they were not (`State::change_here`).
+    fn take_mailbox_flags(&self, folder: &Folder, mailbox: &::imap::types::Mailbox) -> bool {
         let mut state = self.state.lock().unwrap();
+        let mut due = false;
         if folder.role == Role::Inbox {
-            state.keywords_ok = Some(
-                mailbox
-                    .permanent_flags
-                    .iter()
-                    .any(|flag| matches!(flag, ::imap::types::Flag::MayCreate)),
-            );
+            let may_create = mailbox
+                .permanent_flags
+                .iter()
+                .any(|flag| matches!(flag, ::imap::types::Flag::MayCreate));
+            if state.keywords_ok != Some(may_create) {
+                due = state.change_here(|state| state.keywords_ok = Some(may_create));
+            }
         }
         for flag in &mailbox.flags {
             let ::imap::types::Flag::Custom(keyword) = flag else {
@@ -4808,6 +4839,7 @@ impl Client {
             }
             state.tags.insert(key, keyword.to_string());
         }
+        due
     }
 
     /// How a tag's keyword (by `keyword_key`) is spelt on the server: as it was seen
@@ -5147,10 +5179,13 @@ impl Client {
             )
         };
         let mailbox = Self::select(connection, &folder.name)?;
-        let keywords = self.reads_keywords();
-        if keywords && folder.shared.is_none() {
-            self.take_mailbox_flags(folder, &mailbox);
+        if self.reads_keywords()
+            && folder.shared.is_none()
+            && self.take_mailbox_flags(folder, &mailbox)
+        {
+            known.keywords_read = false;
         }
+        let keywords = self.reads_server_keywords();
         let validity = mailbox.uid_validity.unwrap_or(0);
         let next = mailbox.uid_next.unwrap_or(0);
         let mut now = Seen {
@@ -5982,7 +6017,7 @@ impl Client {
         let mut undated = HashSet::new();
         let receiver = self.receiver();
         let preview = connection.abilities.preview;
-        let keywords = self.reads_keywords();
+        let keywords = self.reads_server_keywords();
         // Each reply's root (`thread_root_of`), for `State::join_replies`.
         let mut roots = HashMap::new();
         let take = &mut |_: u32, fetched: &::imap::types::Fetches| {
@@ -6098,6 +6133,11 @@ impl Client {
             }
         }
         state.join_replies(group, &mut rows, &roots);
+        if group.is_none() && state.tags_here() {
+            for (_, entry) in &mut rows {
+                entry.keywords = state.here.of(&entry.message_id).to_vec();
+            }
+        }
         Ok(rows)
     }
 
@@ -7504,7 +7544,7 @@ impl Client {
         tags: &HashMap<String, (String, String)>,
     ) -> Result<Option<HashMap<String, HashSet<u32>>>> {
         loop {
-            let known = self.keywords_unfound.load(Ordering::Relaxed);
+            let known = self.keywords_unfound.load(Ordering::Relaxed) || self.tags_here();
             let mut having = HashMap::new();
             for (key, keyword) in tags.values() {
                 let found = self.tagged_uids(connection, folder, key, keyword)?;
@@ -7895,6 +7935,9 @@ impl Client {
         key: &str,
         keyword: &str,
     ) -> Result<HashSet<u32>> {
+        if self.tags_here() {
+            return self.tagged_uids_here(connection, folder, key);
+        }
         let mailbox = Self::select(connection, &folder.name)?;
         if mailbox.exists == 0 {
             return Ok(HashSet::new());
@@ -8004,6 +8047,7 @@ impl Client {
             let lock = self.folder_lock(&folder.name);
             let _indexing = lock.lock().unwrap();
             let mut state = self.state.lock().unwrap();
+            let here = state.tags_here().then(|| state.here.clone());
             let Some(known) = state.folder_for_read(&folder.name, validity, generation) else {
                 continue;
             };
@@ -8012,7 +8056,12 @@ impl Client {
                 threads.push(entry.thread.clone());
                 known.messages.insert(uid, entry.into());
             }
-            for (uid, entry) in known.messages.iter_mut() {
+            // Kept here, each message's tags are known, and may have changed since the search.
+            if let Some(here) = &here {
+                threads.extend(here.put_on(known));
+            }
+            let asked = known.messages.iter_mut().filter(|_| here.is_none());
+            for (uid, entry) in asked {
                 let has = entry.keywords.iter().any(|k| k == key);
                 if has == found.contains(uid) {
                     continue;
@@ -8348,7 +8397,9 @@ impl Client {
             self.sync_folder(connection, folder)?;
         }
         *leaving = held.leaving();
-        held.send(connection)
+        let here = std::mem::take(&mut held.here);
+        held.send(connection)?;
+        self.tag_here(&here)
     }
 
     /// Looks at the folders `items` are copied into, where a change may have copied them
@@ -8693,12 +8744,20 @@ impl Client {
             };
             let (tagging, untagging) = (tags(add), tags(remove));
             if !tagging.is_empty() || !untagging.is_empty() {
-                let refused = self.state.lock().unwrap().keywords_ok == Some(false);
-                if !self.reads_keywords() || refused || shared {
+                if !self.reads_keywords() || shared {
                     bail!("This mail server does not keep tags.");
                 }
+                let here = self.tags_here();
+                if here {
+                    let keys = |tags: &[String]| tags.iter().map(|k| keyword_key(k)).collect();
+                    held.here.push(Tagging {
+                        messages: copies.iter().map(|c| c.2.message_id.clone()).collect(),
+                        add: keys(&tagging),
+                        remove: keys(&untagging),
+                    });
+                }
                 for (sign, keywords) in [('+', &tagging), ('-', &untagging)] {
-                    if keywords.is_empty() {
+                    if here || keywords.is_empty() {
                         continue;
                     }
                     for (folder, uids) in group(&copies) {
@@ -10281,6 +10340,8 @@ impl Provider for Client {
                 told: Told::default(),
                 // Snoozes and notes stay, and go by these conversations' ids.
                 numbered: std::mem::take(&mut state.numbered),
+                // The tags kept here are nowhere else.
+                here: std::mem::take(&mut state.here),
                 ..State::default()
             };
         }
@@ -10368,9 +10429,11 @@ impl Provider for Client {
         // Another store, or the index taken up from it: saved to it at the next check. The
         // place moves with the store, under the index's lock as `save` reads them, so a save
         // to the store before never counts for this one.
+        let here = store.load::<TagsHere>(TAGS_HERE).unwrap_or_default();
         let mut state = self.state.lock().unwrap();
         *self.store.lock().unwrap() = Some(store.clone());
         state.reshaped += 1;
+        state.change_here(|state| state.here = Arc::new(here));
         drop(state);
         drop(base);
         self.resort();
@@ -11255,7 +11318,10 @@ impl Provider for Client {
             .filter(|f| matches!(f.role, Role::Label | Role::Shared))
             .map(|f| folder_label(f, &hierarchy, &namespaces, proton, &self.servers.imap.host))
             .collect();
-        if self.keeps_tags() {
+        if self.tags_here() {
+            let tags = self.known_tags().into_iter();
+            labels.extend(tags.map(|(key, (_, name))| Label::tag(tag_id(&key), name)));
+        } else if self.keeps_tags() {
             // Read and kept under one lock, so a tag deleted meanwhile is not put back.
             let mut state = self.state.lock().unwrap();
             let tags = Self::known_tags_in(&state);
@@ -11285,15 +11351,30 @@ impl Provider for Client {
 
     /// Where the server lets a client make its own keywords (the inbox's PERMANENTFLAGS
     /// have `\*`), on a server that is not Gmail's or Proton Mail Bridge. One that keeps
-    /// each message in one folder (`folders_only`) may too: a tag moves nothing.
+    /// each message in one folder (`folders_only`) may too: a tag moves nothing. Where the
+    /// server lets it not, the tags are kept on this device (`here`).
     fn keeps_tags(&self) -> bool {
-        self.reads_keywords() && self.state.lock().unwrap().keywords_ok == Some(true)
+        self.reads_keywords() && {
+            let state = self.state.lock().unwrap();
+            state.keywords_ok == Some(true) || state.tags_here()
+        }
+    }
+
+    fn tags_only_here(&self) -> bool {
+        self.tags_here()
+    }
+
+    fn tags_restored(&self) {
+        self.read_tags_here();
     }
 
     /// Known here (`State::tags`) until a message gets it: nothing goes to the server.
     fn create_tag(&self, name: &str) -> Result<Label> {
         if !self.keeps_tags() {
             bail!("This mail server does not keep tags.");
+        }
+        if self.tags_here() {
+            return self.create_tag_here(name);
         }
         let keyword = tag_keyword(name)?;
         let key = keyword_key(&keyword);
@@ -12981,21 +13062,20 @@ fn take_flags(
         present.insert(uid);
         let (seen, flagged) = flags_of(fetch.flags());
         let labels = fetch.gmail_labels().map(gmail_labels);
-        let tags = if keywords {
-            keywords_of(fetch.flags())
-        } else {
-            Vec::new()
-        };
+        // Not read, those indexed stand: tags kept here (`here`), else none.
+        let tags = keywords.then(|| keywords_of(fetch.flags()));
         if let Some(entry) = known.messages.get_mut(&uid) {
             let relabelled = labels.is_some() && entry.labels.as_deref() != labels.as_ref();
-            let retagged = entry.keywords != tags;
+            let retagged = tags.as_ref().is_some_and(|tags| entry.keywords != *tags);
             if entry.seen != seen || entry.flagged != flagged || relabelled || retagged {
                 entry.seen = seen;
                 entry.flagged = flagged;
                 if relabelled {
                     entry.labels = labels.map(Alike::from);
                 }
-                entry.keywords = tags;
+                if let Some(tags) = tags {
+                    entry.keywords = tags;
+                }
                 touched.push((entry.thread.clone(), false));
                 moved.push(uid);
             }
@@ -13218,12 +13298,7 @@ fn confirmed_inbox_removals(
     let mut gone = Vec::new();
     for batch in candidates.chunks(32).flat_map(by_length) {
         crate::quota::go_on()?;
-        let criteria = batch
-            .iter()
-            .map(|(_, criteria)| criteria.clone())
-            .reduce(|right, left| format!("OR {left} {right}"))
-            .expect("a chunk is nonempty");
-        if !matches(&criteria) {
+        if !matches(&any_of(batch)) {
             gone.extend(batch.iter().map(|(identity, _)| identity.clone()));
         } else if batch.len() > 1 {
             for (identity, criteria) in batch {
@@ -13234,6 +13309,15 @@ fn confirmed_inbox_removals(
         }
     }
     Ok(gone)
+}
+
+/// The criteria of a batch of searches as one, which finds what any of them does.
+fn any_of<T>(batch: &[(T, String)]) -> String {
+    batch
+        .iter()
+        .map(|(_, criteria)| criteria.clone())
+        .reduce(|right, left| format!("OR {left} {right}"))
+        .expect("a chunk is nonempty")
 }
 
 /// The most bytes of criteria one batched Message-ID search sends: a server may refuse a
@@ -13567,6 +13651,8 @@ struct Held {
     stays: Vec<(String, Vec<u32>)>,
     /// Each folder's UIDVALIDITY when the UIDs above were read from the index (`open`).
     numbered: HashMap<String, u32>,
+    /// The tags kept on this device to change: nothing of them is sent (`here`).
+    here: Vec<Tagging>,
 }
 
 impl Held {
@@ -16190,6 +16276,9 @@ mod fill_tests;
 mod gmail_flag_tests;
 #[cfg(test)]
 mod gmail_thread_tests;
+
+#[cfg(test)]
+mod here_tests;
 
 #[cfg(test)]
 mod keyword_tests;

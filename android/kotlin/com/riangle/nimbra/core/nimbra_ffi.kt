@@ -1123,6 +1123,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_suggest_contacts(
     ): Int
+    external fun uniffi_nimbra_ffi_checksum_method_engine_tags_only_here(
+    ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_thread_summaries(
     ): Int
     external fun uniffi_nimbra_ffi_checksum_method_engine_thread_summary(
@@ -1678,6 +1680,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_suggest_contacts(`ptr`: Long,`accountId`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`present`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nimbra_ffi_fn_method_engine_tags_only_here(`ptr`: Long,`accountId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_nimbra_ffi_fn_method_engine_thread_summaries(`ptr`: Long,`accountId`: RustBuffer.ByValue,`threadIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nimbra_ffi_fn_method_engine_thread_summary(`ptr`: Long,`accountId`: RustBuffer.ByValue,`threadId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -2417,10 +2421,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_turn_account_on() and 0xFFFF) != 18276) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_export_settings() and 0xFFFF) != 44545) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_export_settings() and 0xFFFF) != 25786) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_settings_backup() and 0xFFFF) != 59809) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_settings_backup() and 0xFFFF) != 36433) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_review_settings_backup() and 0xFFFF) != 53960) {
@@ -2603,7 +2607,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_import_gmail_signature() and 0xFFFF) != 22459) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_keeps_tags() and 0xFFFF) != 15813) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_keeps_tags() and 0xFFFF) != 31764) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_kept_account_photo() and 0xFFFF) != 12275) {
@@ -2703,6 +2707,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_suggest_contacts() and 0xFFFF) != 23572) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_tags_only_here() and 0xFFFF) != 32931) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_thread_summaries() and 0xFFFF) != 8440) {
@@ -4504,7 +4511,8 @@ public interface EngineInterface {
      * label colours, by its address. The Mac imports it, and keeps its own preferences
      * for what this app does not set. The user's notes on conversations are in it, in plain
      * text like the rest: the app says so where it offers the export. Each account's filters
-     * are in it too. Disk and Keychain.
+     * are in it too, and the tags kept on this device alone (`tags_only_here`). Disk and
+     * Keychain.
      */
     fun `exportSettings`(): kotlin.ByteArray
     
@@ -4515,7 +4523,8 @@ public interface EngineInterface {
      * until then). Accounts here that the file does not have keep theirs. Every value is
      * checked and held to what Settings allows; signatures are cleaned as typed ones are.
      * Its notes on conversations are added to those here: where both have one, the newer
-     * stays. Its filters are added after each account's own, for mail that comes from now on.
+     * stays. Its filters are added after each account's own, for mail that comes from now on,
+     * and its tags kept on the device alone to those each account has.
      * What it did, as `review_settings_backup` said. Read `accounts` and
      * `preferences` again after. Disk and Keychain.
      */
@@ -5067,8 +5076,9 @@ public interface EngineInterface {
     fun `importGmailSignature`(`accountId`: kotlin.String, `address`: kotlin.String): kotlin.String
     
     /**
-     * Whether the account keeps tags beside its folders (an IMAP server that keeps its own
-     * keywords, also one that is `folders_only`; never Gmail or Proton Mail Bridge): its
+     * Whether the account keeps tags beside its folders (an IMAP account, also one that is
+     * `folders_only`; never Gmail or Proton Mail Bridge), on its server or, where that keeps
+     * none, on this device (`tags_only_here`): its
      * `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
      * like without moving anything, and made with `create_tag`. Offer them as labels and
      * its folders in Move to. Opens the account; no network of its own (`false` until its
@@ -5338,6 +5348,14 @@ public interface EngineInterface {
      * Disk, no network.
      */
     fun `suggestContacts`(`accountId`: kotlin.String, `query`: kotlin.String, `present`: List<kotlin.String>): List<Person>
+    
+    /**
+     * Whether the account's tags are kept on this device alone, as its server keeps none
+     * (Exchange over IMAP): they are on no other device and in no other mail app, and gone
+     * when the account is removed. Say so where tags are listed and made. Opens the
+     * account; no network of its own (`false` until its inbox was first opened).
+     */
+    fun `tagsOnlyHere`(`accountId`: kotlin.String): kotlin.Boolean
     
     /**
      * Several threads' rows, fresh, in the order given: each its row, or `None` when the
@@ -6779,7 +6797,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * label colours, by its address. The Mac imports it, and keeps its own preferences
      * for what this app does not set. The user's notes on conversations are in it, in plain
      * text like the rest: the app says so where it offers the export. Each account's filters
-     * are in it too. Disk and Keychain.
+     * are in it too, and the tags kept on this device alone (`tags_only_here`). Disk and
+     * Keychain.
      */
     @Throws(NimbraException::class)override fun `exportSettings`(): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
@@ -6802,7 +6821,8 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
      * until then). Accounts here that the file does not have keep theirs. Every value is
      * checked and held to what Settings allows; signatures are cleaned as typed ones are.
      * Its notes on conversations are added to those here: where both have one, the newer
-     * stays. Its filters are added after each account's own, for mail that comes from now on.
+     * stays. Its filters are added after each account's own, for mail that comes from now on,
+     * and its tags kept on the device alone to those each account has.
      * What it did, as `review_settings_backup` said. Read `accounts` and
      * `preferences` again after. Disk and Keychain.
      */
@@ -8170,8 +8190,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * Whether the account keeps tags beside its folders (an IMAP server that keeps its own
-     * keywords, also one that is `folders_only`; never Gmail or Proton Mail Bridge): its
+     * Whether the account keeps tags beside its folders (an IMAP account, also one that is
+     * `folders_only`; never Gmail or Proton Mail Bridge), on its server or, where that keeps
+     * none, on this device (`tags_only_here`): its
      * `labels` then include tags (`Label::tag`), added and removed with `relabel` and the
      * like without moving anything, and made with `create_tag`. Offer them as labels and
      * its folders in Move to. Opens the account; no network of its own (`false` until its
@@ -8892,6 +8913,27 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
         FfiConverterString.lower(`accountId`),
         FfiConverterString.lower(`query`),
         FfiConverterSequenceString.lower(`present`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether the account's tags are kept on this device alone, as its server keeps none
+     * (Exchange over IMAP): they are on no other device and in no other mail app, and gone
+     * when the account is removed. Say so where tags are listed and made. Opens the
+     * account; no network of its own (`false` until its inbox was first opened).
+     */
+    @Throws(NimbraException::class)override fun `tagsOnlyHere`(`accountId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(NimbraException) { _status ->
+    UniffiLib.uniffi_nimbra_ffi_fn_method_engine_tags_only_here(
+        it,
+        
+        FfiConverterString.lower(`accountId`),_status)
 }
     }
     )

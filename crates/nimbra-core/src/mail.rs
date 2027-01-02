@@ -3737,9 +3737,10 @@ pub trait Provider: Send + Sync {
         Vec::new()
     }
     fn create_label(&self, name: &str) -> Result<Label>;
-    /// Whether the account keeps tags (`LabelKind::Tag`) beside its folders: an IMAP server
-    /// that lets a client make its own keywords (INBOX's PERMANENTFLAGS has `\*`), and is
-    /// neither Gmail nor Proton Mail Bridge. One that keeps each message in one folder
+    /// Whether the account keeps tags (`LabelKind::Tag`) beside its folders: any IMAP account
+    /// but Gmail's and Proton Mail Bridge's. They are keywords on a server that lets a client
+    /// make its own (INBOX's PERMANENTFLAGS has `\*`), and kept on this device on one that
+    /// does not (`tags_only_here`). One that keeps each message in one folder
     /// (`folders_only`) may too.
     /// `labels` then lists its tags after its folders, and a tag's id may be added or
     /// removed with `relabel` like a label's, without moving anything. Not blocking: what
@@ -3747,6 +3748,16 @@ pub trait Provider: Send + Sync {
     fn keeps_tags(&self) -> bool {
         false
     }
+    /// Whether those tags are kept on this device alone: the IMAP server lets a client make
+    /// no keywords (Exchange's). They are on no other device and in no other mail app, and
+    /// gone with the account: an app says so where it lists or makes them. Not blocking.
+    fn tags_only_here(&self) -> bool {
+        false
+    }
+    /// Takes up the tags kept on this device alone that an import has put in the account's
+    /// store (`backup::Backup::add_tags`): its rows then have them. Blocking (disk). The
+    /// default does nothing.
+    fn tags_restored(&self) {}
     /// A new tag called `name` (`Label::tag`), only where `keeps_tags`. Nothing is written
     /// to the server until a message gets it. Not blocking.
     fn create_tag(&self, _name: &str) -> Result<Label> {
