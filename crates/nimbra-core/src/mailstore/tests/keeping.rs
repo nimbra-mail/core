@@ -385,24 +385,27 @@ fn the_writers_settings_are_sqlites_own_until_measured_otherwise() {
     };
     assert_eq!(of_reader("cache_size"), WRITER_CACHE);
     assert_eq!(of_reader("wal_autocheckpoint"), CHECKPOINT_PAGES);
-    let automerge = |db: &MailStore| -> Option<i64> {
-        db.read(|c| {
-            let sql = "SELECT v FROM search_config WHERE k = 'automerge'";
-            Ok(c.query_row(sql, [], |r| r.get(0)).optional()?)
+    let of_search = |db: &MailStore, option: &'static str| -> Option<i64> {
+        db.read(move |c| {
+            let sql = "SELECT v FROM search_config WHERE k = ?1";
+            Ok(c.query_row(sql, [option], |r| r.get(0)).optional()?)
         })
         .unwrap()
     };
-    assert_eq!(automerge(&db), None, "FTS5's own, not written");
+    assert_eq!(of_search(&db, "automerge"), None, "FTS5's own, not written");
+    assert_eq!(of_search(&db, "hashsize"), Some(SEARCH_HASH));
     db.write(|tx| {
-        tx.execute(
-            "INSERT INTO search (search, rank) VALUES ('automerge', 9)",
-            [],
+        tx.execute_batch(
+            "INSERT INTO search (search, rank) VALUES ('automerge', 9);
+             DELETE FROM search_config WHERE k = 'hashsize';",
         )?;
         Ok(())
     })
     .unwrap();
-    // As a crash while it was set otherwise leaves it.
-    assert_eq!(automerge(&reopen(db.clone())), Some(SEARCH_AUTOMERGE));
+    // As a crash while it was set otherwise leaves it, and as a file made before it was set.
+    let db = reopen(db);
+    assert_eq!(of_search(&db, "automerge"), Some(SEARCH_AUTOMERGE));
+    assert_eq!(of_search(&db, "hashsize"), Some(SEARCH_HASH));
     remove_db(&db);
 }
 

@@ -92,6 +92,10 @@ const CHECKPOINT_PAGES: i64 = 1_000;
 /// How many pieces of the search index are merged at a time (FTS5's `automerge`): its own.
 /// Kept in the file, so one made with another is set to this when opened.
 const SEARCH_AUTOMERGE: i64 = 4;
+/// How many bytes of new words the search index gathers in memory before it writes them as
+/// one piece (FTS5's `hashsize`, 1 MB of its own): with fewer pieces there is less to merge,
+/// and a search has fewer to look in. Kept in the file, as `SEARCH_AUTOMERGE` is.
+const SEARCH_HASH: i64 = 4 << 20;
 /// The folder inside the record store, and the database in it.
 const FOLDER: &str = "mail";
 const FILE: &str = "mail.db";
@@ -289,7 +293,8 @@ impl MailStore {
         refetch_signed_sender(&mut connection)?;
         refetch_mislabelled_pictures(&mut connection)?;
         tidy(&mut connection)?;
-        set_automerge(&connection)?;
+        set_search(&connection, "automerge", 4, SEARCH_AUTOMERGE)?;
+        set_search(&connection, "hashsize", 1 << 20, SEARCH_HASH)?;
         for file in files_of(path) {
             restrict(&file, 0o600);
         }
@@ -1364,20 +1369,18 @@ fn connect(path: &Path, key: &DbKey, writer: bool) -> Result<Connection> {
     Ok(connection)
 }
 
-/// Has the search index merge as `SEARCH_AUTOMERGE` says, when the file has it otherwise.
-fn set_automerge(connection: &Connection) -> Result<()> {
+/// Sets an `option` of the search index to `wanted`, when the file has it otherwise. `own`
+/// is FTS5's, which a file where it was never set has.
+fn set_search(connection: &Connection, option: &str, own: i64, wanted: i64) -> Result<()> {
     let kept: Option<i64> = connection
-        .query_row(
-            "SELECT v FROM search_config WHERE k = 'automerge'",
-            [],
-            |r| r.get(0),
-        )
+        .query_row("SELECT v FROM search_config WHERE k = ?1", [option], |r| {
+            r.get(0)
+        })
         .optional()?;
-    // None: never set, FTS5's own.
-    if kept.unwrap_or(4) != SEARCH_AUTOMERGE {
+    if kept.unwrap_or(own) != wanted {
         connection.execute(
-            "INSERT INTO search (search, rank) VALUES ('automerge', ?1)",
-            [SEARCH_AUTOMERGE],
+            "INSERT INTO search (search, rank) VALUES (?1, ?2)",
+            params![option, wanted],
         )?;
     }
     Ok(())
