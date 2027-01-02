@@ -539,7 +539,9 @@ mod tests {
         let store = Store::temp();
         let gone_item = kept("gone", false);
         store
-            .update(LIST, |l: &mut Vec<Snooze>| put(l, &[gone_item.clone()]))
+            .update(LIST, |l: &mut Vec<Snooze>| {
+                put(l, std::slice::from_ref(&gone_item))
+            })
             .unwrap();
         assert!(!wake_kept(&store, &*client, &gone_item).unwrap());
         assert!(list(&store).is_empty());
