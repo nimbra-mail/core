@@ -10429,11 +10429,15 @@ impl Provider for Client {
         // Another store, or the index taken up from it: saved to it at the next check. The
         // place moves with the store, under the index's lock as `save` reads them, so a save
         // to the store before never counts for this one.
-        let here = store.load::<TagsHere>(TAGS_HERE).unwrap_or_default();
+        let here = self
+            .reads_keywords()
+            .then(|| store.load::<TagsHere>(TAGS_HERE).unwrap_or_default());
         let mut state = self.state.lock().unwrap();
         *self.store.lock().unwrap() = Some(store.clone());
         state.reshaped += 1;
-        state.change_here(|state| state.here = Arc::new(here));
+        if let Some(here) = here {
+            state.change_here(|state| state.here = Arc::new(here));
+        }
         drop(state);
         drop(base);
         self.resort();

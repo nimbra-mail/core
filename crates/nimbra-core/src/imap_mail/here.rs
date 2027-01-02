@@ -155,6 +155,7 @@ impl State {
             return false;
         }
         if before {
+            self.put_tags_here();
             for known in self.folders.values_mut() {
                 known.keywords_read = false;
             }
@@ -189,30 +190,40 @@ impl Client {
 
     /// Changes the tags kept here: in the store first, so none shows that is not kept.
     fn change_tags_here(&self, change: impl FnOnce(&mut TagsHere)) -> Result<()> {
-        let _one = self.tagging.lock().unwrap();
-        let store = self.store.lock().unwrap().clone();
-        let kept = match store {
-            Some(store) => store.update(TAGS_HERE, change)?,
-            None => {
-                let mut kept = (*self.state.lock().unwrap().here).clone();
-                change(&mut kept);
-                kept
-            }
-        };
-        let mut state = self.state.lock().unwrap();
-        state.change_here(|state| state.here = Arc::new(kept));
+        {
+            let _one = self.tagging.lock().unwrap();
+            let store = self.store.lock().unwrap().clone();
+            let kept = match store {
+                Some(store) => store.update(TAGS_HERE, change)?,
+                None => {
+                    let mut kept = (*self.state.lock().unwrap().here).clone();
+                    change(&mut kept);
+                    kept
+                }
+            };
+            let mut state = self.state.lock().unwrap();
+            state.change_here(|state| state.here = Arc::new(kept));
+        }
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.save();
         Ok(())
     }
 
     /// Takes up the tags in the store, written there by an import (`add_tags`).
     pub(super) fn read_tags_here(&self) {
-        let _one = self.tagging.lock().unwrap();
-        let Some(store) = self.store.lock().unwrap().clone() else {
+        if !self.reads_keywords() {
             return;
-        };
-        let here = store.load(TAGS_HERE).unwrap_or_default();
-        let mut state = self.state.lock().unwrap();
-        state.change_here(|state| state.here = Arc::new(here));
+        }
+        {
+            let _one = self.tagging.lock().unwrap();
+            let Some(store) = self.store.lock().unwrap().clone() else {
+                return;
+            };
+            let here = store.load(TAGS_HERE).unwrap_or_default();
+            let mut state = self.state.lock().unwrap();
+            state.change_here(|state| state.here = Arc::new(here));
+        }
+        self.writes.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(super) fn create_tag_here(&self, name: &str) -> Result<Label> {
@@ -249,9 +260,10 @@ impl Client {
         self.change_tags_here(|here| taggings.iter().for_each(|tagging| here.change(tagging)))
     }
 
-    /// `tagged_uids` for a tag kept here: those indexed in the folder, and those the index
-    /// has in no folder (it was made afresh and does not reach them yet), searched for by
-    /// Message-ID, and not again in a folder that has none of them (`looked_here`).
+    /// `tagged_uids` for a tag kept here: those indexed in the folder, and (where the folder
+    /// is not indexed whole and up to date) the tag's other messages not indexed there,
+    /// searched for by Message-ID, and not again in a folder that has none of them
+    /// (`looked_here`).
     pub(super) fn tagged_uids_here(
         &self,
         connection: &mut Connection,
@@ -263,24 +275,26 @@ impl Client {
             return Ok(HashSet::new());
         }
         let validity = mailbox.uid_validity.unwrap_or(0);
+        let next = mailbox.uid_next.unwrap_or(0);
         let (mut found, missing) = {
             let state = self.state.lock().unwrap();
-            let found: HashSet<u32> = state
+            let mut found = HashSet::new();
+            let mut indexed = HashSet::new();
+            if let Some(known) = state
                 .folders
                 .get(&folder.name)
                 .filter(|known| known.uid_validity == validity)
-                .into_iter()
-                .flat_map(|known| &known.messages)
-                .filter(|(_, entry)| entry.keywords.iter().any(|k| k == key))
-                .map(|(uid, _)| *uid)
-                .collect();
-            let indexed: HashSet<&str> = state
-                .folders
-                .values()
-                .flat_map(|known| known.messages.values())
-                .filter(|entry| entry.keywords.iter().any(|k| k == key))
-                .map(|entry| entry.message_id.as_str())
-                .collect();
+            {
+                for (uid, entry) in &known.messages {
+                    if entry.keywords.iter().any(|k| k == key) {
+                        found.insert(*uid);
+                        indexed.insert(entry.message_id.as_str());
+                    }
+                }
+                if known.complete && next != 0 && known.uid_next == next {
+                    return Ok(found);
+                }
+            }
             let looked = self.looked_here.lock().unwrap();
             let made_up = format!("@{MADE_UP_DOMAIN}>");
             let missing: Vec<((String, u32, String), String)> = state

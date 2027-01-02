@@ -144,6 +144,7 @@ fn a_tag_kept_here_stays_on_its_message() {
     let mut state = restarted.state.lock().unwrap();
     let work = state.folders.get_mut("Work").unwrap();
     work.messages.clear();
+    work.complete = false;
     drop(state);
     assert_eq!(tagged(&restarted, &later), ["News", "Plans"]);
     assert!(!stored(&dove));
@@ -195,4 +196,6 @@ fn tags_kept_here_stay_here_when_the_server_takes_keywords() {
     assert!(client.keeps_tags() && !client.tags_only_here());
     let unread = |known: &Indexed| !known.keywords_read;
     assert!(client.state.lock().unwrap().folders.values().all(unread));
+    assert!(!tags(&client).iter().any(|name| name == "Later"));
+    assert!(!inbox(&client)["News"].labels.contains(&later.id));
 }
