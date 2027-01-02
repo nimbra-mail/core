@@ -100,7 +100,7 @@ pub fn wake(
     Ok(true)
 }
 
-/// `wake` for a kept snooze. One that left its thread in place (`Snooze::keep`) comes up
+/// `wake` for a `Snooze`. One that left its thread in place (`Snooze::keep`) comes up
 /// whatever was written since, unless it waits for a reply; not for a thread deleted or
 /// reported as spam meanwhile.
 pub fn wake_item(client: &mail::Client, item: &Snooze) -> anyhow::Result<bool> {
@@ -109,7 +109,12 @@ pub fn wake_item(client: &mail::Client, item: &Snooze) -> anyhow::Result<bool> {
     }
     let now = client.summary(&item.thread_id, false)?;
     let answered = now.timestamp_ms > item.since_ms;
-    let thrown_away = now.labels.iter().any(|l| l == "TRASH" || l == "SPAM");
+    let binned = |labels: &[String]| labels.iter().any(|l| l == "TRASH" || l == "SPAM");
+    let thrown_away = if now.message_labels.is_empty() {
+        binned(&now.labels)
+    } else {
+        now.message_labels.iter().all(|labels| binned(labels))
+    };
     if thrown_away || (answered && item.no_reply) {
         return Ok(false);
     }
@@ -500,8 +505,13 @@ mod tests {
     fn a_thread_kept_in_place_is_reminded_of_whatever_was_written_since() {
         let fake = Fake::new("me@example.com");
         fake.add(Fake::thread("t1", &["INBOX"], 9));
+        fake.add(Fake::thread("quiet", &["INBOX"], 5));
         fake.add(Fake::thread("done", &[], 5));
         fake.add(Fake::thread("gone", &["TRASH"], 5));
+        fake.add(Fake::thread("spam", &["SPAM"], 5));
+        let mut partial = Fake::thread("partial", &["INBOX", "TRASH"], 5);
+        partial.message_labels = vec![vec!["INBOX".into()], vec!["TRASH".into()]];
+        fake.add(partial);
         let client: Arc<mail::Client> = fake.clone();
         let kept = |id, no_reply| Snooze::new(&row(id, 5), 1, no_reply).kept_in_place(true);
 
@@ -509,14 +519,33 @@ mod tests {
         assert!(!is_answered(&kept("t1", false), &row("t1", 9)));
         assert!(is_answered(&kept("t1", true), &row("t1", 9)));
         assert!(!wake_item(&*client, &kept("t1", true)).unwrap());
+        assert!(!fake.labels_of("t1").contains(&"UNREAD".into()));
         assert!(wake_item(&*client, &kept("t1", false)).unwrap());
         assert!(fake.labels_of("t1").contains(&"UNREAD".into()));
-        // Marked done meanwhile: back in the inbox. Deleted: left in Trash.
+        // Waiting for a reply with none yet: still due.
+        assert!(wake_item(&*client, &kept("quiet", true)).unwrap());
+        assert!(fake.labels_of("quiet").contains(&"UNREAD".into()));
+        // Marked done meanwhile: back in the inbox. Deleted or Spam: left there.
         assert!(wake_item(&*client, &kept("done", false)).unwrap());
         assert!(fake.labels_of("done").contains(&"INBOX".into()));
         assert!(!wake_item(&*client, &kept("gone", false)).unwrap());
         assert!(!fake.labels_of("gone").contains(&"INBOX".into()));
+        assert!(!wake_item(&*client, &kept("spam", false)).unwrap());
+        assert!(!fake.labels_of("spam").contains(&"INBOX".into()));
+        // One deleted message or discarded draft in an active thread still reminds.
+        assert!(wake_item(&*client, &kept("partial", false)).unwrap());
+        assert!(fake.labels_of("partial").contains(&"UNREAD".into()));
+        // `wake_kept` drops a binned reminder from the store without relabelling.
+        let store = Store::temp();
+        let gone_item = kept("gone", false);
+        store
+            .update(LIST, |l: &mut Vec<Snooze>| put(l, &[gone_item.clone()]))
+            .unwrap();
+        assert!(!wake_kept(&store, &*client, &gone_item).unwrap());
+        assert!(list(&store).is_empty());
+        assert!(kept("t1", false).is_reminder() && kept("t1", true).is_reminder());
         assert_eq!(rows(&[kept("t1", false)], true).len(), 1);
+        assert!(rows(&[kept("t1", false)], false).is_empty());
     }
 
     /// Lists written before `keep` was there are read as they were.

@@ -142,6 +142,9 @@ impl Engine {
                 continue;
             };
             for item in snooze::list(&open.store) {
+                if item.keep {
+                    continue;
+                }
                 if let Some(email) = item.mail.email_key() {
                     let owner = item.mail.account.unwrap_or_else(|| account.id.clone());
                     emails.push((email, owner));
