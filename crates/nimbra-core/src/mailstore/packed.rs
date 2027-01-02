@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::io::{Read, Write};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
@@ -21,14 +21,22 @@ const MARK: u8 = 1;
 /// little-endian; `NO_HTML` without any).
 const HEAD: usize = 9;
 const NO_HTML: u32 = u32::MAX;
+/// The most either part (the JSON or the HTML) may come to, once inflated: 256 MiB, matching
+/// `imap_compress::ANSWER_MOST` and well below `NO_HTML`.
+const MAX_PART: u32 = 256 << 20;
 
 /// `json` and `html` as they are kept.
 pub(super) fn pack(json: &[u8], html: Option<&str>) -> Result<Vec<u8>> {
-    let length = |bytes: usize| u32::try_from(bytes).context("messages too long to keep");
+    let length = |bytes: usize| -> Result<u32> {
+        anyhow::ensure!(bytes <= MAX_PART as usize, "messages too long to keep");
+        Ok(bytes as u32)
+    };
+    let json_len = length(json.len())?;
+    let html_len = html.map_or(Ok(NO_HTML), |h| length(h.len()))?;
     let mut kept = Vec::with_capacity(HEAD + (json.len() + html.map_or(0, str::len)) / 4);
     kept.push(MARK);
-    kept.extend(length(json.len())?.to_le_bytes());
-    kept.extend(html.map_or(Ok(NO_HTML), |h| length(h.len()))?.to_le_bytes());
+    kept.extend(json_len.to_le_bytes());
+    kept.extend(html_len.to_le_bytes());
     // The quickest: the slower ones gain a few hundredths for several times the work.
     let mut packer = DeflateEncoder::new(kept, Compression::fast());
     packer.write_all(json)?;
@@ -65,6 +73,10 @@ fn unpack(kept: &[u8], html: Option<String>) -> Result<(Cow<'_, [u8]>, Option<St
         NO_HTML => None,
         length => Some(String::from_utf8(packed.take(length)?)?),
     };
+    anyhow::ensure!(
+        packed.rest.read(&mut [0])? == 0,
+        "kept messages had trailing data"
+    );
     Ok((Cow::Owned(json), html))
 }
 
@@ -89,6 +101,7 @@ impl<'a> Packed<'a> {
 
     /// The `length` bytes that come next.
     fn take(&mut self, length: u32) -> Result<Vec<u8>> {
+        anyhow::ensure!(length <= MAX_PART, "kept messages too long");
         let mut bytes = Vec::new();
         (&mut self.rest)
             .take(length.into())
@@ -148,8 +161,46 @@ mod tests {
     #[test]
     fn one_cut_short_does_not_read() {
         let kept = pack(br#"{"said":1}"#, Some(&"<p>1</p>".repeat(50))).unwrap();
-        for end in [0, 1, HEAD - 1, HEAD, kept.len() / 2] {
+        for end in [0, 1, HEAD - 1, HEAD, kept.len() / 2, kept.len() - 1] {
             assert!(with_html::<Json>(&kept[..end], None).is_err(), "{end}");
+        }
+    }
+
+    #[test]
+    fn part_past_limit_does_not_read() {
+        for bad in [MAX_PART + 1, u32::MAX - 1] {
+            let mut kept = pack(br#"{"said":1}"#, None).unwrap();
+            kept[1..5].copy_from_slice(&bad.to_le_bytes());
+            let err = messages::<Json>(&kept).unwrap_err();
+            assert!(err.to_string().contains("too long"), "{bad}: {err}");
+            let err = with_html::<Json>(&kept, None).unwrap_err();
+            assert!(err.to_string().contains("too long"), "{bad}: {err}");
+
+            let mut kept = pack(br#"{"said":1}"#, Some("<p>1</p>")).unwrap();
+            kept[5..9].copy_from_slice(&bad.to_le_bytes());
+            let err = with_html::<Json>(&kept, None).unwrap_err();
+            assert!(err.to_string().contains("too long"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn trailing_data_does_not_read() {
+        let json = br#"{"said":1}"#;
+        for html in [None, Some("<p>1</p>")] {
+            let mut kept = Vec::new();
+            kept.push(MARK);
+            kept.extend((json.len() as u32).to_le_bytes());
+            kept.extend(html.map_or(NO_HTML, |h| h.len() as u32).to_le_bytes());
+            let mut packer = DeflateEncoder::new(kept, Compression::fast());
+            packer.write_all(json).unwrap();
+            packer
+                .write_all(html.unwrap_or_default().as_bytes())
+                .unwrap();
+            packer.write_all(b"extra").unwrap();
+            let kept = packer.finish().unwrap();
+
+            let err = with_html::<Json>(&kept, None).unwrap_err();
+            assert!(err.to_string().contains("trailing data"), "{err}");
         }
     }
 }
