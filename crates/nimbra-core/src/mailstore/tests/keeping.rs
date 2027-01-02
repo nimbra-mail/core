@@ -494,7 +494,7 @@ mod before {
         let mut people = people;
         let mut body = snippet;
         let mut subject = subject;
-        if let Some(content) = data.and_then(|d| serde_json::from_slice::<Content>(&d).ok()) {
+        if let Some(content) = data.and_then(|d| packed::messages::<Content>(&d).ok()) {
             content.text_into(&mut people, &mut body, html.as_deref());
             if let Some(protected) = content.protected_subject() {
                 subject = protected.to_string();
@@ -709,6 +709,9 @@ fn messages_are_kept_and_found_exactly_as_before() {
         reads.reverse();
         reads.rotate_left(17);
         assert_eq!(now.keep_read(reads).unwrap(), THREADS);
+        // The same but for how the messages are packed.
+        now.write(packed::as_before).unwrap();
+        opened.write(packed::as_before).unwrap();
         let (was, now, opened) = (everything(&was), everything(&now), everything(&opened));
         assert!(
             was.iter()

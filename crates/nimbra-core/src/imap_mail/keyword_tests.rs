@@ -845,7 +845,7 @@ fn folders_asked_for_afresh_stay_known_while_that_waits() {
     let client = dove.client();
     client.profile().unwrap();
     std::thread::scope(|scope| {
-        let busy = client.connection.lock().unwrap();
+        let busy = client.connection.lock();
         let fresh = scope.spawn(|| client.fresh_labels().unwrap());
         let known = || client.folders.lock().unwrap().is_some();
         while client.listed_at.lock().unwrap().is_some() {

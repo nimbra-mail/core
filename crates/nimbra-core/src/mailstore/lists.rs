@@ -13,7 +13,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::files::SETTLED_AT_ONCE;
-use super::{Content, MailStore, get_value, now_ms, set_value};
+use super::{Content, MailStore, get_value, now_ms, packed, set_value};
 use crate::listing::Header;
 use crate::mail::{self, Authenticity};
 use crate::rich::Block;
@@ -356,7 +356,7 @@ impl MailStore {
         let Some((data, latest_html, subject)) = kept else {
             return Ok(true);
         };
-        let Ok(content) = serde_json::from_slice::<Content>(&data) else {
+        let Ok((content, latest_html)) = packed::with_html::<Content>(&data, latest_html) else {
             return Ok(true);
         };
         // As the reader has it: an answer since put in Trash is none.
@@ -438,7 +438,7 @@ impl MailStore {
                 if mail::is_message_row(&row.get::<_, String>(2)?) {
                     continue;
                 }
-                if let Ok(content) = serde_json::from_slice::<Content>(&data) {
+                if let Ok(content) = packed::messages::<Content>(&data) {
                     put_lists(tx, last, &content)?;
                 }
             }
