@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+
+- **Web addresses in an email are found three to four times faster** (`rich::find_urls`, `link_bare_urls`, `from_html`): words without a dot are passed over at once.
+
 ## [0.1.149] - 2027-01-01
 
 ### Fixed

@@ -245,10 +245,15 @@ fn bare_domains(text: &str) -> Vec<Range<usize>> {
                 .chars()
                 .next()
                 .map_or(0, char::len_utf8);
+        // Most words have none: nothing else is looked at in them.
+        if !word.contains('.') {
+            continue;
+        }
         let word = word[..before_entity(word)].trim_end_matches(TRAILING);
         let host = &word[..word.find(['/', '?', '#', ':']).unwrap_or(word.len())];
-        let ending = host.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-        if host_named(host) && BARE_ENDINGS.contains(&ending.as_str()) {
+        let ending = host.rsplit('.').next().unwrap_or("");
+        let common = BARE_ENDINGS.iter().any(|e| e.eq_ignore_ascii_case(ending));
+        if common && host_named(host) {
             found.push(start..start + word.len());
         }
     }
@@ -416,9 +421,16 @@ fn tag_end(html: &str, lt: usize) -> usize {
 
 /// Where `needle` (ASCII) first is in `hay`, case aside.
 fn find_ascii_ci(hay: &str, needle: &str) -> Option<usize> {
-    hay.as_bytes()
-        .windows(needle.len())
-        .position(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+    let (hay, needle) = (hay.as_bytes(), needle.as_bytes());
+    let first = needle.first()?;
+    // Its first letter alone rules out nearly every place.
+    hay.iter().enumerate().find_map(|(at, letter)| {
+        let here = letter.eq_ignore_ascii_case(first)
+            && hay
+                .get(at..at + needle.len())
+                .is_some_and(|w| w.eq_ignore_ascii_case(needle));
+        here.then_some(at)
+    })
 }
 
 /// Text from between tags, with its web addresses linked when `link`.
