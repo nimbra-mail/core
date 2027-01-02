@@ -205,4 +205,9 @@ fn an_answer_is_asked_again_until_it_has_settled() {
     // However long after: asked from before the last answer.
     assert_eq!(look(90_000, 140), Some(40));
     assert_eq!(look(180_000, 150), Some(45));
+    // Lower than the last HIGHESTMODSEQ, even when not below asked_from.
+    assert_eq!(look(180_010, 145), Some(140));
+    assert_eq!(look(180_020, 148), Some(145));
+    assert_eq!(look(180_030, 145), Some(145));
+    assert!(!known.settled(180_030 + settles));
 }

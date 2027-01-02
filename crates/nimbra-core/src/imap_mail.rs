@@ -604,7 +604,7 @@ impl Indexed {
             self.settling.clear();
             return;
         };
-        if self.asked_from() > Some(highest) {
+        if self.mod_seq > Some(highest) {
             // The server counts from lower again: every flag was read.
             self.settling.clear();
             self.mod_seq = None;
@@ -1218,10 +1218,14 @@ impl State {
                 let Some(now) = moved.get(&of(entry)) else {
                     continue;
                 };
-                entry.seen = now.seen;
-                entry.flagged = now.flagged;
-                if folder.role == Role::All && now.labels.is_some() {
-                    entry.labels.clone_from(&now.labels);
+                let relabel =
+                    folder.role == Role::All && now.labels.is_some() && entry.labels != now.labels;
+                if entry.seen != now.seen || entry.flagged != now.flagged || relabel {
+                    entry.seen = now.seen;
+                    entry.flagged = now.flagged;
+                    if relabel {
+                        entry.labels.clone_from(&now.labels);
+                    }
                 }
             }
         }
@@ -5168,8 +5172,12 @@ impl Client {
                     let fetched = connection.session.uid_fetch(&range, flags)?;
                     take_flags(&mut known, &fetched, &mut touched, &mut moved, keywords);
                 }
+                let lowered = self.servers.is_gmail()
+                    && now
+                        .mod_seq
+                        .is_some_and(|highest| known.mod_seq > Some(highest));
                 let changed = match (known.asked_from(), now.mod_seq) {
-                    (Some(since), Some(highest)) if highest != since => {
+                    (Some(since), Some(highest)) if !lowered && highest != since => {
                         let vanished = connection.abilities.qresync;
                         let session = &mut connection.session;
                         let changed = changed_since(session, &range, flags, since, vanished)?;
@@ -5201,17 +5209,15 @@ impl Client {
                     }
                     // CONDSTORE, and known since when: what changed, then what went.
                     (Some(_), Some(highest)) => {
-                        if let Some(fetched) = &changed {
+                        if lowered {
+                            let fetched = connection.session.uid_fetch(&range, flags)?;
+                            take_flags(&mut known, &fetched, &mut touched, &mut moved, keywords);
+                        } else if let Some(fetched) = &changed {
                             take_flags(&mut known, fetched, &mut touched, &mut moved, keywords);
                             // Gmail's servers move every folder's HIGHESTMODSEQ with any
                             // change in the account, so their answers mostly fall short with
                             // nothing left out: they are asked again instead (`settling`).
-                            let short = if self.servers.is_gmail() {
-                                known.asked_from() > Some(highest)
-                            } else {
-                                falls_short(fetched, highest)
-                            };
-                            if short {
+                            if !self.servers.is_gmail() && falls_short(fetched, highest) {
                                 let fetched = connection.session.uid_fetch(&range, flags)?;
                                 take_flags(
                                     &mut known,
@@ -9900,6 +9906,7 @@ impl Client {
                                 true,
                                 (cheap && folder.role != Role::Inbox && known.mod_seq.is_some())
                                     || looked_long_ago(known.synced, now_secs())
+                                    || known.settled(now_secs())
                                     || sweep,
                             ),
                             None => (false, false),
