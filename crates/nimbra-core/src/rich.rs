@@ -729,7 +729,7 @@ impl Builder {
 
     fn image(&mut self, element: ElementRef) {
         let value = element.value();
-        let Some(src) = value.attr("src").filter(|src| is_remote_image(src)) else {
+        let Some(src) = value.attr("src").and_then(remote_image) else {
             return;
         };
         // 1x1 and similar are tracking pixels, not content.
@@ -748,7 +748,7 @@ impl Builder {
             quote: self.quote,
             ..Block::plain(
                 Kind::Image {
-                    src: src.to_string(),
+                    src,
                     alt: clean(value.attr("alt").unwrap_or("")),
                     width: style_pixels(style, "width").or_else(|| pixels(value.attr("width"))),
                     height: style_pixels(style, "height").or_else(|| pixels(value.attr("height"))),
@@ -947,8 +947,14 @@ fn phone_link(href: &str) -> Option<String> {
     .then(|| href.to_string())
 }
 
-fn is_remote_image(src: &str) -> bool {
-    src.trim().to_ascii_lowercase().starts_with("https://")
+/// The address an image on the web is loaded from: its own, and for one at `http://` the
+/// same at `https://`, as an app showing the mail's HTML asks for it. Never plain HTTP.
+fn remote_image(src: &str) -> Option<String> {
+    let (scheme, rest) = src.trim().split_once("://")?;
+    ["https", "http"]
+        .iter()
+        .any(|web| scheme.eq_ignore_ascii_case(web))
+        .then(|| format!("https://{rest}"))
 }
 
 fn clean(text: &str) -> String {
@@ -1140,6 +1146,20 @@ mod tests {
 
     fn texts(blocks: &[Block]) -> Vec<&str> {
         blocks.iter().map(|b| b.text.as_str()).collect()
+    }
+
+    /// The original view loads these at their `https://` address, so they are images held
+    /// back like any other: an app offers to load them by what is found here.
+    #[test]
+    fn an_http_image_is_found_at_its_https_address() {
+        let blocks = from_html(
+            "<img src=' HTTP://res.news.example/a.png?x=http://b' width=600>\
+             <img src='http://res.news.example/open.gif' width=1 height=1>",
+        );
+        assert_eq!(
+            image_sources(&blocks),
+            ["https://res.news.example/a.png?x=http://b"]
+        );
     }
 
     #[test]
@@ -1364,7 +1384,7 @@ mod tests {
         let blocks = from_html(
             "<img src='https://cdn.example.com/hero.png' alt=' Hero  image '>\
              <img src='https://t.example.com/pixel.gif' width='1' height='1'>\
-             <img src='http://plain.example.com/a.png'><img src='data:image/png;base64,AAAA'>\
+             <img src='//plain.example.com/a.png'><img src='data:image/png;base64,AAAA'>\
              <img src='cid:part1'>",
         );
         assert_eq!(image_sources(&blocks), ["https://cdn.example.com/hero.png"]);
