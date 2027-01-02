@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 use rusqlite::{Connection, Transaction, params};
 
-use super::{Content, MailStore, get_value, set_value};
+use super::{Content, MailStore, get_value, packed, set_value};
 use crate::mail::{self, FileKind, Person};
 
 /// The state key set once every thread kept before the index was is in it.
@@ -345,7 +345,7 @@ impl MailStore {
                     continue;
                 }
                 // One that no longer reads has none, rather than being read again each time.
-                if let Ok(content) = serde_json::from_slice::<Content>(&data) {
+                if let Ok(content) = packed::messages::<Content>(&data) {
                     put_files(tx, last, &content)?;
                 }
             }

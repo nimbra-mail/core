@@ -96,6 +96,7 @@ impl Base {
             let known = Indexed {
                 messages,
                 group: known.group.clone(),
+                settling: known.settling.clone(),
                 ..*known
             };
             folders.insert(name.clone(), known);

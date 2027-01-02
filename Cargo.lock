@@ -2371,6 +2371,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 name = "nimbra-core"
 version = "0.1.149"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "apple-native-keyring-store",
  "aws-lc-rs",

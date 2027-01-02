@@ -161,6 +161,9 @@ pub struct Settings {
     /// Before a message goes (or is scheduled), it asks when what was written mentions an
     /// attachment and none is attached. On unless turned off.
     pub attachment_reminder: bool,
+    /// The Snooze menu opens with "Keep in inbox" on (`snooze::Snooze::keep`). Off unless
+    /// turned on.
+    pub snooze_keeps: bool,
     /// New messages, replies and forwards open in a window of their own rather than in the
     /// main window (desktop app). Off unless turned on.
     pub compose_in_window: bool,
@@ -1635,6 +1638,7 @@ impl Default for Settings {
             quote_replies: true,
             done_after_answer: false,
             attachment_reminder: true,
+            snooze_keeps: false,
             compose_in_window: false,
             notify_sound: true,
             welcomed: false,

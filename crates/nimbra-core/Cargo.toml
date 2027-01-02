@@ -11,6 +11,9 @@ publish = false
 test-support = []
 
 [dependencies]
+# Hundreds of phrases looked for in a subject in one pass (`sorting::hints`). Already built
+# for `imap`.
+aho-corasick = "1"
 anyhow = "1.0.105"
 base64 = "0.23"
 # The store's ChaCha20-Poly1305 (`store`), from the aws-lc rustls already builds.

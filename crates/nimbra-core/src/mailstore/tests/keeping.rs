@@ -152,10 +152,15 @@ fn a_conversation_that_changed_under_another_preview_lets_go_of_its_messages() {
 
 /// A write in the fill's lane that runs until the sender is told, once it has begun.
 fn held_fill(db: &MailStore) -> (std::sync::mpsc::Sender<()>, Asked<()>) {
+    held(db, Lane::Fill)
+}
+
+/// The same, in `lane`.
+fn held(db: &MailStore, lane: Lane) -> (std::sync::mpsc::Sender<()>, Asked<()>) {
     let (release, released) = std::sync::mpsc::channel::<()>();
     let (begin, begun) = std::sync::mpsc::channel::<()>();
     let asked = db
-        .ask(Lane::Fill, move |_| {
+        .ask(lane, move |_| {
             begin.send(()).ok();
             released.recv().ok();
             Ok(())
@@ -189,6 +194,23 @@ fn reads_never_wait_for_the_fills_writes() {
     held.wait().unwrap();
     assert!(db.thread("t0").unwrap().unwrap().loaded);
     assert_eq!(keeping.wait().unwrap(), 1);
+    assert!(db.flush(soon(LONG)));
+    remove_db(&db);
+}
+
+#[test]
+fn reads_never_wait_while_the_space_of_cleared_mail_is_given_back() {
+    let db = MailStore::temp();
+    let fake = inbox(2);
+    page(&*fake, &db, View::Inbox, None, None, 10).unwrap();
+    let (release, held) = held(&db, Lane::Space);
+    // One running: a read answers all the same, a quit does not.
+    let asked = Instant::now();
+    assert_eq!(db.counts().unwrap().0, 2);
+    assert!(asked.elapsed() < READ_WAIT / 2, "{:?}", asked.elapsed());
+    assert!(!db.flush(soon(50)));
+    release.send(()).unwrap();
+    held.wait().unwrap();
     assert!(db.flush(soon(LONG)));
     remove_db(&db);
 }
@@ -385,24 +407,29 @@ fn the_writers_settings_are_sqlites_own_until_measured_otherwise() {
     };
     assert_eq!(of_reader("cache_size"), WRITER_CACHE);
     assert_eq!(of_reader("wal_autocheckpoint"), CHECKPOINT_PAGES);
-    let automerge = |db: &MailStore| -> Option<i64> {
-        db.read(|c| {
-            let sql = "SELECT v FROM search_config WHERE k = 'automerge'";
-            Ok(c.query_row(sql, [], |r| r.get(0)).optional()?)
+    let of_search = |db: &MailStore, option: &'static str| -> Option<i64> {
+        db.read(move |c| {
+            let sql = "SELECT v FROM search_config WHERE k = ?1";
+            Ok(c.query_row(sql, [option], |r| r.get(0)).optional()?)
         })
         .unwrap()
     };
-    assert_eq!(automerge(&db), None, "FTS5's own, not written");
+    assert_eq!(of_search(&db, "automerge"), None, "FTS5's own, not written");
+    assert_eq!(of_search(&db, "hashsize"), Some(SEARCH_HASH));
+    assert_eq!(of_search(&db, "deletemerge"), Some(SEARCH_DELETE_MERGE));
     db.write(|tx| {
-        tx.execute(
-            "INSERT INTO search (search, rank) VALUES ('automerge', 9)",
-            [],
+        tx.execute_batch(
+            "INSERT INTO search (search, rank) VALUES ('automerge', 9);
+             DELETE FROM search_config WHERE k IN ('hashsize', 'deletemerge');",
         )?;
         Ok(())
     })
     .unwrap();
-    // As a crash while it was set otherwise leaves it.
-    assert_eq!(automerge(&reopen(db.clone())), Some(SEARCH_AUTOMERGE));
+    // As a crash while it was set otherwise leaves it, and as a file made before it was set.
+    let db = reopen(db);
+    assert_eq!(of_search(&db, "automerge"), Some(SEARCH_AUTOMERGE));
+    assert_eq!(of_search(&db, "hashsize"), Some(SEARCH_HASH));
+    assert_eq!(of_search(&db, "deletemerge"), Some(SEARCH_DELETE_MERGE));
     remove_db(&db);
 }
 
@@ -494,7 +521,7 @@ mod before {
         let mut people = people;
         let mut body = snippet;
         let mut subject = subject;
-        if let Some(content) = data.and_then(|d| serde_json::from_slice::<Content>(&d).ok()) {
+        if let Some(content) = data.and_then(|d| packed::messages::<Content>(&d).ok()) {
             content.text_into(&mut people, &mut body, html.as_deref());
             if let Some(protected) = content.protected_subject() {
                 subject = protected.to_string();
@@ -709,6 +736,9 @@ fn messages_are_kept_and_found_exactly_as_before() {
         reads.reverse();
         reads.rotate_left(17);
         assert_eq!(now.keep_read(reads).unwrap(), THREADS);
+        // The same but for how the messages are packed.
+        now.write(packed::as_before).unwrap();
+        opened.write(packed::as_before).unwrap();
         let (was, now, opened) = (everything(&was), everything(&now), everything(&opened));
         assert!(
             was.iter()
@@ -757,4 +787,34 @@ fn messages_are_kept_and_found_exactly_as_before() {
     for db in [was, now, opened] {
         remove_db(&db);
     }
+}
+
+#[test]
+fn a_listed_page_is_put_in_the_search_index_in_one_go() {
+    let db = MailStore::temp();
+    let fake = Fake::new("me@example.com");
+    for k in 0..40 {
+        fake.add(Fake::thread(
+            &format!("t{k}"),
+            &["INBOX"],
+            now_ms() - k * 60_000,
+        ));
+    }
+    backfill_step(&*fake, &db).unwrap();
+    // One segment: a statement between two entries would begin another.
+    let segments: i64 = db
+        .read(|db| {
+            Ok(db.query_row(
+                "SELECT count(DISTINCT id >> 37) FROM search_data WHERE id > 10",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(segments, 1);
+    let found: i64 = db
+        .read(|db| Ok(db.query_row("SELECT count(*) FROM search", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(found, 40);
+    remove_db(&db);
 }
