@@ -30,6 +30,7 @@ mod lists;
 mod near;
 mod network;
 mod overlap;
+mod packed;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -647,7 +648,7 @@ impl MailStore {
             )?;
             for (rowid, data) in &unsettled {
                 // One that no longer reads shows none, rather than being read again each time.
-                let (files, invite) = serde_json::from_slice::<Content>(data)
+                let (files, invite) = packed::messages::<Content>(data)
                     .map_or((false, false), |content| content.attached());
                 put.execute(params![rowid, files, invite])?;
             }
@@ -1514,8 +1515,8 @@ fn migrate(connection: &mut Connection) -> Result<()> {
            thread INTEGER PRIMARY KEY REFERENCES threads (rowid) ON DELETE CASCADE,
            snippet TEXT NOT NULL,
            message_count INTEGER NOT NULL,
-           data BLOB NOT NULL,
-           html TEXT,
+           data BLOB NOT NULL, -- `packed`
+           html TEXT, -- only through 0.1.149
            bytes INTEGER NOT NULL,
            opened_ms INTEGER NOT NULL
          );
@@ -1885,7 +1886,7 @@ fn keep_decrypted(connection: &mut Connection) -> Result<()> {
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (rowid, data) in kept {
-        if let Ok(content) = serde_json::from_slice::<Content>(&data) {
+        if let Ok(content) = packed::messages::<Content>(&data) {
             put_decrypted(&tx, rowid, &content)?;
         }
     }
@@ -2904,7 +2905,7 @@ fn read_row(
     if let Some((snippet, count, data, html)) = content
         && snippet == kept.summary.snippet
         && count as usize == kept.summary.message_count
-        && let Ok(content) = serde_json::from_slice::<Content>(&data)
+        && let Ok((content, html)) = packed::with_html::<Content>(&data, html)
         && content.filed_as(&kept.summary.message_labels)
     {
         let listed_in = listed.listed_in;
@@ -2981,7 +2982,7 @@ fn previewed_again(tx: &Transaction, summary: &Summary) -> Result<bool> {
     if done_label(tx)?.as_deref() != Some("ARCHIVE") {
         return Ok(false);
     }
-    let Ok(kept) = serde_json::from_slice::<Content>(&kept) else {
+    let Ok(kept) = packed::messages::<Content>(&kept) else {
         return Ok(false);
     };
     let headers = std::iter::once(&kept.header)
@@ -3264,8 +3265,8 @@ fn index(tx: &Transaction, rowid: i64) -> Result<()> {
             Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?, r.get(4)?))
         })?;
     let words = data
-        .and_then(|data| serde_json::from_slice::<Content>(&data).ok())
-        .map(|content| Words::of(&content, html.as_deref()))
+        .and_then(|data| packed::with_html::<Content>(&data, html).ok())
+        .map(|(content, html)| Words::of(&content, html.as_deref()))
         .unwrap_or_default();
     put_entry(tx, rowid, row, &words)
 }
@@ -3348,36 +3349,28 @@ fn put_content(tx: &Transaction, id: &str, content: &Content, html: Option<&str>
     let Some(target) = target(tx, id)? else {
         return Ok(false);
     };
-    let data = serde_json::to_vec(content)?;
-    put_data(
-        tx,
-        id,
-        target,
-        content,
-        &data,
-        html,
-        &Words::of(content, html),
-    )?;
+    let data = packed::pack(&serde_json::to_vec(content)?, html)?;
+    let words = Words::of(content, html);
+    put_data(tx, id, target, content, &data, &words)?;
     Ok(true)
 }
 
-/// Keeps a thread's messages beside its row: `data` is `content` as it is kept.
+/// Keeps a thread's messages beside its row: `data` is `content` and its HTML as they are
+/// kept (`packed`).
 fn put_data(
     tx: &Transaction,
     id: &str,
     target: Target,
     content: &Content,
     data: &[u8],
-    html: Option<&str>,
     words: &Words,
 ) -> Result<()> {
     let rowid = target.rowid;
-    let bytes = data.len() + html.map_or(0, str::len);
     tx.prepare_cached(
-        "INSERT INTO contents (thread, snippet, message_count, data, html, bytes, opened_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO contents (thread, snippet, message_count, data, bytes, opened_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (thread) DO UPDATE SET snippet = excluded.snippet,
-           message_count = excluded.message_count, data = excluded.data, html = excluded.html,
+           message_count = excluded.message_count, data = excluded.data, html = NULL,
            bytes = excluded.bytes, opened_ms = excluded.opened_ms",
     )?
     .execute(params![
@@ -3385,8 +3378,7 @@ fn put_data(
         target.snippet,
         target.message_count,
         data,
-        html,
-        bytes as i64,
+        data.len() as i64,
         now_ms()
     ])?;
     answers::forget(tx, rowid)?;

@@ -3,7 +3,7 @@
 //! those are gone through once, for what a search asks of them, which is kept beside them
 //! (`met`): the same search again, or another, today or after a restart, reads only that.
 
-use super::{COLUMNS, Content, NO_CONTENTS, Query, Result, locked, mail, read_row};
+use super::{COLUMNS, Content, NO_CONTENTS, Query, Result, locked, mail, packed, read_row};
 use crate::listing::{Earlier, Header};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -126,9 +126,7 @@ impl<'a, L: Fn(&str) -> Option<String>> Asked<'a, L> {
                 let kept = db
                     .prepare_cached("SELECT data FROM contents WHERE thread = ?1")?
                     .query_row([rowid], |kept| {
-                        Ok(serde_json::from_slice::<Headers>(
-                            kept.get_ref(0)?.as_blob()?,
-                        ))
+                        Ok(packed::messages::<Headers>(kept.get_ref(0)?.as_blob()?))
                     })?;
                 let Ok(met) = kept.map(Met::from) else {
                     return Ok(false);

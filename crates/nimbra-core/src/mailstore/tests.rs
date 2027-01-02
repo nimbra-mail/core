@@ -949,6 +949,7 @@ fn messages_kept_under_the_old_html_limits_are_fetched_again_once() {
     keep_with(&db, &fake, "cid", Some("<img src=\"cid:logo\">"));
     // Kept before the mark: as a store from before 0.1.67 is.
     db.write(|tx| {
+        packed::as_before(tx)?;
         tx.execute(
             "DELETE FROM state WHERE key = ?1",
             params![HTML_LIMITS_RAISED],
@@ -985,6 +986,7 @@ fn mail_kept_with_a_picture_left_out_is_fetched_again_once() {
     keep_with(&db, &fake, "cid", Some("<img src=\"cid:header\">"));
     // Kept before the mark, as by an earlier version.
     db.write(|tx| {
+        packed::as_before(tx)?;
         tx.execute(
             "DELETE FROM state WHERE key = ?1",
             params![PICTURES_BY_BYTES],
@@ -1043,6 +1045,7 @@ fn pgp_mail_kept_before_it_was_told_from_s_mime_is_fetched_again_once() {
     );
     // Kept before the mark.
     db.write(|tx| {
+        packed::as_before(tx)?;
         tx.execute("DELETE FROM state WHERE key = ?1", params![OPENPGP_MISREAD])?;
         Ok(())
     })
@@ -1108,6 +1111,7 @@ fn signed_mail_kept_when_its_signed_part_could_name_the_sender_is_fetched_again_
     keep_protected(&db);
     // Kept before the mark.
     db.write(|tx| {
+        packed::as_before(tx)?;
         tx.execute("DELETE FROM state WHERE key = ?1", params![SIGNED_SENDER])?;
         Ok(())
     })
@@ -1150,6 +1154,7 @@ fn encrypted_mail_kept_before_its_row_said_what_it_is_about_is_listed_by_it() {
         .unwrap();
     // As a database made before it.
     db.write(|tx| {
+        packed::as_before(tx)?;
         tx.execute_batch("ALTER TABLE threads DROP COLUMN decrypted")?;
         tx.execute("DELETE FROM state WHERE key = ?1", params![DECRYPTED_KEPT])?;
         Ok(())
@@ -4779,6 +4784,7 @@ fn a_store_from_before_message_ids_finds_the_conversations_it_kept() {
     assert!(db.keep_thread("a", vec![message]).unwrap());
     // As an older version left it: no ids, never filled.
     db.write(|tx| {
+        packed::as_before(tx)?;
         tx.execute("DELETE FROM message_ids", [])?;
         tx.execute(
             "DELETE FROM state WHERE key = ?1",

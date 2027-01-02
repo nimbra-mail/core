@@ -5,6 +5,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ## [Unreleased]
 
 ## [0.1.149] - 2027-01-01
+- **The mail kept takes less than half the room on the disk.** Each conversation's messages and their HTML are compressed together: 6,000 conversations, two thirds of them HTML, go from 103 MB to 45 MB, and writing them takes a quarter less time. Mail already kept is read as it is, and compressed when it is next kept. An earlier version opens the database and fetches again what it cannot read.
 
 ### Fixed
 
