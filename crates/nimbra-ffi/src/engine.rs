@@ -1530,7 +1530,11 @@ impl Engine {
         }
     }
 
-    /// Deletes a label; the mail stays. Network.
+    /// Deletes a label. The mail it was on stays, except in an IMAP folder: the server
+    /// deletes the folder with the messages in it, for good, and they do not go to Trash.
+    /// Warn before, or move them out first. Gmail and Proton Mail over IMAP keep them in All
+    /// Mail. An IMAP tag is only taken off its messages, and JMAP files what the label alone
+    /// held in Archive. Network.
     pub fn delete_label(&self, account_id: String, label_id: String) -> Result<()> {
         let open = self.connect(&account_id)?;
         open.client.delete_label(&label_id)?;

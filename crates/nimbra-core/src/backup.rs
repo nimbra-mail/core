@@ -405,6 +405,10 @@ pub struct AccountBackup {
     /// order): the importing device keeps its own.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sidebar_labels: Vec<String>,
+    /// Its labels hidden from the sidebar, by id. Written only when some are: an older
+    /// backup, or a phone's, leaves them alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_hidden_labels: Option<Vec<String>>,
     /// The Space it is in, by the file's id (`Backup::spaces`). None: the first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
@@ -656,6 +660,11 @@ fn labels_key(account: &str) -> String {
     format!("labels:{account}")
 }
 
+/// Where the desktop keeps the ids of an account's labels hidden from its sidebar.
+fn hidden_labels_key(account: &str) -> String {
+    format!("hidden:labels:{account}")
+}
+
 /// What an import does: which of the file's accounts are on this device, which it adds,
 /// and which it cannot.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -872,6 +881,11 @@ pub fn export_with(
                     .get(&labels_key(id))
                     .cloned()
                     .unwrap_or_default(),
+                sidebar_hidden_labels: settings
+                    .sidebar_order
+                    .get(&hidden_labels_key(id))
+                    .filter(|labels| !labels.is_empty())
+                    .cloned(),
                 space: settings
                     .spaces_on()
                     .then(|| settings.space_of(id).to_string()),
@@ -1205,6 +1219,9 @@ impl Backup {
             // A file without an order (a phone's, which keeps none) leaves this one's.
             if !account.sidebar_labels.is_empty() {
                 set_order(settings, &labels_key(id), Some(&account.sidebar_labels));
+            }
+            if let Some(hidden) = &account.sidebar_hidden_labels {
+                set_order(settings, &hidden_labels_key(id), Some(hidden));
             }
             if account.default {
                 settings.default_account = Some(id.clone());
@@ -1912,6 +1929,89 @@ mod tests {
             .insert("labels:p2".into(), vec!["Home".into(), "Travel".into()]);
         round_trip(&from, &mut into);
         assert_eq!(into.sidebar_order["labels:b1"], ["Home", "Travel"]);
+    }
+
+    #[test]
+    fn labels_hidden_from_the_sidebar_come_back_without_a_label_order() {
+        let mut into = set_up();
+        into.sidebar_order
+            .insert("hidden:labels:b1".into(), vec!["Work".into()]);
+        let mut from = Settings {
+            accounts: vec![account("p2", "bo@example.com")],
+            ..Settings::default()
+        };
+        // No custom `labels:p2` order: hidden labels still round-trip across remapped ids.
+        from.sidebar_order.insert(
+            "hidden:labels:p2".into(),
+            vec!["Notes".into(), "Archive".into()],
+        );
+        round_trip(&from, &mut into);
+        assert_eq!(into.sidebar_order["hidden:labels:b1"], ["Notes", "Archive"]);
+        assert_eq!(into.sidebar_order["labels:b1"], ["Work", "Home"]);
+
+        // An empty list is not written, so exporting it leaves another device's alone.
+        from.sidebar_order
+            .insert("hidden:labels:p2".into(), Vec::new());
+        let bytes = export(&from, BTreeMap::new()).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("sidebar_hidden_labels"));
+        Backup::read(&bytes).unwrap().apply(&mut into);
+        assert_eq!(into.sidebar_order["hidden:labels:b1"], ["Notes", "Archive"]);
+
+        // A phone backup (neither label order nor hidden labels) leaves local hidden labels alone.
+        from.sidebar_order.remove("hidden:labels:p2");
+        round_trip(&from, &mut into);
+        assert_eq!(into.sidebar_order["hidden:labels:b1"], ["Notes", "Archive"]);
+    }
+
+    #[test]
+    fn older_and_hand_edited_backups_handle_hidden_labels() {
+        let mut into = set_up();
+        into.sidebar_order
+            .insert("hidden:labels:b1".into(), vec!["Work".into()]);
+
+        // An older desktop backup with `sidebar_labels` and no `sidebar_hidden_labels` key
+        // updates the label order while leaving local hidden labels untouched.
+        let older = serde_json::json!({
+            "kind": KIND,
+            "format": 1,
+            "accounts": [
+                { "email": "bo@example.com", "sidebar_labels": ["Home", "Travel"] },
+            ],
+        });
+        Backup::read(older.to_string().as_bytes())
+            .unwrap()
+            .apply(&mut into);
+        assert_eq!(into.sidebar_order["labels:b1"], ["Home", "Travel"]);
+        assert_eq!(into.sidebar_order["hidden:labels:b1"], ["Work"]);
+
+        // Invalid, empty, overly long and duplicate entries are sanitized on import.
+        let too_long = "x".repeat(MAX_NAME + 1);
+        let edited = serde_json::json!({
+            "kind": KIND,
+            "format": 1,
+            "accounts": [{
+                "email": "bo@example.com",
+                "sidebar_hidden_labels": ["Notes", "", "Notes", "a\u{7}b", too_long, "Later"],
+            }],
+        });
+        Backup::read(edited.to_string().as_bytes())
+            .unwrap()
+            .apply(&mut into);
+        assert_eq!(into.sidebar_order["hidden:labels:b1"], ["Notes", "Later"]);
+
+        // An explicit empty list clears local hidden labels.
+        let clear = serde_json::json!({
+            "kind": KIND,
+            "format": 1,
+            "accounts": [{
+                "email": "bo@example.com",
+                "sidebar_hidden_labels": [],
+            }],
+        });
+        Backup::read(clear.to_string().as_bytes())
+            .unwrap()
+            .apply(&mut into);
+        assert!(!into.sidebar_order.contains_key("hidden:labels:b1"));
     }
 
     #[test]

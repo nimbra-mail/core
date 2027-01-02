@@ -2558,7 +2558,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_delete_draft() and 0xFFFF) != 331) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_delete_label() and 0xFFFF) != 31199) {
+    if ((lib.uniffi_nimbra_ffi_checksum_method_engine_delete_label() and 0xFFFF) != 37208) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nimbra_ffi_checksum_method_engine_delete_signature() and 0xFFFF) != 58118) {
@@ -4952,7 +4952,11 @@ public interface EngineInterface {
     fun `deleteDraft`(`accountId`: kotlin.String, `draftId`: kotlin.String)
     
     /**
-     * Deletes a label; the mail stays. Network.
+     * Deletes a label. The mail it was on stays, except in an IMAP folder: the server
+     * deletes the folder with the messages in it, for good, and they do not go to Trash.
+     * Warn before, or move them out first. Gmail and Proton Mail over IMAP keep them in All
+     * Mail. An IMAP tag is only taken off its messages, and JMAP files what the label alone
+     * held in Archive. Network.
      */
     fun `deleteLabel`(`accountId`: kotlin.String, `labelId`: kotlin.String)
     
@@ -7848,7 +7852,11 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
-     * Deletes a label; the mail stays. Network.
+     * Deletes a label. The mail it was on stays, except in an IMAP folder: the server
+     * deletes the folder with the messages in it, for good, and they do not go to Trash.
+     * Warn before, or move them out first. Gmail and Proton Mail over IMAP keep them in All
+     * Mail. An IMAP tag is only taken off its messages, and JMAP files what the label alone
+     * held in Archive. Network.
      */
     @Throws(NimbraException::class)override fun `deleteLabel`(`accountId`: kotlin.String, `labelId`: kotlin.String)
         = 

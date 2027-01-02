@@ -1693,7 +1693,11 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func deleteDraft(accountId: String, draftId: String) throws 
     
     /**
-     * Deletes a label; the mail stays. Network.
+     * Deletes a label. The mail it was on stays, except in an IMAP folder: the server
+     * deletes the folder with the messages in it, for good, and they do not go to Trash.
+     * Warn before, or move them out first. Gmail and Proton Mail over IMAP keep them in All
+     * Mail. An IMAP tag is only taken off its messages, and JMAP files what the label alone
+     * held in Archive. Network.
      */
     func deleteLabel(accountId: String, labelId: String) throws 
     
@@ -4231,7 +4235,11 @@ open func deleteDraft(accountId: String, draftId: String)throws   {try rustCallW
 }
     
     /**
-     * Deletes a label; the mail stays. Network.
+     * Deletes a label. The mail it was on stays, except in an IMAP folder: the server
+     * deletes the folder with the messages in it, for good, and they do not go to Trash.
+     * Warn before, or move them out first. Gmail and Proton Mail over IMAP keep them in All
+     * Mail. An IMAP tag is only taken off its messages, and JMAP files what the label alone
+     * held in Archive. Network.
      */
 open func deleteLabel(accountId: String, labelId: String)throws   {try rustCallWithError(FfiConverterTypeNimbraError_lift) {
         uniffiCallStatus in
@@ -25169,7 +25177,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_nimbra_ffi_checksum_method_engine_delete_draft() != 331) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_nimbra_ffi_checksum_method_engine_delete_label() != 31199) {
+    if (uniffi_nimbra_ffi_checksum_method_engine_delete_label() != 37208) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nimbra_ffi_checksum_method_engine_delete_signature() != 58118) {
