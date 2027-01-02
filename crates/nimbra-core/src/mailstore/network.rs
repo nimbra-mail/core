@@ -11,8 +11,8 @@ use rusqlite::{Transaction, params};
 use super::{
     Cursor, HISTORY, MESSAGES_DUE, MailStore, Mailbox, PAST_WINDOW, RELIST_DUE, SYNC_DUE,
     add_mailbox, all_mail_of, cutoff_of, delete_messages_of, delete_thread, get_value, in_window,
-    lists_messages, lists_past_window, mailbox, mailboxes, names_recipient, note_done,
-    past_window_in, place, put_thread, set_edge, set_value, shown_down_to, stored_name,
+    index, lists_messages, lists_past_window, mailbox, mailboxes, names_recipient, note_done,
+    past_window_in, place, put_row, put_thread, set_edge, set_value, shown_down_to, stored_name,
     stored_name_of, stored_thread,
 };
 use crate::listing::Row;
@@ -489,11 +489,16 @@ fn keep_listed(
     let mut span = PageSpan::default();
     // A list of messages keeps message rows alone, and a list of conversations none.
     let messages = lists_messages(name);
+    // Those whose search entry is made again, once every row is in (`put_row`).
+    let mut out_of_date = Vec::new();
     for summary in threads
         .iter()
         .filter(|t| mail::is_message_row(&t.id) == messages)
     {
-        let rowid = keep_row(tx, summary, names_recipient(view))?;
+        let (rowid, entry) = keep_row(tx, summary, names_recipient(view))?;
+        if entry {
+            out_of_date.push(rowid);
+        }
         place(tx, rowid, summary, &all)?;
         // The server lists it here, whatever the rules make of it.
         tx.execute(
@@ -508,6 +513,9 @@ fn keep_listed(
         span.high = Some(span.high.map_or(at, |high| high.max(at)));
         span.rowids.insert(rowid);
     }
+    for rowid in out_of_date {
+        index(tx, rowid)?;
+    }
     Ok((span.low, span))
 }
 
@@ -518,11 +526,11 @@ struct PageSpan {
     rowids: HashSet<i64>,
 }
 
-/// Keeps a thread's row. One listed as Sent and Drafts list it (naming the recipient)
-/// keeps the sender's name it was kept with, beside the recipient's.
-pub(super) fn keep_row(tx: &Transaction, summary: &Summary, recipient: bool) -> Result<i64> {
+/// Keeps a thread's row, as `put_row` does. One listed as Sent and Drafts list it (naming the
+/// recipient) keeps the sender's name it was kept with, beside the recipient's.
+fn keep_row(tx: &Transaction, summary: &Summary, recipient: bool) -> Result<(i64, bool)> {
     if !recipient {
-        return put_thread(tx, summary, None);
+        return put_row(tx, summary, None);
     }
     let named = Some((summary.sender.as_str(), summary.sender_address.as_str()));
     match stored_thread(tx, &summary.id)? {
@@ -533,9 +541,9 @@ pub(super) fn keep_row(tx: &Transaction, summary: &Summary, recipient: bool) -> 
             summary.brand_domain = kept.summary.brand_domain;
             summary.authenticity = kept.summary.authenticity;
             summary.proof = kept.summary.proof;
-            put_thread(tx, &summary, named)
+            put_row(tx, &summary, named)
         }
-        None => put_thread(tx, summary, named),
+        None => put_row(tx, summary, named),
     }
 }
 

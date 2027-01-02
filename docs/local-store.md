@@ -86,7 +86,11 @@ file of the folder while a database may be open. Clearing kept mail
   writer takes only while nothing else waits: reads and other writes never wait behind
   them, but for the one being written. They may land after a write handed over later, so
   each is checked again as it is written: a thread that changed, went, or was opened since
-  is left (`filling.rs`). `flush` and `close` wait for both lanes.
+  is left (`filling.rs`).
+- **Giving free space back goes last** (`VACUUM`, `Lane::Space`): the writer takes it once
+  no other write waits, and reads never wait for it. A write handed over while it runs
+  waits until it is done, and so does a read after that write. `flush` and `close` wait for
+  every lane.
 - One `MailStore` per account and process: opening it again gives the same one (the
   macOS app often holds an account twice), keyed by its path.
 - `PRAGMA journal_mode = WAL`, `synchronous = NORMAL`, `foreign_keys = ON`,
@@ -281,6 +285,10 @@ change feed, which `mailstore::sync` reads like Gmail's. What changes there:
   `UID SEARCH` of every UID is not needed.
 - **CONDSTORE** as today: a folder whose HIGHESTMODSEQ, UIDNEXT and EXISTS did not move is
   not asked; else only flags changed since the last HIGHESTMODSEQ.
+  Gmail's servers move every folder's HIGHESTMODSEQ with any change in the account: there,
+  a folder where nothing else moved waits for its look every five minutes (not the Inbox,
+  All Mail nor the one open), what those say changed goes to the message's other copies, and
+  each answer is asked for again for two minutes, as it may leave a change out.
 - **UIDVALIDITY** changed: the folder is indexed afresh, as today; its threads are in the
   feed, so the store replaces their rows.
 - **Moves**: a thread is the same thread wherever its messages are (threads are built from
@@ -385,7 +393,8 @@ has its own (`Settings::keep_mail_of`): the one chosen for it, else `Settings::k
   how much the account's folder takes (`Store::size_on_disk`).
 - Rows: about 1 KB each with the index, so 100,000 threads is about 100 MB.
 - A shorter window, like a clear, rebuilds the database without its free pages
-  (`VACUUM`, on the writer), so the space it says it frees is given back.
+  (`VACUUM`, on the writer, after every other write), so the space it says it frees is
+  given back.
 
 ## Migration
 

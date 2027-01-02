@@ -370,6 +370,7 @@ fn kept_before(fake: &Fake, db: &MailStore, ids: &[String]) {
         assert!(db.keep_thread(id, messages).unwrap());
     }
     db.write(|tx| {
+        packed::as_before(tx)?;
         tx.execute(
             "DELETE FROM state WHERE key = ?1",
             params![INBOX_PROOF_READ],

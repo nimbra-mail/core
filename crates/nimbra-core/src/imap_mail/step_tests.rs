@@ -718,13 +718,13 @@ fn owed() -> (DoveRunning, Client) {
     assert_eq!(known.messages.len(), 250);
     for entry in known.messages.values_mut() {
         entry.snippet = String::new();
-        entry.preview_due = Some(PreviewDue {
+        entry.preview_due = Some(Box::new(PreviewDue {
             alternative: false,
             html: Some(HtmlPart {
                 section: "1".into(),
                 head: "Content-Type: text/html; charset=\"utf-8\"\r\n".into(),
             }),
-        });
+        }));
     }
     drop(state);
     (dove, client)
@@ -807,7 +807,7 @@ fn previews_of_a_turn_the_connection_was_lost_in_stay_owed() {
 fn previews_made_after_the_download_cost_no_messages() {
     let (dove, client) = owed();
     let client = Arc::new(client);
-    let each_due = |act: &mut dyn FnMut(u32, &mut Option<PreviewDue>)| {
+    let each_due = |act: &mut dyn FnMut(u32, &mut Option<Box<PreviewDue>>)| {
         let mut state = client.state.lock().unwrap();
         let known = state.folders.get_mut("INBOX").unwrap();
         for (uid, entry) in known.messages.iter_mut() {
