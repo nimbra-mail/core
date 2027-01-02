@@ -31,9 +31,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::filters::Filter;
 use crate::servers::Servers;
 use crate::settings::{
-    AccountRef, AliasSource, AvatarSourceSetting, BadgeCount, CustomColors, MarkRead, NotifyAbout,
-    PicturePlacement, PictureSize, SIGNATURES_PER_ACCOUNT, Settings, Signature, SignaturePicture,
-    Space, Template, TextSize, ThemeChoice, ThemeColors, ZOOM_STEPS,
+    AccountRef, AliasSource, AvatarSourceSetting, BadgeCount, ComposerEditor, CustomColors,
+    HtmlRenderer, MarkRead, NotifyAbout, PicturePlacement, PictureSize, SIGNATURES_PER_ACCOUNT,
+    Settings, Signature, SignaturePicture, Space, Template, TextSize, ThemeChoice, ThemeColors,
+    ZOOM_STEPS,
 };
 
 /// What the file says it is, so another JSON file is never taken for one.
@@ -572,6 +573,8 @@ preferences! {
     reader_images: bool,
     images_from: Vec<String>,
     dark_emails: bool,
+    html_renderer: HtmlRenderer,
+    composer_editor: ComposerEditor,
     theme: ThemeChoice,
     theme_colors: ThemeColors,
     custom_colors: Option<CustomColors>,
@@ -2072,6 +2075,7 @@ mod tests {
                 "space_next_unread": true,
                 "attachments_above": true,
                 "compose_in_window": true,
+                "html_renderer": "blitz",
                 "collapsed": ["labels", "", "labels", "a\u{7}b"],
                 "sidebar_order": { "labels:a": ["x"], "split": ["one"] },
             },
@@ -2097,6 +2101,7 @@ mod tests {
         assert!(into.space_next_unread);
         assert!(into.attachments_above);
         assert!(into.compose_in_window);
+        assert_eq!(into.html_renderer, HtmlRenderer::Blitz);
         assert_eq!(into.collapsed, ["labels"]);
         // Only the shared sections' order comes from the preferences.
         assert_eq!(into.sidebar_order.get("labels:a"), None);

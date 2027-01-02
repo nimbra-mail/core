@@ -207,6 +207,9 @@ fn web_addresses(text: &str) -> Vec<Range<usize>> {
 /// `nimbra:` address stays text.
 fn message_links(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
+    if !text.contains(':') {
+        return found;
+    }
     let mut from = 0;
     while let Some(offset) = find_ascii_ci(&text[from..], "nimbra:") {
         let start = from + offset;
