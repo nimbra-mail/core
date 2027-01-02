@@ -4,6 +4,10 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 
 ## [Unreleased]
 
+### Changed
+
+- **Mail is sorted for less work as it is kept.** The phrases that tell a notification from a newsletter (`sorting::hints`) are looked for together in one pass over a subject, instead of one after another: 112 µs down to 0.3 µs a message. They were a sixth of the writing time of a first sync.
+
 ## [0.1.149] - 2027-01-01
 
 ### Fixed
