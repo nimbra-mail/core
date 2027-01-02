@@ -587,6 +587,7 @@ preferences! {
     quote_replies: bool,
     done_after_answer: bool,
     attachment_reminder: bool,
+    snooze_keeps: bool,
     compose_in_window: bool,
     keep_mail: crate::mailstore::Window,
     avatar_sources: Vec<AvatarSourceSetting>,
