@@ -52,7 +52,9 @@ use crate::query::{Flag, Place, Query, Term, What};
 use crate::servers::{Secret, Security, Server, Servers};
 use crate::store::{Json, Store};
 use crate::tls::{self, TlsStream};
+use alike::{Alike, People};
 
+mod alike;
 mod kept;
 mod sent_copy;
 
@@ -129,6 +131,9 @@ const SAVE_EVERY: Duration = Duration::from_secs(300);
 /// How often a folder's newest flags are all read again (`sweep_due`), where a look
 /// otherwise asks only for what CONDSTORE says changed: some servers leave a change out.
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
+/// How long Gmail's servers may leave a change out of a CHANGEDSINCE answer: each answer
+/// is asked for again from before it until one this much later (`Indexed::asked_from`).
+const GMAIL_SETTLES: Duration = Duration::from_secs(120);
 /// The newest messages a sweep reads the flags of.
 const SWEEP_NEWEST: usize = 200;
 /// The folders one look sweeps at most, so many due at once (after an update, or a long
@@ -405,11 +410,11 @@ struct Entry {
     /// Message-ID (or one made up from where it is, if it has none).
     message_id: String,
     thread: String,
-    from: Person,
-    to: Vec<Person>,
+    from: Alike<Person>,
+    to: People,
     /// (Indexes saved before this was kept still load.)
     #[serde(default)]
-    cc: Vec<Person>,
+    cc: People,
     subject: String,
     timestamp_ms: i64,
     /// When the server took it in (its INTERNALDATE). `None` for one indexed before it was
@@ -422,7 +427,7 @@ struct Entry {
     /// The sender's domain when the message passed DMARC for it (`mail::dmarc_domain`).
     /// (Indexes saved before this was kept still load.)
     #[serde(default)]
-    dmarc_domain: Option<String>,
+    dmarc_domain: Option<Alike<String>>,
     /// Whether the sender is vouched for (`mail::authenticity`). Indexes kept before it was
     /// read are not taken up (`INDEX_FORMAT`).
     #[serde(default)]
@@ -443,11 +448,11 @@ struct Entry {
     /// a label's id), read with X-GM-LABELS: one copy says all of them, so the folders of
     /// every label need not be looked at. `None` elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    labels: Option<Vec<String>>,
+    labels: Option<Alike<Vec<String>>>,
     /// A preview the start of the text could not make (`preview_due`), to be asked of the
     /// server (`fill_previews`). Taken off once asked, whatever came back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    preview_due: Option<PreviewDue>,
+    preview_due: Option<Box<PreviewDue>>,
     /// Its tags: the keywords it has that a tag can be (`keywords_of`), by key
     /// (`keyword_key`), sorted. Never read on Gmail's servers or Proton Mail Bridge
     /// (`Client::reads_keywords`). (Indexes saved before this was kept still load, and
@@ -562,6 +567,11 @@ struct Indexed {
     /// are all that is asked for. (Defaults: indexes saved before still load.)
     #[serde(default)]
     mod_seq: Option<u64>,
+    /// On Gmail's servers, the HIGHESTMODSEQs found by the looks a change may still come
+    /// late from (`GMAIL_SETTLES`), oldest first, each with when it was first found (seconds
+    /// since 1970). One alone: nothing may.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    settling: Vec<(u64, u64)>,
     /// How many messages the folder had at the last look (EXISTS).
     #[serde(default)]
     exists: Option<u32>,
@@ -620,6 +630,50 @@ impl Indexed {
         uids.sort_unstable();
         let asked = uid_set(&uids);
         (!uids.is_empty()).then_some((uids, asked))
+    }
+
+    /// The HIGHESTMODSEQ to ask for changes since, on Gmail's servers: the one before every
+    /// answer that may have left a change out.
+    fn asked_from(&self) -> Option<u64> {
+        match self.settling.first() {
+            Some((_, mod_seq)) => Some(*mod_seq),
+            None => self.mod_seq,
+        }
+    }
+
+    /// A look at `now` was answered from `asked_from` up to `highest`: the next one asks
+    /// from there, or from before the answers still too recent.
+    fn settle(&mut self, highest: Option<u64>, now: u64) {
+        let Some(highest) = highest else {
+            self.settling.clear();
+            return;
+        };
+        if self.mod_seq > Some(highest) {
+            // The server counts from lower again: every flag was read.
+            self.settling.clear();
+            self.mod_seq = None;
+        }
+        if self.settling.is_empty() {
+            self.settling.extend(self.mod_seq.map(|from| (now, from)));
+        }
+        if self
+            .settling
+            .last()
+            .is_none_or(|(_, last)| *last != highest)
+        {
+            self.settling.push((now, highest));
+        }
+        while self.settled(now) {
+            self.settling.remove(0);
+        }
+    }
+
+    /// The oldest answer that may have left a change out has had the time to settle
+    /// (`GMAIL_SETTLES`), or the clock went back: the next look is the last to ask it again.
+    fn settled(&self, now: u64) -> bool {
+        self.settling
+            .get(1)
+            .is_some_and(|(at, _)| *at > now || now - at >= GMAIL_SETTLES.as_secs())
     }
 
     /// Indexed back to its first message.
@@ -1153,7 +1207,7 @@ impl State {
                         && let Some(labels) = &mut entry.labels
                     {
                         let before = labels.len();
-                        labels.retain(|label| label != "INBOX");
+                        labels.change(|labels| labels.retain(|label| label != "INBOX"));
                         corrected |= labels.len() < before;
                     }
                 }
@@ -1180,6 +1234,45 @@ impl State {
         }
         self.folders.insert(folder.name.clone(), known);
         true
+    }
+
+    /// Gmail has a message's flags and labels once, whatever labels it is under: what a look
+    /// at `folder` found changed (`moved`) goes to its copies in the other folders too, which
+    /// may not be looked at for a while (`Client::waits`). Labels from All Mail alone, as
+    /// only the Inbox's own look says that a message left it (`keep_folder`).
+    fn share_flags(&mut self, folder: &Folder, moved: &[u32]) {
+        let Some(known) = self.folders.get(&folder.name).filter(|_| !moved.is_empty()) else {
+            return;
+        };
+        let of = |entry: &Entry| (entry.thread.clone(), entry.message_id.clone());
+        let moved: HashMap<(String, String), listing::Shared<Entry>> = moved
+            .iter()
+            .filter_map(|uid| known.messages.get(uid))
+            .map(|entry| (of(entry), entry.clone()))
+            .collect();
+        let threads: HashSet<&str> = moved.keys().map(|(thread, _)| thread.as_str()).collect();
+        for (name, other) in &mut self.folders {
+            if *name == folder.name {
+                continue;
+            }
+            for entry in other.messages.values_mut() {
+                if !threads.contains(entry.thread.as_str()) {
+                    continue;
+                }
+                let Some(now) = moved.get(&of(entry)) else {
+                    continue;
+                };
+                let relabel =
+                    folder.role == Role::All && now.labels.is_some() && entry.labels != now.labels;
+                if entry.seen != now.seen || entry.flagged != now.flagged || relabel {
+                    entry.seen = now.seen;
+                    entry.flagged = now.flagged;
+                    if relabel {
+                        entry.labels.clone_from(&now.labels);
+                    }
+                }
+            }
+        }
     }
 
     /// The index kept in the store, as this version takes it up: one in an older format
@@ -2160,6 +2253,17 @@ struct Seen {
     exists: u32,
     /// HIGHESTMODSEQ; none without CONDSTORE (or a folder the server keeps none for).
     mod_seq: Option<u64>,
+}
+
+impl Seen {
+    /// What LIST-STATUS said of a folder.
+    fn of(status: &::imap::types::Mailbox) -> Seen {
+        Seen {
+            next: status.uid_next.unwrap_or(0),
+            exists: status.exists,
+            mod_seq: status.highest_mod_seq,
+        }
+    }
 }
 
 /// Nothing moved since the last look: no flag changed (every change raises HIGHESTMODSEQ),
@@ -3798,6 +3902,13 @@ impl Watch {
 impl Drop for Client {
     fn drop(&mut self) {
         self.watch.stop();
+        if let Ok(mut base) = self.base.lock() {
+            *base = None;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            state.folders.clear();
+        }
+        alike::sweep();
     }
 }
 
@@ -4934,11 +5045,7 @@ impl Client {
     /// Whether LIST-STATUS's `status` of `folder` (`list_statuses`) shows nothing moved since
     /// its last look, so the look needs no SELECT: only with CONDSTORE, as `unchanged`.
     fn stands_by_status(&self, folder: &Folder, status: &::imap::types::Mailbox) -> bool {
-        let now = Seen {
-            next: status.uid_next.unwrap_or(0),
-            exists: status.exists,
-            mod_seq: status.highest_mod_seq,
-        };
+        let now = Seen::of(status);
         let validity = status.uid_validity.unwrap_or(0);
         let lock = self.folder_lock(&folder.name);
         let _indexing = lock.lock().unwrap();
@@ -4950,14 +5057,38 @@ impl Client {
             .get(&folder.name)
             .is_some_and(|known| {
                 stands(known, validity, now)
-                    && !self.to_shape(folder, known)
-                    && !self.to_number(known)
-                    && !unproven(folder, known)
+                    && !known.settled(now_secs())
+                    && !self.to_read_again(folder, known)
             });
         if still {
             self.looked_at(&folder.name);
         }
         still
+    }
+
+    /// Whether `known` was indexed before something read of every message now was.
+    fn to_read_again(&self, folder: &Folder, known: &Indexed) -> bool {
+        self.to_shape(folder, known) || self.to_number(known) || unproven(folder, known)
+    }
+
+    /// Whether `folder`, where LIST-STATUS's `status` shows that only HIGHESTMODSEQ moved,
+    /// waits for its look every `SLOW_SYNC`: on Gmail's servers, where any change in the
+    /// account moves it in every folder. A flag changed elsewhere comes sooner from the
+    /// Inbox or All Mail, always looked at, for the copies here too (`State::share_flags`).
+    fn waits(&self, folder: &Folder, status: &::imap::types::Mailbox) -> bool {
+        if !self.servers.is_gmail() || matches!(folder.role, Role::Inbox | Role::All) {
+            return false;
+        }
+        let state = self.state.lock().unwrap();
+        state.folders.get(&folder.name).is_some_and(|known| {
+            let now = Seen {
+                mod_seq: known.mod_seq,
+                ..Seen::of(status)
+            };
+            !looked_long_ago(known.synced, now_secs())
+                && stands(known, status.uid_validity.unwrap_or(0), now)
+                && !self.to_read_again(folder, known)
+        })
     }
 
     /// `sweep`: the newest flags are read again too, though nothing moved (`sweep_due`).
@@ -5030,13 +5161,22 @@ impl Client {
         let unshaped = self.to_shape(folder, &known);
         let unnumbered = self.to_number(&known);
         let unproven = unproven(folder, &known);
-        if !sweep && !unshaped && !unnumbered && !unproven && stands(&known, validity, now) {
+        let settled = known.settled(now_secs());
+        if !sweep
+            && !unshaped
+            && !unnumbered
+            && !unproven
+            && !settled
+            && stands(&known, validity, now)
+        {
             self.looked_at(&folder.name);
             return Ok(Some(Taken::default()));
         }
         let fresh = known.uid_validity != validity || known.uid_next == 0;
         let uncounted = known.messages.values().any(|entry| entry.unlooked());
         let mut touched: Vec<(String, bool)> = Vec::new();
+        // The UIDs whose flags or labels changed.
+        let mut moved = Vec::new();
         let mut removed = Vec::new();
         // A folder looked at for the first time: its messages are no change to anything
         // listed, except to threads already indexed elsewhere (a label they have, a reply).
@@ -5141,10 +5281,14 @@ impl Client {
                 // for its tags, as CONDSTORE would ask only for what changed since.
                 if !known.keywords_read && keywords {
                     let fetched = connection.session.uid_fetch(&range, flags)?;
-                    take_flags(&mut known, &fetched, &mut touched, keywords);
+                    take_flags(&mut known, &fetched, &mut touched, &mut moved, keywords);
                 }
-                let changed = match (known.mod_seq, now.mod_seq) {
-                    (Some(since), Some(highest)) if highest != since => {
+                let lowered = self.servers.is_gmail()
+                    && now
+                        .mod_seq
+                        .is_some_and(|highest| known.mod_seq > Some(highest));
+                let changed = match (known.asked_from(), now.mod_seq) {
+                    (Some(since), Some(highest)) if !lowered && highest != since => {
                         let vanished = connection.abilities.qresync;
                         let session = &mut connection.session;
                         let changed = changed_since(session, &range, flags, since, vanished)?;
@@ -5169,18 +5313,30 @@ impl Client {
                     // did not move).
                     (Some(_), Some(_)) if connection.abilities.qresync => {
                         if let Some(fetched) = &changed {
-                            take_flags(&mut known, fetched, &mut touched, keywords);
+                            take_flags(&mut known, fetched, &mut touched, &mut moved, keywords);
                             let gone = vanished(connection.session.take_all_unsolicited());
                             removed.extend(drop_vanished(&mut known, &gone, &mut touched));
                         }
                     }
                     // CONDSTORE, and known since when: what changed, then what went.
                     (Some(_), Some(highest)) => {
-                        if let Some(fetched) = &changed {
-                            take_flags(&mut known, fetched, &mut touched, keywords);
-                            if falls_short(fetched, highest) {
+                        if lowered {
+                            let fetched = connection.session.uid_fetch(&range, flags)?;
+                            take_flags(&mut known, &fetched, &mut touched, &mut moved, keywords);
+                        } else if let Some(fetched) = &changed {
+                            take_flags(&mut known, fetched, &mut touched, &mut moved, keywords);
+                            // Gmail's servers move every folder's HIGHESTMODSEQ with any
+                            // change in the account, so their answers mostly fall short with
+                            // nothing left out: they are asked again instead (`settling`).
+                            if !self.servers.is_gmail() && falls_short(fetched, highest) {
                                 let fetched = connection.session.uid_fetch(&range, flags)?;
-                                take_flags(&mut known, &fetched, &mut touched, keywords);
+                                take_flags(
+                                    &mut known,
+                                    &fetched,
+                                    &mut touched,
+                                    &mut moved,
+                                    keywords,
+                                );
                             }
                         }
                         if may_have_gone(known.exists, came, now.exists) {
@@ -5198,7 +5354,13 @@ impl Client {
                         let asked = known.newest_under(under, most);
                         if let Some((uids, asked)) = &asked {
                             let fetched = connection.session.uid_fetch(asked, flags)?;
-                            let present = take_flags(&mut known, &fetched, &mut touched, keywords);
+                            let present = take_flags(
+                                &mut known,
+                                &fetched,
+                                &mut touched,
+                                &mut moved,
+                                keywords,
+                            );
                             let gone: Vec<u32> = uids
                                 .iter()
                                 .filter(|uid| !present.contains(uid))
@@ -5227,7 +5389,8 @@ impl Client {
                     // Flags and what went, for everything indexed.
                     _ => {
                         let fetched = connection.session.uid_fetch(&range, flags)?;
-                        let present = take_flags(&mut known, &fetched, &mut touched, keywords);
+                        let present =
+                            take_flags(&mut known, &fetched, &mut touched, &mut moved, keywords);
                         removed.extend(drop_gone(&mut known, &present, &mut touched));
                         known.flags_under = None;
                         known.flags_read = Some(now_secs());
@@ -5247,7 +5410,8 @@ impl Client {
                         let fetched = connection
                             .session
                             .uid_fetch(format!("{first}:{last}"), flags)?;
-                        let present = take_flags(&mut known, &fetched, &mut touched, keywords);
+                        let present =
+                            take_flags(&mut known, &fetched, &mut touched, &mut moved, keywords);
                         let gone: Vec<_> = newest
                             .iter()
                             .filter(|uid| !present.contains(uid))
@@ -5284,6 +5448,9 @@ impl Client {
         if fresh || sweep {
             known.swept = Some(now_secs());
         }
+        if self.servers.is_gmail() {
+            known.settle(now.mod_seq, now_secs());
+        }
         known.mod_seq = now.mod_seq;
         // Cut short by new mail, it is due at the follow-up look right after.
         known.synced = (!arrived).then(now_secs);
@@ -5311,6 +5478,9 @@ impl Client {
         }
         if !state.keep_folder(folder, known, self.servers.is_gmail(), generation, &removed) {
             return Ok(None);
+        }
+        if self.servers.is_gmail() {
+            state.share_flags(folder, &moved);
         }
         let mut noted = HashSet::new();
         for (thread, arrival) in touched {
@@ -5383,7 +5553,7 @@ impl Client {
                 .rev()
                 .filter(|(_, entry)| entry.preview_due.is_some())
                 .take(PREVIEWS_A_TURN)
-                .filter_map(|(uid, entry)| Some((*uid, entry.preview_due.take()?)))
+                .filter_map(|(uid, entry)| Some((*uid, *entry.preview_due.take()?)))
                 .collect();
             (known.uid_validity, due)
         };
@@ -5492,7 +5662,7 @@ impl Client {
             if let Some(entry) = known.messages.get_mut(&uid)
                 && entry.preview_due.is_none()
             {
-                entry.preview_due = Some(preview);
+                entry.preview_due = Some(Box::new(preview));
             }
         }
     }
@@ -5856,21 +6026,22 @@ impl Client {
                     Entry {
                         thread: thread_in(group, root),
                         message_id,
-                        dmarc_domain,
+                        dmarc_domain: dmarc_domain.map(Alike::from),
                         authenticity,
                         proof: Some(proof),
                         has_attachments: fetch.bodystructure().map(has_attachment),
                         invite: fetch.bodystructure().map(has_invite),
-                        labels: fetch.gmail_labels().map(gmail_labels),
+                        labels: fetch.gmail_labels().map(gmail_labels).map(Alike::from),
                         preview_due: preview_due(
                             preview,
                             &snippet,
                             fetch.text(),
                             fetch.bodystructure(),
-                        ),
-                        from: headers.from,
-                        to: headers.to,
-                        cc: headers.cc,
+                        )
+                        .map(Box::new),
+                        from: headers.from.into(),
+                        to: headers.to.into(),
+                        cc: headers.cc.into(),
                         subject: headers.subject,
                         timestamp_ms,
                         arrived_ms,
@@ -8950,12 +9121,14 @@ impl Client {
             else {
                 continue;
             };
-            labels.retain(|l| !removing.iter().any(|(id, _)| id == l));
-            for (id, _) in &adding {
-                if !labels.contains(id) {
-                    labels.push(id.clone());
+            labels.change(|labels| {
+                labels.retain(|l| !removing.iter().any(|(id, _)| id == l));
+                for (id, _) in &adding {
+                    if !labels.contains(id) {
+                        labels.push(id.clone());
+                    }
                 }
-            }
+            });
         }
         Ok(())
     }
@@ -9862,7 +10035,7 @@ impl Client {
         let retrying = *self.inbox_retry.lock().unwrap();
         let quiet = heard.is_some() && prev_heard == heard && !retrying;
         let folders = self.with(true, |connection| self.folders(connection))?;
-        let (plan, listed) = self.with(true, |connection| {
+        let (plan, listed, open) = self.with(true, |connection| {
             let elsewhere = self.elsewhere.load(std::sync::atomic::Ordering::Relaxed);
             // With LIST-STATUS and CONDSTORE a look at a folder where nothing moved costs no
             // command of its own, so every folder but the inbox (which IDLE watches) is
@@ -9901,6 +10074,7 @@ impl Client {
                                 (cheap && folder.role != Role::Inbox && known.mod_seq.is_some())
                                     || looked_long_ago(known.synced, now_secs())
                                     || known.flags_under.is_some()
+                                    || known.settled(now_secs())
                                     || sweep,
                             ),
                             None => (false, false),
@@ -9943,7 +10117,7 @@ impl Client {
                 connection.selected.as_deref(),
                 items,
             );
-            Ok((plan, listed))
+            Ok((plan, listed, open))
         })?;
         let reach = match everything {
             true => Reach::Whole,
@@ -9955,12 +10129,15 @@ impl Client {
                 let mut found = Taken::default();
                 let wanted = look || (filed && self.mail_came(connection, folder, listed.as_ref()));
                 if wanted {
-                    let still = listed
+                    let status = listed
                         .as_ref()
                         .and_then(|listed| listed.get(&folder.name))
-                        .is_some_and(|status| {
-                            indexed && !sweep && self.stands_by_status(folder, status)
-                        });
+                        .filter(|_| indexed && !sweep);
+                    let asked_for = everything || open.as_deref() == Some(folder.name.as_str());
+                    if !asked_for && status.is_some_and(|status| self.waits(folder, status)) {
+                        return Ok(found);
+                    }
+                    let still = status.is_some_and(|status| self.stands_by_status(folder, status));
                     if !still {
                         found = match self.sync_folder_reaching(connection, folder, sweep, reach) {
                             Ok(found) => found,
@@ -10104,6 +10281,7 @@ impl Provider for Client {
             };
         }
         self.raw.lock().unwrap().clear();
+        alike::sweep();
     }
 
     fn sort_with(&self, contacts: &Arc<crate::contacts::Contacts>) {
@@ -12784,12 +12962,13 @@ fn flags_of(flags: &[::imap::types::Flag<'_>]) -> (bool, bool) {
 }
 
 /// Takes the flags fetched into the index, noting each thread whose flags changed. The
-/// UIDs fetched.
+/// UIDs fetched; those whose flags or labels changed go in `moved`.
 /// With `keywords` (`Client::reads_keywords`), its tags too (`Entry::keywords`).
 fn take_flags(
     known: &mut Indexed,
     fetched: &::imap::types::Fetches,
     touched: &mut Vec<(String, bool)>,
+    moved: &mut Vec<u32>,
     keywords: bool,
 ) -> HashSet<u32> {
     let mut present = HashSet::new();
@@ -12804,16 +12983,17 @@ fn take_flags(
             Vec::new()
         };
         if let Some(entry) = known.messages.get_mut(&uid) {
-            let relabelled = labels.is_some() && entry.labels != labels;
+            let relabelled = labels.is_some() && entry.labels.as_deref() != labels.as_ref();
             let retagged = entry.keywords != tags;
             if entry.seen != seen || entry.flagged != flagged || relabelled || retagged {
                 entry.seen = seen;
                 entry.flagged = flagged;
                 if relabelled {
-                    entry.labels = labels;
+                    entry.labels = labels.map(Alike::from);
                 }
                 entry.keywords = tags;
                 touched.push((entry.thread.clone(), false));
+                moved.push(uid);
             }
         }
     }
@@ -13735,9 +13915,9 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
         .iter()
         .zip(&message_labels)
         .map(|(m, labels)| Met {
-            from: m.from.clone(),
-            to: m.to.clone(),
-            cc: m.cc.clone(),
+            from: Person::clone(&m.from),
+            to: m.to.iter().map(|p| Person::clone(p)).collect(),
+            cc: m.cc.iter().map(|p| Person::clone(p)).collect(),
             timestamp_ms: m.timestamp_ms,
             sent: labels.iter().any(|l| l == "SENT"),
         })
@@ -13767,7 +13947,7 @@ fn summary(id: &str, copies: &[(&Folder, &Entry)], recipient: bool) -> Summary {
     });
     let brand_domain = latest
         .filter(|_| !recipient)
-        .and_then(|m| m.dmarc_domain.clone());
+        .and_then(|m| m.dmarc_domain.as_deref().cloned());
     let authenticity = latest
         .filter(|_| !recipient)
         .map_or_else(Default::default, Entry::authenticity);
@@ -15777,7 +15957,7 @@ fn entry_matches(
                     || std::iter::once(&entry.from)
                         .chain(&entry.to)
                         .chain(&entry.cc)
-                        .any(who)
+                        .any(|p| who(p))
             }
             What::Subject(word) => has(&entry.subject, word),
             What::Larger(n) => entry.size.is_some_and(|size| u64::from(size) > *n),
@@ -16001,6 +16181,8 @@ mod exchange_tests;
 #[cfg(test)]
 mod fill_tests;
 
+#[cfg(test)]
+mod gmail_flag_tests;
 #[cfg(test)]
 mod gmail_thread_tests;
 
@@ -17535,9 +17717,9 @@ mod tests {
             size: None,
             message_id: format!("<{thread}@x>"),
             thread: thread.into(),
-            from: Person::default(),
-            to: Vec::new(),
-            cc: Vec::new(),
+            from: Person::default().into(),
+            to: People::default(),
+            cc: People::default(),
             subject: String::new(),
             timestamp_ms: 0,
             arrived_ms: None,
@@ -17648,9 +17830,9 @@ mod tests {
             size: None,
             message_id: format!("<{thread}@x>"),
             thread: thread.into(),
-            from: Person::default(),
-            to: Vec::new(),
-            cc: Vec::new(),
+            from: Person::default().into(),
+            to: People::default(),
+            cc: People::default(),
             subject: String::new(),
             timestamp_ms: 0,
             arrived_ms: None,
@@ -20022,10 +20204,10 @@ mod tests {
         let names = ["Archive", "INBOX", "Sent", "Work"];
         for name in names {
             let mut due = entry("<a@x>", "t", 1, true);
-            due.preview_due = Some(PreviewDue {
+            due.preview_due = Some(Box::new(PreviewDue {
                 alternative: false,
                 html: None,
-            });
+            }));
             client.state.lock().unwrap().folders.insert(
                 name.into(),
                 Indexed {
@@ -20210,9 +20392,10 @@ mod tests {
             from: Person {
                 name: "Ana".into(),
                 address: "ana@example.com".into(),
-            },
-            to: vec![],
-            cc: vec![],
+            }
+            .into(),
+            to: People::default(),
+            cc: People::default(),
             subject: "Trip".into(),
             timestamp_ms: at,
             arrived_ms: None,
@@ -20529,7 +20712,8 @@ mod tests {
             from: Person {
                 name: String::new(),
                 address: from.into(),
-            },
+            }
+            .into(),
             shape,
             ..entry(id, &thread_id(id), 1_000, false)
         };
@@ -20608,7 +20792,8 @@ mod tests {
             from: Person {
                 name: String::new(),
                 address: from.into(),
-            },
+            }
+            .into(),
             shape: Some(shape),
             ..entry(id, &thread_id(id), 1_000, false)
         };
@@ -20883,7 +21068,7 @@ mod tests {
                     if next(4) == 0 {
                         copy.timestamp_ms += 500;
                     }
-                    copy.labels = Some(labels);
+                    copy.labels = Some(labels.into());
                     put(&all.name, copy);
                 }
             }
@@ -21098,7 +21283,8 @@ mod tests {
             entry.to = vec![Person {
                 name: "Me".into(),
                 address: "me@example.com".into(),
-            }];
+            }]
+            .into();
             let home = if n % 20_000 == 0 {
                 0
             } else {
@@ -21228,13 +21414,15 @@ mod tests {
         forged.from = Person {
             name: "Mallory".into(),
             address: "mallory@example.com".into(),
-        };
+        }
+        .into();
         let mut own = entry("<b@x>", "t", 1, true);
         own.snippet = "Written: no, do not pay.".into();
         own.from = Person {
             name: "Me".into(),
             address: "me@example.com".into(),
-        };
+        }
+        .into();
         for copies in [
             [(&inbox, &forged), (&sent, &own)],
             [(&sent, &own), (&inbox, &forged)],
@@ -21697,9 +21885,9 @@ mod tests {
             assert!(!client.files_mail(&folder("X", role)));
         }
         let mut labelled = entry("<a@x>", "t1", 1, false);
-        labelled.labels = Some(vec!["Work".into()]);
+        labelled.labels = Some(vec!["Work".into()].into());
         assert!(!in_gmail_inbox(&labelled));
-        labelled.labels = Some(vec!["INBOX".into(), "Work".into()]);
+        labelled.labels = Some(vec!["INBOX".into(), "Work".into()].into());
         assert!(in_gmail_inbox(&labelled));
     }
 
@@ -21708,7 +21896,7 @@ mod tests {
         // Kept by a version that read `dmarc_domain` from whatever header came first, which
         // a sender can write: it must not stand for a pass.
         let mut forged = entry("<a@x>", "t1", 1, true);
-        forged.dmarc_domain = Some("paypal.com".into());
+        forged.dmarc_domain = Some("paypal.com".to_string().into());
         let mut old = State::default();
         old.folders.insert(
             "INBOX".into(),
@@ -21836,13 +22024,13 @@ mod tests {
 
             let thread = thread_id("<archive@example.com>");
             let message = Entry {
-                labels: Some(vec!["INBOX".into(), label_id("Work")]),
+                labels: Some(vec!["INBOX".into(), label_id("Work")].into()),
                 ..entry("<archive@example.com>", &thread, 1_000, true)
             };
             // Another conversation may still be in the part of Inbox not indexed yet.
             let older_thread = thread_id("<older@example.com>");
             let older = Entry {
-                labels: Some(vec!["INBOX".into()]),
+                labels: Some(vec!["INBOX".into()].into()),
                 ..entry("<older@example.com>", &older_thread, 500, true)
             };
             let inbox_index = Indexed {
@@ -21936,7 +22124,7 @@ mod tests {
         let inbox = folder("INBOX", Role::Inbox);
         let all = folder("[Gmail]/All Mail", Role::All);
         let with_inbox = |id| Entry {
-            labels: Some(vec!["INBOX".into()]),
+            labels: Some(vec!["INBOX".into()].into()),
             ..entry(id, "t", 1_000, true)
         };
         let first = with_inbox("<one@example.com>");
@@ -22074,7 +22262,7 @@ mod tests {
         let inbox = folder("INBOX", Role::Inbox);
         let all = folder("[Gmail]/All Mail", Role::All);
         let message = Entry {
-            labels: Some(vec!["INBOX".into()]),
+            labels: Some(vec!["INBOX".into()].into()),
             ..entry("<refused@example.com>", "t2", 1_000, true)
         };
         let mut state = State::default();
@@ -22125,7 +22313,7 @@ mod tests {
         let inbox = folder("INBOX", Role::Inbox);
         let all = folder("[Gmail]/All Mail", Role::All);
         let with_inbox = |id| Entry {
-            labels: Some(vec!["INBOX".into()]),
+            labels: Some(vec!["INBOX".into()].into()),
             ..entry(id, "t", 1_000, true)
         };
         let mut state = State::default();
@@ -22139,7 +22327,7 @@ mod tests {
         assert!(state.keep_folder(&inbox, known.clone(), true, 0, &[]));
         // All Mail has another message, and this one's copy already without the label.
         let filed = Entry {
-            labels: Some(vec![label_id("Work")]),
+            labels: Some(vec![label_id("Work")].into()),
             ..entry("<gone@example.com>", "t", 1_000, true)
         };
         let all_index = Indexed {
