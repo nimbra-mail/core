@@ -1,8 +1,10 @@
-//! The queue of a mail database's writer: two lanes, each in the order handed over. The
+//! The queue of a mail database's writer: three lanes, each in the order handed over. The
 //! background fill's writes go in a lane of their own (`Lane::Fill`), taken only when the
 //! main one is empty, so what the user does and sees never waits behind them. Writes in
 //! different lanes may land in another order than they were handed over: only a write that
 //! checks, as it runs, that what it writes still holds may go in the fill's (`put_read`).
+//! Giving the file's free space back (`compact`) goes last of all (`Lane::Space`): it
+//! changes nothing a read could miss, and may take seconds.
 
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -14,6 +16,12 @@ use super::locked;
 pub(super) enum Lane {
     Main,
     Fill,
+    Space,
+}
+
+impl Lane {
+    /// Each, the one the writer takes from first before the others.
+    pub(super) const ALL: [Lane; 3] = [Lane::Main, Lane::Fill, Lane::Space];
 }
 
 /// A lane's writes waiting, and how many were ever handed over and done.
@@ -36,6 +44,7 @@ impl<T> Waiting<T> {
 struct State<T> {
     main: Waiting<T>,
     fill: Waiting<T>,
+    space: Waiting<T>,
     closed: bool,
 }
 
@@ -44,7 +53,14 @@ impl<T> State<T> {
         match lane {
             Lane::Main => &mut self.main,
             Lane::Fill => &mut self.fill,
+            Lane::Space => &mut self.space,
         }
+    }
+
+    fn empty(&self) -> bool {
+        [&self.main, &self.fill, &self.space]
+            .iter()
+            .all(|lane| lane.jobs.is_empty())
     }
 }
 
@@ -69,6 +85,7 @@ impl<T> Lanes<T> {
             state: Mutex::new(State {
                 main: Waiting::new(),
                 fill: Waiting::new(),
+                space: Waiting::new(),
                 closed: false,
             }),
             handed: Condvar::new(),
@@ -92,17 +109,16 @@ impl<T> Lanes<T> {
         true
     }
 
-    /// The writer's next job, the main lane's before the fill's; waits up to `quiet` for one.
+    /// The writer's next job, from the first lane with one (`Lane::ALL`); waits up to
+    /// `quiet` for one.
     /// `finish` says when it is done.
     pub(super) fn next(&self, quiet: Duration) -> Next<T> {
         let state = locked(&self.state);
         let (mut state, _) = self
             .handed
-            .wait_timeout_while(state, quiet, |state| {
-                state.main.jobs.is_empty() && state.fill.jobs.is_empty() && !state.closed
-            })
+            .wait_timeout_while(state, quiet, |state| state.empty() && !state.closed)
             .unwrap_or_else(PoisonError::into_inner);
-        for lane in [Lane::Main, Lane::Fill] {
+        for lane in Lane::ALL {
             if let Some(job) = state.lane(lane).jobs.pop_front() {
                 return Next::Job(lane, job);
             }
@@ -152,7 +168,7 @@ impl<T> Lanes<T> {
         state.lane(lane).done >= writes
     }
 
-    /// Takes no more writes; those handed over, of both lanes, are still the writer's to do.
+    /// Takes no more writes; those handed over, of every lane, are still the writer's to do.
     pub(super) fn close(&self) {
         locked(&self.state).closed = true;
         self.handed.notify_all();
@@ -198,6 +214,28 @@ mod tests {
         assert_eq!(next(&lanes), Some(11));
         assert_eq!(lanes.left(Lane::Fill), 0);
         assert!(matches!(lanes.next(NOW), Next::Quiet));
+    }
+
+    #[test]
+    fn giving_space_back_goes_last_and_nothing_else_waits_for_it() {
+        let lanes = Lanes::new();
+        for (lane, job) in [(Lane::Space, 20), (Lane::Fill, 10), (Lane::Main, 1)] {
+            assert!(lanes.hand_over(lane, job));
+        }
+        assert_eq!(next(&lanes), Some(1));
+        assert_eq!(next(&lanes), Some(10));
+        assert_eq!(
+            [Lane::Main, Lane::Fill].map(|lane| lanes.left(lane)),
+            [0, 0]
+        );
+        // One handed over before it began goes before it.
+        lanes.hand_over(Lane::Main, 2);
+        assert_eq!(next(&lanes), Some(2));
+        assert_eq!(lanes.left(Lane::Space), 1);
+        // And it is still done once closed.
+        lanes.close();
+        assert_eq!(next(&lanes), Some(20));
+        assert!(matches!(lanes.next(NOW), Next::Closed));
     }
 
     #[test]

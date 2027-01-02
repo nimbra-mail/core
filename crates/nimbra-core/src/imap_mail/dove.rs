@@ -31,6 +31,9 @@ pub(super) struct Setup {
     pub(super) keywords_most: Option<usize>,
     /// UNSELECT (RFC 3691).
     pub(super) unselect: bool,
+    /// As Gmail's servers, with CONDSTORE: LIST-STATUS, and one HIGHESTMODSEQ for the whole
+    /// account, so a change to one folder's message moves every folder's.
+    pub(super) gmail: bool,
 }
 
 impl Default for Setup {
@@ -40,6 +43,7 @@ impl Default for Setup {
             condstore: false,
             keywords_most: None,
             unselect: false,
+            gmail: false,
         }
     }
 }
@@ -53,7 +57,11 @@ const DOVE_FOLDERS: &[(&str, &str)] = &[
     ("\\HasNoChildren \\Sent", "Sent"),
     ("\\HasNoChildren \\Trash", "Trash"),
     ("\\HasNoChildren", "Work"),
+    (ALL_MAIL, "[Gmail]/All Mail"),
 ];
+
+/// The attributes of Gmail's All Mail, a folder only the tests that give it mail have.
+const ALL_MAIL: &str = "\\HasNoChildren \\All";
 
 /// A scripted IMAP server that keeps keywords. Any user signs in with LOGIN.
 pub(super) struct Dove {
@@ -261,6 +269,7 @@ impl Dove {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut folders: BTreeMap<String, Vec<Mail>> = DOVE_FOLDERS
             .iter()
+            .filter(|(attributes, _)| *attributes != ALL_MAIL)
             .map(|(_, name)| (name.to_string(), Vec::new()))
             .collect();
         for (folder, mail) in mail {
@@ -325,6 +334,15 @@ impl Dove {
     /// A folder's messages now.
     pub(super) fn mail(&self, folder: &str) -> Vec<Mail> {
         self.folders.lock().unwrap()[folder].clone()
+    }
+
+    /// A message comes into a folder, changed now.
+    pub(super) fn receive(&self, folder: &str, mut mail: Mail) {
+        let mut folders = self.folders.lock().unwrap();
+        let mut mod_seq = self.mod_seq.lock().unwrap();
+        *mod_seq += 1;
+        mail.mod_seq = *mod_seq;
+        folders.get_mut(folder).unwrap().push(mail);
     }
 
     /// Every message of a folder marked `\\Deleted`, as a program that only marks them
@@ -607,7 +625,32 @@ impl Dove {
             ""
         };
         let unselect = if self.setup.unselect { " UNSELECT" } else { "" };
-        format!("* CAPABILITY IMAP4rev1 LITERAL+ UIDPLUS{condstore}{unselect}\r\n")
+        let status = if self.setup.gmail {
+            " LIST-EXTENDED LIST-STATUS"
+        } else {
+            ""
+        };
+        format!("* CAPABILITY IMAP4rev1 LITERAL+ UIDPLUS{condstore}{unselect}{status}\r\n")
+    }
+
+    /// A folder's HIGHESTMODSEQ: its messages' highest, or on Gmail's servers the account's.
+    fn highest(&self, mail: &[Mail]) -> u64 {
+        if self.setup.gmail {
+            return *self.mod_seq.lock().unwrap();
+        }
+        mail.iter().map(|m| m.mod_seq).max().unwrap_or(1)
+    }
+
+    /// Every label's copy of a message (the same text) read or unread, as Gmail has it when
+    /// another device says so.
+    pub(super) fn read_elsewhere(&self, raw: &str, seen: bool) {
+        let mut folders = self.folders.lock().unwrap();
+        let mut mod_seq = self.mod_seq.lock().unwrap();
+        *mod_seq += 1;
+        for mail in folders.values_mut().flatten().filter(|m| m.raw == raw) {
+            mail.seen = seen;
+            mail.mod_seq = *mod_seq;
+        }
     }
 
     fn answer(
@@ -633,14 +676,25 @@ impl Dove {
                 if pattern.is_empty() {
                     return format!("* LIST (\\Noselect) \"/\" \"\"\r\n{tag} OK done.\r\n");
                 }
+                let status = args.contains("RETURN (STATUS");
                 let mut out = String::new();
-                for name in self.folders.lock().unwrap().keys() {
+                for (name, mail) in self.folders.lock().unwrap().iter() {
                     let known = DOVE_FOLDERS.iter().find(|(_, n)| n == name);
                     let attributes = known.map_or("\\HasNoChildren", |(a, _)| a);
                     out.push_str(&format!(
                         "* LIST ({attributes}) \"/\" {}\r\n",
                         astring(name)
                     ));
+                    if status {
+                        out.push_str(&format!(
+                            "* STATUS {} (MESSAGES {} UIDNEXT {} UIDVALIDITY {} HIGHESTMODSEQ {})\r\n",
+                            astring(name),
+                            mail.len(),
+                            uid_next(mail),
+                            self.validity(name),
+                            self.highest(mail),
+                        ));
+                    }
                 }
                 out + &format!("{tag} OK done.\r\n")
             }
@@ -696,7 +750,7 @@ impl Dove {
                     uid_next(mail),
                 );
                 if self.setup.condstore {
-                    let highest = mail.iter().map(|m| m.mod_seq).max().unwrap_or(1);
+                    let highest = self.highest(mail);
                     out.push_str(&format!("* OK [HIGHESTMODSEQ {highest}] Highest\r\n"));
                 }
                 *read_only = verb == "EXAMINE";
