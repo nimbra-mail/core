@@ -10,6 +10,10 @@
 //! is no reply or forward (`composing::marked`), as a list's discussion of an invoice is.
 //! In every language the app speaks.
 
+use std::sync::LazyLock;
+
+use aho_corasick::AhoCorasick;
+
 /// A statement about the account's own order, payment, delivery, code, sign-in, booking or
 /// message, by language.
 const SAYS: &[&str] = &[
@@ -886,7 +890,8 @@ pub(super) fn notice(from: &str, subject: &str) -> bool {
 
 /// Whether anything in `text` (`words`) sells (`SELLS`).
 fn sells(text: &str) -> bool {
-    SELLS.iter().any(|phrase| holds(text, phrase))
+    static SELLING: LazyLock<Phrases> = LazyLock::new(|| Phrases::new(SELLS));
+    SELLING.any_in(text)
 }
 
 /// Whether `subject` says the mail is about something of the account's own (`SAYS`) and
@@ -895,12 +900,13 @@ pub(super) fn about_own(subject: &str) -> bool {
     if crate::composing::marked(subject, false) || crate::composing::marked(subject, true) {
         return false;
     }
+    static SAYING: LazyLock<Phrases> = LazyLock::new(|| Phrases::new(SAYS));
     let text = words(subject);
-    SAYS.iter().any(|phrase| holds(&text, phrase)) && !sells(&text)
+    SAYING.any_in(&text) && !sells(&text)
 }
 
 /// `text` in lower case, with every mark between words (but `%` and `#`) a space, and a
-/// space at each end: a phrase is found as whole words (`holds`).
+/// space at each end: a phrase is found as whole words (`Phrases`).
 fn words(text: &str) -> String {
     let mut out = String::from(" ");
     for c in text.to_lowercase().chars() {
@@ -916,18 +922,35 @@ fn words(text: &str) -> String {
     out
 }
 
-/// Whether `phrase` is in `text` (`words`): as whole words, but in a script written without
-/// spaces between words (Japanese, Chinese, Korean's endings), anywhere.
-fn holds(text: &str, phrase: &str) -> bool {
+/// Phrases looked for together, in one pass over a subject: every message's is looked at as it
+/// is kept, and there are hundreds of them.
+struct Phrases(AhoCorasick);
+
+impl Phrases {
+    fn new(phrases: &[&str]) -> Self {
+        let sought = phrases.iter().map(|phrase| sought(phrase));
+        Self(AhoCorasick::new(sought).expect("a few hundred short phrases"))
+    }
+
+    /// Whether any of them is in `text` (`words`).
+    fn any_in(&self, text: &str) -> bool {
+        self.0.is_match(text)
+    }
+}
+
+/// What to look for in a text (`words`) to find `phrase` there: as whole words, but in a
+/// script written without spaces between words (Japanese, Chinese, Korean's endings),
+/// anywhere.
+fn sought(phrase: &str) -> String {
     let phrase = words(phrase);
     let unspaced = phrase.chars().any(|c| {
         matches!(c as u32,
             0x3040..=0x30FF | 0x3400..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF)
     });
     if unspaced {
-        text.contains(phrase.trim())
+        phrase.trim().to_string()
     } else {
-        text.contains(&phrase)
+        phrase
     }
 }
 

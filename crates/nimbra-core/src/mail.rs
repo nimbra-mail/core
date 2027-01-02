@@ -1888,7 +1888,7 @@ pub(crate) fn clean_header(value: &str) -> String {
 
 /// `Name <a@b.co>` or `a@b.co` to `a@b.co`.
 /// A sender or recipient: display name (may be empty) and address.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, Deserialize)]
 pub struct Person {
     pub name: String,
     pub address: String,

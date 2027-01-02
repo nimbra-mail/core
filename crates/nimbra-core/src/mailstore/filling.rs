@@ -10,10 +10,10 @@ use rusqlite::{Connection, Transaction, params};
 use super::lanes::Lane;
 use super::{
     Asked, Content, INBOX_PROOF_AT, INBOX_PROOF_READ, MailStore, Target, Words, all_mail_of,
-    backfill, counts_sql, down_to_window, get_value, in_transaction, kept_row, mailboxes, put_data,
-    rows_of, set_value, target,
+    backfill, counts_sql, down_to_window, get_value, in_transaction, kept_row, mailboxes, packed,
+    put_data, rows_of, set_value, target,
 };
-use crate::listing::{Row, Shared};
+use crate::listing::Row;
 
 /// A thread's messages as the fill read them, ready to be written, and what its row said
 /// then.
@@ -24,9 +24,10 @@ pub(super) struct Read {
     /// Its latest message's time.
     newest_ms: Option<i64>,
     content: Content,
-    /// `content`, as it is kept.
+    /// `content` and its latest message's HTML, as they are kept (`packed`).
     data: Vec<u8>,
-    html: Option<Shared<str>>,
+    /// How long they are before that.
+    size: usize,
     /// What its search entry has of them.
     words: Words,
 }
@@ -35,20 +36,21 @@ impl Read {
     /// The messages of `row`, now that it has them (`Row::fill`), as listed in `listed`.
     pub(super) fn of(id: String, listed: &Row, row: Row) -> Result<Read> {
         let content = Content::of(&row);
+        let (json, html) = (serde_json::to_vec(&content)?, row.html.as_deref());
         Ok(Read {
             id,
             snippet: listed.snippet.clone(),
             message_count: listed.message_count,
             newest_ms: listed.newest_ms,
-            data: serde_json::to_vec(&content)?,
-            words: Words::of(&content, row.html.as_deref()),
+            data: packed::pack(&json, html)?,
+            size: json.len() + html.map_or(0, str::len),
+            words: Words::of(&content, html),
             content,
-            html: row.html,
         })
     }
 
     pub(super) fn size(&self) -> usize {
-        self.data.len() + self.html.as_ref().map_or(0, |html| html.len())
+        self.size
     }
 
     /// Whether the thread did not change since its messages were asked for (a draft saved
@@ -83,15 +85,7 @@ fn put_reads(tx: &Transaction, read: &[Read]) -> Result<usize> {
     let mut kept = 0;
     for (row, read) in rows {
         if read.holds(tx, &row)? {
-            put_data(
-                tx,
-                &read.id,
-                row,
-                &read.content,
-                &read.data,
-                read.html.as_deref(),
-                &read.words,
-            )?;
+            put_data(tx, &read.id, row, &read.content, &read.data, &read.words)?;
             kept += 1;
         }
     }
@@ -297,6 +291,7 @@ impl MailStore {
             let mut statement = db.prepare_cached(&format!(
                 "SELECT id, timestamp_ms, rowid,
                    EXISTS (SELECT 1 FROM contents c WHERE c.thread = threads.rowid
+                     AND substr(c.data, 1, 1) = x'7B' -- as JSON, from before `packed`
                      AND CAST(c.data AS TEXT) NOT LIKE '%\"proof\":%')
                  FROM threads
                  WHERE (timestamp_ms, rowid) < (?1, ?2) AND labels LIKE '%\"INBOX\"%' AND {}
@@ -340,16 +335,7 @@ impl MailStore {
                     if let Some(row) = target(tx, &read.id)?
                         && read.as_listed(&row)
                     {
-                        let html = read.html.as_deref();
-                        put_data(
-                            tx,
-                            &read.id,
-                            row,
-                            &read.content,
-                            &read.data,
-                            html,
-                            &read.words,
-                        )?;
+                        put_data(tx, &read.id, row, &read.content, &read.data, &read.words)?;
                     }
                 }
                 Ok(())
