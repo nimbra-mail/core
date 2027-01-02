@@ -394,10 +394,11 @@ fn the_writers_settings_are_sqlites_own_until_measured_otherwise() {
     };
     assert_eq!(of_search(&db, "automerge"), None, "FTS5's own, not written");
     assert_eq!(of_search(&db, "hashsize"), Some(SEARCH_HASH));
+    assert_eq!(of_search(&db, "deletemerge"), Some(SEARCH_DELETE_MERGE));
     db.write(|tx| {
         tx.execute_batch(
             "INSERT INTO search (search, rank) VALUES ('automerge', 9);
-             DELETE FROM search_config WHERE k = 'hashsize';",
+             DELETE FROM search_config WHERE k IN ('hashsize', 'deletemerge');",
         )?;
         Ok(())
     })
@@ -406,6 +407,7 @@ fn the_writers_settings_are_sqlites_own_until_measured_otherwise() {
     let db = reopen(db);
     assert_eq!(of_search(&db, "automerge"), Some(SEARCH_AUTOMERGE));
     assert_eq!(of_search(&db, "hashsize"), Some(SEARCH_HASH));
+    assert_eq!(of_search(&db, "deletemerge"), Some(SEARCH_DELETE_MERGE));
     remove_db(&db);
 }
 

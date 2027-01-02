@@ -7,6 +7,7 @@ Changes to the mail engine (the `nimbra-core` crate) and its Swift API (the `Nim
 ### Changed
 
 - **Mail is indexed for search with less work.** The index gathers 4 MB of new words in memory before it writes them, not 1 MB, so it has fewer pieces to merge: filling a large mailbox takes about a tenth less time, and a search right after it half as long. Thanks, [sb4m](https://github.com/sb4m).
+- **A first fill writes the search index far less.** Listing makes an entry for each conversation, and keeping its messages replaces it: each time a tenth of a large piece was replaced, all of it was written again. Now half of it is (`SEARCH_DELETE_MERGE`). Keeping 30,000 conversations takes 6.6 s of writing instead of 11, and no write holds the database for more than 130 ms instead of 500. Databases already there take it at their next opening. Thanks, [sb4m](https://github.com/sb4m).
 
 ## [0.1.149] - 2027-01-01
 

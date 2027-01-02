@@ -96,6 +96,11 @@ const SEARCH_AUTOMERGE: i64 = 4;
 /// one piece (FTS5's `hashsize`, 1 MB of its own): with fewer pieces there is less to merge,
 /// and a search has fewer to look in. Kept in the file, as `SEARCH_AUTOMERGE` is.
 const SEARCH_HASH: i64 = 4 << 20;
+/// How many of a hundred entries of a piece of the search index are replaced or gone before
+/// it is written again without them (FTS5's `deletemerge`, 10 of its own). A first fill
+/// replaces every entry listing made, so a large mailbox's were written again at each tenth.
+/// Kept in the file, as `SEARCH_AUTOMERGE` is.
+const SEARCH_DELETE_MERGE: i64 = 50;
 /// The folder inside the record store, and the database in it.
 const FOLDER: &str = "mail";
 const FILE: &str = "mail.db";
@@ -295,6 +300,7 @@ impl MailStore {
         tidy(&mut connection)?;
         set_search(&connection, "automerge", 4, SEARCH_AUTOMERGE)?;
         set_search(&connection, "hashsize", 1 << 20, SEARCH_HASH)?;
+        set_search(&connection, "deletemerge", 10, SEARCH_DELETE_MERGE)?;
         for file in files_of(path) {
             restrict(&file, 0o600);
         }
